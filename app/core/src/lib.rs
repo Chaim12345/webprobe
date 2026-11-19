@@ -4,6 +4,7 @@
 //! server can be another.
 
 pub mod ai;
+pub mod bcheck;
 pub mod burp_checks;
 pub mod burp_config;
 pub mod codec;
