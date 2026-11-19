@@ -2,8 +2,9 @@
 //! released only through [`ScanGuard`], with idle waits that block on a
 //! condition variable instead of polling.
 
+use crate::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar};
 use std::time::{Duration, Instant};
 
 use crate::net::Shared;
@@ -28,13 +29,13 @@ pub struct ScanRun {
 
 impl ScanRun {
     pub fn is_busy(&self) -> bool {
-        *self.busy.lock().unwrap_or_else(|p| p.into_inner())
+        *self.busy.lock().unwrap()
     }
 
     /// Block until no scan runs, or until `timeout` passes. True when idle.
     pub fn wait_idle(&self, timeout: Option<Duration>) -> bool {
         let deadline = timeout.map(|t| Instant::now() + t);
-        let mut busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        let mut busy = self.busy.lock().unwrap();
         while *busy {
             match deadline {
                 None => busy = self.idle.wait(busy).unwrap_or_else(|p| p.into_inner()),
@@ -43,7 +44,11 @@ impl ScanRun {
                     if left.is_zero() {
                         return false;
                     }
-                    busy = self.idle.wait_timeout(busy, left).unwrap_or_else(|p| p.into_inner()).0;
+                    busy = self
+                        .idle
+                        .wait_timeout(busy, left)
+                        .unwrap_or_else(|p| p.into_inner())
+                        .0;
                 }
             }
         }
@@ -51,7 +56,7 @@ impl ScanRun {
     }
 
     fn claim(&self) -> bool {
-        let mut busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        let mut busy = self.busy.lock().unwrap();
         if *busy {
             return false;
         }
@@ -61,8 +66,9 @@ impl ScanRun {
 
     fn release(&self) {
         // The planned total assumes every check runs; settle it at the end.
-        self.total.store(self.done.load(Ordering::SeqCst), Ordering::SeqCst);
-        *self.busy.lock().unwrap_or_else(|p| p.into_inner()) = false;
+        self.total
+            .store(self.done.load(Ordering::SeqCst), Ordering::SeqCst);
+        *self.busy.lock().unwrap() = false;
         self.idle.notify_all();
     }
 }
@@ -81,7 +87,9 @@ impl Drop for ScanGuard {
 
 /// Claim the scanner, or `None` when a scan is already running.
 pub fn try_claim(shared: &Arc<Shared>) -> Option<ScanGuard> {
-    shared.scan.claim().then(|| ScanGuard { shared: Arc::clone(shared) })
+    shared.scan.claim().then(|| ScanGuard {
+        shared: Arc::clone(shared),
+    })
 }
 
 #[cfg(test)]
@@ -94,7 +102,10 @@ mod tests {
         let g = try_claim(&shared).expect("first claim");
         assert!(try_claim(&shared).is_none(), "second claim refused");
         assert!(shared.scan.is_busy());
-        assert!(!shared.scan.wait_idle(Some(Duration::from_millis(50))), "still busy");
+        assert!(
+            !shared.scan.wait_idle(Some(Duration::from_millis(50))),
+            "still busy"
+        );
         let s2 = Arc::clone(&shared);
         let waiter = std::thread::spawn(move || s2.scan.wait_idle(Some(Duration::from_secs(10))));
         std::thread::sleep(Duration::from_millis(50));
