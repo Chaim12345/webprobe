@@ -297,6 +297,13 @@ impl RequestCheck for CrossDomainPolicy {
     }
 }
 
+/// The React2Shell signature: status 500 plus the specific flight-protocol
+/// marker. Burp's generic `Error`+`digest` word pair is deliberately not
+/// used here: it fires on ordinary error pages.
+pub(crate) fn react2shell_hit(status: &str, body: &str) -> bool {
+    status == "500" && body.contains("E{\"digest\"")
+}
+
 pub fn server_host_hdr(cx: &ScanCtx) -> String {
     util::get_header(&cx.parts.headers, "Host")
         .unwrap_or_else(|| format!("{}:{}", cx.host, cx.port))
@@ -813,6 +820,210 @@ impl RequestCheck for HeaderDependent {
         )
         .with_evidence(vec![ScanEvidence::new(&base, Some(&last_a)), ScanEvidence::new(&changed, Some(&last_b))]);
         i.confidence = "Tentative".into();
+        cx.report(vec![i]);
+    }
+}
+
+/// Robots.txt file (per host), burp.Zut6's robots half: fetch /robots.txt
+/// over HTTP/1.1 with Connection: close and report only a 200 whose body
+/// carries both robots markers `user-agent:` and `allow:` (Zut6.java:64-72,
+/// 110-121). Burp's accepted content-type set is stripped from the readable
+/// source; an HTML body (a soft-404 page) is rejected instead.
+pub(crate) struct RobotsTxt;
+
+impl RequestCheck for RobotsTxt {
+    fn id(&self) -> &'static str {
+        "active.robots-txt"
+    }
+    fn issue(&self) -> &'static str {
+        "Robots.txt file"
+    }
+    fn scope(&self) -> Scope {
+        Scope::Host
+    }
+    fn group(&self) -> Option<&'static str> {
+        Some(BURP_GROUP)
+    }
+    fn run(&self, cx: &ScanCtx) {
+        let (scheme, _) = origin_of(cx);
+        let key = format!("{scheme}://{}:{}|robots", cx.host, cx.port);
+        if !openapi_hosts().lock().unwrap().insert(key) || cx.stopped() {
+            return;
+        }
+        let probe = format!(
+            "GET /robots.txt HTTP/1.1\r\nHost: {}\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+            server_host_hdr(cx)
+        );
+        let Some(resp) = burp_send(cx, probe.as_bytes()) else {
+            return;
+        };
+        let parsed = util::parse_http(&resp);
+        let status = parsed.first.split_whitespace().nth(1).unwrap_or("");
+        let body =
+            String::from_utf8_lossy(&resp[parsed.head_len.min(resp.len())..]).to_ascii_lowercase();
+        let ctype = util::get_header(&parsed.headers, "Content-Type")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let looks_html = ctype.contains("html")
+            || body.trim_start().starts_with("<!doctype html")
+            || body.trim_start().starts_with("<html");
+        if status != "200"
+            || looks_html
+            || !body.contains("user-agent:")
+            || !body.contains("allow:")
+        {
+            return;
+        }
+        let mut e = cx.entry.clone();
+        e.path = "/robots.txt".to_string();
+        let mut i = mk("info", self.issue(), &e, "The site publishes a /robots.txt file. Its entries may reveal paths the site does not want indexed.".to_string());
+        i.confidence = "Certain".into();
+        cx.report(vec![i.with_evidence(vec![ScanEvidence::new(
+            probe.as_bytes(),
+            Some(&resp[..]),
+        )])]);
+    }
+}
+
+/// React Server Components RCE, React2Shell (per host), burp.Zgn0: one POST
+/// to / with random Next-Action and X-Nextjs-Request-Id values,
+/// Next-Router-State-Tree: [""] and a multipart body (part 1 `{}`, part 0
+/// `["$1:a:a"]`; Zgn0.java:53-80). A report needs status 500 and the flight
+/// error digest marker (Zgn0.java:83-98; the stripped field-to-literal
+/// assignments read as `E{"digest"`). Burp's generic `Error`+`digest` pair
+/// is deliberately not used: it fires on ordinary error pages.
+pub(crate) struct React2Shell;
+
+impl RequestCheck for React2Shell {
+    fn id(&self) -> &'static str {
+        "active.react2shell"
+    }
+    fn issue(&self) -> &'static str {
+        "React Server Components remote code execution (React2Shell)"
+    }
+    fn scope(&self) -> Scope {
+        Scope::Host
+    }
+    fn group(&self) -> Option<&'static str> {
+        Some(BURP_GROUP)
+    }
+    fn run(&self, cx: &ScanCtx) {
+        let (scheme, _) = origin_of(cx);
+        let key = format!("{scheme}://{}:{}|react2shell", cx.host, cx.port);
+        if !openapi_hosts().lock().unwrap().insert(key) || cx.stopped() {
+            return;
+        }
+        let (action, req_id, boundary) = {
+            use rand::Rng;
+            let mut rng = rand::thread_rng();
+            let mut t = |n: usize| {
+                (0..n)
+                    .map(|_| format!("{:x}", rng.gen_range(0..16u8)))
+                    .collect::<String>()
+            };
+            (t(32), t(32), format!("----WebProbeBoundary{}", t(16)))
+        };
+        let body = format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"1\"\r\n\r\n{{}}\r\n--{b}\r\nContent-Disposition: form-data; name=\"0\"\r\n\r\n[\"$1:a:a\"]\r\n--{b}--\r\n",
+            b = boundary
+        );
+        let probe = format!(
+            "POST / HTTP/1.1\r\nHost: {}\r\nNext-Action: {action}\r\nX-Nextjs-Request-Id: {req_id}\r\nNext-Router-State-Tree: [\"\"]\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            server_host_hdr(cx),
+            body.len()
+        );
+        let Some(resp) = burp_send(cx, probe.as_bytes()) else {
+            return;
+        };
+        let parsed = util::parse_http(&resp);
+        let status = parsed.first.split_whitespace().nth(1).unwrap_or("");
+        let text = String::from_utf8_lossy(&resp[parsed.head_len.min(resp.len())..]);
+        if !react2shell_hit(status, &text) {
+            return;
+        }
+        let mut i = mk(
+            "high",
+            self.issue(),
+            &cx.entry,
+            "The server answered the React Server Components probe with status 500 and a flight-protocol error digest, the React2Shell signature (CVE-2025-55182 class).".to_string(),
+        );
+        i.confidence = "Firm".into();
+        cx.report(vec![i.with_evidence(vec![ScanEvidence::new(
+            probe.as_bytes(),
+            Some(&resp[..]),
+        )])]);
+    }
+}
+
+/// TLS certificate (per host), burp.Zut6's TLS half (G.13, KB 01000100):
+/// the chain captured on the host's TLS handshake is analyzed for
+/// hostname mismatch, validity dates and trust. Registered alongside
+/// Robots (Zcug.java:96-116); Burp reports through the shared
+/// Robots/TLS exchange, WebProbe captures with a recording verifier.
+pub(crate) struct TlsCertificate;
+
+impl RequestCheck for TlsCertificate {
+    fn id(&self) -> &'static str {
+        "active.tls-certificate"
+    }
+    fn issue(&self) -> &'static str {
+        "TLS certificate"
+    }
+    fn scope(&self) -> Scope {
+        Scope::Host
+    }
+    fn group(&self) -> Option<&'static str> {
+        Some(BURP_GROUP)
+    }
+    fn run(&self, cx: &ScanCtx) {
+        let (scheme, _) = origin_of(cx);
+        if scheme != "https" {
+            return;
+        }
+        let key = format!("https://{}:{}|tls-cert", cx.host, cx.port);
+        if !openapi_hosts().lock().unwrap().insert(key) || cx.stopped() {
+            return;
+        }
+        let roots = cx.shared.tls_roots.lock().unwrap().clone();
+        let Some(cap) = crate::tls_cert::capture(
+            &cx.host,
+            cx.port,
+            &roots,
+            std::time::Duration::from_secs(10),
+        ) else {
+            return;
+        };
+        let flags = crate::tls_cert::analyze(&cap, &cx.host, std::time::SystemTime::now());
+        if flags.is_empty() {
+            return;
+        }
+        use crate::tls_cert::CertFlag as F;
+        let mut problems = Vec::new();
+        if flags.contains(&F::HostnameMismatch) {
+            problems.push("is not valid for this hostname");
+        }
+        if flags.contains(&F::Untrusted) {
+            problems.push("is not issued by a trusted authority");
+        }
+        if flags.contains(&F::NotYetValid) {
+            problems.push("is not yet valid");
+        }
+        if flags.contains(&F::Expired) {
+            problems.push("has expired");
+        }
+        if flags.contains(&F::ValidityUnknown) {
+            problems.push("is outside its validity period (the leaf could not be parsed to tell expired from not yet valid)");
+        }
+        let summary = crate::tls_cert::leaf_summary(&cap);
+        let error = cap
+            .verify_error
+            .as_deref()
+            .map(|e| format!(" Verification failed: {e}."))
+            .unwrap_or_default();
+        let desc = format!("{} The certificate {}.{error} Clients cannot rely on the server's identity or on the protection of data in transit.", summary, problems.join(" and "));
+        let e = cx.entry.clone();
+        let mut i = mk(crate::tls_cert::severity(&flags), self.issue(), &e, desc);
+        i.confidence = "Certain".into();
         cx.report(vec![i]);
     }
 }

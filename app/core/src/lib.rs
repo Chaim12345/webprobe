@@ -56,6 +56,7 @@ pub mod stored;
 #[cfg(test)]
 mod streaming_tests;
 pub mod tasks;
+pub mod tls_cert;
 pub mod upstream;
 pub(crate) mod url_payloads;
 mod util_tests;

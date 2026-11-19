@@ -412,6 +412,11 @@ mod tests {
             robots_paths("User-agent: *\nDisallow: /ftp\nAllow: /pub/*.css\n# x\nDisallow:"),
             vec!["/ftp", "/pub/"]
         );
+        // no User-agent stanza needed: Disallow-only bodies still yield paths
+        assert_eq!(
+            robots_paths("Disallow: /admin\nDisallow: /tmp"),
+            vec!["/admin", "/tmp"]
+        );
         assert_eq!(sitemap_locs("<urlset><url><loc> http://a/x </loc></url><url><loc>http://a/y</loc></url></urlset>"), vec!["http://a/x", "http://a/y"]);
     }
 
@@ -1097,6 +1102,483 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&profile);
     result
+}
+
+// ================= R-13 dynamic DOM analysis (vertical slice) =================
+
+/// One dynamic DOM-analysis hit: a source value reached a sink (the
+/// scanner's dynamic result record, burp.Zcwh's fields, first slice).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomHit {
+    pub source: String,
+    pub sink: String,
+    pub source_value: String,
+    pub sink_value: String,
+    /// location.href where the sink ran: the instrumentation also fires on
+    /// the browser's own error pages (an empty/invalid response navigates
+    /// to chrome-error://chromewebdata/, whose scripts run wrapped sinks);
+    /// callers keep only hits on the target origin.
+    pub page_url: String,
+}
+
+/// The instrumentation evaluated on every new document before the page's
+/// own scripts (the shape of burp.Zel5's runAnalysis: an injected script,
+/// then navigation, then getVulns()). WebProbe's first slice wraps the
+/// XSS-family sinks the R-13 spec's delivery order starts with
+/// (document.write, document.writeln, the innerHTML setter) and records
+/// every call whose argument carries the canary. `%CANARY%` is replaced
+/// by the probe's token.
+const DOM_INSTRUMENT_JS: &str = r#"
+(function () {
+  if (window.__wpDomAnalysis) return;
+  window.__wpDomAnalysis = true;
+  window.__wpDomHits = [];
+  var CANARY = "%CANARY%";
+  // The probe carries a distinct variant of the canary in the fragment
+  // and in the wpdom query parameter, and the HIT VALUE says which one the
+  // page actually read: a location.hash reader's value holds only the
+  // fragment variant, a location.search reader's only the query variant,
+  // and a whole-URL reader's both (burp.Zcwh's source strings). Keying
+  // the source off location.* would misattribute every hit to
+  // location.hash, because the fragment variant is always in the URL.
+  var HCANARY = "%HCANARY%";
+  var QCANARY = "%QCANARY%";
+  function sourceFor(s) {
+    var h = s.indexOf(HCANARY) >= 0, q = s.indexOf(QCANARY) >= 0;
+    if (h && q) { return ["location.href", String(location.href)]; }
+    if (h) { return ["location.hash", String(location.hash)]; }
+    if (q) { return ["location.search", String(location.search)]; }
+    return ["location", String(location.href)];
+  }
+  function record(sink, value) {
+    try {
+      var s = String(value);
+      if (s.indexOf(CANARY) >= 0 && window.__wpDomHits.length < 50) {
+        var src = sourceFor(s);
+        window.__wpDomHits.push({ source: src[0], sink: sink, sourceValue: src[1], sinkValue: s.slice(0, 300), pageUrl: String(location.href) });
+      }
+    } catch (e) {}
+  }
+  ["write", "writeln"].forEach(function (name) {
+    var orig = document[name];
+    if (typeof orig === "function") {
+      document[name] = function (v) { record("document." + name, v); return orig.apply(document, arguments); };
+    }
+  });
+  ["innerHTML", "outerHTML"].forEach(function (prop) {
+    var desc = Object.getOwnPropertyDescriptor(Element.prototype, prop);
+    if (desc && desc.set) {
+      Object.defineProperty(Element.prototype, prop, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: desc.get,
+        set: function (v) { record("element." + prop, v); return desc.set.call(this, v); }
+      });
+    }
+  });
+  if (Element.prototype.insertAdjacentHTML) {
+    var origIah = Element.prototype.insertAdjacentHTML;
+    Element.prototype.insertAdjacentHTML = function (pos, html) { record("element.insertAdjacentHTML", html); return origIah.apply(this, arguments); };
+  }
+  // JavaScript-execution sinks (the string arguments only).
+  // The record happens BEFORE the call, so detection does not depend on
+  // the call succeeding. Caveat: any wrapper turns a direct eval into an
+  // indirect one (global scope), so page code relying on local scope in
+  // the evaluated string behaves differently under the probe - direct-eval
+  // fidelity needs engine-level hooks (Burp patches Chromium); documented
+  // gap, coverage kept.
+  var origEval = window.eval;
+  if (typeof origEval === "function") {
+    window.eval = function (s) { record("eval", s); return origEval(s); };
+  }
+  var OrigFunction = window.Function;
+  if (typeof OrigFunction === "function") {
+    window.Function = function () {
+      for (var i = 0; i < arguments.length; i++) { record("Function", arguments[i]); }
+      return OrigFunction.apply(null, arguments);
+    };
+    window.Function.prototype = OrigFunction.prototype;
+    // keep the constructor's other properties reachable through the wrapper
+    Object.getOwnPropertyNames(OrigFunction).forEach(function (k) {
+      if (k !== "prototype" && k !== "length" && k !== "name" && k !== "arguments" && k !== "caller") {
+        try { window.Function[k] = OrigFunction[k]; } catch (e) {}
+      }
+    });
+  }
+  ["setTimeout", "setInterval"].forEach(function (name) {
+    var orig = window[name];
+    if (typeof orig === "function") {
+      window[name] = function (h, t) {
+        if (typeof h === "string") { record(name, h); return orig.call(window, h, t); }
+        return orig.apply(window, arguments);
+      };
+    }
+  });
+  // Navigation sinks that can be wrapped (location.href and friends are
+  // non-configurable; javascript: URLs and execScript are not covered).
+  // Navigation sinks: of burp.Zcwh's open-redirection family only
+  // window.open is wrappable - the Location members (href, assign,
+  // replace, host, hostname, protocol) are LegacyUnforgeable in Chromium
+  // (non-writable, non-configurable own properties). The popup is
+  // swallowed: the analysis must not leave the page, and a
+  // navigated-away document's hits are unreachable.
+  if (typeof window.open === "function") {
+    var origOpen = window.open;
+    // The swallowed popup must still look like a Window handle: a page
+    // that uses the return value would throw on null before reaching a
+    // later sink.
+    window.open = function (u) {
+      record("window.open", u);
+      return { closed: true, close: function () {}, focus: function () {}, blur: function () {}, postMessage: function () {} };
+    };
+  }
+  // Storage setters: burp.Zcwh splits name and value; `this` names the
+  // storage area.
+  if (typeof Storage !== "undefined" && Storage.prototype.setItem) {
+    var origSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      var area = this === window.localStorage ? "localStorage" : this === window.sessionStorage ? "sessionStorage" : "storage";
+      record(area + ".setItem.name", k);
+      record(area + ".setItem.value", v);
+      return origSetItem.apply(this, arguments);
+    };
+  }
+  if (typeof JSON !== "undefined" && JSON.parse) {
+    var origParse = JSON.parse;
+    JSON.parse = function (t) { record("JSON.parse", t); return origParse.apply(JSON, arguments); };
+  }
+  if (document.evaluate) {
+    var origEvalX = document.evaluate;
+    document.evaluate = function (expr) { record("document.evaluate", expr); return origEvalX.apply(document, arguments); };
+  }
+  var domainDesc = Object.getOwnPropertyDescriptor(Document.prototype, "domain");
+  if (domainDesc && domainDesc.set && domainDesc.configurable) {
+    Object.defineProperty(Document.prototype, "domain", {
+      configurable: true,
+      enumerable: domainDesc.enumerable,
+      get: domainDesc.get,
+      set: function (v) { record("document.domain", v); return domainDesc.set.call(this, v); }
+    });
+  }
+  // Setter-heavy sinks (burp.Zcwh's data-manipulation and
+  // link-manipulation families, plus setAttribute's per-attribute split).
+  function wrapSetter(proto, prop, sink) {
+    try {
+      var d = Object.getOwnPropertyDescriptor(proto, prop);
+      if (d && d.set && d.configurable) {
+        Object.defineProperty(proto, prop, {
+          configurable: true,
+          enumerable: d.enumerable,
+          get: d.get,
+          set: function (v) { record(sink, v); return d.set.call(this, v); }
+        });
+      }
+    } catch (e) {}
+  }
+  wrapSetter(Node.prototype, "textContent", "element.textContent");
+  wrapSetter(HTMLElement.prototype, "innerText", "element.innerText");
+  wrapSetter(HTMLInputElement.prototype, "value", "input.value");
+  wrapSetter(Document.prototype, "title", "document.title");
+  wrapSetter(HTMLScriptElement.prototype, "text", "script.text");
+  wrapSetter(HTMLAnchorElement.prototype, "target", "anchor.target");
+  wrapSetter(HTMLFormElement.prototype, "action", "form.action");
+  wrapSetter(HTMLAnchorElement.prototype, "href", "anchor.href");
+  wrapSetter(HTMLButtonElement.prototype, "formaction", "button.formaction");
+  wrapSetter(HTMLInputElement.prototype, "formaction", "input.formaction");
+  try {
+    var wnd = Object.getOwnPropertyDescriptor(window, "name");
+    if (wnd && wnd.set && wnd.configurable) {
+      Object.defineProperty(window, "name", {
+        configurable: true,
+        enumerable: wnd.enumerable,
+        get: wnd.get,
+        set: function (v) { record("window.name", v); return wnd.set.call(window, v); }
+      });
+    }
+  } catch (e) {}
+  ["pushState", "replaceState"].forEach(function (name) {
+    if (window.history && history[name]) {
+      var origH = history[name];
+      // the URL is the third argument; the state object is not a sink value
+      history[name] = function (data, title, url) { if (url !== undefined) record("history." + name, url); return origH.apply(history, arguments); };
+    }
+  });
+  if (Element.prototype.setAttribute) {
+    var origSetAttr = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (n, v) {
+      // Fires on every attribute set on the page: bail before building the
+      // sink name unless the value can possibly hold the canary.
+      if (String(v).indexOf(CANARY) < 0) { return origSetAttr.apply(this, arguments); }
+      record("element.setAttribute." + String(n).toLowerCase(), v);
+      return origSetAttr.apply(this, arguments);
+    };
+  }
+  // jQuery sinks: jQuery loads after this script, so poll for it once.
+  // jQuery-dependent results are Tentative in burp.Zwf8.Zd; the jQuery.*
+  // sink names carry that signal.
+  var jqDone = false;
+  // Wrap the moment jQuery arrives, not on the next poll tick: a setter on
+  // window.jQuery catches the assignment. The fast poll stays: jQuery.fn is
+  // often attached a tick after the assignment, and some pages define the
+  // property themselves.
+  try {
+    var jqVal = window.jQuery;
+    Object.defineProperty(window, "jQuery", {
+      configurable: true,
+      enumerable: true,
+      get: function () { return jqVal; },
+      set: function (v) { jqVal = v; wrapJQuery(); }
+    });
+  } catch (e) {}
+  function wrapJQuery() {
+    if (jqDone || !window.jQuery || !window.jQuery.fn) { return; }
+    jqDone = true;
+    var jq = window.jQuery;
+    ["html", "append", "prepend", "before", "after", "wrap", "replaceWith"].forEach(function (m) {
+      if (typeof jq.fn[m] === "function") {
+        var orig = jq.fn[m];
+        jq.fn[m] = function (v) { record("jQuery." + m, v); return orig.apply(this, arguments); };
+      }
+    });
+    if (typeof jq.parseHTML === "function") {
+      var origPh = jq.parseHTML;
+      jq.parseHTML = function (v) { record("jQuery.parseHTML", v); return origPh.apply(jq, arguments); };
+    }
+    if (typeof jq.globalEval === "function") {
+      var origGe = jq.globalEval;
+      jq.globalEval = function (v) { record("jQuery.globalEval", v); return origGe.apply(jq, arguments); };
+    }
+    ["attr", "prop"].forEach(function (m) {
+      if (typeof jq.fn[m] === "function") {
+        var orig = jq.fn[m];
+        jq.fn[m] = function (n, v) { record("jQuery." + m + "." + String(n).toLowerCase(), v); return orig.apply(this, arguments); };
+      }
+    });
+  }
+  var jqTimer = setInterval(function () {
+    wrapJQuery();
+    if (jqDone) { clearInterval(jqTimer); }
+  }, 25);
+  // webdatabase.executeSql (burp.Zcwh's client-side SQL sink) is not
+  // wrapped: openDatabase is gone from current Chromium.
+  // Constructors need Reflect.construct (`new` semantics).
+  if (typeof WebSocket === "function") {
+    var OrigWs = window.WebSocket;
+    window.WebSocket = function (u) { record("websocket", u); return Reflect.construct(OrigWs, arguments); };
+    window.WebSocket.prototype = OrigWs.prototype;
+    // pages read the readyState constants off the constructor
+    ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (k) { window.WebSocket[k] = OrigWs[k]; });
+  }
+  if (typeof RegExp === "function") {
+    var OrigRe = window.RegExp;
+    window.RegExp = function (pt) { record("RegExp", pt); return Reflect.construct(OrigRe, arguments); };
+    window.RegExp.prototype = OrigRe.prototype;
+  }
+  if (typeof XMLHttpRequest === "function" && XMLHttpRequest.prototype.setRequestHeader) {
+    var origSrh = XMLHttpRequest.prototype.setRequestHeader;
+    XMLHttpRequest.prototype.setRequestHeader = function (n, v) {
+      record("xhr.setRequestHeader.name", n);
+      record("xhr.setRequestHeader.value", v);
+      return origSrh.apply(this, arguments);
+    };
+  }
+  var cookieDesc = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
+  if (cookieDesc && cookieDesc.set) {
+    Object.defineProperty(Document.prototype, "cookie", {
+      configurable: true,
+      enumerable: cookieDesc.enumerable,
+      get: cookieDesc.get,
+      set: function (v) { record("document.cookie", v); return cookieDesc.set.call(this, v); }
+    });
+  }
+  // HTML5 web message manipulation (KB 00500e00): controllable data sent
+  // as a web message to another document. In Blink, postMessage is an own
+  // (writable, configurable) property of the window instance, not
+  // Window.prototype. Objects are stringified so a canary nested in the
+  // message still shows up.
+  try {
+    var origPM = window.postMessage;
+    window.postMessage = function (message) {
+      try {
+        var mv = typeof message === "string" ? message : JSON.stringify(message);
+        // The page URL itself is not controllable data entering a message:
+        // iframe resize, analytics and auth flows post location.href, and
+        // the probe URL always carries the canary.
+        if (mv !== String(location.href)) {
+          record("postMessage", mv);
+        }
+      } catch (e) {}
+      return origPM.apply(this, arguments);
+    };
+  } catch (e) {}
+})();
+"#;
+
+/// R-13 option (b): navigate to `url` with the canary in both the
+/// fragment and a `wpdom` query parameter (covering the location.hash and
+/// location.search sources in one run) in a headless browser locked to
+/// the target host, like the crawl, and return the source-to-sink hits
+/// the instrumentation recorded. The
+/// browser tree is killed and its profile removed on every path.
+/// The shared headless-browser run of the R-13 probes: launch Chromium
+/// locked to `url`'s host, connect CDP, optionally install an
+/// evaluate-on-new-document script, navigate to `navigate_url`, pump,
+/// then evaluate `final_js` (which must produce a JSON string) and return
+/// its decoded value - Ok(None) when the evaluation itself fails. The
+/// browser tree is killed and its profile removed on every path.
+// Known browser-probe limitations (raised on #18, applies to every
+// browser-driven check): the headless Chromium navigates with a fresh
+// profile - none of the audited request's cookies/headers - so
+// authenticated pages are not analysed as the user sees them (the
+// HTTP-side follow-ups do carry the session, see authed_get); the
+// browser's traffic goes direct, bypassing any configured upstream
+// proxy; and --no-sandbox / --ignore-certificate-errors are container
+// concessions. Carrying the session into the browser needs DevTools
+// Protocol cookie injection, tracked as future work.
+fn browser_run<T: serde::de::DeserializeOwned>(
+    shared: &Arc<Shared>,
+    url: &str,
+    navigate_url: &str,
+    inject: Option<String>,
+    final_js: &str,
+) -> Result<Option<T>, String> {
+    let bin = crate::paths::chromium()
+        .map_err(|m| m.to_string())?
+        .display()
+        .to_string();
+    let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
+    let authority = rest.split('/').next().unwrap_or("");
+    let target_host = authority
+        .rsplit_once(':')
+        .map(|x| x.0)
+        .unwrap_or(authority)
+        .to_string();
+    let dport = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| e.to_string())?
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .port();
+    let profile = std::env::temp_dir().join(format!("webprobe-dom-{}-{dport}", std::process::id()));
+    let mut cmd = std::process::Command::new(&bin);
+    crate::util::own_process_group(&mut cmd);
+    let mut child = cmd
+        .args([
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--disable-extensions",
+            "--disable-domain-reliability",
+            "--disable-client-side-phishing-detection",
+            "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater,SafeBrowsing",
+            "--metrics-recording-only",
+            "--ignore-certificate-errors",
+            &format!("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE {target_host}"),
+            &format!("--remote-debugging-port={dport}"),
+            &format!("--user-data-dir={}", profile.display()),
+            "about:blank",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("browser start: {e}"))?;
+    let result = (|| {
+        let mut ws_url = None;
+        for _ in 0..75 {
+            if shared.scan.stop.load(Ordering::SeqCst) {
+                return Err("scan stopped".to_string());
+            }
+            if let Some(list) = http_get_local(dport, "/json/list") {
+                let v: serde_json::Value = serde_json::from_str(&list).unwrap_or_default();
+                ws_url = v
+                    .as_array()
+                    .and_then(|a| a.iter().find(|t| t["type"] == "page"))
+                    .and_then(|t| t["webSocketDebuggerUrl"].as_str().map(str::to_string));
+                if ws_url.is_some() {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let mut cdp = Cdp::connect(&ws_url.ok_or("browser DevTools endpoint did not come up")?)?;
+        cdp.call("Page.enable", serde_json::json!({}))?;
+        if let Some(src) = inject {
+            cdp.call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                serde_json::json!({"source": src}),
+            )?;
+        }
+        cdp.call("Page.navigate", serde_json::json!({"url": navigate_url}))?;
+        for _ in 0..25 {
+            if shared.scan.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            cdp.pump(100);
+        }
+        Ok(eval_json(&mut cdp, final_js))
+    })();
+    crate::util::kill_process_tree(
+        child.id(),
+        Some(&profile.display().to_string()),
+        std::time::Duration::from_secs(2),
+    );
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&profile);
+    result
+}
+
+pub fn dom_analysis_probe(
+    shared: &Arc<Shared>,
+    url: &str,
+    canary: &str,
+) -> Result<Vec<DomHit>, String> {
+    let base = url.split('#').next().unwrap_or(url);
+    // Distinct canary variants ride the fragment and the query
+    // parameter, so one navigation covers the location.hash and
+    // location.search sources and the hit value attributes the source.
+    let sep = if base.contains('?') { "&" } else { "?" };
+    let nav = format!("{base}{sep}wpdom=q{canary}#h{canary}");
+    let inject = DOM_INSTRUMENT_JS
+        .replace("%CANARY%", canary)
+        .replace("%HCANARY%", &format!("h{canary}"))
+        .replace("%QCANARY%", &format!("q{canary}"));
+    let hits: Option<Vec<DomHit>> = browser_run(
+        shared,
+        url,
+        &nav,
+        Some(inject),
+        "JSON.stringify(window.__wpDomHits || [])",
+    )?;
+    Ok(hits.unwrap_or_default())
+}
+
+/// R-13 client-side prototype pollution (KB 00200316, issue 2097942;
+/// burp.Zcwm's separate decoder, scheduled by burp.Zfk8): navigate with a
+/// qs-style `__proto__[canary]` payload in both the query string and the
+/// fragment (the URL parts the KB names as sources) and report the PoC
+/// URL when the canary lands on Object.prototype - a vulnerable
+/// deep-merge walks `obj["__proto__"]` into it.
+pub fn prototype_pollution_probe(
+    shared: &Arc<Shared>,
+    url: &str,
+    canary: &str,
+) -> Result<Option<String>, String> {
+    let base = url.split('#').next().unwrap_or(url);
+    let sep = if base.contains('?') { "&" } else { "?" };
+    let nav = format!("{base}{sep}__proto__[{canary}]={canary}#__proto__[{canary}]={canary}");
+    // JSON quoting is a valid JS string literal for any canary content
+    let c = serde_json::to_string(&canary).unwrap_or_else(|_| "\"\"".to_string());
+    let check = format!(
+        "JSON.stringify(Object.prototype[{c}] === undefined ? '' : String(Object.prototype[{c}]))"
+    );
+    let got: Option<String> = browser_run(shared, url, &nav, None, &check)?;
+    Ok(got.filter(|v| !v.is_empty()).map(|_| nav))
 }
 
 /// The origin (`scheme://host[:port]`) of a URL, as written.

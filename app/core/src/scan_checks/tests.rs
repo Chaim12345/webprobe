@@ -1,5 +1,13 @@
 use super::*;
 
+#[test]
+fn react2shell_requires_the_specific_marker() {
+    assert!(react2shell_hit("500", r#"...E{"digest":"abc"}..."#));
+    // generic error words alone are just an error page, not React2Shell
+    assert!(!react2shell_hit("500", "Error: invalid digest supplied"));
+    assert!(!react2shell_hit("200", r#"E{"digest":"abc"}"#));
+}
+
 fn xpath_response(body: &str) -> Vec<u8> {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
@@ -85,6 +93,9 @@ fn registry_order_is_pinned() {
             "active.os-command-injection",
             "active.file-path-traversal",
             "active.link-manipulation",
+            "active.css-injection",
+            "active.client-side-hpp",
+            "active.form-action-hijacking",
             "active.file-path-manipulation",
             "active.ssi-injection",
             "active.server-side-template-injection",
@@ -109,7 +120,13 @@ fn registry_order_is_pinned() {
     // Stage A4 (burp.Zwp6) runs once per stored-input pair.
     assert_eq!(
         STORED_CHECKS.iter().map(|c| c.id()).collect::<Vec<_>>(),
-        ["active.xss-stored"]
+        [
+            "active.xss-stored",
+            "active.link-manipulation-stored",
+            "active.css-injection-stored",
+            "active.client-side-hpp-stored",
+            "active.form-action-hijacking-stored"
+        ]
     );
     let requests: Vec<(&str, Scope, Option<&str>)> = REQUEST_CHECKS
         .iter()
@@ -125,6 +142,9 @@ fn registry_order_is_pinned() {
                 Some(BURP_GROUP)
             ),
             ("active.http-trace-enabled", Scope::Host, Some(BURP_GROUP)),
+            ("active.robots-txt", Scope::Host, Some(BURP_GROUP)),
+            ("active.react2shell", Scope::Host, Some(BURP_GROUP)),
+            ("active.tls-certificate", Scope::Host, Some(BURP_GROUP)),
             ("active.openapi-definition", Scope::Host, Some(BURP_GROUP)),
             (
                 "active.flash-cross-domain-policy",
@@ -164,10 +184,78 @@ fn registry_order_is_pinned() {
             ("active.spoofable-client-ip", Scope::Request, None),
             ("active.referer-dependent-response", Scope::Request, None),
             ("active.user-agent-dependent-response", Scope::Request, None),
+            ("active.broken-access-control", Scope::Request, None),
             ("active.backup-file", Scope::Request, None),
             ("active.graphql-endpoint-discovered", Scope::Host, None),
             ("active.web-cache-poisoning", Scope::Request, None),
             ("active.web-cache-deception", Scope::Request, None),
+            ("active.dom-xss", Scope::Request, Some(BURP_GROUP)),
+            (
+                "active.dom-javascript-injection",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-open-redirection",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-cookie-manipulation",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-data-manipulation",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-link-manipulation",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-websocket-poisoning",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            ("active.dom-dos", Scope::Request, Some(BURP_GROUP)),
+            (
+                "active.dom-ajax-header-manipulation",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-storage-manipulation",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-web-message-manipulation",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-json-injection",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-xpath-injection",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-document-domain",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
+            (
+                "active.dom-prototype-pollution",
+                Scope::Request,
+                Some(BURP_GROUP)
+            ),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -583,6 +671,683 @@ fn xml_entity_expansion_against_a_live_lab() {
     );
 }
 
+/// R-13 (b) vertical slice: a page passing location.hash into
+/// document.write is DOM-based XSS; a page that never touches the
+/// hash is not. Skipped when no Chromium is available.
+#[test]
+fn dom_xss_hash_slice_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path.starts_with("/xss") {
+            "<html><body><script>document.write('<p>' + location.hash.slice(1) + '</p>');</script></body></html>"
+        } else if path.starts_with("/searchsrc") {
+            "<html><body><script>document.write('<p>' + new URLSearchParams(location.search).get('wpdom') + '</p>');</script></body></html>"
+        } else {
+            "<html><body><p>hello</p></body></html>"
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let got = lab_scan(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/xss",
+        format!("GET /xss HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        got.iter()
+            .any(|(n, s, c)| n == "Cross-site scripting (DOM-based)" && s == "high" && c == "Firm"),
+        "{got:?}"
+    );
+    let got = lab_scan(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/benign",
+        format!("GET /benign HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        !got.iter()
+            .any(|(n, ..)| n == "Cross-site scripting (DOM-based)"),
+        "{got:?}"
+    );
+    let got = lab_scan(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/searchsrc",
+        format!("GET /searchsrc HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        got.iter()
+            .any(|(n, s, c)| n == "Cross-site scripting (DOM-based)" && s == "high" && c == "Firm"),
+        "location.search source: {got:?}"
+    );
+}
+
+/// R-13 batch 1: the JavaScript-injection, open-redirection and
+/// cookie-manipulation DOM families against live lab pages driven by a
+/// real browser. Skipped when no Chromium is available.
+#[test]
+fn dom_families_batch1_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path.starts_with("/js-inj") {
+            "<html><body><script>eval(location.hash.slice(1));</script></body></html>"
+        } else if path.starts_with("/openredir") {
+            "<html><body><script>window.open(location.hash.slice(1));</script></body></html>"
+        } else if path.starts_with("/cookie") {
+            "<html><body><script>document.cookie = 'x=' + location.hash.slice(1);</script></body></html>"
+        } else {
+            "<html><body><p>hello</p></body></html>"
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let expect = [
+        (
+            "/js-inj",
+            "active.dom-javascript-injection",
+            "JavaScript injection (DOM-based)",
+            "high",
+            "Firm",
+        ),
+        (
+            "/openredir",
+            "active.dom-open-redirection",
+            "Open redirection (DOM-based)",
+            "low",
+            "Tentative",
+        ),
+        (
+            "/cookie",
+            "active.dom-cookie-manipulation",
+            "Cookie manipulation (DOM-based)",
+            "low",
+            "Firm",
+        ),
+    ];
+    for (page, id, name, sev, conf) in expect {
+        let got = lab_scan(
+            port,
+            &[id],
+            "GET",
+            page,
+            format!("GET {page} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        );
+        assert!(
+            got.iter()
+                .any(|(n, s, c)| n == name && s == sev && c == conf),
+            "{name}: {got:?}"
+        );
+    }
+    // A benign page reports none of the three.
+    let got = lab_scan(
+        port,
+        &[
+            "active.dom-javascript-injection",
+            "active.dom-open-redirection",
+            "active.dom-cookie-manipulation",
+        ],
+        "GET",
+        "/benign2",
+        format!("GET /benign2 HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(got.is_empty(), "{got:?}");
+}
+
+/// R-13 batch 2: the storage, JSON-injection, XPath-injection and
+/// document-domain DOM families against live lab pages driven by a
+/// real browser. Skipped when no Chromium is available.
+#[test]
+fn dom_families_batch2_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path.starts_with("/storage") {
+            "<html><body><script>localStorage.setItem('k', location.hash.slice(1));</script></body></html>"
+        } else if path.starts_with("/json") {
+            "<html><body><script>JSON.parse(location.hash.slice(1));</script></body></html>"
+        } else if path.starts_with("/xpath") {
+            "<html><body><script>document.evaluate(location.hash.slice(1), document, null, 0, null);</script></body></html>"
+        } else if path.starts_with("/domain") {
+            "<html><body><script>document.domain = location.hash.slice(1);</script></body></html>"
+        } else {
+            "<html><body><p>hello</p></body></html>"
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let expect = [
+        (
+            "/storage",
+            "active.dom-storage-manipulation",
+            "HTML5 storage manipulation (DOM-based)",
+            "info",
+            "Firm",
+        ),
+        (
+            "/json",
+            "active.dom-json-injection",
+            "Client-side JSON injection (DOM-based)",
+            "low",
+            "Firm",
+        ),
+        (
+            "/xpath",
+            "active.dom-xpath-injection",
+            "Client-side XPath injection (DOM-based)",
+            "low",
+            "Firm",
+        ),
+        (
+            "/domain",
+            "active.dom-document-domain",
+            "Document domain manipulation (DOM-based)",
+            "medium",
+            "Firm",
+        ),
+    ];
+    for (page, id, name, sev, conf) in expect {
+        let got = lab_scan(
+            port,
+            &[id],
+            "GET",
+            page,
+            format!("GET {page} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        );
+        assert!(
+            got.iter()
+                .any(|(n, s, c)| n == name && s == sev && c == conf),
+            "{name}: {got:?}"
+        );
+    }
+    let got = lab_scan(
+        port,
+        &[
+            "active.dom-storage-manipulation",
+            "active.dom-json-injection",
+            "active.dom-xpath-injection",
+            "active.dom-document-domain",
+        ],
+        "GET",
+        "/benign3",
+        format!("GET /benign3 HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(got.is_empty(), "{got:?}");
+}
+
+/// R-13 batch 3: the WebSocket-poisoning, denial-of-service and
+/// Ajax-header DOM families against live lab pages driven by a real
+/// browser. Skipped when no Chromium is available.
+#[test]
+fn dom_families_batch3_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path.starts_with("/ws-statics") {
+            // the sink only runs when the constructor kept its constants
+            "<html><body><script>if (WebSocket.OPEN === 1) { new WebSocket(location.hash.slice(1)); }</script></body></html>"
+        } else if path.starts_with("/ws") {
+            "<html><body><script>new WebSocket(location.hash.slice(1));</script></body></html>"
+        } else if path.starts_with("/dos") {
+            "<html><body><script>new RegExp(location.hash.slice(1));</script></body></html>"
+        } else if path.starts_with("/ajax") {
+            "<html><body><script>new XMLHttpRequest().setRequestHeader('X-T', location.hash.slice(1));</script></body></html>"
+        } else {
+            "<html><body><p>hello</p></body></html>"
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let expect = [
+        (
+            "/ws",
+            "active.dom-websocket-poisoning",
+            "WebSocket URL poisoning (DOM-based)",
+            "high",
+            "Firm",
+        ),
+        (
+            "/ws-statics",
+            "active.dom-websocket-poisoning",
+            "WebSocket URL poisoning (DOM-based)",
+            "high",
+            "Firm",
+        ),
+        (
+            "/dos",
+            "active.dom-dos",
+            "Denial of service (DOM-based)",
+            "info",
+            "Firm",
+        ),
+        (
+            "/ajax",
+            "active.dom-ajax-header-manipulation",
+            "Ajax request header manipulation (DOM-based)",
+            "low",
+            "Firm",
+        ),
+    ];
+    for (page, id, name, sev, conf) in expect {
+        let got = lab_scan(
+            port,
+            &[id],
+            "GET",
+            page,
+            format!("GET {page} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        );
+        assert!(
+            got.iter()
+                .any(|(n, s, c)| n == name && s == sev && c == conf),
+            "{name}: {got:?}"
+        );
+    }
+    let got = lab_scan(
+        port,
+        &[
+            "active.dom-websocket-poisoning",
+            "active.dom-dos",
+            "active.dom-ajax-header-manipulation",
+        ],
+        "GET",
+        "/benign4",
+        format!("GET /benign4 HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(got.is_empty(), "{got:?}");
+}
+
+/// R-13 batch 4: the setter-heavy DOM families (data manipulation,
+/// link manipulation, setAttribute onclick as XSS) against live lab
+/// pages driven by a real browser. Skipped when no Chromium is
+/// available.
+#[test]
+fn dom_families_batch4_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path.starts_with("/datamanip") {
+            "<html><body><script>document.body.textContent = location.hash.slice(1);</script></body></html>"
+        } else if path.starts_with("/linkmanip") {
+            "<html><body><script>var f = document.createElement('form'); f.action = location.hash.slice(1);</script></body></html>"
+        } else if path.starts_with("/xss-setattr") {
+            "<html><body><script>document.body.setAttribute('onclick', location.hash.slice(1));</script></body></html>"
+        } else if path.starts_with("/pushstate-state") {
+            // only the state object (argument 0) carries it: not a sink hit
+            "<html><body><script>history.pushState({x: location.hash}, '', '/clean');</script></body></html>"
+        } else if path.starts_with("/pushstate") {
+            // the URL argument carries the source value: a hit
+            "<html><body><script>history.pushState({}, '', '/p' + location.hash);</script></body></html>"
+        } else {
+            "<html><body><p>hello</p></body></html>"
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let expect = [
+        (
+            "/datamanip",
+            "active.dom-data-manipulation",
+            "DOM data manipulation (DOM-based)",
+            "info",
+            "Firm",
+        ),
+        (
+            "/linkmanip",
+            "active.dom-link-manipulation",
+            "Link manipulation (DOM-based)",
+            "low",
+            "Firm",
+        ),
+        (
+            "/xss-setattr",
+            "active.dom-xss",
+            "Cross-site scripting (DOM-based)",
+            "high",
+            "Firm",
+        ),
+    ];
+    for (page, id, name, sev, conf) in expect {
+        let got = lab_scan(
+            port,
+            &[id],
+            "GET",
+            page,
+            format!("GET {page} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        );
+        assert!(
+            got.iter()
+                .any(|(n, s, c)| n == name && s == sev && c == conf),
+            "{name}: {got:?}"
+        );
+    }
+    let got = lab_scan(
+        port,
+        &[
+            "active.dom-data-manipulation",
+            "active.dom-link-manipulation",
+            "active.dom-xss",
+        ],
+        "GET",
+        "/benign5",
+        format!("GET /benign5 HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(got.is_empty(), "{got:?}");
+    // history.pushState/replaceState: the URL argument is the sink
+    let got = lab_scan(
+        port,
+        &["active.dom-data-manipulation"],
+        "GET",
+        "/pushstate",
+        format!("GET /pushstate HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        got.iter()
+            .any(|(n, ..)| n == "DOM data manipulation (DOM-based)"),
+        "URL argument: {got:?}"
+    );
+    let got = lab_scan(
+        port,
+        &["active.dom-data-manipulation"],
+        "GET",
+        "/pushstate-state",
+        format!("GET /pushstate-state HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        !got.iter()
+            .any(|(n, ..)| n == "DOM data manipulation (DOM-based)"),
+        "state object must not be recorded: {got:?}"
+    );
+}
+
+/// Tentative confidence (burp.Zwf8.Zd flag 4). The lab inlines a
+/// minimal window.jQuery (no network). Skipped when no Chromium is
+/// available.
+#[test]
+fn dom_jquery_sinks_are_tentative_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path.starts_with("/jquery") {
+            r#"<html><body><script>
+window.jQuery = window.$ = function () { return Object.create(jQuery.fn); };
+jQuery.fn = jQuery.prototype = {
+  html: function (v) { this.v = v; return this; },
+  attr: function (n, v) { return this; }
+};
+setTimeout(function () { jQuery('<p>x</p>').html(location.hash.slice(1)); }, 50);
+</script></body></html>"#
+        } else {
+            "<html><body><p>hello</p></body></html>"
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let got = lab_scan(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/jquery",
+        format!("GET /jquery HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        got.iter()
+            .any(|(n, s, c)| n == "Cross-site scripting (DOM-based)"
+                && s == "high"
+                && c == "Tentative"),
+        "jQuery sink: {got:?}"
+    );
+}
+
+/// R-13 web-message family: a page passing location.hash into
+/// window.postMessage is HTML5 web message manipulation (DOM-based).
+/// Skipped when no Chromium is available.
+#[test]
+fn dom_web_message_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path.starts_with("/webmsg-url") {
+            "<html><body><script>window.postMessage(location.href, '*');</script></body></html>"
+        } else if path.starts_with("/webmsg") {
+            "<html><body><script>window.postMessage(location.hash.slice(1), '*');</script></body></html>"
+        } else {
+            "<html><body><p>hello</p></body></html>"
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let got = lab_scan(
+        port,
+        &["active.dom-web-message-manipulation"],
+        "GET",
+        "/webmsg",
+        format!("GET /webmsg HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        got.iter().any(
+            |(n, s, c)| n == "HTML5 web message manipulation (DOM-based)"
+                && s == "info"
+                && c == "Firm"
+        ),
+        "postMessage sink: {got:?}"
+    );
+    let got = lab_scan(
+        port,
+        &["active.dom-web-message-manipulation"],
+        "GET",
+        "/benign",
+        format!("GET /benign HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        !got.iter()
+            .any(|(n, ..)| n == "HTML5 web message manipulation (DOM-based)"),
+        "{got:?}"
+    );
+    // posting the page URL itself (iframe resize, analytics) is not
+    // web message manipulation even though the probe URL carries the
+    // canary
+    let got = lab_scan(
+        port,
+        &["active.dom-web-message-manipulation"],
+        "GET",
+        "/webmsg-url",
+        format!("GET /webmsg-url HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        !got.iter()
+            .any(|(n, ..)| n == "HTML5 web message manipulation (DOM-based)"),
+        "whole-URL post must not report: {got:?}"
+    );
+}
+
+/// R-13 reflected-DOM variant: a page whose response copies the wpdom
+/// canary into a JavaScript string literal and passes it to a sink is
+/// the reflected variant; the plain location.hash page stays the DOM
+/// variant. Skipped when no Chromium is available.
+#[test]
+fn dom_xss_reflected_variant_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, raw| {
+        let body = if path.starts_with("/reflxss") {
+            let c = raw
+                .split("wpdom=")
+                .nth(1)
+                .and_then(|r| r.split(['&', ' ']).next())
+                .unwrap_or("");
+            format!("<html><body><script>var t = '{c}'; document.write('<p>' + t + '</p>');</script></body></html>")
+        } else if path.starts_with("/xss") {
+            "<html><body><script>document.write('<p>' + location.hash.slice(1) + '</p>');</script></body></html>".to_string()
+        } else {
+            "<html><body><p>hello</p></body></html>".to_string()
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let got = lab_scan(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/reflxss",
+        format!("GET /reflxss HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        got.iter().any(
+            |(n, s, c)| n == "Cross-site scripting (reflected DOM-based)"
+                && s == "high"
+                && c == "Firm"
+        ),
+        "reflected variant: {got:?}"
+    );
+    assert!(
+        !got.iter()
+            .any(|(n, ..)| n == "Cross-site scripting (DOM-based)"),
+        "not the plain variant: {got:?}"
+    );
+    let got = lab_scan(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/xss",
+        format!("GET /xss HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        got.iter()
+            .any(|(n, s, c)| n == "Cross-site scripting (DOM-based)" && s == "high" && c == "Firm"),
+        "plain variant: {got:?}"
+    );
+}
+
+/// R-13 stored-DOM variant: the lab stores wpdom values beginning
+/// with 's' (the stored canary) and embeds the last one in a
+/// JavaScript string literal of every page, which the page passes to
+/// document.write: the stored variant, not the plain or reflected
+/// ones. Skipped when no Chromium is available.
+#[test]
+fn dom_xss_stored_variant_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let stored = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let stored2 = stored.clone();
+    let port = lab_serve(l, move |_method, path, raw| {
+        if let Some(v) = raw
+            .split("wpdom=")
+            .nth(1)
+            .and_then(|r| r.split(['&', ' ']).next())
+        {
+            if v.starts_with('s') {
+                *stored2.lock().unwrap() = v.to_string();
+            }
+        }
+        let body = if path.starts_with("/storexss") {
+            let s = stored2.lock().unwrap().clone();
+            format!("<html><body><script>var t = '{s}'; document.write('<p>' + t + '</p>');</script></body></html>")
+        } else {
+            "<html><body><p>hello</p></body></html>".to_string()
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let got = lab_scan(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/storexss",
+        format!("GET /storexss HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        got.iter()
+            .any(|(n, s, c)| n == "Cross-site scripting (stored DOM-based)"
+                && s == "high"
+                && c == "Firm"),
+        "stored variant: {got:?}"
+    );
+    assert!(
+        !got.iter()
+            .any(|(n, ..)| n == "Cross-site scripting (DOM-based)"
+                || n == "Cross-site scripting (reflected DOM-based)"),
+        "not the other variants: {got:?}"
+    );
+}
+
+/// R-13 prototype pollution: a page deep-merging the query string
+/// with a qs-style bracket parser pollutes Object.prototype from
+/// __proto__[key]; a page filtering those keys does not. Skipped when
+/// no Chromium is available.
+#[test]
+fn dom_prototype_pollution_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path.starts_with("/vulnpp") {
+            r#"<html><body><script>
+var cfg = {};
+function setpath(o, parts, v) { var cur = o; for (var i = 0; i < parts.length - 1; i++) { if (typeof cur[parts[i]] !== 'object' || cur[parts[i]] === null) { cur[parts[i]] = {}; } cur = cur[parts[i]]; } cur[parts[parts.length - 1]] = v; }
+location.search.replace(/^\?/, '').split('&').forEach(function (p) { var kv = p.split('='); var parts = kv[0].split('[').map(function (x) { return x.replace(/\]$/, ''); }); setpath(cfg, parts, decodeURIComponent(kv[1] || '')); });
+</script></body></html>"#
+        } else if path.starts_with("/safepp") {
+            r#"<html><body><script>
+var cfg = {};
+function setpath(o, parts, v) { var cur = o; for (var i = 0; i < parts.length - 1; i++) { if (typeof cur[parts[i]] !== 'object' || cur[parts[i]] === null) { cur[parts[i]] = {}; } cur = cur[parts[i]]; } cur[parts[parts.length - 1]] = v; }
+location.search.replace(/^\?/, '').split('&').forEach(function (p) { var kv = p.split('='); var parts = kv[0].split('[').map(function (x) { return x.replace(/\]$/, ''); }); if (parts[0] === '__proto__' || parts[0] === 'constructor' || parts[0] === 'prototype') { return; } setpath(cfg, parts, decodeURIComponent(kv[1] || '')); });
+</script></body></html>"#
+        } else {
+            "<html><body><p>hello</p></body></html>"
+        };
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    let got = lab_scan(
+        port,
+        &["active.dom-prototype-pollution"],
+        "GET",
+        "/vulnpp",
+        format!("GET /vulnpp HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        got.iter()
+            .any(|(n, s, c)| n == "Client-side prototype pollution" && s == "info" && c == "Firm"),
+        "vulnerable merge: {got:?}"
+    );
+    let got = lab_scan(
+        port,
+        &["active.dom-prototype-pollution"],
+        "GET",
+        "/safepp",
+        format!("GET /safepp HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        !got.iter()
+            .any(|(n, ..)| n == "Client-side prototype pollution"),
+        "filtered merge: {got:?}"
+    );
+}
+
 /// R-10 batch 2: the three GraphQL checks against a live endpoint.
 /// The lab answers the introspection query with a schema, the
 /// `query{__type}` probe with a suggestion error, and the query in
@@ -681,6 +1446,68 @@ fn r10_spoofable_ip_and_backup_file_against_a_live_lab() {
         "{got:?}"
     );
     assert!(got.contains(&("Backup file", "info", "Certain")), "{got:?}");
+}
+
+/// R-10 G.15: the lab serves the same page with or without the
+/// session cookie on /open (broken access control) and 403s without
+/// it on /guarded (enforced). The check must report /open only.
+#[test]
+fn r10_broken_access_control_against_a_live_lab() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, target, raw| {
+        let authed = raw.to_ascii_lowercase().contains("\r\ncookie:");
+        let (status, body) = match (target.split('?').next().unwrap_or(""), authed) {
+            ("/open", _) => (
+                "200 OK",
+                "<html><head><title>account</title></head><body>same</body></html>".to_string(),
+            ),
+            ("/guarded", true) => (
+                "200 OK",
+                "<html><head><title>account</title></head><body>same</body></html>".to_string(),
+            ),
+            ("/guarded", false) => (
+                "403 Forbidden",
+                "<html><head><title>denied</title></head></html>".to_string(),
+            ),
+            _ => ("404 Not Found", String::new()),
+        };
+        format!("HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    });
+    let host = format!("127.0.0.1:{port}");
+    // Session material removed (cookie + x-*) and the page unchanged:
+    // reported.
+    let req = format!("GET /open HTTP/1.1\r\nHost: {host}\r\nCookie: sid=abc\r\nX-Csrf: t\r\n\r\n");
+    let got = lab_scan(port, &["active.broken-access-control"], "GET", "/open", req);
+    assert!(
+        got.iter()
+            .any(|(i, s, c)| i == "Broken access control" && s == "info" && c == "Tentative"),
+        "{got:?}"
+    );
+    // The response changes without the session: not reported.
+    let req = format!("GET /guarded HTTP/1.1\r\nHost: {host}\r\nCookie: sid=abc\r\n\r\n");
+    let got = lab_scan(
+        port,
+        &["active.broken-access-control"],
+        "GET",
+        "/guarded",
+        req,
+    );
+    assert!(got.is_empty(), "{got:?}");
+    // Nothing to remove: not reported.
+    let req = format!("GET /open HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let got = lab_scan(port, &["active.broken-access-control"], "GET", "/open", req);
+    assert!(got.is_empty(), "{got:?}");
+    // A non-GET/POST audit is skipped: the replay models GET/POST
+    // semantics only.
+    let req = format!("HEAD /open HTTP/1.1\r\nHost: {host}\r\nCookie: sid=abc\r\n\r\n");
+    let got = lab_scan(
+        port,
+        &["active.broken-access-control"],
+        "HEAD",
+        "/open",
+        req,
+    );
+    assert!(got.is_empty(), "HEAD audit must be skipped: {got:?}");
 }
 
 /// R-10 web cache poisoning (Zp22 / Zg1g rule): reported only when a
