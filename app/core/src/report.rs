@@ -1157,7 +1157,7 @@ mod tests {
     fn html_extract_truncates_long_bodies_and_omit_hides_messages() {
         let mut is = rissue(1, 0, 0, "A", "/");
         let mut resp = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
-        resp.extend(std::iter::repeat(b'x').take(3000));
+        resp.extend(std::iter::repeat_n(b'x', 3000));
         is.evidence[0].response = Some(resp);
         let h = html_report(&[is.clone()], &ReportOptions::default(), "now");
         assert!(h.contains("...[1976 more bytes]..."));

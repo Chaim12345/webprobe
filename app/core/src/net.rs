@@ -630,7 +630,7 @@ pub fn apply_session_rules_for(shared: &Shared, tool: &str, req: &[u8], default_
             "invoke extension" => {
                 let exts = shared.ext_host.lock().unwrap().active();
                 let svc = crate::ext_host::HttpService::new(&host, port, https);
-                match exts.iter().find(|e| e.ui().is_some_and(|u| u.session_actions.iter().any(|a| *a == rule.value))) {
+                match exts.iter().find(|e| e.ui().is_some_and(|u| u.session_actions.contains(&rule.value))) {
                     Some(e) => match e.session_action(&rule.value, &svc, &out) {
                         Ok(r) => {
                             out = r;
@@ -757,6 +757,12 @@ impl SessionRule {
             check: String::new(),
             check_invalid_on_match: true,
         }
+    }
+}
+
+impl Default for SessionRule {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1833,7 +1839,7 @@ fn response_allows_reuse(resp: &[u8]) -> bool {
 }
 
 fn send_inner(shared: &Shared, host: &str, port: u16, req: &[u8], mut sink: Option<&mut (dyn crate::streaming::ResponseSink + '_)>) -> Result<Vec<u8>, String> {
-    let config = shared.upstream_for(&host);
+    let config = shared.upstream_for(host);
     let req = util::origin_form(req);
     let routed = crate::upstream::absolute_form_request(&config, &req, host, port);
     let keep_alive = shared.keep_alive.load(Ordering::SeqCst);
@@ -1900,7 +1906,7 @@ fn send_inner(shared: &Shared, host: &str, port: u16, req: &[u8], mut sink: Opti
                     tcp
                 });
                 shared.conns_opened.fetch_add(1, Ordering::SeqCst);
-                exchange(&mut fresh, &routed, sink.as_deref_mut()).map(|(r, reusable)| (r, reusable, fresh)).map_err(|e2| format!("{e}; retry: {e2}"))
+                exchange(&mut fresh, &routed, sink).map(|(r, reusable)| (r, reusable, fresh)).map_err(|e2| format!("{e}; retry: {e2}"))
             } else {
                 Err(e)
             }
@@ -1941,7 +1947,7 @@ pub fn send_tls_raw_with(shared: &Shared, host: &str, port: u16, request: &[u8],
 }
 
 fn send_tls_inner(shared: &Shared, host: &str, port: u16, req: &[u8], mut sink: Option<&mut (dyn crate::streaming::ResponseSink + '_)>) -> Result<Vec<u8>, String> {
-    let config = shared.upstream_for(&host);
+    let config = shared.upstream_for(host);
     let req = util::origin_form(req);
     let keep_alive = shared.keep_alive.load(Ordering::SeqCst);
     let req = if keep_alive { set_connection(&req, "keep-alive") } else { set_connection(&req, "close") };
@@ -2028,7 +2034,7 @@ fn send_tls_inner(shared: &Shared, host: &str, port: u16, req: &[u8], mut sink: 
             // on a fresh one before reporting the failure.
             if reused {
                 let mut fresh = new_tls_conn(shared, &config, host, port)?;
-                exchange(&mut fresh, &req, sink.as_deref_mut()).map(|(r, reusable)| (r, reusable, fresh)).map_err(|e2| format!("{e}; retry: {e2}"))
+                exchange(&mut fresh, &req, sink).map(|(r, reusable)| (r, reusable, fresh)).map_err(|e2| format!("{e}; retry: {e2}"))
             } else {
                 Err(e)
             }
@@ -2499,10 +2505,9 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
     let p = path.split('?').next().unwrap_or(path);
     let (kind, id) = if let Some(n) = p.strip_prefix("/show/") {
         ("show", n)
-    } else if let Some(n) = p.strip_prefix("/repeat/") {
-        ("repeat", n)
     } else {
-        return None;
+        let n = p.strip_prefix("/repeat/")?;
+        ("repeat", n)
     };
     let id: u64 = id.trim_end_matches('/').parse().ok()?;
     let e = shared.history.get(id)?;
@@ -4430,8 +4435,8 @@ mod tests {
     }
 
     fn read_request_head<R: Read>(s: &mut R) -> Vec<u8> {
-        let req = read_request(s).unwrap();
-        req
+        
+        read_request(s).unwrap()
     }
 
     /// A-01/A-02: a chunked, gzip-encoded response is forwarded byte-for-byte
@@ -4526,7 +4531,7 @@ mod tests {
         eprintln!("one error: {:?}", one.error);
         eprintln!("two error: {:?}", two.error);
         t.join().unwrap();
-        assert_eq!(one.resp.as_deref().map(|r| r.to_vec()).unwrap_or_default().ends_with(b"ok0"), true);
+        assert!(one.resp.as_deref().map(|r| r.to_vec()).unwrap_or_default().ends_with(b"ok0"));
         assert!(two.resp.as_ref().unwrap().ends_with(b"ok1"));
         assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1, "one upstream connection for two requests");
         assert_eq!(shared.pool_hits.load(Ordering::SeqCst), 1);
@@ -5864,7 +5869,7 @@ mod session_rule_tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(p.host, "127.0.0.1");
-        let login = format!("HTTP/1.1 302 Found\r\nSet-Cookie: session=fresh; Path=/\r\n\r\n").into_bytes();
+        let login = "HTTP/1.1 302 Found\r\nSet-Cookie: session=fresh; Path=/\r\n\r\n".to_string().into_bytes();
         shared.cookie_jar.lock().unwrap().update_from_response("127.0.0.1", "/login", &login, crate::util::now_secs());
         shared.browser_recovery.answer(true);
         let out = String::from_utf8(worker.join().unwrap()).unwrap();

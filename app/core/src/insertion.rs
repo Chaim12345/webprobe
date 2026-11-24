@@ -715,19 +715,17 @@ fn xml_points_each(content: &str, parent: Option<&InsertionPoint>, f: &mut dyn F
                 }
             }
             TokKind::End => {
-                if prev == Some(TokKind::Start) {
-                    if !f(mk(IpKind::XmlParam { start: t.start, end: t.start }, last.clone().unwrap_or_default(), String::new())) {
+                if prev == Some(TokKind::Start)
+                    && !f(mk(IpKind::XmlParam { start: t.start, end: t.start }, last.clone().unwrap_or_default(), String::new())) {
                         return false;
                     }
-                }
             }
             TokKind::Text => {
                 let raw = &content[t.start..t.end];
-                if !raw.trim().is_empty() {
-                    if !f(mk(IpKind::XmlParam { start: t.start, end: t.end }, last.clone().unwrap_or_default(), util::html_decode(raw))) {
+                if !raw.trim().is_empty()
+                    && !f(mk(IpKind::XmlParam { start: t.start, end: t.end }, last.clone().unwrap_or_default(), util::html_decode(raw))) {
                         return false;
                     }
-                }
             }
             TokKind::Other => {}
         }
@@ -937,7 +935,7 @@ fn base64_shape(b: &[u8], alphabet: fn(u8) -> bool) -> bool {
         return false;
     }
     let last = b[b.len() - 1];
-    if if last == b'=' { b.len() % 4 != 0 } else { b[b.len() - 2] == b'=' } {
+    if if last == b'=' { !b.len().is_multiple_of(4) } else { b[b.len() - 2] == b'=' } {
         return false;
     }
     let n = b.len() - 2;

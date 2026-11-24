@@ -367,7 +367,7 @@ pub fn request_count_text(app: &App) -> String {
 }
 
 pub fn is_running(app: &App) -> bool {
-    app.intr_x.preparing.is_some() || app.intr_x.run.as_ref().map_or(false, |r| r.is_running())
+    app.intr_x.preparing.is_some() || app.intr_x.run.as_ref().is_some_and(|r| r.is_running())
 }
 
 pub fn stop(app: &mut App) {

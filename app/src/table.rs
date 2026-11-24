@@ -363,7 +363,7 @@ pub fn cell_w(
 ) {
     let rich = RichText::new(text.into())
         .size(12.5)
-        .color(color.unwrap_or_else(|| theme::ink_dim()));
+        .color(color.unwrap_or_else(theme::ink_dim));
     // Not selectable: a selectable label senses clicks and drags itself, so a
     // click on a cell's text never reached the row (only clicks on the empty
     // part of a row selected it). Burp's table cells are not text-selectable.

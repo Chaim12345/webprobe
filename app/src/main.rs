@@ -658,20 +658,17 @@ pub fn send_internal_probe(port: u16, request: &[u8]) -> Vec<u8> {
     use std::io::{Read, Write};
     let mut out = Vec::new();
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(10)) {
-        Ok(mut s) => {
-            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(20)));
-            if s.write_all(request).is_ok() {
-                let mut buf = [0u8; 65536];
-                while let Ok(n) = s.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    out.extend_from_slice(&buf[..n]);
+    if let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(10)) {
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(20)));
+        if s.write_all(request).is_ok() {
+            let mut buf = [0u8; 65536];
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
                 }
+                out.extend_from_slice(&buf[..n]);
             }
         }
-        Err(_) => {}
     }
     out
 }
@@ -713,12 +710,12 @@ fn schedule_grab(ctx: &egui::Context, path: &PathBuf, rect: egui::Rect, done: Ar
                     *a = 255;
                 }
             }
-            let ok = if let Ok(png) = std::panic::catch_unwind(|| util::encode_png(w as u32, h as u32, &flipped)) {
+            
+            if let Ok(png) = std::panic::catch_unwind(|| util::encode_png(w as u32, h as u32, &flipped)) {
                 std::fs::write(&path, png).is_ok()
             } else {
                 false
-            };
-            ok
+            }
         };
         *done.lock().unwrap() = ok;
     });

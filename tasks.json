@@ -9,8 +9,9 @@
     "p2": 26,
     "by_status": {
       "done": 114,
+      "doing": 1,
       "rejected": 2,
-      "todo": 21
+      "todo": 20
     }
   },
   "tasks": [
@@ -1451,8 +1452,8 @@
       "title": "Quick architecture fixes: lints, compiled rule sets, intercept liveness, test CA isolation",
       "acceptance": "F12: warn-level lints and clippy in scripts/ci.sh, guard-returning lock API everywhere (no std poisonable locks), dead code removed (net::start_attack). F3: scope / match-and-replace / intercept / WebSocket / grep rules compiled once when edited, history filtering outside the history lock. F9 (first half): a held HTTP intercept is released when its client disconnects. F13: tests never read or write the real ~/.config/webprobe/ca.json (WEBPROBE_CA_DIR in tests).",
       "effort": "S",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "doing",
+      "evidence": "2026-11-18 partial (lint half only, uncommitted on parity/2026-11-17): workspace `cargo clippy --fix` applied over 42 files (map_or→is_none_or, chunks_exact→as_chunks, needless borrow/mut removed, is_multiple_of, derived Default, misplaced #[cfg(test)] modules relocated to file end) plus manual fixes — Step::Issue and TaskKind::Single.entry boxed (large_enum_variant), Recorder::from_last→exchanges_after (wrong_self_convention), burp_checks.rs:806 tautological if fixed, codec.rs:609 struct-literal init. No tests deleted (136 desktop + 645 core unchanged); scripts/ci.sh exit 0. NOT done: F12's guard-returning lock API (18 files still use std::sync::Mutex directly), dead-code removal of net::start_attack, F3 compiled rule sets, F9 intercept liveness, F13 test CA isolation."
     },
     {
       "id": "AR-02",

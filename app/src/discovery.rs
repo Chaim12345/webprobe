@@ -594,7 +594,7 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
     // burp.Zrf3 asks before discovering outside the target scope.
     let target_url = format!("{}{}", app.eng.discovery.origin, app.eng.discovery.cfg.start_dir);
     let out_of_scope = !crate::net::in_scope(&app.shared, &target_url);
-    egui::Window::new(title).default_pos(crate::theme::window_pos(&ctx))
+    egui::Window::new(title).default_pos(crate::theme::window_pos(ctx))
         .id(egui::Id::unique("discover_content"))
         .open(&mut open)
         .resizable(true)

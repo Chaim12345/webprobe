@@ -315,7 +315,7 @@ pub fn grep_match_flags(cfg: &GrepMatch, response: &[u8]) -> Vec<bool> {
             }
             if cfg.regex {
                 let pattern = if cfg.case_sensitive { item.clone() } else { format!("(?i){item}") };
-                regex::Regex::new(&pattern).map_or(false, |re| re.is_match(hay))
+                regex::Regex::new(&pattern).is_ok_and(|re| re.is_match(hay))
             } else if cfg.case_sensitive {
                 hay.contains(item.as_str())
             } else {

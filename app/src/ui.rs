@@ -450,7 +450,7 @@ pub(crate) fn csrf_poc_html(e: &net::HistEntry) -> String {
 fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     if let Some((title, url)) = app.browser_url.clone() {
         let mut open = true;
-        egui::Window::new(title).default_pos(crate::theme::window_pos(&ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new(title).default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label("To show this item in your browser, copy the URL below and paste it into a browser that is configured to use WebProbe as its proxy.");
             ui.add_space(6.0);
             let mut u = url.clone();
@@ -470,7 +470,7 @@ fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     }
     if let Some(html) = app.csrf_poc.clone() {
         let mut open = true;
-        egui::Window::new("CSRF PoC generator").default_pos(crate::theme::window_pos(&ctx)).open(&mut open).default_size(egui::vec2(640.0, 420.0)).show(ctx, |ui| {
+        egui::Window::new("CSRF PoC generator").default_pos(crate::theme::window_pos(ctx)).open(&mut open).default_size(egui::vec2(640.0, 420.0)).show(ctx, |ui| {
             ui.label(RichText::new("CSRF HTML:").strong());
             let mut h = html.clone();
             ui.add(egui::TextEdit::multiline(&mut h).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(16));
@@ -489,7 +489,7 @@ fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     }
     if app.hist_window_open {
         let mut open = true;
-        egui::Window::new("HTTP history").default_pos(crate::theme::window_pos(&ctx)).open(&mut open).default_size(egui::vec2(900.0, 420.0)).show(ctx, |ui| {
+        egui::Window::new("HTTP history").default_pos(crate::theme::window_pos(ctx)).open(&mut open).default_size(egui::vec2(900.0, 420.0)).show(ctx, |ui| {
             ui.add(egui::TextEdit::singleline(&mut app.hist_window_filter).hint_text("Search").desired_width(260.0));
             let q = app.hist_window_filter.to_ascii_lowercase();
             // Rebuilt only when the history or the filter changes: filtering
@@ -2551,7 +2551,7 @@ fn run_active_scan_on(app: &mut App, e: &net::HistEntry) {
         Vec::new()
     };
     let name = format!("Active scan of {}", history_url(e));
-    crate::tasks::enqueue(&app.shared, name, crate::tasks::TaskKind::Single { entry: e.clone(), oob, smtp });
+    crate::tasks::enqueue(&app.shared, name, crate::tasks::TaskKind::Single { entry: Box::new(e.clone()), oob, smtp });
     feedback::toast(feedback::Level::Info, "Active scan queued");
 }
 
@@ -3063,7 +3063,7 @@ fn event_log_window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Event log").default_pos(crate::theme::window_pos(&ctx))
+    egui::Window::new("Event log").default_pos(crate::theme::window_pos(ctx))
         .open(&mut open)
         .default_size(egui::vec2(760.0, 320.0))
         .show(ctx, |ui| {
@@ -3095,7 +3095,7 @@ fn search_window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Search").default_pos(crate::theme::window_pos(&ctx))
+    egui::Window::new("Search").default_pos(crate::theme::window_pos(ctx))
         .open(&mut open)
         .default_size(egui::vec2(820.0, 520.0))
         .show(ctx, |ui| crate::tools::search(app, ui));

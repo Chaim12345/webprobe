@@ -33,13 +33,14 @@
 31. [todo] R-16 [P2/M] Bambda-style filters and custom columns — deferred 2026-11-18 (user: core features before extension work that can wait); src/tools.rs:1220 (stated unsupported).
 32. [todo] R-20 [P2/M] Montoya leftovers and a wider BApp check — deferred 2026-11-18 (user: core features before extension work that can wait); docs/MONTOYA-COVERAGE.md 'Missing' column; first three items in worker task 10
 33. [blocked] Re-verify URL-level lab parity (Juice Shop 75/75, lab 21/21) for the code after D-09..D-11 — stored Burp lists, paths.txt and lab.py were lost with /tmp; needs a fresh Burp baseline, which the no-Burp-scans rule excludes until the user decides (qa/parity-2026-11-18/SUMMARY.md)
-34. [todo] AR-01 [P1/S] Quick architecture fixes: lints, compiled rule sets, intercept liveness, test CA isolation — qa/ARCH-REVIEW-2026-11-18.md
-35. [todo] AR-02 [P1/M] Engine duties out of App into core — qa/ARCH-REVIEW-2026-11-18.md
-36. [todo] AR-03 [P1/M] Settings snapshot, then the engine split of Shared — qa/ARCH-REVIEW-2026-11-18.md
-37. [todo] AR-04 [P1/M] Explicit send context instead of thread-locals — qa/ARCH-REVIEW-2026-11-18.md
-38. [todo] AR-05 [P2/L] Scanner worker pool and passive-check queue — qa/ARCH-REVIEW-2026-11-18.md
-39. [todo] AR-06 [P2/M] Lifecycle: cancellation, named joinable threads, no sleep-polling — qa/ARCH-REVIEW-2026-11-18.md
-40. [todo] AR-07 [P2/M] Event channel and append-only history to the UI — qa/ARCH-REVIEW-2026-11-18.md
-41. [todo] AR-08 [P2/M] Java sidecar: route replies by id, no lock across the round trip — qa/ARCH-REVIEW-2026-11-18.md
-42. [todo] AR-09 [P2/M] Bytes, not lossy text, in tool state — qa/ARCH-REVIEW-2026-11-18.md
-43. [todo] AR-10 [P2/S] One extensibility pattern and a project format plan — qa/ARCH-REVIEW-2026-11-18.md
+34. [done] Full code review + confirmed-fix pass — 2026-11-18: panic audit H3/M3/L1 verified already fixed; F1–F15 confirmed as open design work (AR-01..AR-10), not defects; F12 lint hygiene applied (42 files, ci.sh exit 0, 136+645 tests green); see handoff.md
+35. [doing] AR-01 [P1/S] Quick architecture fixes — F12 lint half done 2026-11-18 (workspace clippy --fix, 42 files, no test deletions, ci.sh exit 0); `cargo clippy -D warnings` still non-green with 16 lib + 41 test pedantic findings (type_complexity, field_reassign_with_default, needless_range_loop, cloned_ref_to_slice_refs) — pre-existing, not in ci.sh. Remaining in AR-01: F3 compiled rule sets, F9 intercept liveness, F13 test CA isolation — qa/ARCH-REVIEW-2026-11-18.md
+36. [todo] AR-02 [P1/M] Engine duties out of App into core — qa/ARCH-REVIEW-2026-11-18.md
+37. [todo] AR-03 [P1/M] Settings snapshot, then the engine split of Shared — qa/ARCH-REVIEW-2026-11-18.md
+38. [todo] AR-04 [P1/M] Explicit send context instead of thread-locals — qa/ARCH-REVIEW-2026-11-18.md
+39. [todo] AR-05 [P2/L] Scanner worker pool and passive-check queue — qa/ARCH-REVIEW-2026-11-18.md
+40. [todo] AR-06 [P2/M] Lifecycle: cancellation, named joinable threads, no sleep-polling — qa/ARCH-REVIEW-2026-11-18.md
+41. [todo] AR-07 [P2/M] Event channel and append-only history to the UI — qa/ARCH-REVIEW-2026-11-18.md
+42. [todo] AR-08 [P2/M] Java sidecar: route replies by id, no lock across the round trip — qa/ARCH-REVIEW-2026-11-18.md
+43. [todo] AR-09 [P2/M] Bytes, not lossy text, in tool state — qa/ARCH-REVIEW-2026-11-18.md
+44. [todo] AR-10 [P2/S] One extensibility pattern and a project format plan — qa/ARCH-REVIEW-2026-11-18.md
