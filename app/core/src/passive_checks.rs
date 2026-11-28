@@ -32,6 +32,9 @@ pub(crate) struct PassiveCtx<'a> {
     /// Which checks the scan configuration lets run (checks that report
     /// several issue types, like Burp's password tracking, ask per type).
     pub enabled: &'a dyn Fn(&str) -> bool,
+    /// S-04: the time the static JavaScript analysis may spend on this
+    /// response (the scan configuration's; Burp's default until set).
+    pub static_js_budget: std::time::Duration,
     /// Issues of the password-tracking analysis (burp.Zcn0), computed once
     /// per response and handed out by the three units that report them.
     pub password: std::cell::OnceCell<Vec<ScanIssue>>,
@@ -71,6 +74,9 @@ impl<'a> PassiveCtx<'a> {
             low,
             state,
             enabled,
+            static_js_budget: std::time::Duration::from_secs(
+                crate::js_static::report::DEFAULT_SECONDS,
+            ),
             password: std::cell::OnceCell::new(),
         }
     }
@@ -119,7 +125,7 @@ macro_rules! static_js {
 /// S-04: the static JavaScript analysis findings of one DOM issue family
 /// for this response, as scanner issues.
 fn static_js_issues(family: usize, cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    for found in crate::js_static::report::family_issues(family, cx.resp) {
+    for found in crate::js_static::report::family_issues(family, cx.resp, cx.static_js_budget) {
         let mut issue = mk(found.sev, &found.name, cx.e, found.detail);
         issue.confidence = found.confidence.into();
         issue.ident = found.ident;
@@ -306,14 +312,28 @@ pub(crate) fn run_passive(e: &HistEntry, enabled: &dyn Fn(&str) -> bool) -> Vec<
 }
 
 /// [`run_passive`] with the project's cross-response state.
+#[cfg(test)]
 pub(crate) fn run_passive_in(
     e: &HistEntry,
     enabled: &dyn Fn(&str) -> bool,
     state: Option<&crate::passive_state::PassiveState>,
 ) -> Vec<ScanIssue> {
+    let default = std::time::Duration::from_secs(crate::js_static::report::DEFAULT_SECONDS);
+    run_passive_budgeted(e, enabled, state, default)
+}
+
+/// [`run_passive_in`] with the scan configuration's static JavaScript
+/// analysis time per item.
+pub(crate) fn run_passive_budgeted(
+    e: &HistEntry,
+    enabled: &dyn Fn(&str) -> bool,
+    state: Option<&crate::passive_state::PassiveState>,
+    static_js_budget: std::time::Duration,
+) -> Vec<ScanIssue> {
     let mut v: Vec<ScanIssue> = Vec::new();
     let Some(resp) = &e.resp_raw else { return v };
-    let cx = PassiveCtx::new(e, resp, state, enabled);
+    let mut cx = PassiveCtx::new(e, resp, state, enabled);
+    cx.static_js_budget = static_js_budget;
     for c in PASSIVE_CHECKS {
         if enabled(c.id()) {
             (c.run)(&cx, &mut v);
@@ -3273,5 +3293,20 @@ mod static_js_tests {
             !old.static_js_analysis,
             "an older project loads with it off"
         );
+        // The time per item: Burp's 30 s unless set, saved only when it
+        // differs, and 0 runs no static analysis at all.
+        let loaded = crate::scan_config::ScanConfig::from_saved(&old);
+        assert_eq!(loaded.static_js_seconds, 30);
+        assert_eq!(saved.static_js_seconds, None);
+        config.disabled_checks.clear();
+        config.static_js_seconds = 600;
+        config.save_into(&mut saved);
+        assert_eq!(saved.static_js_seconds, Some(600));
+        let back = crate::scan_config::ScanConfig::from_saved(&saved);
+        assert_eq!(back.static_js_budget().as_secs(), 600);
+        assert_eq!(run(&back).len(), 1);
+        config.static_js_seconds = 0;
+        assert!(!config.check_enabled("passive.static-js.xss"));
+        assert!(run(&config).is_empty(), "no time, no analysis");
     }
 }

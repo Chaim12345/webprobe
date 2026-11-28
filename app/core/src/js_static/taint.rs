@@ -30,6 +30,7 @@
 //! Beyond Burp's grammar: a template literal's expressions -> the literal,
 //! and `??` like `||`. Burp cannot parse either.
 
+use super::Deadline;
 use super::marks::{Mark, marks_in};
 use super::tables::{Context, Declaration, Role};
 use oxc_allocator::Allocator;
@@ -368,7 +369,7 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
 }
 
 /// Most hops one path may have, and most steps one program's search may
-/// take: a guard on pathological code until the time budget of stage S5.
+/// take: guards on pathological code beside the caller's [`Deadline`].
 const MAX_PATH: usize = 200;
 const MAX_STEPS: usize = 2_000_000;
 
@@ -405,7 +406,12 @@ impl Literals<'_> {
 /// Every source-to-sink flow in `program_source`, one per pair of source
 /// read and sink value, in source order of the sink.
 pub fn findings(program_source: &str) -> Vec<Finding> {
-    search(program_source, None)
+    search(program_source, None, Deadline::none())
+}
+
+/// [`findings`] that stops at `deadline` and returns what it had found.
+pub fn findings_until(program_source: &str, deadline: Deadline) -> Vec<Finding> {
+    search(program_source, None, deadline)
 }
 
 /// The flows of a reflected or stored analysis (research §3): the only
@@ -416,13 +422,25 @@ pub fn findings_from_literal(program_source: &str, payload: &str) -> Vec<Finding
     if payload.is_empty() {
         return Vec::new();
     }
-    search(program_source, Some(payload))
+    search(program_source, Some(payload), Deadline::none())
 }
 
-fn search(program_source: &str, literal: Option<&str>) -> Vec<Finding> {
+/// [`findings_from_literal`] that stops at `deadline`.
+pub fn findings_from_literal_until(
+    program_source: &str,
+    payload: &str,
+    deadline: Deadline,
+) -> Vec<Finding> {
+    if payload.is_empty() {
+        return Vec::new();
+    }
+    search(program_source, Some(payload), deadline)
+}
+
+fn search(program_source: &str, literal: Option<&str>, deadline: Deadline) -> Vec<Finding> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, program_source, SourceType::cjs()).parse();
-    if parsed.panicked {
+    if parsed.panicked || deadline.passed() {
         return Vec::new();
     }
     let mut all: Vec<Mark> = marks_in(program_source, &parsed.program);
@@ -447,6 +465,9 @@ fn search(program_source: &str, literal: Option<&str>) -> Vec<Finding> {
     };
     builder.visit_program(&parsed.program);
     let hops = builder.hops;
+    if deadline.passed() {
+        return Vec::new();
+    }
 
     let key = |m: &Mark| Node::Expr(m.start as u32, m.end as u32);
     let mut sinks: HashMap<Node, Vec<&Mark>> = HashMap::new();
@@ -468,7 +489,7 @@ fn search(program_source: &str, literal: Option<&str>) -> Vec<Finding> {
         let mut reported: HashSet<(Node, bool)> = HashSet::new();
         while let Some((node, next, strong, calls)) = stack.last().cloned() {
             steps += 1;
-            if steps > MAX_STEPS {
+            if steps > MAX_STEPS || (steps % Deadline::EVERY == 1 && deadline.passed()) {
                 return out;
             }
             if next == 0

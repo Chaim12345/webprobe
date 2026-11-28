@@ -1282,10 +1282,12 @@ impl PointCheck for StaticJsReflected {
         false
     }
     fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
-        let on = crate::scan_config::shared_config(&cx.shared)
-            .lock()
-            .static_js;
-        if !on || cx.stopped() {
+        let (on, budget) = {
+            let slot = crate::scan_config::shared_config(&cx.shared);
+            let config = slot.lock();
+            (config.static_js, config.static_js_budget())
+        };
+        if !on || budget.is_zero() || cx.stopped() {
             return;
         }
         let ip = pt.ip;
@@ -1301,7 +1303,7 @@ impl PointCheck for StaticJsReflected {
         if util::find_sub(&response, payload.as_bytes()).is_none() {
             return;
         }
-        let found = crate::js_static::report::analyse_reflected(&response, &payload);
+        let found = crate::js_static::report::analyse_reflected(&response, &payload, budget);
         let issues: Vec<ScanIssue> = found
             .into_iter()
             .map(|f| {

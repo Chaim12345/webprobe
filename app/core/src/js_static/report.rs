@@ -12,9 +12,10 @@
 //! from a cookie; local file path manipulation from a cookie is one step
 //! lower.
 
-use super::taint::{Finding, findings, findings_from_literal};
-use super::{Program, Unit, script_units};
+use super::taint::{Finding, findings_from_literal_until, findings_until};
+use super::{Deadline, Program, Unit, script_units};
 use std::sync::Arc;
+use std::time::Duration;
 use webprobe_support::issues::issue_type_id;
 
 /// One DOM issue family's check: what the scanner registers.
@@ -270,20 +271,36 @@ fn issue(family: usize, program: &Program, finding: &Finding, variant: Variant) 
     }
 }
 
-/// Every static-analysis issue of `response`.
+/// Burp's default `max_static_time_per_item`, in seconds.
+pub const DEFAULT_SECONDS: u64 = 30;
+
+/// Every static-analysis issue of `response`, with no time limit.
 pub fn analyse(response: &[u8]) -> Vec<StaticIssue> {
-    analyse_as(response, None)
+    analyse_as(response, None, Deadline::none())
+}
+
+/// [`analyse`] within `budget`, counted from this call (so parsing is
+/// inside it); issues found before it runs out are kept. A zero budget
+/// analyses nothing, as Burp's gate on `max_static_time_per_item > 0`.
+pub fn analyse_within(response: &[u8], budget: Duration) -> Vec<StaticIssue> {
+    if budget.is_zero() {
+        return Vec::new();
+    }
+    analyse_as(response, None, Deadline::after(budget))
 }
 
 /// The reflected-variant issues of `response`, the answer to a request in
 /// which the scanner submitted `payload`: flows from a string of the
 /// page's scripts equal to `payload` to a sink (research §3). No built-in
 /// source is used, and nothing is executed.
-pub fn analyse_reflected(response: &[u8], payload: &str) -> Vec<StaticIssue> {
-    analyse_as(response, Some(payload))
+pub fn analyse_reflected(response: &[u8], payload: &str, budget: Duration) -> Vec<StaticIssue> {
+    if budget.is_zero() {
+        return Vec::new();
+    }
+    analyse_as(response, Some(payload), Deadline::after(budget))
 }
 
-fn analyse_as(response: &[u8], payload: Option<&str>) -> Vec<StaticIssue> {
+fn analyse_as(response: &[u8], payload: Option<&str>, deadline: Deadline) -> Vec<StaticIssue> {
     let units: Vec<Unit> = script_units(response);
     if units.is_empty() || units.iter().map(|u| u.text.len()).sum::<usize>() > MAX_SOURCE_BYTES {
         return Vec::new();
@@ -292,10 +309,10 @@ fn analyse_as(response: &[u8], payload: Option<&str>) -> Vec<StaticIssue> {
     let mut out: Vec<StaticIssue> = Vec::new();
     let (found, variant) = match payload {
         Some(payload) => (
-            findings_from_literal(&program.source, payload),
+            findings_from_literal_until(&program.source, payload, deadline),
             Variant::Reflected,
         ),
-        None => (findings(&program.source), Variant::Dom),
+        None => (findings_until(&program.source, deadline), Variant::Dom),
     };
     for finding in found {
         let Some(family) = family_of(finding.sink.issue_type) else {
@@ -315,8 +332,9 @@ fn analyse_as(response: &[u8], payload: Option<&str>) -> Vec<StaticIssue> {
 type Cached = (u64, usize, Arc<Vec<StaticIssue>>);
 
 /// The issues of family `family` for this response. The analysis of the
-/// last response is kept, so the fifteen checks run it once between them.
-pub fn family_issues(family: usize, response: &[u8]) -> Vec<StaticIssue> {
+/// last response is kept, so the fifteen checks run it once between them
+/// (and share the one `budget`).
+pub fn family_issues(family: usize, response: &[u8], budget: Duration) -> Vec<StaticIssue> {
     static LAST: crate::sync::Mutex<Option<Cached>> = crate::sync::Mutex::new(None);
     let key = {
         use std::hash::{Hash, Hasher};
@@ -329,7 +347,7 @@ pub fn family_issues(family: usize, response: &[u8]) -> Vec<StaticIssue> {
         match last.as_ref() {
             Some((k, len, all)) if *k == key && *len == response.len() => Arc::clone(all),
             _ => {
-                let all = Arc::new(analyse(response));
+                let all = Arc::new(analyse_within(response, budget));
                 *last = Some((key, response.len(), Arc::clone(&all)));
                 all
             }
@@ -341,6 +359,8 @@ pub fn family_issues(family: usize, response: &[u8]) -> Vec<StaticIssue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LONG: Duration = Duration::from_secs(600);
 
     fn page(html: &str) -> Vec<u8> {
         format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{html}").into_bytes()
@@ -390,8 +410,8 @@ mod tests {
         assert!(issue.detail.contains("<code>location.hash</code>"));
         assert!(issue.detail.contains("not confirmed"));
         // The checks share one analysis and split it by family.
-        assert_eq!(family_issues(issue.family, &raw).len(), 1);
-        assert!(family_issues((issue.family + 1) % CHECKS.len(), &raw).is_empty());
+        assert_eq!(family_issues(issue.family, &raw, LONG).len(), 1);
+        assert!(family_issues((issue.family + 1) % CHECKS.len(), &raw, LONG).is_empty());
     }
 
     #[test]
@@ -418,7 +438,7 @@ mod tests {
         let raw = page(
             "<script>var term = \"wpk3x9q2m1\"; document.getElementById('r').innerHTML = 'Results for ' + term;</script>",
         );
-        let all = analyse_reflected(&raw, "wpk3x9q2m1");
+        let all = analyse_reflected(&raw, "wpk3x9q2m1", LONG);
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].name, "Cross-site scripting (reflected DOM-based)");
         assert_eq!((all[0].sev, all[0].confidence), ("high", "Firm"));
@@ -429,7 +449,7 @@ mod tests {
         );
         // The same page has no base-variant flow, and another value is not found.
         assert!(analyse(&raw).is_empty());
-        assert!(analyse_reflected(&raw, "somethingelse").is_empty());
+        assert!(analyse_reflected(&raw, "somethingelse", LONG).is_empty());
         // Every family's reflected name is a known issue type.
         for check in CHECKS {
             assert_ne!(
@@ -439,6 +459,53 @@ mod tests {
                 reflected_name(check.name)
             );
         }
+    }
+
+    /// Measurement, not a check: `WEBPROBE_JS_BENCH=a.js:b.js cargo test
+    /// -p webprobe-core --lib js_bench -- --ignored --nocapture` prints the
+    /// time and the number of findings for each file.
+    #[test]
+    #[ignore = "measurement on files named in WEBPROBE_JS_BENCH"]
+    fn js_bench() {
+        let Some(list) = std::env::var_os("WEBPROBE_JS_BENCH") else {
+            return;
+        };
+        for path in std::env::split_paths(&list) {
+            let Ok(code) = std::fs::read(&path) else {
+                continue;
+            };
+            let mut raw =
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n".to_vec();
+            raw.extend_from_slice(&code);
+            let started = std::time::Instant::now();
+            let found = analyse(&raw);
+            let mut by_family = std::collections::BTreeMap::<&str, usize>::new();
+            for f in &found {
+                *by_family.entry(CHECKS[f.family].id).or_default() += 1;
+            }
+            println!(
+                "{:>9} bytes {:>8.1?} {:>4} issues {:?}  {}",
+                code.len(),
+                started.elapsed(),
+                found.len(),
+                by_family,
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn a_spent_budget_stops_the_analysis_and_zero_runs_none() {
+        let raw = page("<script>document.write(location.hash)</script>");
+        assert_eq!(analyse_within(&raw, LONG).len(), 1);
+        assert!(analyse_within(&raw, Duration::ZERO).is_empty());
+        assert!(analyse_reflected(&raw, "x", Duration::ZERO).is_empty());
+        // A deadline already behind us: the search stops at its first step.
+        let program = Program::build(&script_units(&raw));
+        let spent = Deadline::after(Duration::ZERO);
+        assert!(spent.passed());
+        assert!(findings_until(&program.source, spent).is_empty());
+        assert_eq!(findings_until(&program.source, Deadline::none()).len(), 1);
     }
 
     #[test]

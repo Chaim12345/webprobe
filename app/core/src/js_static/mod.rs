@@ -216,6 +216,33 @@ fn first_error(source: &str) -> Option<String> {
     None
 }
 
+/// When an analysis must stop. Burp's only budget for the static analysis
+/// is wall-clock time per item (`max_static_time_per_item`, research §1
+/// point 9): the clock starts before parsing, the search looks at it at
+/// its first step and every [`Deadline::EVERY`] steps after, and what was
+/// found before it ran out is kept.
+#[derive(Clone, Copy, Debug)]
+pub struct Deadline(Option<std::time::Instant>);
+
+impl Deadline {
+    /// Steps of the search between two looks at the clock (Burp's 600).
+    pub const EVERY: usize = 600;
+
+    /// No limit.
+    pub fn none() -> Self {
+        Deadline(None)
+    }
+
+    /// `budget` from now; none when that is past what the clock can hold.
+    pub fn after(budget: std::time::Duration) -> Self {
+        Deadline(std::time::Instant::now().checked_add(budget))
+    }
+
+    pub fn passed(self) -> bool {
+        self.0.is_some_and(|at| std::time::Instant::now() >= at)
+    }
+}
+
 impl Program {
     /// Parse `units`, leave out the ones that fail, and join the rest.
     pub fn build(units: &[Unit]) -> Self {

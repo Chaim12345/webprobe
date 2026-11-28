@@ -41,7 +41,7 @@ use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--static-js] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -209,6 +209,39 @@ fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
     let v = args.remove(i + 1);
     args.remove(i);
     Some(v)
+}
+
+/// S-04: `--static-js` and `--static-js-seconds N` (Burp's
+/// `use_static_analysis` and `max_static_time_per_item`). Each is applied
+/// only when given, so a `--config-file` that sets them still counts.
+struct StaticJsOptions {
+    on: bool,
+    seconds: Option<u64>,
+}
+
+impl StaticJsOptions {
+    fn apply(&self, shared: &net::Shared) {
+        let slot = webprobe_core::scan_config::shared_config(shared);
+        let mut config = slot.lock();
+        if self.on {
+            config.static_js = true;
+        }
+        if let Some(seconds) = self.seconds {
+            config.static_js_seconds = seconds;
+        }
+    }
+}
+
+fn take_static_js(args: &mut Vec<String>) -> StaticJsOptions {
+    let on = take_flag(args, "--static-js");
+    let seconds = take_opt(args, "--static-js-seconds").map(|v| match v.parse::<u64>() {
+        Ok(n) if n <= webprobe_core::scan_config::MAX_STATIC_JS_SECONDS => n,
+        _ => usage_because(&format!(
+            "option '--static-js-seconds' needs a whole number from 0 to {}, got '{v}'",
+            webprobe_core::scan_config::MAX_STATIC_JS_SECONDS
+        )),
+    });
+    StaticJsOptions { on, seconds }
 }
 
 /// Consume both project aliases in their original order, including repeats.
@@ -448,16 +481,12 @@ fn proxy(mut args: Vec<String>) {
     let bambda_filter = take_opt(&mut args, "--bambda-filter");
     let bambda_column = take_opt(&mut args, "--bambda-column");
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
-    let static_js = take_flag(&mut args, "--static-js");
+    let static_js = take_static_js(&mut args);
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
-    if static_js {
-        webprobe_core::scan_config::shared_config(&shared)
-            .lock()
-            .static_js = true;
-    }
+    static_js.apply(&shared);
     webprobe_core::scan_config::shared_config(&shared)
         .lock()
         .http
@@ -601,7 +630,7 @@ fn scan_urls(mut args: Vec<String>) {
     // AR-02: keep the scan as a project the desktop app can open.
     let project_file = take_opt(&mut args, "--project");
     // S-04: static JavaScript analysis (off unless asked for).
-    let static_js = take_flag(&mut args, "--static-js");
+    let static_js = take_static_js(&mut args);
     let speed = match take_opt(&mut args, "--speed").as_deref() {
         None | Some("normal") => 1,
         Some("fast") => 0,
@@ -620,11 +649,7 @@ fn scan_urls(mut args: Vec<String>) {
         .http
         .http2_enabled = http.http2_enabled;
     apply_scan_configs(&shared, &scan_configs);
-    if static_js {
-        webprobe_core::scan_config::shared_config(&shared)
-            .lock()
-            .static_js = true;
-    }
+    static_js.apply(&shared);
     // S-03: enabled active Bambda checks take part in this scan, so they
     // are loaded before it starts.
     let active_checks = webprobe_core::bambda_active::load_enabled(&shared);
