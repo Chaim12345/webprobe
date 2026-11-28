@@ -54,6 +54,8 @@ time.workspace = true
 webpki-roots.workspace = true
 x509-parser.workspace = true
 similar = { version = "3.2.1", default-features = false, features = ["std"] }
+encoding_rs = "0.8"
+chardetng = "1"
 
 # poll(2) with POLLRDHUP: the only way to see a peer's FIN behind unread
 # bytes (a TLS close_notify) without consuming them.

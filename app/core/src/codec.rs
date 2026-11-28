@@ -291,6 +291,7 @@ fn try_decode_content(body: &[u8], encoding: &str) -> Option<Vec<u8>> {
             "gzip" | "x-gzip" => gunzip(&current)?,
             "deflate" => inflate(&current)?,
             "br" => brotli_decode(&current)?,
+            "zstd" => zstd_decode(&current)?,
             "" | "identity" => current,
             _ => return None,
         };
@@ -326,6 +327,23 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
 
 fn brotli_decode(data: &[u8]) -> Option<Vec<u8>> {
     read_inflated(brotli::Decompressor::new(data, 4096))
+}
+
+/// Zstandard (RFC 8878), which browsers now advertise and servers send. A
+/// body may be several frames one after another.
+fn zstd_decode(data: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut source = data;
+    let mut out = Vec::new();
+    while !source.is_empty() {
+        let mut frame = ruzstd::decoding::StreamingDecoder::new(&mut source).ok()?;
+        let room = (MAX_BODY + 1).saturating_sub(out.len()) as u64;
+        (&mut frame).take(room).read_to_end(&mut out).ok()?;
+        if out.len() > MAX_BODY {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// Build a clean, decoded view of a response: chunked payloads reassembled,
@@ -1179,6 +1197,33 @@ mod tests {
             let _ = params;
         }
         assert_eq!(decode_content(&enc, "br"), raw);
+    }
+
+    #[test]
+    fn zstd_bodies_are_decoded_including_several_frames_and_layers() {
+        let raw = b"zstd body ".repeat(300);
+        let level = ruzstd::encoding::CompressionLevel::Fastest;
+        let one = ruzstd::encoding::compress_to_vec(raw.as_slice(), level);
+        assert!(one.len() < raw.len());
+        assert_eq!(decode_content(&one, "zstd"), raw);
+        assert_eq!(decode_content(&one, "ZSTD"), raw);
+        // Two frames back to back are one body.
+        let mut two = one.clone();
+        two.extend(ruzstd::encoding::compress_to_vec(&b"tail"[..], level));
+        assert_eq!(
+            decode_content(&two, "zstd"),
+            [raw.as_slice(), b"tail"].concat()
+        );
+        // zstd applied first, gzip second.
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &one).unwrap();
+        assert_eq!(decode_content(&gz.finish().unwrap(), "zstd, gzip"), raw);
+        // A broken body is shown as it came, not dropped.
+        assert_eq!(decode_content(b"not zstd", "zstd"), b"not zstd");
+        assert_eq!(
+            decode_content(&one[..one.len() / 2], "zstd"),
+            &one[..one.len() / 2]
+        );
     }
 
     #[test]

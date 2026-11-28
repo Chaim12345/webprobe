@@ -333,7 +333,9 @@ fn cached_lines(
 
 /// Lines of a message for the text views, each tagged with its syntax role.
 pub fn message_lines(bytes: &[u8], pretty: bool) -> Vec<(LineKind, String)> {
-    let text = String::from_utf8_lossy(bytes);
+    // In the message's own charset: a Shift_JIS or windows-1251 page reads
+    // as text, not as replacement characters.
+    let text = webprobe_core::charset::message_text(bytes);
     let (head, body, has_body) = if let Some(i) = text.find("\r\n\r\n") {
         (&text[..i], &text[i + 4..], true)
     } else if let Some(i) = text.find("\n\n") {
@@ -739,7 +741,7 @@ pub fn message_pane_ex(
                         }
                     }
                     3 => {
-                        let text = String::from_utf8_lossy(bytes);
+                        let text = webprobe_core::charset::message_text(bytes);
                         let body = text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
                         let shown = render_text(body);
                         highlights = match_ranges_cs(&shown, &st.search, st.case_sensitive).len();
