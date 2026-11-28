@@ -2,10 +2,10 @@
 //!
 //! Burp's engine (research §1.4) links AST nodes and symbols with "hops",
 //! one small rule per node type, then walks from each source to a sink.
-//! This is those rules without the interprocedural ones (argument to
-//! parameter, return to call) and without the execution-order filter,
-//! which are stage S3. So a flow through a user function is not found,
-//! and a flow whose statements cannot run in that order is not dropped.
+//! This is those rules, including the interprocedural ones of stage S3
+//! (argument to parameter, return to call, with matching call sites), but
+//! without the execution-order filter: a flow whose statements cannot run
+//! in that order is not dropped.
 //!
 //! Rules implemented, as hops `from -> to`:
 //! * assignment `t = v`: `v` -> the target's symbol (an identifier's
@@ -20,7 +20,12 @@
 //! * `+`, `||`, `&&`: both operands -> the expression; no other operator;
 //! * comma: the last operand; parentheses: the inner expression; `?:`:
 //!   both branches;
-//! * a preserver call: the declared argument, or the receiver, -> the call.
+//! * a preserver call: the declared argument, or the receiver, -> the call;
+//! * a call of a function the program defines (a declaration, or a
+//!   variable holding a function or arrow expression): argument *n* -> the
+//!   function's parameter *n*, and what the function returns -> the call.
+//!   A path that enters a function through one call may only return to
+//!   that same call.
 //!
 //! Beyond Burp's grammar: a template literal's expressions -> the literal,
 //! and `??` like `||`. Burp cannot parse either.
@@ -29,16 +34,18 @@ use super::marks::{Mark, marks_in};
 use super::tables::{Context, Declaration, Role};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    AssignmentExpression, AssignmentTarget, BinaryExpression, BindingPattern, CallExpression,
-    ComputedMemberExpression, ConditionalExpression, Expression, IdentifierReference,
-    LogicalExpression, ParenthesizedExpression, SequenceExpression, StaticMemberExpression,
-    TemplateLiteral, VariableDeclarator,
+    ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
+    BinaryExpression, BindingPattern, CallExpression, ComputedMemberExpression,
+    ConditionalExpression, Expression, FormalParameters, Function, IdentifierReference,
+    LogicalExpression, ParenthesizedExpression, ReturnStatement, SequenceExpression,
+    StaticMemberExpression, TemplateLiteral, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 use oxc_syntax::operator::BinaryOperator;
+use oxc_syntax::scope::ScopeFlags;
 use std::collections::{HashMap, HashSet};
 
 /// What taint rests on.
@@ -52,6 +59,87 @@ enum Node {
     Global(String),
     /// A property name, whatever object it is on.
     Property(String),
+    /// What a function returns, by where the function starts.
+    Return(u32),
+}
+
+/// How a hop relates to a function call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Via {
+    Plain,
+    /// Into a function, through the call at this offset.
+    Call(u32),
+    /// Out of a function, back to the call at this offset.
+    Return(u32),
+}
+
+#[derive(Clone, Debug)]
+struct Hop {
+    to: Node,
+    /// Through a `true` preserver (research §1.5).
+    strong: bool,
+    via: Via,
+}
+
+/// A function the program defines and binds to a name.
+#[derive(Clone, Debug)]
+struct Defined {
+    /// Where the function starts: its identity.
+    id: u32,
+    params: Vec<Option<SymbolId>>,
+}
+
+fn parameters(params: &FormalParameters) -> Vec<Option<SymbolId>> {
+    params
+        .items
+        .iter()
+        .map(|p| match &p.pattern {
+            BindingPattern::BindingIdentifier(id) => id.symbol_id.get(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The functions bound to a symbol: declarations, and variables
+/// initialised with a function or arrow expression.
+#[derive(Default)]
+struct Definitions(HashMap<SymbolId, Defined>);
+
+impl<'a> Visit<'a> for Definitions {
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        if let Some(symbol) = it.id.as_ref().and_then(|id| id.symbol_id.get()) {
+            self.0.insert(
+                symbol,
+                Defined {
+                    id: it.span.start,
+                    params: parameters(&it.params),
+                },
+            );
+        }
+        walk::walk_function(self, it, flags);
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &it.id
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            let defined = match &it.init {
+                Some(Expression::FunctionExpression(f)) => Some(Defined {
+                    id: f.span.start,
+                    params: parameters(&f.params),
+                }),
+                Some(Expression::ArrowFunctionExpression(f)) => Some(Defined {
+                    id: f.span.start,
+                    params: parameters(&f.params),
+                }),
+                _ => None,
+            };
+            if let Some(defined) = defined {
+                self.0.insert(symbol, defined);
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
 }
 
 fn expr(span: Span) -> Node {
@@ -73,14 +161,24 @@ pub struct Finding {
 struct Builder<'s, 'a> {
     scoping: &'s Scoping,
     source: &'a str,
-    hops: HashMap<Node, Vec<(Node, bool)>>,
+    hops: HashMap<Node, Vec<Hop>>,
+    defined: HashMap<SymbolId, Defined>,
+    /// The functions being walked, innermost last.
+    inside: Vec<u32>,
 }
 
 impl Builder<'_, '_> {
     /// `strong`: through a `true` preserver (research §1.5).
     fn hop(&mut self, from: Node, to: Node, strong: bool) {
+        self.hop_via(from, to, strong, Via::Plain);
+    }
+
+    fn hop_via(&mut self, from: Node, to: Node, strong: bool, via: Via) {
         if from != to {
-            self.hops.entry(from).or_default().push((to, strong));
+            self.hops
+                .entry(from)
+                .or_default()
+                .push(Hop { to, strong, via });
         }
     }
 
@@ -215,7 +313,57 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
                 self.hop(expr(from), expr(it.span), strong);
             }
         }
+        // A call of a function the program defines.
+        let defined = match &it.callee {
+            Expression::Identifier(callee) => match self.symbol_of(callee) {
+                Node::Symbol(symbol) => self.defined.get(&symbol).cloned(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(defined) = defined {
+            let site = it.span.start;
+            for (argument, parameter) in it.arguments.iter().zip(&defined.params) {
+                if let Some(parameter) = parameter {
+                    self.hop_via(
+                        expr(argument.span()),
+                        Node::Symbol(*parameter),
+                        false,
+                        Via::Call(site),
+                    );
+                }
+            }
+            self.hop_via(
+                Node::Return(defined.id),
+                expr(it.span),
+                false,
+                Via::Return(site),
+            );
+        }
         walk::walk_call_expression(self, it);
+    }
+
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        self.inside.push(it.span.start);
+        walk::walk_function(self, it, flags);
+        self.inside.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        self.inside.push(it.span.start);
+        // `x => expr` returns the expression.
+        if !matches!(it.body, ArrowFunctionBody::FunctionBody(_)) {
+            self.hop(expr(it.body.span()), Node::Return(it.span.start), false);
+        }
+        walk::walk_arrow_function_expression(self, it);
+        self.inside.pop();
+    }
+
+    fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
+        if let (Some(value), Some(function)) = (&it.argument, self.inside.last().copied()) {
+            self.hop(expr(value.span()), Node::Return(function), false);
+        }
+        walk::walk_return_statement(self, it);
     }
 }
 
@@ -234,10 +382,14 @@ pub fn findings(program_source: &str) -> Vec<Finding> {
     }
     let all: Vec<Mark> = marks_in(program_source, &parsed.program);
     let semantic = SemanticBuilder::new().build(&parsed.program).semantic;
+    let mut definitions = Definitions::default();
+    definitions.visit_program(&parsed.program);
     let mut builder = Builder {
         scoping: semantic.scoping(),
         source: program_source,
         hops: HashMap::new(),
+        defined: definitions.0,
+        inside: Vec::new(),
     };
     builder.visit_program(&parsed.program);
     let hops = builder.hops;
@@ -253,11 +405,14 @@ pub fn findings(program_source: &str) -> Vec<Finding> {
         // Depth-first from the source read; `strong` records whether the
         // path so far passed a `true` preserver.
         let start = key(source);
-        let mut stack: Vec<(Node, usize, bool)> = vec![(start.clone(), 0, false)];
+        // Each frame: the node, the next hop to try, whether a `true`
+        // preserver was passed, and the calls entered and not yet left.
+        let mut stack: Vec<(Node, usize, bool, Vec<u32>)> =
+            vec![(start.clone(), 0, false, Vec::new())];
         let mut path: Vec<Node> = vec![start.clone()];
         let mut on_path: HashSet<Node> = HashSet::from([start]);
         let mut reported: HashSet<(Node, bool)> = HashSet::new();
-        while let Some((node, next, strong)) = stack.last().cloned() {
+        while let Some((node, next, strong, calls)) = stack.last().cloned() {
             steps += 1;
             if steps > MAX_STEPS {
                 return out;
@@ -299,13 +454,37 @@ pub fn findings(program_source: &str) -> Vec<Finding> {
             }
             let step = hops.get(&node).and_then(|edges| edges.get(next)).cloned();
             match step {
-                Some((to, hop_strong)) => {
+                Some(hop) => {
                     if let Some(top) = stack.last_mut() {
                         top.1 += 1;
                     }
-                    if path.len() < MAX_PATH && on_path.insert(to.clone()) {
-                        path.push(to.clone());
-                        stack.push((to, 0, strong || hop_strong));
+                    // Calls and returns must match (research §1.4): a
+                    // path that entered a function through one call may
+                    // not leave it into another. A path that began inside
+                    // the function may return to any caller.
+                    let mut calls = calls;
+                    let allowed = match hop.via {
+                        Via::Plain => true,
+                        Via::Call(site) => {
+                            calls.push(site);
+                            true
+                        }
+                        Via::Return(site) => match calls.last() {
+                            Some(entered) if *entered == site => {
+                                calls.pop();
+                                true
+                            }
+                            Some(_) => false,
+                            None => true,
+                        },
+                    };
+                    // Through a page global the call context is lost.
+                    if matches!(hop.to, Node::Global(_)) {
+                        calls.clear();
+                    }
+                    if allowed && path.len() < MAX_PATH && on_path.insert(hop.to.clone()) {
+                        path.push(hop.to.clone());
+                        stack.push((hop.to, 0, strong || hop.strong, calls));
                     }
                 }
                 None => {
@@ -435,15 +614,71 @@ mod tests {
     }
 
     #[test]
-    fn flows_cross_script_blocks_through_globals_but_not_user_functions() {
+    fn flows_cross_script_blocks_through_globals() {
         let units = [
             "var token = location.hash;",
             "function show() { document.getElementById('o').innerHTML = token; }",
         ];
         assert_eq!(one(&units.join("\n;\n")).0, "location.hash");
-        // Stage S3: argument to parameter, and return to call.
-        assert!(flows("function w(x) { document.write(x); } w(location.hash);").is_empty());
-        assert!(flows("function g() { return location.hash; } document.write(g());").is_empty());
+    }
+
+    #[test]
+    fn flows_pass_through_functions_the_program_defines() {
+        // Argument to parameter.
+        assert_eq!(
+            one("function w(x) { document.write(x); } w(location.hash);").0,
+            "location.hash"
+        );
+        // Return to call.
+        assert_eq!(
+            one("function g() { return location.hash; } document.write(g());").0,
+            "location.hash"
+        );
+        // In and out again, with a second parameter that is not tainted.
+        assert_eq!(
+            one("function wrap(tag, v) { return '<' + tag + '>' + v; }\n\
+                 el.innerHTML = wrap('b', location.hash);")
+            .0,
+            "location.hash"
+        );
+        // Function and arrow expressions held in variables, hoisting.
+        assert_eq!(
+            one("show(location.hash); var show = function (m) { el.innerHTML = m; };").0,
+            "location.hash"
+        );
+        assert_eq!(
+            one("const id = (v) => v; document.write(id(document.referrer));").0,
+            "document.referrer"
+        );
+        assert_eq!(
+            one("const get = () => { return window.name; }; eval(get());").0,
+            "window.name"
+        );
+        // The untainted argument does not make a flow.
+        assert!(flows("function w(a, b) { document.write(a); } w('x', location.hash);").is_empty());
+        // A function that is not defined here is not followed.
+        assert!(flows("document.write(lib.clean(location.hash));").is_empty());
+    }
+
+    #[test]
+    fn a_path_returns_only_to_the_call_it_entered_through() {
+        // `id` is called twice: the taint entering through the first call
+        // must not come out of the second.
+        let code = "function id(v) { return v; }\n\
+                    var a = id(location.hash);\n\
+                    var b = id('safe');\n\
+                    document.write(b);";
+        assert!(flows(code).is_empty(), "{:?}", flows(code));
+        let code = "function id(v) { return v; }\n\
+                    var a = id(location.hash);\n\
+                    var b = id('safe');\n\
+                    document.write(a);";
+        assert_eq!(one(code).0, "location.hash");
+        // Recursion terminates.
+        assert_eq!(
+            one("function r(v, n) { return n ? r(v, n - 1) : v; } document.write(r(location.hash, 3));").0,
+            "location.hash"
+        );
     }
 
     #[test]
