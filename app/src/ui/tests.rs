@@ -519,6 +519,23 @@ mod suite {
         assert!(!g.contains("Content-Length"));
     }
 
+    /// AR-09: a byte typed in the Hex tab that is not UTF-8 shows as one
+    /// replacement character (three bytes of text); the header must count
+    /// the byte that is sent.
+    #[test]
+    fn repeater_content_length_counts_the_bytes_of_a_binary_body() {
+        let mut t = String::from("POST /cl-bin HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\nA");
+        let at = t.len() - 1;
+        assert!(crate::msgpane::set_hex_byte(&mut t, at, "ff"));
+        let r = crate::ui::update_content_length(&t);
+        assert!(r.contains("Content-Length: 1\r\n"), "{r}");
+        assert_eq!(
+            crate::msgpane::hex_bytes(&r).last(),
+            Some(&0xff),
+            "the body is still sent as typed"
+        );
+    }
+
     #[test]
     fn a_sort_sees_the_whole_history() {
         let mut history: Vec<_> = (1..=1500u64).map(|id| entry(id, "example.test")).collect();
