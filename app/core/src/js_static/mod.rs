@@ -17,6 +17,9 @@
 //! Nothing is reported yet: the taint engine and Burp's source and sink
 //! tables are stage S2. External scripts (`<script src>`) are not fetched.
 
+pub mod marks;
+pub mod tables;
+
 use html5gum::{DefaultEmitter, Token, Tokenizer};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
