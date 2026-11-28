@@ -349,10 +349,13 @@ fn analyse_as(units: Vec<Unit>, payload: Option<&str>, deadline: Deadline) -> Ve
     let mut out: Vec<StaticIssue> = Vec::new();
     let (found, variant) = match payload {
         Some(payload) => (
-            findings_from_literal_until(&program.source, payload, deadline),
+            findings_from_literal_until(&program.source, payload, deadline, &program.unordered),
             Variant::Reflected,
         ),
-        None => (findings_until(&program.source, deadline), Variant::Dom),
+        None => (
+            findings_until(&program.source, deadline, &program.unordered),
+            Variant::Dom,
+        ),
     };
     for finding in found {
         let Some(family) = family_of(finding.sink.issue_type) else {
@@ -546,6 +549,23 @@ mod tests {
     }
 
     #[test]
+    fn page_order_decides_between_inline_scripts_but_not_for_handlers() {
+        // The second block runs after the first: a real flow.
+        let forward =
+            page("<script>var x = location.hash;</script><script>document.write(x);</script>");
+        assert_eq!(analyse(&forward).len(), 1);
+        // The write ran before the value was read.
+        let backward =
+            page("<script>var x; document.write(x);</script><script>x = location.hash;</script>");
+        assert!(analyse(&backward).is_empty(), "{:?}", analyse(&backward));
+        // An event handler runs at any time after the page is read.
+        let handler = page(
+            "<a onclick=\"document.write(x)\">a</a><b onmouseover=\"x = location.hash\">b</b>",
+        );
+        assert_eq!(analyse(&handler).len(), 1);
+    }
+
+    #[test]
     fn a_spent_budget_stops_the_analysis_and_zero_runs_none() {
         let raw = page("<script>document.write(location.hash)</script>");
         assert_eq!(analyse_within(&raw, LONG).len(), 1);
@@ -555,8 +575,11 @@ mod tests {
         let program = Program::build(&script_units(&raw));
         let spent = Deadline::after(Duration::ZERO);
         assert!(spent.passed());
-        assert!(findings_until(&program.source, spent).is_empty());
-        assert_eq!(findings_until(&program.source, Deadline::none()).len(), 1);
+        assert!(findings_until(&program.source, spent, &[]).is_empty());
+        assert_eq!(
+            findings_until(&program.source, Deadline::none(), &[]).len(),
+            1
+        );
     }
 
     #[test]

@@ -32,6 +32,7 @@
 
 use super::Deadline;
 use super::marks::{Mark, marks_in};
+use super::order::{Place, Places};
 use super::tables::{Context, Declaration, Role};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -406,12 +407,18 @@ impl Literals<'_> {
 /// Every source-to-sink flow in `program_source`, one per pair of source
 /// read and sink value, in source order of the sink.
 pub fn findings(program_source: &str) -> Vec<Finding> {
-    search(program_source, None, Deadline::none())
+    search(program_source, None, Deadline::none(), &[])
 }
 
 /// [`findings`] that stops at `deadline` and returns what it had found.
-pub fn findings_until(program_source: &str, deadline: Deadline) -> Vec<Finding> {
-    search(program_source, None, deadline)
+/// `unordered` are the parts of the program whose top level does not run
+/// in document order ([`super::Program::unordered`]).
+pub fn findings_until(
+    program_source: &str,
+    deadline: Deadline,
+    unordered: &[(usize, usize)],
+) -> Vec<Finding> {
+    search(program_source, None, deadline, unordered)
 }
 
 /// The flows of a reflected or stored analysis (research §3): the only
@@ -422,7 +429,7 @@ pub fn findings_from_literal(program_source: &str, payload: &str) -> Vec<Finding
     if payload.is_empty() {
         return Vec::new();
     }
-    search(program_source, Some(payload), Deadline::none())
+    search(program_source, Some(payload), Deadline::none(), &[])
 }
 
 /// [`findings_from_literal`] that stops at `deadline`.
@@ -430,14 +437,68 @@ pub fn findings_from_literal_until(
     program_source: &str,
     payload: &str,
     deadline: Deadline,
+    unordered: &[(usize, usize)],
 ) -> Vec<Finding> {
     if payload.is_empty() {
         return Vec::new();
     }
-    search(program_source, Some(payload), deadline)
+    search(program_source, Some(payload), deadline, unordered)
 }
 
-fn search(program_source: &str, literal: Option<&str>, deadline: Deadline) -> Vec<Finding> {
+/// Where the value on a path was last evaluated, for the execution-order
+/// filter (see [`super::order`]).
+#[derive(Clone, Copy, Default)]
+struct Reached {
+    /// The latest top-level statement.
+    top: Option<u32>,
+    /// The latest statement of a function, while the value has since
+    /// rested only on that function's own variables.
+    local: Option<Place>,
+}
+
+impl Reached {
+    /// The state after the value moves on to `node`, or `None` when that
+    /// step would run before the place the value came from.
+    fn step(mut self, node: &Node, places: &Places, scoping: &Scoping) -> Option<Reached> {
+        match node {
+            Node::Expr(at, _) => match places.of(*at) {
+                Some(place) if place.top_level() => {
+                    if self.top.is_some_and(|last| place.statement < last) {
+                        return None;
+                    }
+                    self.top = Some(place.statement);
+                    self.local = None;
+                }
+                Some(place) => {
+                    if self.local.is_some_and(|last| {
+                        last.region == place.region && place.statement < last.statement
+                    }) {
+                        return None;
+                    }
+                    self.local = Some(place);
+                }
+                None => self.local = None,
+            },
+            Node::Symbol(symbol) => {
+                if self
+                    .local
+                    .is_some_and(|last| places.region_of_symbol(scoping, *symbol) != last.region)
+                {
+                    self.local = None;
+                }
+            }
+            Node::Global(_) | Node::Property(_) | Node::Return(_) => self.local = None,
+        }
+        Some(self)
+    }
+}
+
+fn search(
+    program_source: &str,
+    literal: Option<&str>,
+    deadline: Deadline,
+    unordered: &[(usize, usize)],
+) -> Vec<Finding> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, program_source, SourceType::cjs()).parse();
     if parsed.panicked || deadline.passed() {
@@ -465,6 +526,8 @@ fn search(program_source: &str, literal: Option<&str>, deadline: Deadline) -> Ve
     };
     builder.visit_program(&parsed.program);
     let hops = builder.hops;
+    let places = Places::of_program(&parsed.program, unordered);
+    let scoping = semantic.scoping();
     if deadline.passed() {
         return Vec::new();
     }
@@ -481,13 +544,17 @@ fn search(program_source: &str, literal: Option<&str>, deadline: Deadline) -> Ve
         // path so far passed a `true` preserver.
         let start = key(source);
         // Each frame: the node, the next hop to try, whether a `true`
-        // preserver was passed, and the calls entered and not yet left.
-        let mut stack: Vec<(Node, usize, bool, Vec<u32>)> =
-            vec![(start.clone(), 0, false, Vec::new())];
+        // preserver was passed, the calls entered and not yet left, and
+        // where the value was last evaluated.
+        let Some(reached) = Reached::default().step(&start, &places, scoping) else {
+            continue;
+        };
+        let mut stack: Vec<(Node, usize, bool, Vec<u32>, Reached)> =
+            vec![(start.clone(), 0, false, Vec::new(), reached)];
         let mut path: Vec<Node> = vec![start.clone()];
         let mut on_path: HashSet<Node> = HashSet::from([start]);
         let mut reported: HashSet<(Node, bool)> = HashSet::new();
-        while let Some((node, next, strong, calls)) = stack.last().cloned() {
+        while let Some((node, next, strong, calls, reached)) = stack.last().cloned() {
             steps += 1;
             if steps > MAX_STEPS || (steps % Deadline::EVERY == 1 && deadline.passed()) {
                 return out;
@@ -557,9 +624,16 @@ fn search(program_source: &str, literal: Option<&str>, deadline: Deadline) -> Ve
                     if matches!(hop.to, Node::Global(_)) {
                         calls.clear();
                     }
-                    if allowed && path.len() < MAX_PATH && on_path.insert(hop.to.clone()) {
+                    // A step that ran before the one the value came
+                    // from is not a flow (the execution-order filter).
+                    let reached = reached.step(&hop.to, &places, scoping);
+                    if allowed
+                        && path.len() < MAX_PATH
+                        && let Some(reached) = reached
+                        && on_path.insert(hop.to.clone())
+                    {
                         path.push(hop.to.clone());
-                        stack.push((hop.to, 0, strong || hop.strong, calls));
+                        stack.push((hop.to, 0, strong || hop.strong, calls, reached));
                     }
                 }
                 None => {
@@ -686,6 +760,40 @@ mod tests {
         );
         // A source without a context is always reportable.
         assert_eq!(one("location = location.hash;").0, "location.hash");
+    }
+
+    #[test]
+    fn a_step_that_ran_before_its_value_existed_is_not_a_flow() {
+        let none = |code: &str| assert!(flows(code).is_empty(), "{code}: {:?}", flows(code));
+        let some = |code: &str| assert_eq!(flows(code).len(), 1, "{code}: {:?}", flows(code));
+        // Top level: statements run once, in order.
+        some("var x = location.hash; document.write(x);");
+        none("var x; document.write(x); x = location.hash;");
+        none("function id(v) { return v; } var y; document.write(y); y = id(location.hash);");
+        none("var o = {}; document.write(o.p); o.p = location.hash;");
+        // Code that repeats is one place.
+        some("var x; for (;;) { document.write(x); x = location.hash; }");
+        // A function may be called at any time.
+        some("var x; function f() { document.write(x); } x = location.hash; f();");
+        some("var x; function f() { document.write(x); x = location.hash; } f(); f();");
+        some("var x; setTimeout(function () { document.write(x); }); x = location.hash;");
+        some("var x; class K { constructor() { document.write(x); } } x = location.hash; new K();");
+        // Inside a function: its own variables live for one call.
+        some("function f() { var y = location.hash; document.write(y); }");
+        none("function f() { var y; document.write(y); y = location.hash; }");
+        none("var f = (a) => { let y; document.write(y); y = location.hash; };");
+        some("function f() { var y; while (a) { document.write(y); y = location.hash; } }");
+        some(
+            "function f() { var y; setTimeout(function () { document.write(y); }); y = location.hash; }",
+        );
+        some("function f() { var y; function g() { document.write(y); } y = location.hash; g(); }");
+        // A value kept outside the function outlives the call.
+        some("var o = {}; function f() { document.write(o.p); o.p = location.hash; }");
+        // Parts of a page with no place in document order are not judged.
+        let code = "document.write(x);\n;\nx = location.hash;";
+        assert!(findings_until(code, Deadline::none(), &[]).is_empty());
+        assert_eq!(findings_until(code, Deadline::none(), &[(0, 18)]).len(), 1);
+        assert_eq!(findings_until(code, Deadline::none(), &[(22, 39)]).len(), 1);
     }
 
     #[test]

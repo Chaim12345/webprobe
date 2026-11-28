@@ -21,6 +21,7 @@
 
 pub mod external;
 pub mod marks;
+mod order;
 pub mod report;
 pub mod tables;
 pub mod taint;
@@ -46,6 +47,11 @@ pub struct Unit {
     /// The absolute URL of the external script this unit is the body of;
     /// `start..end` is then the whole `src` attribute of its tag.
     pub external: Option<String>,
+    /// Its top-level statements run when the page is read, in document
+    /// order with the other such units: an inline `<script>` or an
+    /// external one that is not `defer`, `async` or a module. An event
+    /// handler attribute runs later, at any time.
+    pub in_order: bool,
 }
 
 const JAVASCRIPT_URL: &str = "javascript:";
@@ -120,6 +126,7 @@ pub fn script_units_with(
                 end: response.len(),
                 attribute: false,
                 external: None,
+                in_order: true,
             }]
         }
         "HTML" => html_units(body, body_at, external),
@@ -163,6 +170,8 @@ fn html_units(
     let (mut blocks, mut attributes) = (Vec::new(), Vec::new());
     // Inside an inline <script> whose text is JavaScript by Burp's test.
     let mut in_script = false;
+    // Whether that script runs in document order (not a module).
+    let mut block_in_order = true;
     for token in Tokenizer::new_with_emitter(body, emitter).flatten() {
         match token {
             Token::StartTag(tag) => {
@@ -176,6 +185,10 @@ fn html_units(
                     let javascript = attr("language")
                         .is_none_or(|language| language.eq_ignore_ascii_case("javascript"));
                     in_script = attr("src").is_none() && javascript && !tag.self_closing;
+                    let module =
+                        attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module"));
+                    let late = |name: &str| tag.attributes.contains_key(name.as_bytes());
+                    block_in_order = !module;
                     if let Some(src) = tag.attributes.get(b"src".as_slice())
                         && let Some((url, text)) = external(&String::from_utf8_lossy(&src.value))
                     {
@@ -185,6 +198,7 @@ fn html_units(
                             end: body_at + src.span.end,
                             attribute: false,
                             external: Some(url),
+                            in_order: !module && !late("defer") && !late("async"),
                         });
                     }
                     continue;
@@ -210,6 +224,7 @@ fn html_units(
                             end: body_at + value.span.end,
                             attribute: true,
                             external: None,
+                            in_order: false,
                         });
                     }
                 }
@@ -221,6 +236,7 @@ fn html_units(
                     end: body_at + text.span.end,
                     attribute: false,
                     external: None,
+                    in_order: block_in_order,
                 });
             }
             Token::EndTag(_) => in_script = false,
@@ -246,6 +262,9 @@ pub struct Program {
     pub source: String,
     /// For each unit in `source`: (offset in `source`, index of the unit).
     spans: Vec<(usize, usize)>,
+    /// The parts of `source` that are units whose top level has no place
+    /// in document order ([`Unit::in_order`] false).
+    pub unordered: Vec<(usize, usize)>,
     /// Units left out because they did not parse.
     pub skipped: Vec<Skipped>,
     /// Bindings the program declares (variables, functions, parameters).
@@ -313,6 +332,10 @@ impl Program {
                         program.source.push_str(SEPARATOR);
                     }
                     program.spans.push((program.source.len(), index));
+                    if !unit.in_order {
+                        let at = program.source.len();
+                        program.unordered.push((at, at + unit.text.len()));
+                    }
                     program.source.push_str(&unit.text);
                 }
             }
@@ -473,6 +496,7 @@ mod tests {
             end: 0,
             attribute: false,
             external: None,
+            in_order: true,
         }];
         let program = Program::build(&units);
         assert!(program.skipped.is_empty(), "{:?}", program.skipped);
@@ -534,6 +558,47 @@ mod tests {
             texts(&script_units(&raw)),
             ["var a = 1;", "var b = 2;", "go()"]
         );
+    }
+
+    #[test]
+    fn units_know_whether_they_run_in_document_order() {
+        let raw = response(
+            "text/html",
+            "",
+            b"<script>var a;</script><script type=module>var m;</script>\
+              <script src=a.js></script><script src=b.js defer></script>\
+              <script src=c.js async></script><script src=d.js type=\"module\"></script>\
+              <a onclick=\"go()\">x</a>",
+        );
+        let units = script_units_with(&raw, &mut |src| {
+            Some((
+                format!("http://shop.test/{src}"),
+                format!("var {};", &src[..1]),
+            ))
+        });
+        let order: Vec<(&str, bool)> = units
+            .iter()
+            .map(|u| (u.text.as_str(), u.in_order))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("var a;", true),
+                ("var m;", false),
+                ("var a;", true),
+                ("var b;", false),
+                ("var c;", false),
+                ("var d;", false),
+                ("go()", false),
+            ]
+        );
+        let program = Program::build(&units);
+        let unordered: Vec<&str> = program
+            .unordered
+            .iter()
+            .map(|(start, end)| &program.source[*start..*end])
+            .collect();
+        assert_eq!(unordered, ["var m;", "var b;", "var c;", "var d;", "go()"]);
     }
 
     #[test]
