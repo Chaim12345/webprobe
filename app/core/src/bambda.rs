@@ -17,7 +17,7 @@ use std::{
 
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 const MAX_INPUT: usize = 16 * 1024 * 1024;
-const MAX_SOURCE: usize = 128 * 1024;
+pub(crate) const MAX_SOURCE: usize = 128 * 1024;
 /// Maximum aggregate raw bytes passed to one JVM batch.
 pub const MAX_RAW_BATCH_BYTES: usize = 1024 * 1024;
 

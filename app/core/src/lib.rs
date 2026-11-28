@@ -5,6 +5,7 @@
 
 pub mod ai;
 pub mod bambda;
+pub mod bambda_active;
 pub mod bambda_library;
 pub mod bambda_rows;
 pub mod bambda_scan;

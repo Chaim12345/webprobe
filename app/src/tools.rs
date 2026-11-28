@@ -4575,7 +4575,7 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
 /// passive scan checks and whether each runs after every scan. They are
 /// written, tested and enabled in Extensions > Bambda library.
 fn bambda_checks(app: &mut App, ui: &mut Ui) {
-    use webprobe_core::bambda_library::{Function, Store};
+    use webprobe_core::bambda_library::Store;
     ui.add_space(14.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
@@ -4595,7 +4595,7 @@ fn bambda_checks(app: &mut App, ui: &mut Ui) {
         .bambdas
         .scripts
         .iter()
-        .filter(|s| s.function == Function::ScanCheckPassive)
+        .filter(|s| s.function.is_scan_check())
         .cloned()
         .collect();
     if checks.is_empty() {

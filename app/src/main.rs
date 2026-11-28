@@ -1033,6 +1033,8 @@ fn load_startup_extensions(
     // WEBPROBE_NO_EXTENSIONS=1 (QA runs).
     if env("WEBPROBE_NO_EXTENSIONS").is_none() {
         webprobe_core::ext_store::load_all(shared);
+        // S-03: the enabled active Bambda scan checks run as extensions.
+        webprobe_core::bambda_active::load_enabled_in_background(shared);
     }
 }
 
