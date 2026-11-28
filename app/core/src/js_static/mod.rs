@@ -18,6 +18,7 @@
 //! tables are stage S2. External scripts (`<script src>`) are not fetched.
 
 pub mod marks;
+pub mod report;
 pub mod tables;
 pub mod taint;
 

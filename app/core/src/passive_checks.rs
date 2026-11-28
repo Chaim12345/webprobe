@@ -102,6 +102,31 @@ macro_rules! unit {
     };
 }
 
+macro_rules! static_js {
+    ($n:literal) => {
+        PassiveCheck {
+            def: CheckDef {
+                id: crate::js_static::report::CHECKS[$n].id,
+                name: crate::js_static::report::CHECKS[$n].name,
+                sev: crate::js_static::report::CHECKS[$n].sev,
+                confidence: crate::js_static::report::CHECKS[$n].confidence,
+            },
+            run: |cx, v| static_js_issues($n, cx, v),
+        }
+    };
+}
+
+/// S-04: the static JavaScript analysis findings of one DOM issue family
+/// for this response, as scanner issues.
+fn static_js_issues(family: usize, cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    for found in crate::js_static::report::family_issues(family, cx.resp) {
+        let mut issue = mk(found.sev, found.name, cx.e, found.detail);
+        issue.confidence = found.confidence.into();
+        issue.ident = found.ident;
+        v.push(issue);
+    }
+}
+
 /// Every passive check, in run (and report) order.
 pub(crate) static PASSIVE_CHECKS: &[PassiveCheck] = &[
     unit!(CH_CSRF, csrf_form_token),
@@ -212,6 +237,22 @@ pub(crate) static PASSIVE_CHECKS: &[PassiveCheck] = &[
     unit!(CH_JWT_WEAK_SECRET, jwt_weak_secret),
     unit!(CH_JWT_PRIVATE_KEY, jwt_private_key),
     unit!(CH_SSN, ssn),
+    // S-04: static JavaScript analysis, one unit per DOM issue family.
+    static_js!(0),
+    static_js!(1),
+    static_js!(2),
+    static_js!(3),
+    static_js!(4),
+    static_js!(5),
+    static_js!(6),
+    static_js!(7),
+    static_js!(8),
+    static_js!(9),
+    static_js!(10),
+    static_js!(11),
+    static_js!(12),
+    static_js!(13),
+    static_js!(14),
     unit!(
         crate::scan::retirejs::CH_VULNERABLE_JS,
         crate::scan::retirejs::run
@@ -3178,6 +3219,59 @@ mod tests {
         check(
             pack::CH_PASSWORD_LATER,
             &ex("/profile", true, HTML, "<input value=S3cretPass>"),
+        );
+    }
+}
+
+#[cfg(test)]
+mod static_js_tests {
+    /// Through the passive scan entry point: nothing unless the setting
+    /// is on, and each check can still be switched off on its own.
+    #[test]
+    fn the_static_js_checks_run_only_when_the_setting_is_on() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>document.write(location.hash);</script>".to_vec();
+        let entry = crate::net::HistEntry {
+            id: 7,
+            host: "shop.test".into(),
+            path: "/p?x=1".into(),
+            resp_raw: Some(raw.into()),
+            ..Default::default()
+        };
+        let mut config = crate::scan_config::ScanConfig::default();
+        let run = |config: &crate::scan_config::ScanConfig| {
+            crate::scan::passive_check_with(&entry, &|id| config.check_enabled(id), None)
+                .into_iter()
+                .filter(|i| i.name == "Cross-site scripting (DOM-based)")
+                .collect::<Vec<_>>()
+        };
+        assert!(!config.check_enabled("passive.static-js.xss"));
+        assert!(run(&config).is_empty(), "off by default");
+        config.static_js = true;
+        let found = run(&config);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].host.as_str(), found[0].path.as_str()),
+            ("shop.test", "/p")
+        );
+        assert_eq!(found[0].type_id, 0x0020_0310);
+        assert_eq!(
+            (found[0].sev.as_str(), found[0].confidence.as_str()),
+            ("high", "Firm")
+        );
+        assert_eq!(found[0].evidence.len(), 1);
+        config
+            .disabled_checks
+            .insert("passive.static-js.xss".into());
+        assert!(run(&config).is_empty(), "one family switched off");
+        // The setting is saved with the project and read back.
+        let mut saved = crate::scan_config::ProjectScanner::default();
+        config.save_into(&mut saved);
+        assert!(saved.static_js_analysis);
+        assert!(crate::scan_config::ScanConfig::from_saved(&saved).static_js);
+        let old: crate::scan_config::ProjectScanner = serde_json::from_str("{}").unwrap();
+        assert!(
+            !old.static_js_analysis,
+            "an older project loads with it off"
         );
     }
 }

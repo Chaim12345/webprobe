@@ -19,6 +19,9 @@ pub struct ProjectScanner {
     /// Check ids switched off in the scan configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_checks: Vec<String>,
+    /// S-04: "Use static JavaScript analysis" (off unless turned on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub static_js_analysis: bool,
     /// Insertion point types switched off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_insertion_points: Vec<String>,
@@ -72,6 +75,7 @@ impl Default for ProjectScanner {
             accuracy: 1,
             extra_checks: false,
             disabled_checks: Vec::new(),
+            static_js_analysis: false,
             disabled_insertion_points: Vec::new(),
             crawl_max_depth: None,
             crawl_max_locations: None,
@@ -117,6 +121,10 @@ pub const NESTED_LABEL: &str = "Use nested insertion points";
 pub struct ScanConfig {
     /// Check ids (see `scan::check_catalogue`) that do not run.
     pub disabled_checks: BTreeSet<String>,
+    /// S-04: "Use static JavaScript analysis". Off unless the user turns
+    /// it on (Burp's `use_static_analysis`); it gates every check whose id
+    /// starts with [`crate::js_static::report::ID_PREFIX`].
+    pub static_js: bool,
     /// Insertion point type keys (see [`INSERTION_TYPES`]) not attacked.
     pub disabled_insertion: BTreeSet<String>,
     /// Crawl limits for "Crawl and audit" scans.
@@ -182,6 +190,9 @@ impl CrawlLimits {
 
 impl ScanConfig {
     pub fn check_enabled(&self, id: &str) -> bool {
+        if id.starts_with(crate::js_static::report::ID_PREFIX) && !self.static_js {
+            return false;
+        }
         !self.disabled_checks.contains(id)
     }
 
@@ -208,6 +219,7 @@ impl ScanConfig {
         let d = CrawlLimits::default();
         ScanConfig {
             disabled_checks: s.disabled_checks.iter().cloned().collect(),
+            static_js: s.static_js_analysis,
             disabled_insertion: s.disabled_insertion_points.iter().cloned().collect(),
             crawl: CrawlLimits {
                 max_depth: s.crawl_max_depth.unwrap_or(d.max_depth).clamp(1, 50),
@@ -234,6 +246,7 @@ impl ScanConfig {
     /// Write this configuration into a project's scanner section.
     pub fn save_into(&self, s: &mut ProjectScanner) {
         s.disabled_checks = self.disabled_checks.iter().cloned().collect();
+        s.static_js_analysis = self.static_js;
         s.disabled_insertion_points = self.disabled_insertion.iter().cloned().collect();
         s.crawl_max_depth = Some(self.crawl.max_depth);
         s.crawl_max_locations = Some(self.crawl.max_locations);

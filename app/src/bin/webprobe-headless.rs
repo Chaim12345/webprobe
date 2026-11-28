@@ -41,7 +41,7 @@ use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--static-js] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -448,10 +448,16 @@ fn proxy(mut args: Vec<String>) {
     let bambda_filter = take_opt(&mut args, "--bambda-filter");
     let bambda_column = take_opt(&mut args, "--bambda-column");
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
+    let static_js = take_flag(&mut args, "--static-js");
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
+    if static_js {
+        webprobe_core::scan_config::shared_config(&shared)
+            .lock()
+            .static_js = true;
+    }
     webprobe_core::scan_config::shared_config(&shared)
         .lock()
         .http
@@ -594,6 +600,8 @@ fn scan_urls(mut args: Vec<String>) {
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
     // AR-02: keep the scan as a project the desktop app can open.
     let project_file = take_opt(&mut args, "--project");
+    // S-04: static JavaScript analysis (off unless asked for).
+    let static_js = take_flag(&mut args, "--static-js");
     let speed = match take_opt(&mut args, "--speed").as_deref() {
         None | Some("normal") => 1,
         Some("fast") => 0,
@@ -612,6 +620,11 @@ fn scan_urls(mut args: Vec<String>) {
         .http
         .http2_enabled = http.http2_enabled;
     apply_scan_configs(&shared, &scan_configs);
+    if static_js {
+        webprobe_core::scan_config::shared_config(&shared)
+            .lock()
+            .static_js = true;
+    }
     // S-03: enabled active Bambda checks take part in this scan, so they
     // are loaded before it starts.
     let active_checks = webprobe_core::bambda_active::load_enabled(&shared);
