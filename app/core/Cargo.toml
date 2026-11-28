@@ -1,5 +1,7 @@
 [package]
 name = "webprobe-core"
+# Never published: a private application, not a crates.io library.
+publish = false
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -52,3 +54,6 @@ yaml_serde = "0.10.7"
 # as futures on a dedicated tokio thread, a semaphore probe pool and
 # queued-task aborts and cooperative blocking-body cancellation (core/src/rt.rs).
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+bolero = "0.13"

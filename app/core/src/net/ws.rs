@@ -44,6 +44,10 @@ pub fn ws_frame_header(buf: &[u8]) -> Option<(u8, bool, usize, usize)> {
         offset += 8;
     }
     if masked {
+        // The mask key is part of the header: without it, it is incomplete.
+        if buf.len() < offset + 4 {
+            return None;
+        }
         offset += 4;
     }
     Some((buf[0], masked, offset, len))

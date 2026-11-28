@@ -1669,6 +1669,25 @@ pub fn describe(i: &Interaction) -> String {
 mod tests {
     use super::*;
 
+    /// A hostile DNS client must not be able to panic the listener.
+    #[test]
+    fn dns_query_parser_never_panics_on_random_packets() {
+        bolero::check!().for_each(|packet: &[u8]| {
+            if let Ok(query) = parse_dns_query(packet) {
+                let _ = build_dns_response(&query);
+            }
+        });
+    }
+
+    /// Nor may a hostile HTTP client panic the HTTP listener's parser.
+    #[test]
+    fn http_request_parser_never_panics_on_random_bytes() {
+        bolero::check!().for_each(|bytes: &[u8]| {
+            let _ = parse_http_request(bytes);
+            let _ = decode_chunked_body(bytes);
+        });
+    }
+
     /// Review finding 14: only interactions newer than the last matched one
     /// are handed out, oldest first.
     #[test]
