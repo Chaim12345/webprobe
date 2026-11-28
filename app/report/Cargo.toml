@@ -19,3 +19,4 @@ test-ca = ["webprobe-core/test-ca"]
 webprobe-core = { path = "../core" }
 serde_json.workspace = true
 time.workspace = true
+serde-sarif = "0.8"

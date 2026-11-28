@@ -36,11 +36,7 @@ impl ReportDialog {
 
 /// `<cwd>/webprobe-report.html|xml`.
 pub fn default_report_path(fmt: ReportFormat) -> String {
-    let ext = if fmt == ReportFormat::Html {
-        "html"
-    } else {
-        "xml"
-    };
+    let ext = fmt.extension();
     std::env::current_dir()
         .map(|d| {
             d.join(format!("webprobe-report.{ext}"))
@@ -51,14 +47,12 @@ pub fn default_report_path(fmt: ReportFormat) -> String {
 }
 
 fn swap_extension(path: &str, fmt: ReportFormat) -> String {
-    let ext = if fmt == ReportFormat::Html {
-        "html"
-    } else {
-        "xml"
-    };
+    let ext = fmt.extension();
     let p = Path::new(path);
     match p.extension().and_then(|e| e.to_str()) {
-        Some("html") | Some("htm") | Some("xml") => p.with_extension(ext).display().to_string(),
+        Some("html") | Some("htm") | Some("xml") | Some("sarif") => {
+            p.with_extension(ext).display().to_string()
+        }
         _ => path.to_string(),
     }
 }
@@ -112,6 +106,11 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                     let before = o.format;
                     ui.radio_value(&mut o.format, ReportFormat::Html, "Generate report (HTML)");
                     ui.radio_value(&mut o.format, ReportFormat::Xml, "Export issue data (XML)");
+                    ui.radio_value(
+                        &mut o.format,
+                        ReportFormat::Sarif,
+                        "Export for CI tools (SARIF)",
+                    );
                     ui.add_enabled(
                         o.format == ReportFormat::Xml,
                         egui::Checkbox::new(&mut o.base64, "Base64-encode requests and responses"),
