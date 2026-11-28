@@ -56,6 +56,22 @@ pub(crate) struct WaitingPage {
 const MAX_WAITING_PAGES: usize = 16;
 const MAX_WAITING_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
+/// The URL of an exchange, as [`crate::js_static::resolve`] writes URLs.
+pub(crate) fn url_of(e: &HistEntry) -> Option<String> {
+    let scheme = if e.https { "https" } else { "http" };
+    let host = if e.host.contains(':') {
+        format!("[{}]", e.host)
+    } else {
+        e.host.clone()
+    };
+    let path = if e.path.starts_with('/') {
+        &e.path
+    } else {
+        "/"
+    };
+    crate::js_static::resolve(&format!("{scheme}://{host}:{}{path}", e.port), "")
+}
+
 /// burp.Zcn0.storePasswordFieldName(String): a value that is likely a real
 /// password: 6 characters or more and not one of Burp's placeholders.
 fn password_like(v: &str) -> bool {
@@ -66,6 +82,19 @@ impl PassiveState {
     pub fn clear(&self) {
         self.forms.lock().clear();
         *self.static_js.lock() = StaticJs::default();
+    }
+
+    /// For [`crate::js_static::report::analyse_page`] and its variants:
+    /// the external scripts of the page at `page_url` seen so far.
+    pub(crate) fn scripts_of<'a>(
+        &'a self,
+        page_url: &'a str,
+    ) -> impl FnMut(&str) -> Option<(String, String)> + 'a {
+        move |src| {
+            let url = crate::js_static::resolve(page_url, src)?;
+            let text = self.script(&url)?;
+            Some((url, text.to_string()))
+        }
     }
 
     /// The text of the script response seen at `url`.
