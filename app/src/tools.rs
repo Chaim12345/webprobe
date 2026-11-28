@@ -4568,4 +4568,74 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    bambda_checks(app, ui);
+}
+
+/// Extensions > Custom scan checks, second half (S-03): the saved Bambda
+/// passive scan checks and whether each runs after every scan. They are
+/// written, tested and enabled in Extensions > Bambda library.
+fn bambda_checks(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::bambda_library::{Function, Store};
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Custom scan checks (Bambdas)")
+                .strong()
+                .size(14.0)
+                .color(theme::ink()),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new("A Bambda passive scan check is Java that returns an AuditResult for one exchange; what it raises is reported as \"Bambda generated issue\". Write, test and enable checks in Extensions > Bambda library.").size(12.5).color(theme::ink_dim()));
+    });
+    app.bambdas.ensure_loaded();
+    let checks: Vec<_> = app
+        .bambdas
+        .scripts
+        .iter()
+        .filter(|s| s.function == Function::ScanCheckPassive)
+        .cloned()
+        .collect();
+    if checks.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("No Bambda scan checks are saved.")
+                    .size(12.5)
+                    .color(theme::ink_hint()),
+            );
+        });
+        return;
+    }
+    // Which are enabled is read from the library's trust file about once a
+    // second, not every frame.
+    let id = egui::Id::unique("bambda_scan_check_states");
+    let now = ui.input(|i| i.time);
+    let cached: Option<(f64, Vec<bool>)> = ui.data(|d| d.get_temp(id));
+    let enabled = match cached {
+        Some((at, states)) if now - at < 1.0 && states.len() == checks.len() => states,
+        _ => {
+            let store = Store::default_store();
+            let states: Vec<bool> = checks.iter().map(|c| store.is_enabled(c)).collect();
+            ui.data_mut(|d| d.insert_temp(id, (now, states.clone())));
+            states
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        egui::Grid::new("bambda_scan_checks")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("Name");
+                ui.strong("Runs after every scan");
+                ui.end_row();
+                for (check, on) in checks.iter().zip(enabled) {
+                    ui.label(&check.name).on_hover_text(&check.id);
+                    ui.label(if on { "Yes" } else { "No" });
+                    ui.end_row();
+                }
+            });
+    });
 }
