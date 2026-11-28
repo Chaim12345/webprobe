@@ -1102,21 +1102,15 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
             match code {
                 0 => send_row_to_repeater(app, &r, &state.target),
                 1 => {
-                    app.comparer
-                        .items
-                        .push(String::from_utf8_lossy(&r.request).into_owned());
+                    app.comparer.push_bytes(&r.request);
                     crate::feedback::toast(
                         crate::feedback::Level::Success,
                         "Request sent to Comparer",
                     );
                 }
                 2 => {
-                    app.comparer.items.push(
-                        r.response
-                            .as_ref()
-                            .map(|b| String::from_utf8_lossy(b).into_owned())
-                            .unwrap_or_default(),
-                    );
+                    app.comparer
+                        .push_bytes(r.response.as_deref().unwrap_or_default());
                     crate::feedback::toast(
                         crate::feedback::Level::Success,
                         "Response sent to Comparer",

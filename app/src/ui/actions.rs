@@ -384,16 +384,16 @@ pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
             app.tab = Tab::Sequencer;
         }
         "cmp_req" => {
-            app.comparer.items.push(request_for_tools(&e.req_raw));
+            {
+                let text = request_for_tools(&e.req_raw);
+                app.comparer
+                    .push_bytes(&util::restore_binary_body(text.as_bytes()));
+            }
             app.tab = Tab::Comparer;
         }
         "cmp_resp" => {
-            app.comparer.items.push(
-                e.resp_raw
-                    .as_ref()
-                    .map(|r| String::from_utf8_lossy(r).into_owned())
-                    .unwrap_or_default(),
-            );
+            app.comparer
+                .push_bytes(e.resp_raw.as_deref().unwrap_or_default());
             app.tab = Tab::Comparer;
         }
         _ => {}

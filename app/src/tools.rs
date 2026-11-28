@@ -3612,7 +3612,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     let ed = &data.editors;
     app.intr_target = ed.intruder_target.clone();
-    app.comparer.items = ed.comparer_items.clone();
+    app.comparer.set_items(ed.comparer_items.clone());
     if !ed.macro_name.is_empty() {
         app.macro_name = ed.macro_name.clone();
     }

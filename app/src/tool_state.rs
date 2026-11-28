@@ -6,6 +6,10 @@ use std::sync::Arc;
 pub struct ComparerState {
     /// Comparer items (shown in both tables), selections, comparison window.
     pub items: Vec<String>,
+    /// The bytes of an item whose text is lossy (a binary body, a binary
+    /// file), by position in `items`; kept in step by the methods below.
+    /// Not saved with the project.
+    pub raws: Vec<Option<Vec<u8>>>,
     pub sel1: Option<usize>,
     pub sel2: Option<usize>,
     pub table1: table::TableState,
@@ -24,10 +28,63 @@ pub struct ComparerState {
     /// Which Compare button opened the window (Words, Bytes, Characters).
     pub unit_label: &'static str,
 }
+impl ComparerState {
+    /// Add an item from bytes (a response, a file): shown as text, compared
+    /// and measured as the bytes.
+    pub fn push_bytes(&mut self, raw: &[u8]) {
+        self.raws.resize(self.items.len(), None);
+        let text = String::from_utf8_lossy(raw).into_owned();
+        self.raws
+            .push((text.as_bytes() != raw).then(|| raw.to_vec()));
+        self.items.push(text);
+    }
+
+    /// The bytes item `i` stands for.
+    pub fn bytes_of(&self, i: usize) -> Vec<u8> {
+        match self.raws.get(i) {
+            Some(Some(raw)) => raw.clone(),
+            _ => self
+                .items
+                .get(i)
+                .map(|t| t.as_bytes().to_vec())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The length of item `i` in bytes.
+    pub fn len_of(&self, i: usize) -> usize {
+        match self.raws.get(i) {
+            Some(Some(raw)) => raw.len(),
+            _ => self.items.get(i).map_or(0, String::len),
+        }
+    }
+
+    pub fn remove(&mut self, i: usize) {
+        if i < self.items.len() {
+            self.items.remove(i);
+            if i < self.raws.len() {
+                self.raws.remove(i);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.raws.clear();
+    }
+
+    /// Replace the items with text ones (a loaded project).
+    pub fn set_items(&mut self, items: Vec<String>) {
+        self.items = items;
+        self.raws.clear();
+    }
+}
+
 impl Default for ComparerState {
     fn default() -> Self {
         Self {
             items: Vec::new(),
+            raws: Vec::new(),
             sel1: None,
             sel2: None,
             table1: table::TableState::sorted(),
