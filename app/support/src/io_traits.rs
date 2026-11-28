@@ -169,3 +169,65 @@ impl<S: ProxyIo> ProxyIo for Preloaded<S> {
         self.pending.is_empty() && self.inner.peer_closed()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::{Shutdown, TcpListener};
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        (server, client)
+    }
+
+    /// Look for up to two seconds: the FIN travels through the kernel.
+    fn eventually(mut check: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        check()
+    }
+
+    #[test]
+    fn an_open_connection_is_not_closed_with_or_without_unread_data() {
+        let (server, mut client) = pair();
+        assert!(!tcp_closed(&server));
+        client.write_all(b"unread").unwrap();
+        assert!(!eventually(|| tcp_closed(&server)));
+    }
+
+    /// F9 (#241): a clean TLS close arrives as a close_notify record followed
+    /// by FIN, so unread bytes sit in front of the FIN. A peek reports data;
+    /// the Linux path must still see the close.
+    #[test]
+    fn a_fin_behind_unread_data_is_seen_where_the_kernel_reports_it() {
+        let (server, mut client) = pair();
+        client.write_all(b"close_notify stand-in").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let seen = eventually(|| tcp_closed(&server));
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert!(seen, "POLLRDHUP reports the FIN behind unread data");
+        } else {
+            // The peek fallback sees the unread bytes, not the FIN: the
+            // documented gap on other platforms.
+            assert!(!seen);
+        }
+        // The bytes were not consumed by looking.
+        let mut b = [0u8; 5];
+        assert_eq!(server.peek(&mut b).unwrap(), 5);
+    }
+
+    #[test]
+    fn a_fin_with_nothing_unread_is_seen_everywhere() {
+        let (server, client) = pair();
+        client.shutdown(Shutdown::Write).unwrap();
+        assert!(eventually(|| tcp_closed(&server)));
+    }
+}
