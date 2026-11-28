@@ -12,6 +12,7 @@ use webprobe_core::{
 
 const FILTER: &str = "if (!requestResponse.hasResponse()) return false;\nreturn requestResponse.response().statusCode() >= 400;";
 const CHECK: &str = "if (!requestResponse.hasResponse()) return null;\nif (!requestResponse.response().hasHeader(\"X-Debug\")) return null;\nreturn AuditResult.auditResult(AuditIssue.auditIssue(\"Debug header in response\", \"The response carries an X-Debug header.\", null, requestResponse.request().url(), AuditIssueSeverity.LOW, AuditIssueConfidence.CERTAIN, null, null, AuditIssueSeverity.LOW));";
+const ACTIVE_CHECK: &str = "HttpRequest probe = insertionPoint.buildHttpRequestWithPayload(ByteArray.byteArray(\"wp'\\\"<probe>\"));\nHttpRequestResponse got = http.sendRequest(probe);\nif (got.response() == null || !got.response().bodyToString().contains(\"wp'\\\"<probe>\")) return null;\nreturn AuditResult.auditResult(AuditIssue.auditIssue(\"Input reflected unencoded\", \"The \" + insertionPoint.name() + \" insertion point returns quotes and angle brackets unencoded.\", null, requestResponse.request().url(), AuditIssueSeverity.LOW, AuditIssueConfidence.TENTATIVE, null, null, AuditIssueSeverity.LOW, got));";
 const COLUMN: &str = "if (!requestResponse.hasResponse()) return \"\";\nreturn requestResponse.response().headerValue(\"Server\");";
 
 /// The public result-state seam: failed jobs never replace a good snapshot.
@@ -140,6 +141,20 @@ impl State {
                 let result = (|| {
                     let java = webprobe_core::paths::java().map_err(|e| e.to_string())?;
                     let api = webprobe_core::paths::montoya_jar().map_err(|e| e.to_string())?;
+                    if script.function.is_active() {
+                        // An active check sends requests during a scan, so
+                        // there is nothing to preview on history: this
+                        // checks that it compiles.
+                        let dir = std::env::temp_dir().join(format!(
+                            "webprobe-bambda-compile-{}-{}",
+                            std::process::id(),
+                            webprobe_core::util::rnd_id(6)
+                        ));
+                        let built = webprobe_core::bambda_active::build(&java, &api, &script, &dir);
+                        let _ = std::fs::remove_dir_all(&dir);
+                        built.map_err(|e| e.to_string())?;
+                        return Ok((Vec::new(), 0, None));
+                    }
                     let program = Program::compile_cancellable(
                         &java,
                         &api,
@@ -275,6 +290,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                     }
                 });
                 if let Some(script) = selected { state.select(script); }
+                if ui.add_enabled(allow_switch, egui::Button::new("New active scan check")).clicked() { let mut script = Script::new("Untitled active check".into(), Function::ScanCheckActive, ACTIVE_CHECK.into()); script.location = webprobe_core::bambda_library::Location::Scanner; state.select(script); }
             });
             ui.horizontal(|ui| {
                 ui.label(".bambda file:");
@@ -294,8 +310,10 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                         ui.selectable_value(&mut script.function, Function::ViewFilter, "View filter");
                         ui.selectable_value(&mut script.function, Function::CustomColumn, "Custom column");
                         ui.selectable_value(&mut script.function, Function::ScanCheckPassive, "Passive scan check");
+                        ui.selectable_value(&mut script.function, Function::ScanCheckActive, "Active scan check (per insertion point)");
+                        ui.selectable_value(&mut script.function, Function::ScanCheckActivePerRequest, "Active scan check (per request)");
                         // The location follows the function, as in Burp's files.
-                        script.location = if script.function == Function::ScanCheckPassive {
+                        script.location = if script.function.is_scan_check() {
                             webprobe_core::bambda_library::Location::Scanner
                         } else {
                             webprobe_core::bambda_library::Location::ProxyHttpHistory
@@ -339,13 +357,15 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
             ui.separator();
             if state.editor.is_some() {
                 ui.checkbox(&mut state.trusted, "I trust this Java code to access my files and network");
-                if ui.add_enabled(state.trusted, egui::Button::new("Compile and preview recent HTTP history")).clicked() { state.preview(shared.clone(), ui.ctx().clone(), false); }
+                let active = state.editor.as_ref().is_some_and(|s| s.function.is_active());
+                let label = if active { "Check that it compiles" } else { "Compile and preview recent HTTP history" };
+                if ui.add_enabled(state.trusted, egui::Button::new(label)).on_hover_text(if active { "An active check sends requests during a scan, so it cannot be previewed on history. This compiles it and shows the compiler's messages." } else { "Compiles the script and runs it on recent HTTP history." }).clicked() { state.preview(shared.clone(), ui.ctx().clone(), false); }
                 if state.editor.as_ref().is_some_and(|s| s.function == Function::ScanCheckPassive)
                     && ui.add_enabled(state.trusted, egui::Button::new("Run check on HTTP history and report issues")).on_hover_text("Runs the check on the newest 200 exchanges and adds what it raises to the issue list as \"Bambda generated issue\".").clicked()
                 { state.preview(shared.clone(), ui.ctx().clone(), true); }
                 // S-03: run this saved check after every scan. The tick is
                 // stored against the saved source, so an edit withdraws it.
-                if let Some(script) = state.editor.clone().filter(|s| s.function == Function::ScanCheckPassive) {
+                if let Some(script) = state.editor.clone().filter(|s| s.function.is_scan_check()) {
                     let saved = state.scripts.contains(&script);
                     let key = egui::Id::unique(("bambda_enabled", script.id.clone(), webprobe_core::bambda_library::fingerprint(&script.source)));
                     let mut on = ui.data_mut(|d| d.get_temp::<bool>(key)).unwrap_or_else(|| {
@@ -354,13 +374,19 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                         on
                     });
                     let was = on;
-                    ui.add_enabled(saved && (state.trusted || was), egui::Checkbox::new(&mut on, "Run this check automatically after every scan"))
-                        .on_hover_text("Runs on the items of each scan, from the desktop and from webprobe-headless. Needs the check saved and the trust box ticked. Editing the check turns this off.");
+                    let active = script.function.is_active();
+                    ui.add_enabled(saved && (state.trusted || was), egui::Checkbox::new(&mut on, if active { "Run this check in every active scan" } else { "Run this check automatically after every scan" }))
+                        .on_hover_text(if active { "Loads the check as a scan extension: every active scan runs it, from the desktop and from webprobe-headless. Needs the check saved and the trust box ticked. Editing the check turns this off." } else { "Runs on the items of each scan, from the desktop and from webprobe-headless. Needs the check saved and the trust box ticked. Editing the check turns this off." });
                     if on != was {
                         match store().set_enabled(&script, on) {
                             Ok(()) => {
                                 ui.data_mut(|d| d.insert_temp(key, on));
                                 state.status = if on { "This check now runs after every scan.".into() } else { "This check no longer runs automatically.".into() };
+                                if active {
+                                    // Load or unload it now, not at the next start.
+                                    webprobe_core::bambda_active::load_enabled_in_background(&shared);
+                                    state.status = if on { "This check is being loaded; active scans will run it.".into() } else { "This check is being unloaded.".into() };
+                                }
                             }
                             Err(e) => state.status = e.to_string(),
                         }

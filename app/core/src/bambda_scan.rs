@@ -10,7 +10,7 @@ use std::time::Duration;
 use webprobe_support::issues::{ScanEvidence, ScanIssue};
 
 /// Burp's name for an issue a Bambda scan check raises.
-pub const ISSUE_NAME: &str = "Bambda generated issue";
+pub const ISSUE_NAME: &str = webprobe_support::issues::BAMBDA_ISSUE_NAME;
 
 /// What one run over a set of exchanges produced.
 #[derive(Default)]

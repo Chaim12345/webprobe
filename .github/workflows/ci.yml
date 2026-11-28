@@ -108,6 +108,12 @@ jobs:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
         run: cargo test -p webprobe-core --locked ext_host::tests::montoya_ -- --test-threads=1
+      - name: Active Bambda scan check in a real JVM (required)
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        env:
+          WEBPROBE_REQUIRE_JAVA: '1'
+          WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
+        run: cargo test -p webprobe-core --locked --lib bambda_active -- --test-threads=1
   # Known-vulnerable dependencies fail the build (issue #251). Unmaintained
   # crates are reported as warnings and do not fail it.
   advisories:

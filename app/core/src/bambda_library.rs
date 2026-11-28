@@ -12,20 +12,43 @@ pub enum Function {
     /// S-03: a passive scan check, run once per audited exchange.
     #[serde(rename = "SCAN_CHECK_PASSIVE_PER_REQUEST")]
     ScanCheckPassive,
+    /// S-03: an active scan check, run once per insertion point.
+    #[serde(rename = "SCAN_CHECK_ACTIVE_PER_INSERTION_POINT")]
+    ScanCheckActive,
+    /// S-03: an active scan check, run once per audited request.
+    #[serde(rename = "SCAN_CHECK_ACTIVE_PER_REQUEST")]
+    ScanCheckActivePerRequest,
 }
 impl Function {
     pub fn kind(self) -> crate::bambda::Kind {
         match self {
             Self::ViewFilter => crate::bambda::Kind::Filter,
             Self::CustomColumn => crate::bambda::Kind::Column,
-            Self::ScanCheckPassive => crate::bambda::Kind::PassiveCheck,
+            // An active check is not run by the one-shot runner (see
+            // `bambda_active`); callers ask `is_active` first.
+            Self::ScanCheckPassive | Self::ScanCheckActive | Self::ScanCheckActivePerRequest => {
+                crate::bambda::Kind::PassiveCheck
+            }
         }
+    }
+    /// A scan check that sends requests during a scan.
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::ScanCheckActive | Self::ScanCheckActivePerRequest
+        )
+    }
+    /// Any kind of scan check.
+    pub fn is_scan_check(self) -> bool {
+        self == Self::ScanCheckPassive || self.is_active()
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::ViewFilter => "View filter",
             Self::CustomColumn => "Custom column",
             Self::ScanCheckPassive => "Passive scan check",
+            Self::ScanCheckActive => "Active scan check (per insertion point)",
+            Self::ScanCheckActivePerRequest => "Active scan check (per request)",
         }
     }
 }
@@ -272,6 +295,15 @@ impl Store {
 
     /// The saved passive scan checks that are enabled as saved.
     pub fn enabled_passive_checks(&self) -> Vec<Script> {
+        self.enabled_checks(|f| f == Function::ScanCheckPassive)
+    }
+
+    /// The saved active scan checks that are enabled as saved.
+    pub fn enabled_active_checks(&self) -> Vec<Script> {
+        self.enabled_checks(Function::is_active)
+    }
+
+    fn enabled_checks(&self, wanted: impl Fn(Function) -> bool) -> Vec<Script> {
         let trust = self.trust();
         if trust.is_empty() {
             return Vec::new();
@@ -280,10 +312,7 @@ impl Store {
             .map(|report| report.scripts)
             .unwrap_or_default()
             .into_iter()
-            .filter(|s| {
-                s.function == Function::ScanCheckPassive
-                    && trust.get(&s.id) == Some(&fingerprint(&s.source))
-            })
+            .filter(|s| wanted(s.function) && trust.get(&s.id) == Some(&fingerprint(&s.source)))
             .collect()
     }
 }

@@ -612,6 +612,12 @@ fn scan_urls(mut args: Vec<String>) {
         .http
         .http2_enabled = http.http2_enabled;
     apply_scan_configs(&shared, &scan_configs);
+    // S-03: enabled active Bambda checks take part in this scan, so they
+    // are loaded before it starts.
+    let active_checks = webprobe_core::bambda_active::load_enabled(&shared);
+    if active_checks > 0 {
+        eprintln!("{active_checks} Bambda active scan check(s) loaded");
+    }
     let pump = collaborator.map(|server| start_collaborator(&shared, &server));
     let started = Instant::now();
     scan::crawl_and_audit(&shared, &args, !crawl);

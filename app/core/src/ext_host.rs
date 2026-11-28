@@ -779,10 +779,25 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
     if let Some(r) = v["remediation"].as_str().filter(|r| !r.is_empty()) {
         detail.push_str(&format!("<p><b>Remediation:</b> {r}</p>"));
     }
-    detail.push_str(&format!(
-        "<p>Reported by the extension {}.</p>",
-        crate::util::html_encode(extension)
-    ));
+    // S-03: an active Bambda check runs as an extension; what it raises is
+    // a Bambda issue, with the script's issue name leading the detail.
+    let bambda = extension.starts_with(webprobe_support::issues::BAMBDA_CHECK_EXTENSION_PREFIX);
+    if bambda {
+        // The host's name is "<prefix><script name> (<build directory>)".
+        let script = extension
+            .strip_prefix(webprobe_support::issues::BAMBDA_CHECK_EXTENSION_PREFIX)
+            .unwrap_or(extension);
+        let script = script.rsplit_once(" (").map_or(script, |(name, _)| name);
+        detail.push_str(&format!(
+            "<p>Reported by the Bambda scan check {}.</p>",
+            crate::util::html_encode(script)
+        ));
+    } else {
+        detail.push_str(&format!(
+            "<p>Reported by the extension {}.</p>",
+            crate::util::html_encode(extension)
+        ));
+    }
     let confidence = match v["confidence"].as_str().unwrap_or("FIRM") {
         "CERTAIN" => "Certain",
         "TENTATIVE" => "Tentative",
@@ -801,7 +816,23 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
                 .collect()
         })
         .unwrap_or_default();
+    let raised = v["name"].as_str().unwrap_or_default();
+    let (name, ident, type_name) = if bambda {
+        detail = format!("<p><b>{}</b></p>{detail}", crate::util::html_encode(raised));
+        (
+            webprobe_support::issues::BAMBDA_ISSUE_NAME.to_string(),
+            raised.to_string(),
+            webprobe_support::issues::BAMBDA_ISSUE_NAME,
+        )
+    } else {
+        (
+            raised.to_string(),
+            String::new(),
+            "Extension generated issue",
+        )
+    };
     webprobe_support::issues::ScanIssue {
+        ident,
         sev: match sev {
             "HIGH" => "high",
             "MEDIUM" => "medium",
@@ -809,7 +840,7 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
             _ => "info",
         }
         .into(),
-        name: v["name"].as_str().unwrap_or_default().to_string(),
+        name,
         host: host.to_string(),
         path: path.split('?').next().unwrap_or("/").to_string(),
         detail,
@@ -819,7 +850,7 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
         // Burp files every issue an extension reports under its
         // extension-generated type (burp.Zcot.EXTENSION_GENERATED), whatever
         // the extension calls it.
-        type_id: webprobe_support::issues::issue_type_id("Extension generated issue"),
+        type_id: webprobe_support::issues::issue_type_id(type_name),
         evidence,
         ..Default::default()
     }

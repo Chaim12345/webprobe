@@ -321,6 +321,14 @@ pub const KB_ISSUE_TYPES: &[(&str, u64)] = &[
     ("XPath injection", 0x00100600),
 ];
 
+/// Burp's name for an issue a Bambda scan check raises (type 0x09008000).
+pub const BAMBDA_ISSUE_NAME: &str = "Bambda generated issue";
+
+/// The extension name of a loaded active Bambda scan check: this prefix,
+/// then the script's name. Issues from an extension so named are filed as
+/// Bambda issues.
+pub const BAMBDA_CHECK_EXTENSION_PREFIX: &str = "Bambda scan check: ";
+
 /// Burp's numeric issue type for a KnowledgeBase name (0 when the name is not
 /// in Burp's catalogue, such as a WebProbe-only probe).
 pub fn issue_type_id(name: &str) -> u64 {
