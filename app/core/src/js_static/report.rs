@@ -12,7 +12,7 @@
 //! from a cookie; local file path manipulation from a cookie is one step
 //! lower.
 
-use super::taint::{Finding, findings};
+use super::taint::{Finding, findings, findings_from_literal};
 use super::{Program, Unit, script_units};
 use std::sync::Arc;
 use webprobe_support::issues::issue_type_id;
@@ -33,7 +33,7 @@ pub struct CheckDef {
 pub struct StaticIssue {
     /// Index into [`CHECKS`].
     pub family: usize,
-    pub name: &'static str,
+    pub name: String,
     pub sev: &'static str,
     pub confidence: &'static str,
     pub detail: String,
@@ -200,7 +200,21 @@ fn snippet(code: &str, (start, end): (usize, usize)) -> String {
     out
 }
 
-fn issue(family: usize, program: &Program, finding: &Finding) -> StaticIssue {
+/// Which variant of a family an analysis reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Variant {
+    /// From a built-in source of the page (`location.hash`, ...).
+    Dom,
+    /// From a value the scanner submitted that came back in the page.
+    Reflected,
+}
+
+/// The issue name of a family's reflected variant.
+pub fn reflected_name(dom_name: &str) -> String {
+    dom_name.replace("(DOM-based)", "(reflected DOM-based)")
+}
+
+fn issue(family: usize, program: &Program, finding: &Finding, variant: Variant) -> StaticIssue {
     let check = CHECKS[family];
     let (source, sink) = (finding.source, finding.sink);
     let cookie = source.flag == 1;
@@ -240,7 +254,10 @@ fn issue(family: usize, program: &Program, finding: &Finding) -> StaticIssue {
     detail.push_str("<p>Found by static analysis of the page's JavaScript: the code was read, not run, so the flow is not confirmed.</p>");
     StaticIssue {
         family,
-        name: check.name,
+        name: match variant {
+            Variant::Dom => check.name.to_string(),
+            Variant::Reflected => reflected_name(check.name),
+        },
         sev,
         confidence: if tentative {
             "Tentative"
@@ -255,17 +272,36 @@ fn issue(family: usize, program: &Program, finding: &Finding) -> StaticIssue {
 
 /// Every static-analysis issue of `response`.
 pub fn analyse(response: &[u8]) -> Vec<StaticIssue> {
+    analyse_as(response, None)
+}
+
+/// The reflected-variant issues of `response`, the answer to a request in
+/// which the scanner submitted `payload`: flows from a string of the
+/// page's scripts equal to `payload` to a sink (research §3). No built-in
+/// source is used, and nothing is executed.
+pub fn analyse_reflected(response: &[u8], payload: &str) -> Vec<StaticIssue> {
+    analyse_as(response, Some(payload))
+}
+
+fn analyse_as(response: &[u8], payload: Option<&str>) -> Vec<StaticIssue> {
     let units: Vec<Unit> = script_units(response);
     if units.is_empty() || units.iter().map(|u| u.text.len()).sum::<usize>() > MAX_SOURCE_BYTES {
         return Vec::new();
     }
     let program = Program::build(&units);
     let mut out: Vec<StaticIssue> = Vec::new();
-    for finding in findings(&program.source) {
+    let (found, variant) = match payload {
+        Some(payload) => (
+            findings_from_literal(&program.source, payload),
+            Variant::Reflected,
+        ),
+        None => (findings(&program.source), Variant::Dom),
+    };
+    for finding in found {
         let Some(family) = family_of(finding.sink.issue_type) else {
             continue;
         };
-        let made = issue(family, &program, &finding);
+        let made = issue(family, &program, &finding, variant);
         if !out
             .iter()
             .any(|i| i.family == family && i.ident == made.ident)
@@ -375,6 +411,34 @@ mod tests {
         // A cookie source is said so.
         let all = analyse(&page("<script>document.write(document.cookie);</script>"));
         assert!(all[0].detail.contains("The source is a cookie"));
+    }
+
+    #[test]
+    fn a_reflected_value_reaching_a_sink_is_the_reflected_variant() {
+        let raw = page(
+            "<script>var term = \"wpk3x9q2m1\"; document.getElementById('r').innerHTML = 'Results for ' + term;</script>",
+        );
+        let all = analyse_reflected(&raw, "wpk3x9q2m1");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "Cross-site scripting (reflected DOM-based)");
+        assert_eq!((all[0].sev, all[0].confidence), ("high", "Firm"));
+        assert!(
+            all[0]
+                .detail
+                .contains("Data is read from <b>the value submitted in the request</b>")
+        );
+        // The same page has no base-variant flow, and another value is not found.
+        assert!(analyse(&raw).is_empty());
+        assert!(analyse_reflected(&raw, "somethingelse").is_empty());
+        // Every family's reflected name is a known issue type.
+        for check in CHECKS {
+            assert_ne!(
+                issue_type_id(&reflected_name(check.name)),
+                0,
+                "{}",
+                reflected_name(check.name)
+            );
+        }
     }
 
     #[test]

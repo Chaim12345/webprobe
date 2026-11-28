@@ -372,15 +372,69 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
 const MAX_PATH: usize = 200;
 const MAX_STEPS: usize = 2_000_000;
 
+/// String literals (and identifiers) of the program that equal `payload`.
+struct Literals<'p> {
+    payload: &'p str,
+    found: Vec<Mark>,
+}
+
+impl<'a> Visit<'a> for Literals<'_> {
+    fn visit_string_literal(&mut self, it: &oxc_ast::ast::StringLiteral<'a>) {
+        if it.value.as_str() == self.payload {
+            self.push(it.span);
+        }
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if it.name.as_str() == self.payload {
+            self.push(it.span);
+        }
+    }
+}
+
+impl Literals<'_> {
+    fn push(&mut self, span: Span) {
+        self.found.push(Mark {
+            declaration: super::tables::literal_source(),
+            start: span.start as usize,
+            end: span.end as usize,
+        });
+    }
+}
+
 /// Every source-to-sink flow in `program_source`, one per pair of source
 /// read and sink value, in source order of the sink.
 pub fn findings(program_source: &str) -> Vec<Finding> {
+    search(program_source, None)
+}
+
+/// The flows of a reflected or stored analysis (research §3): the only
+/// source is a string literal, or an identifier, of the program equal to
+/// `payload`, the value the scanner submitted. None of the built-in
+/// sources is used.
+pub fn findings_from_literal(program_source: &str, payload: &str) -> Vec<Finding> {
+    if payload.is_empty() {
+        return Vec::new();
+    }
+    search(program_source, Some(payload))
+}
+
+fn search(program_source: &str, literal: Option<&str>) -> Vec<Finding> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, program_source, SourceType::cjs()).parse();
     if parsed.panicked {
         return Vec::new();
     }
-    let all: Vec<Mark> = marks_in(program_source, &parsed.program);
+    let mut all: Vec<Mark> = marks_in(program_source, &parsed.program);
+    if let Some(payload) = literal {
+        all.retain(|m| m.declaration.role != Role::Source);
+        let mut literals = Literals {
+            payload,
+            found: Vec::new(),
+        };
+        literals.visit_program(&parsed.program);
+        all.extend(literals.found);
+    }
     let semantic = SemanticBuilder::new().build(&parsed.program).semantic;
     let mut definitions = Definitions::default();
     definitions.visit_program(&parsed.program);
@@ -704,6 +758,39 @@ mod tests {
             one("const v = location.hash ?? ''; document.write(v);").0,
             "location.hash"
         );
+    }
+
+    #[test]
+    fn a_reflected_value_is_the_only_source_of_a_literal_analysis() {
+        let payload = "wpk3x9q2m1";
+        let flows = |code: &str| -> Vec<(String, String)> {
+            findings_from_literal(code, payload)
+                .into_iter()
+                .map(|f| (f.source.display.clone(), f.sink.display.clone()))
+                .collect()
+        };
+        // The submitted value came back as a string and reaches a sink.
+        let found = flows("var q = 'wpk3x9q2m1'; document.write('<b>' + q);");
+        assert_eq!(
+            found,
+            [(
+                "the value submitted in the request".to_string(),
+                "document.write()".to_string()
+            )]
+        );
+        // Through a function, like any other flow.
+        assert_eq!(
+            flows("function s(m) { el.innerHTML = m; } s(\"wpk3x9q2m1\");").len(),
+            1
+        );
+        // A literal that only contains the value, or another value, is not it.
+        assert!(flows("var q = 'x wpk3x9q2m1'; document.write(q);").is_empty());
+        assert!(flows("var q = 'other'; document.write(q);").is_empty());
+        // Reflected but never reaching a sink.
+        assert!(flows("var q = 'wpk3x9q2m1'; console.log(q);").is_empty());
+        // The built-in sources are not used in this mode.
+        assert!(flows("document.write(location.hash);").is_empty());
+        assert!(findings_from_literal("document.write('');", "").is_empty());
     }
 
     #[test]

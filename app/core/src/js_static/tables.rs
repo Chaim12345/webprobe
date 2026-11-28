@@ -116,6 +116,25 @@ fn parse(line: &str) -> Declaration {
     }
 }
 
+/// The one source of a reflected or stored analysis (research §3): a
+/// string in the page's scripts equal to the value the scanner submitted.
+/// It matches no expression text; the taint pass marks the literals itself.
+pub fn literal_source() -> &'static Declaration {
+    static LITERAL: OnceLock<Declaration> = OnceLock::new();
+    LITERAL.get_or_init(|| Declaration {
+        role: Role::Source,
+        kind: Kind::Property,
+        member: String::new(),
+        receiver: None,
+        arg: None,
+        context: Context::None,
+        flag: 0,
+        issue_type: 0,
+        display: "the value submitted in the request".into(),
+        pattern: regex::Regex::new("^\\b$").expect("a valid pattern"),
+    })
+}
+
 /// Every declaration, in Burp's order: sources, sinks, preservers.
 pub fn declarations() -> &'static [Declaration] {
     static ALL: OnceLock<Vec<Declaration>> = OnceLock::new();

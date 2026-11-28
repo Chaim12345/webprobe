@@ -120,7 +120,7 @@ macro_rules! static_js {
 /// for this response, as scanner issues.
 fn static_js_issues(family: usize, cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     for found in crate::js_static::report::family_issues(family, cx.resp) {
-        let mut issue = mk(found.sev, found.name, cx.e, found.detail);
+        let mut issue = mk(found.sev, &found.name, cx.e, found.detail);
         issue.confidence = found.confidence.into();
         issue.ident = found.ident;
         v.push(issue);

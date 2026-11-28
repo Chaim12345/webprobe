@@ -104,6 +104,8 @@ pub(crate) static POINT_CHECKS: &[&dyn PointCheck] = &[
     &JwtAttacks,
     &ExpressionLanguageInjection,
     &XPathInjection,
+    // S-04: last, so no existing check changes its place in the order.
+    &StaticJsReflected,
 ];
 
 /// Request-level and host-level checks, in run order.
