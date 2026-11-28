@@ -1354,6 +1354,9 @@ pub struct State {
     /// WebSockets history rows passing the filter: (history stamp, filter
     /// hash, positions). Redone only when either changes.
     pub ws_rows: (u64, u64, Vec<usize>),
+    /// The URL of each connection in the history, from its upgrade request
+    /// (rebuilt with `ws_rows`).
+    pub ws_urls: std::collections::HashMap<u64, String>,
     /// WebSockets history sort (#269): (column, ascending). `None` keeps
     /// arrival order.
     pub ws_sort: Option<(usize, bool)>,
@@ -1384,6 +1387,7 @@ impl Default for State {
             ws_sel: None,
             ws_hex: false,
             ws_rows: (u64::MAX, 0, Vec::new()),
+            ws_urls: std::collections::HashMap::new(),
             ws_sort: None,
             ws_handshake: false,
             ws_cols: crate::table::TableState::default(),
@@ -2329,6 +2333,34 @@ pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f3
 
 // ====================== B-09 WebSockets history ======================
 
+/// The URL a WebSocket connection was opened on, from its upgrade request:
+/// Burp's URL column shows the whole URL, not only the host. `tls` is known
+/// only while the connection is live; without it an origin-form request
+/// gives `host/path` with no scheme. `None` when the request has no target.
+fn ws_url(host: &str, upgrade_request: &str, tls: Option<bool>) -> Option<String> {
+    let target = upgrade_request.lines().next()?.split_whitespace().nth(1)?;
+    if target.contains("://") {
+        return Some(target.to_string());
+    }
+    let authority = upgrade_request
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            name.eq_ignore_ascii_case("host")
+                .then(|| value.trim().to_string())
+        })
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| host.to_string());
+    let scheme = match tls {
+        Some(true) => "https://",
+        Some(false) => "http://",
+        None => "",
+    };
+    Some(format!("{scheme}{authority}{target}"))
+}
+
 /// The upgrade exchange of one connection as text: the request head, then
 /// the response head. `parts` are (kind, text) with kind "request" or
 /// "response", as the proxy records them.
@@ -2482,7 +2514,20 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         let mut keys: Vec<WsSortKey> = Vec::new();
         // Copied first: the history lock is never held with this one.
         let edited_ids = shared.ws_edited.lock().clone();
+        let tls_of: std::collections::HashMap<u64, bool> = shared
+            .ws_live
+            .lock()
+            .iter()
+            .map(|(socket, live)| (*socket, live.tls))
+            .collect();
+        let mut urls = std::collections::HashMap::new();
         let mut positions = history.positions(|e| {
+            if e.direction == "handshake" && e.opcode == "request" && e.socket != 0 {
+                let tls = tls_of.get(&e.socket).copied();
+                if let Some(url) = ws_url(&e.host, &e.text(), tls) {
+                    urls.insert(e.socket, url);
+                }
+            }
             let keep = e.direction != "handshake"
                 && ws_row_visible(&f, e, scope)
                 && app.bambdas.tables.websocket.keeps(e.id);
@@ -2500,6 +2545,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             positions = order.into_iter().map(|i| positions[i]).collect();
         }
         st.ws_rows = (stamp, filter_key, positions);
+        st.ws_urls = urls;
     }
     let total = st.ws_rows.2.len();
     let table_h = (ui.available_height() * 0.5).max(120.0);
@@ -2601,7 +2647,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 let sel = st.ws_sel == Some(e.id);
                 let mut cells = vec![
                     e.id.to_string(),
-                    e.host.clone(),
+                    st.ws_urls.get(&e.socket).unwrap_or(&e.host).clone(),
                     ws_direction_label(&e.direction).to_string(),
                     if edited.contains(&e.id) {
                         "\u{2713}".to_string()
@@ -3829,6 +3875,30 @@ mod tests {
             back.repeaters[0].response.as_deref(),
             Some("HTTP/1.1 200 OK\r\n\r\n")
         );
+    }
+
+    #[test]
+    fn ws_url_comes_from_the_upgrade_request() {
+        let origin =
+            "GET /chat?room=1 HTTP/1.1\r\nHost: shop.test:8443\r\nUpgrade: websocket\r\n\r\n";
+        assert_eq!(
+            ws_url("shop.test", origin, Some(true)).as_deref(),
+            Some("https://shop.test:8443/chat?room=1")
+        );
+        assert_eq!(
+            ws_url("shop.test", origin, None).as_deref(),
+            Some("shop.test:8443/chat?room=1")
+        );
+        let absolute = "GET http://127.0.0.1:9/ws HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n";
+        assert_eq!(
+            ws_url("127.0.0.1", absolute, None).as_deref(),
+            Some("http://127.0.0.1:9/ws")
+        );
+        assert_eq!(
+            ws_url("h", "GET /x HTTP/1.1\r\n\r\n", Some(false)).as_deref(),
+            Some("http://h/x")
+        );
+        assert_eq!(ws_url("h", "", None), None);
     }
 
     #[test]
