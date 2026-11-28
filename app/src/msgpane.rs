@@ -657,10 +657,15 @@ pub fn message_pane_ex(
                     2 => {
                         let hex = util::hex_view(bytes, 65536);
                         highlights = match_ranges_cs(&hex, &st.search, st.case_sensitive).len();
-                        ui.label(
-                            RichText::new(hex)
-                                .font(font.clone())
-                                .color(theme::editor_colours().text),
+                        // A hex dump never wraps: a wrapped row drops its
+                        // ASCII column onto a line of its own.
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(hex)
+                                    .font(font.clone())
+                                    .color(theme::editor_colours().text),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
                         );
                     }
                     3 if clipped => {
@@ -1194,7 +1199,9 @@ fn hex_editor(ui: &mut Ui, id: &str, text: &mut String) -> bool {
     let buf_id = ui.make_persistent_id((id, "hex-cell"));
     let mut editing: Option<(usize, String)> = ui.data(|d| d.get_temp(buf_id));
     let mut commits: Vec<(usize, String)> = Vec::new();
-    egui::ScrollArea::vertical()
+    // Both axes: in a narrow pane the ASCII column is reached by scrolling
+    // sideways instead of being cut off.
+    egui::ScrollArea::both()
         .id_salt((id, "hex"))
         .auto_shrink([false, false])
         .show_rows(ui, row_h, rows, |ui, range| {
