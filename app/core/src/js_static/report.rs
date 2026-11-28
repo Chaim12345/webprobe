@@ -13,8 +13,7 @@
 //! lower.
 
 use super::taint::{Finding, findings_from_literal_until, findings_until};
-use super::{Deadline, Program, Unit, script_units};
-use std::sync::Arc;
+use super::{Deadline, Program, Unit, script_units, script_units_with};
 use std::time::Duration;
 use webprobe_support::issues::issue_type_id;
 
@@ -215,7 +214,13 @@ pub fn reflected_name(dom_name: &str) -> String {
     dom_name.replace("(DOM-based)", "(reflected DOM-based)")
 }
 
-fn issue(family: usize, program: &Program, finding: &Finding, variant: Variant) -> StaticIssue {
+fn issue(
+    family: usize,
+    program: &Program,
+    units: &[Unit],
+    finding: &Finding,
+    variant: Variant,
+) -> StaticIssue {
     let check = CHECKS[family];
     let (source, sink) = (finding.source, finding.sink);
     let cookie = source.flag == 1;
@@ -235,8 +240,14 @@ fn issue(family: usize, program: &Program, finding: &Finding, variant: Variant) 
     );
     detail.push_str("<p>The value passes through this code:</p><ul>");
     for step in &finding.path {
+        // Code of an external script is not in this response: say where.
+        let file = program
+            .locate(step.0, units)
+            .and_then(|(unit, _)| units[unit].external.as_deref())
+            .map(|url| format!(" in <b>{}</b>", crate::util::html_encode(url)))
+            .unwrap_or_default();
         detail.push_str(&format!(
-            "<li><code>{}</code></li>",
+            "<li><code>{}</code>{file}</li>",
             snippet(&program.source, *step)
         ));
     }
@@ -276,7 +287,7 @@ pub const DEFAULT_SECONDS: u64 = 30;
 
 /// Every static-analysis issue of `response`, with no time limit.
 pub fn analyse(response: &[u8]) -> Vec<StaticIssue> {
-    analyse_as(response, None, Deadline::none())
+    analyse_as(script_units(response), None, Deadline::none())
 }
 
 /// [`analyse`] within `budget`, counted from this call (so parsing is
@@ -286,7 +297,33 @@ pub fn analyse_within(response: &[u8], budget: Duration) -> Vec<StaticIssue> {
     if budget.is_zero() {
         return Vec::new();
     }
-    analyse_as(response, None, Deadline::after(budget))
+    analyse_as(script_units(response), None, Deadline::after(budget))
+}
+
+/// [`analyse_within`] for a page whose external scripts are known:
+/// `external` is asked for each `<script src>` as written and gives the
+/// script's absolute URL and text. They join the page's program in
+/// document order, as long as all of it stays within the size limit (the
+/// inline scripts come first; an external one that does not fit is left
+/// out).
+pub fn analyse_page(
+    response: &[u8],
+    external: &mut dyn FnMut(&str) -> Option<(String, String)>,
+    budget: Duration,
+) -> Vec<StaticIssue> {
+    if budget.is_zero() {
+        return Vec::new();
+    }
+    let deadline = Deadline::after(budget);
+    let mut size: usize = script_units(response).iter().map(|u| u.text.len()).sum();
+    let units = script_units_with(response, &mut |src| {
+        let (url, text) = external(src)?;
+        (size + text.len() <= MAX_SOURCE_BYTES).then(|| {
+            size += text.len();
+            (url, text)
+        })
+    });
+    analyse_as(units, None, deadline)
 }
 
 /// The reflected-variant issues of `response`, the answer to a request in
@@ -297,11 +334,14 @@ pub fn analyse_reflected(response: &[u8], payload: &str, budget: Duration) -> Ve
     if budget.is_zero() {
         return Vec::new();
     }
-    analyse_as(response, Some(payload), Deadline::after(budget))
+    analyse_as(
+        script_units(response),
+        Some(payload),
+        Deadline::after(budget),
+    )
 }
 
-fn analyse_as(response: &[u8], payload: Option<&str>, deadline: Deadline) -> Vec<StaticIssue> {
-    let units: Vec<Unit> = script_units(response);
+fn analyse_as(units: Vec<Unit>, payload: Option<&str>, deadline: Deadline) -> Vec<StaticIssue> {
     if units.is_empty() || units.iter().map(|u| u.text.len()).sum::<usize>() > MAX_SOURCE_BYTES {
         return Vec::new();
     }
@@ -318,7 +358,7 @@ fn analyse_as(response: &[u8], payload: Option<&str>, deadline: Deadline) -> Vec
         let Some(family) = family_of(finding.sink.issue_type) else {
             continue;
         };
-        let made = issue(family, &program, &finding, variant);
+        let made = issue(family, &program, &units, &finding, variant);
         if !out
             .iter()
             .any(|i| i.family == family && i.ident == made.ident)
@@ -327,33 +367,6 @@ fn analyse_as(response: &[u8], payload: Option<&str>, deadline: Deadline) -> Vec
         }
     }
     out
-}
-
-type Cached = (u64, usize, Arc<Vec<StaticIssue>>);
-
-/// The issues of family `family` for this response. The analysis of the
-/// last response is kept, so the fifteen checks run it once between them
-/// (and share the one `budget`).
-pub fn family_issues(family: usize, response: &[u8], budget: Duration) -> Vec<StaticIssue> {
-    static LAST: crate::sync::Mutex<Option<Cached>> = crate::sync::Mutex::new(None);
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        response.hash(&mut h);
-        h.finish()
-    };
-    let all = {
-        let mut last = LAST.lock();
-        match last.as_ref() {
-            Some((k, len, all)) if *k == key && *len == response.len() => Arc::clone(all),
-            _ => {
-                let all = Arc::new(analyse_within(response, budget));
-                *last = Some((key, response.len(), Arc::clone(&all)));
-                all
-            }
-        }
-    };
-    all.iter().filter(|i| i.family == family).cloned().collect()
 }
 
 #[cfg(test)]
@@ -409,9 +422,6 @@ mod tests {
         );
         assert!(issue.detail.contains("<code>location.hash</code>"));
         assert!(issue.detail.contains("not confirmed"));
-        // The checks share one analysis and split it by family.
-        assert_eq!(family_issues(issue.family, &raw, LONG).len(), 1);
-        assert!(family_issues((issue.family + 1) % CHECKS.len(), &raw, LONG).is_empty());
     }
 
     #[test]
@@ -492,6 +502,47 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn a_flow_across_an_external_script_is_one_issue_naming_the_file() {
+        let raw = page("<script src=\"/js/util.js\"></script><script>show(location.hash)</script>");
+        let lib = "function show(v) { document.write(v); }";
+        assert!(
+            analyse_within(&raw, LONG).is_empty(),
+            "not without the file"
+        );
+        let mut external = |src: &str| {
+            let url = crate::js_static::resolve("http://shop.test/p", src)?;
+            Some((url, lib.to_string()))
+        };
+        let all = analyse_page(&raw, &mut external, LONG);
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].name, "Cross-site scripting (DOM-based)");
+        assert!(
+            all[0]
+                .detail
+                .contains("<code>v</code> in <b>http://shop.test/js/util.js</b>"),
+            "{}",
+            all[0].detail
+        );
+        assert!(
+            all[0]
+                .detail
+                .contains("<li><code>location.hash</code></li>")
+        );
+        // A file that would take the program over the size limit is left
+        // out; the page's own scripts are still analysed.
+        let big =
+            page("<script src=big.js></script><script>document.write(location.hash)</script>");
+        let mut huge = |_: &str| {
+            Some((
+                "http://shop.test/big.js".to_string(),
+                " ".repeat(MAX_SOURCE_BYTES),
+            ))
+        };
+        assert_eq!(analyse_page(&big, &mut huge, LONG).len(), 1);
+        assert!(analyse_page(&raw, &mut external, Duration::ZERO).is_empty());
     }
 
     #[test]

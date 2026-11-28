@@ -35,6 +35,9 @@ pub(crate) struct PassiveCtx<'a> {
     /// S-04: the time the static JavaScript analysis may spend on this
     /// response (the scan configuration's; Burp's default until set).
     pub static_js_budget: std::time::Duration,
+    /// S-04: the static analysis findings for this response, computed
+    /// once and handed out by the fifteen family units.
+    pub static_js: std::cell::OnceCell<Vec<StaticFound>>,
     /// Issues of the password-tracking analysis (burp.Zcn0), computed once
     /// per response and handed out by the three units that report them.
     pub password: std::cell::OnceCell<Vec<ScanIssue>>,
@@ -77,6 +80,7 @@ impl<'a> PassiveCtx<'a> {
             static_js_budget: std::time::Duration::from_secs(
                 crate::js_static::report::DEFAULT_SECONDS,
             ),
+            static_js: std::cell::OnceCell::new(),
             password: std::cell::OnceCell::new(),
         }
     }
@@ -122,13 +126,126 @@ macro_rules! static_js {
     };
 }
 
+/// One static-analysis finding: for this response, or for `page`, an
+/// earlier page that was waiting for the script in this response.
+pub(crate) struct StaticFound {
+    issue: crate::js_static::report::StaticIssue,
+    page: Option<HistEntry>,
+}
+
+/// The URL of an exchange, as [`crate::js_static::resolve`] writes URLs.
+fn static_js_url(e: &HistEntry) -> Option<String> {
+    let scheme = if e.https { "https" } else { "http" };
+    let host = if e.host.contains(':') {
+        format!("[{}]", e.host)
+    } else {
+        e.host.clone()
+    };
+    let path = if e.path.starts_with('/') {
+        &e.path
+    } else {
+        "/"
+    };
+    crate::js_static::resolve(&format!("{scheme}://{host}:{}{path}", e.port), "")
+}
+
+/// Analyse `response`, the page at `page_url`, with the external scripts
+/// `state` has seen. Returns the issues and the script URLs not seen yet.
+fn static_js_page(
+    state: &crate::passive_state::PassiveState,
+    page_url: &str,
+    response: &[u8],
+    budget: std::time::Duration,
+) -> (Vec<crate::js_static::report::StaticIssue>, Vec<String>) {
+    let mut waiting: Vec<String> = Vec::new();
+    let issues = crate::js_static::report::analyse_page(
+        response,
+        &mut |src| {
+            let url = crate::js_static::resolve(page_url, src)?;
+            match state.script(&url) {
+                Some(text) => Some((url, text.to_string())),
+                None => {
+                    if !waiting.contains(&url) {
+                        waiting.push(url);
+                    }
+                    None
+                }
+            }
+        },
+        budget,
+    );
+    (issues, waiting)
+}
+
+/// S-04: every static-analysis finding this response gives. A page is
+/// analysed with the external scripts seen so far and kept if some are
+/// missing; a script response is analysed on its own, remembered, and the
+/// pages that were waiting for it are analysed again (research §1.2: an
+/// external script is a unit of its page's program).
+fn static_js_found(cx: &PassiveCtx) -> Vec<StaticFound> {
+    use crate::js_static::report;
+    let budget = cx.static_js_budget;
+    let own = |issues: Vec<report::StaticIssue>| {
+        issues
+            .into_iter()
+            .map(|issue| StaticFound { issue, page: None })
+            .collect::<Vec<_>>()
+    };
+    let Some((state, url)) = cx.state.zip(static_js_url(cx.e)) else {
+        return own(report::analyse_within(cx.resp, budget));
+    };
+    if let Some(text) = crate::js_static::script_text(cx.resp) {
+        let mut out = own(report::analyse_within(cx.resp, budget));
+        if !cx.ok_status {
+            return out;
+        }
+        for mut page in state.script_seen(&url, &text) {
+            let (Some(response), Some(page_url)) =
+                (page.entry.resp_raw.as_deref(), static_js_url(&page.entry))
+            else {
+                continue;
+            };
+            let (issues, _) = static_js_page(state, &page_url, response, budget);
+            for issue in issues {
+                if page.reported.insert((issue.family, issue.ident.clone())) {
+                    out.push(StaticFound {
+                        issue,
+                        page: Some(page.entry.clone()),
+                    });
+                }
+            }
+            state.page_waits(page);
+        }
+        return out;
+    }
+    let (issues, waiting) = static_js_page(state, &url, cx.resp, budget);
+    if !waiting.is_empty() {
+        state.page_waits(crate::passive_state::WaitingPage {
+            entry: cx.e.clone(),
+            waiting,
+            reported: issues.iter().map(|i| (i.family, i.ident.clone())).collect(),
+        });
+    }
+    own(issues)
+}
+
 /// S-04: the static JavaScript analysis findings of one DOM issue family
 /// for this response, as scanner issues.
 fn static_js_issues(family: usize, cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    for found in crate::js_static::report::family_issues(family, cx.resp, cx.static_js_budget) {
-        let mut issue = mk(found.sev, &found.name, cx.e, found.detail);
+    let found = cx.static_js.get_or_init(|| static_js_found(cx));
+    for f in found.iter().filter(|f| f.issue.family == family) {
+        let found = &f.issue;
+        let mut issue = mk(
+            found.sev,
+            &found.name,
+            f.page.as_ref().unwrap_or(cx.e),
+            found.detail.clone(),
+        );
         issue.confidence = found.confidence.into();
-        issue.ident = found.ident;
+        issue.ident = found.ident.clone();
+        if let Some(page) = &f.page {
+            issue.evidence = vec![ScanEvidence::new(&page.req_raw, page.resp_raw.as_deref())];
+        }
         v.push(issue);
     }
 }
@@ -3245,6 +3362,8 @@ mod tests {
 
 #[cfg(test)]
 mod static_js_tests {
+    use crate::net::HistEntry;
+
     /// Through the passive scan entry point: nothing unless the setting
     /// is on, and each check can still be switched off on its own.
     #[test]
@@ -3308,5 +3427,81 @@ mod static_js_tests {
         config.static_js_seconds = 0;
         assert!(!config.check_enabled("passive.static-js.xss"));
         assert!(run(&config).is_empty(), "no time, no analysis");
+    }
+
+    fn exchange(path: &str, content_type: &str, body: &str) -> HistEntry {
+        HistEntry {
+            host: "shop.test".into(),
+            port: 80,
+            path: path.into(),
+            method: "GET".into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: shop.test\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(
+                format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\r\n{body}")
+                    .into_bytes()
+                    .into(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_page_and_its_external_script_are_one_program_in_either_order() {
+        let page = exchange(
+            "/shop/p?id=1",
+            "text/html",
+            "<script src=\"../js/util.js\"></script><script>show(location.hash)</script>",
+        );
+        let script = exchange(
+            "/js/util.js",
+            "application/javascript",
+            "function show(v) { document.write(v); }",
+        );
+        let run = |state: &crate::passive_state::PassiveState, e: &HistEntry| {
+            crate::scan::passive_check_budgeted(
+                e,
+                &|id| id.starts_with(crate::js_static::report::ID_PREFIX),
+                Some(state),
+                std::time::Duration::from_secs(60),
+            )
+        };
+        // The script first (a scan fetches it before auditing the page).
+        let state = crate::passive_state::PassiveState::default();
+        assert!(run(&state, &script).is_empty(), "no flow inside the file");
+        let found = run(&state, &page);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Cross-site scripting (DOM-based)");
+        assert_eq!(found[0].path, "/shop/p");
+        assert!(found[0].detail.contains("http://shop.test/js/util.js"));
+
+        // The page first (a browser asks for it before its scripts): the
+        // issue is raised when the script arrives, on the page, with the
+        // page's messages as evidence, and once.
+        let state = crate::passive_state::PassiveState::default();
+        assert!(run(&state, &page).is_empty(), "the file is not known yet");
+        let found = run(&state, &script);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].host.as_str(), found[0].path.as_str()),
+            ("shop.test", "/shop/p")
+        );
+        assert_eq!(found[0].evidence.len(), 1);
+        assert_eq!(&found[0].evidence[0].request[..], &page.req_raw[..]);
+        assert!(run(&state, &script).is_empty(), "the page waits no longer");
+
+        // Without cross-response state each response stands alone.
+        let alone = crate::scan::passive_check_with(
+            &page,
+            &|id| id.starts_with(crate::js_static::report::ID_PREFIX),
+            None,
+        );
+        assert!(alone.is_empty());
+        // Loading a project forgets the scripts.
+        let state = crate::passive_state::PassiveState::default();
+        run(&state, &script);
+        state.clear();
+        assert!(run(&state, &page).is_empty());
     }
 }

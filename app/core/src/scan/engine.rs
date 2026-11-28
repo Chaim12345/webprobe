@@ -1178,11 +1178,14 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
             if shared.scan.stop.load(Ordering::SeqCst) {
                 return;
             }
-            let mut passive = passive_check_for(shared, &e);
+            // S-04: the page's external scripts first, so the page is
+            // analysed with them.
+            let mut passive = Vec::new();
             for script in missing_scripts(shared, &e, &mut fetched) {
                 passive.extend(passive_check_for(shared, &script));
                 shared.add_crawl_items(std::iter::once(script));
             }
+            passive.extend(passive_check_for(shared, &e));
             // The same visibility rule add_passive_issues applies.
             if !shared.extra_checks.load(Ordering::SeqCst) {
                 passive.retain(|i| {
