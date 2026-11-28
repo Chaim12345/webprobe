@@ -250,7 +250,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
     }
     egui::ScrollArea::vertical().id_salt("bambda_library_page").show(ui, |ui| {
         ui.heading("Bambda library");
-        ui.label("Java filters and custom columns. Preview here; apply a saved filter or column to the HTTP history, Logger or WebSockets history table from that table's own Bambda row.");
+        ui.label("Java filters, custom columns and passive scan checks. Preview here; apply a saved filter or column to the HTTP history, Logger or WebSockets history table from that table's own Bambda row. A scan check can be run on history here, or enabled to run after every scan.");
         ui.add_space(4.0);
         ui.label(RichText::new("Scripts can access your files and network. Importing or saving never runs code. Only preview code you trust.").color(crate::theme::c(crate::theme::BAD)));
         ui.add_enabled_ui(!busy, |ui| {
@@ -271,7 +271,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                     for script in &state.scripts {
                         let active = state.editor.as_ref().is_some_and(|e| e.id == script.id);
                         if ui.add_enabled_ui(allow_switch, |ui| ui.selectable_label(active, &script.name)).inner.on_hover_text(&script.id).clicked() { selected = Some(script.clone()); }
-                        ui.label(script.function.label()); ui.label("HTTP history"); ui.end_row();
+                        ui.label(script.function.label()); ui.label(script.location.label()); ui.end_row();
                     }
                 });
                 if let Some(script) = selected { state.select(script); }
@@ -294,9 +294,15 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                         ui.selectable_value(&mut script.function, Function::ViewFilter, "View filter");
                         ui.selectable_value(&mut script.function, Function::CustomColumn, "Custom column");
                         ui.selectable_value(&mut script.function, Function::ScanCheckPassive, "Passive scan check");
+                        // The location follows the function, as in Burp's files.
+                        script.location = if script.function == Function::ScanCheckPassive {
+                            webprobe_core::bambda_library::Location::Scanner
+                        } else {
+                            webprobe_core::bambda_library::Location::ProxyHttpHistory
+                        };
                     });
                 });
-                ui.label(RichText::new(format!("ID: {}   Location: HTTP history", script.id)).small());
+                ui.label(RichText::new(format!("ID: {}   Location: {}", script.id, script.location.label())).small());
                 egui::ScrollArea::both().id_salt("bambda_source").max_height(230.0).show(ui, |ui| {
                     let changed = ui.add(egui::TextEdit::multiline(&mut script.source).code_editor().desired_rows(9).desired_width(f32::INFINITY)).changed();
                     if changed { state.trusted = false; state.confirm_replace = false; }

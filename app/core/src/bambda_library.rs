@@ -38,6 +38,15 @@ pub enum Location {
     Scanner,
 }
 
+impl Location {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ProxyHttpHistory => "HTTP history",
+            Self::Scanner => "Scanner",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
