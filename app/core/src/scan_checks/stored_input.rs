@@ -337,6 +337,87 @@ impl StoredCheck for SuspiciousInputTransformationStored {
     }
 }
 
+/// S-04: the stored variant of the static JavaScript analysis (research
+/// §3, burp "buildReconfirmStoredDomReflectionsStage"). A unique value is
+/// submitted at the pair's insertion point and the retrieval request is
+/// replayed; when the value is in that response's JavaScript as a string,
+/// its scripts are analysed with that string as the only source. A flow
+/// from it to a sink is the family's "(stored DOM-based)" issue. Nothing
+/// is executed. Runs only with "Use static JavaScript analysis" on, and,
+/// as the other stored checks, only when the retrieval is a GET or HEAD.
+pub(crate) struct StaticJsStored;
+
+impl StoredCheck for StaticJsStored {
+    fn id(&self) -> &'static str {
+        "active.static-js-stored"
+    }
+    fn issue(&self) -> &'static str {
+        "Cross-site scripting (stored DOM-based)"
+    }
+    fn applies_to(&self, _ip: &InsertionPoint) -> bool {
+        true
+    }
+    fn server_side(&self) -> bool {
+        false
+    }
+    fn run(&self, cx: &PairCtx) {
+        let (on, budget) = {
+            let slot = crate::scan_config::shared_config(&cx.shared);
+            let config = slot.lock();
+            (config.static_js, config.static_js_budget())
+        };
+        if !on || budget.is_zero() || cx.stopped() || !cx.retrieval_is_safe() {
+            return;
+        }
+        let pair = &cx.pair;
+        let ip = &pair.point;
+        // Letters and digits only: unchanged by every encoding, and the
+        // same text as a JavaScript string body.
+        let payload = format!("wp{}", util::rnd_id(12));
+        let mut ev: Vec<ScanEvidence> = Vec::new();
+        let mut record = |exchange: Option<(String, Option<Vec<u8>>)>| -> Option<Vec<u8>> {
+            let (req, resp) = exchange?;
+            ev.push(cx.record_exchange(req.as_bytes(), resp.as_deref())?);
+            resp
+        };
+        let injected = inject_payload(&pair.item.req, ip, &payload);
+        if record(cx.send_following(&pair.item, &injected).into_iter().last()).is_none()
+            || cx.stopped()
+        {
+            return;
+        }
+        let chain = cx.send_following(&pair.retrieval, &pair.retrieval.req);
+        let Some(response) = record(chain.into_iter().next()) else {
+            return;
+        };
+        cx.progress();
+        if util::find_sub(&response, payload.as_bytes()).is_none() {
+            return;
+        }
+        let found = crate::js_static::report::analyse_stored(&response, &payload, budget);
+        let issues: Vec<ScanIssue> = found
+            .into_iter()
+            .map(|f| {
+                let detail = format!(
+                    "<p>The value {payload:?}, submitted in the {} in a previous request, was stored and returned in the JavaScript of the response to the later request {:?} ({}).</p>{}",
+                    ip.describe_short(false),
+                    pair.retrieval.req.lines().next().unwrap_or(""),
+                    util::html_encode(&pair.retrieval.url()),
+                    f.detail
+                );
+                let mut issue =
+                    mk_point(&f.name, f.sev, f.confidence, &pair.item.entry, ip, detail)
+                        .with_evidence(ev.clone());
+                issue.ident = f.ident;
+                issue
+            })
+            .collect();
+        if !issues.is_empty() {
+            cx.report(issues);
+        }
+    }
+}
+
 /// Stage A4 checks, in run order.
 pub(crate) static STORED_CHECKS: &[&dyn StoredCheck] = &[
     &StoredXss,
@@ -347,6 +428,7 @@ pub(crate) static STORED_CHECKS: &[&dyn StoredCheck] = &[
     &OpenRedirectionStored,
     &SqlInjectionSecondOrder,
     &SuspiciousInputTransformationStored,
+    &StaticJsStored,
 ];
 
 /// One pair being audited in stage A4.
