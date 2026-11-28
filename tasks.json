@@ -8,9 +8,9 @@
     "p1": 44,
     "p2": 29,
     "by_status": {
-      "done": 128,
+      "done": 129,
       "rejected": 2,
-      "todo": 12
+      "todo": 11
     }
   },
   "tasks": [
@@ -1576,8 +1576,8 @@
       "title": "Bambda scan checks (custom scan checks written in Java)",
       "acceptance": "A Bambda can be a scan check, active or passive, with the library, editor and test run Burp offers for custom scan checks; its issues carry type 0x09008000 (\"Bambda generated issue\").",
       "effort": "L",
-      "status": "todo",
-      "evidence": "In progress 2026-11-25: branch feat/s03-bambda-scan-checks-20261125. Not started. The Java Bambda backend (core/src/bambda.rs) compiles filters and columns only. Burp: Zcot.BAMBDA_GENERATED, registered in burp.Zcug:277-281; UI strings \"Custom scan checks\", \"Selected bambda scan checks\" (burp.Zgfu). Passive half landed 2026-11-28 (#296): a SCAN_CHECK_PASSIVE_PER_REQUEST Bambda returns an AuditResult and its issues carry type 0x09008000, from the desktop Bambda library, webprobe-headless proxy --bambda-check and scan --bambda-check. Open: active checks, automatic runs during a desktop scan, the api variable. Later on 2026-11-28: checks get the api variable (#310) and a saved check can be ticked to run after every scan, the tick tied to the SHA-256 of its source (#325). Only active checks are open. 2026-11-28 active half: a Bambda can be an active scan check, per insertion point or per request (core/src/bambda_active.rs). The script is wrapped in a Montoya extension that registers an ActiveScanCheck, compiled, and loaded in the extension sidecar, so its requests go through the scan; its issues are filed as 0x09008000. Enabled per saved script like passive checks; loaded by the desktop at start and by webprobe-headless scan. Verified with a real JVM test and two real headless scans (issue raised on the reflected parameter when enabled, nothing loaded when not). Still open: the editor only compiles an active check; it has no test run against a chosen request, and webprobe-headless proxy does not load active checks."
+      "status": "done",
+      "evidence": "In progress 2026-11-25: branch feat/s03-bambda-scan-checks-20261125. Not started. The Java Bambda backend (core/src/bambda.rs) compiles filters and columns only. Burp: Zcot.BAMBDA_GENERATED, registered in burp.Zcug:277-281; UI strings \"Custom scan checks\", \"Selected bambda scan checks\" (burp.Zgfu). Passive half landed 2026-11-28 (#296): a SCAN_CHECK_PASSIVE_PER_REQUEST Bambda returns an AuditResult and its issues carry type 0x09008000, from the desktop Bambda library, webprobe-headless proxy --bambda-check and scan --bambda-check. Open: active checks, automatic runs during a desktop scan, the api variable. Later on 2026-11-28: checks get the api variable (#310) and a saved check can be ticked to run after every scan, the tick tied to the SHA-256 of its source (#325). Only active checks are open. 2026-11-28 active half: a Bambda can be an active scan check, per insertion point or per request (core/src/bambda_active.rs). The script is wrapped in a Montoya extension that registers an ActiveScanCheck, compiled, and loaded in the extension sidecar, so its requests go through the scan; its issues are filed as 0x09008000. Enabled per saved script like passive checks; loaded by the desktop at start and by webprobe-headless scan. Verified with a real JVM test and two real headless scans (issue raised on the reflected parameter when enabled, nothing loaded when not). DONE 2026-11-28: the editor has \"Check that it compiles\" and \"Test run against the newest HTTP history request\" for an active check (bambda_active::test_run: compiled to a scratch directory, loaded in its own sidecar, real requests to that host, at most 200, nothing left loaded). Clicked through in the running app: compile reported, then a test run against a page reflecting one parameter gave \"6 insertion point(s), 6 request(s) sent, 1 issue(s) raised\". Not done: webprobe-headless proxy does not load active checks (it loads no extensions), and the test run uses the newest history request, not one the user picks."
     },
     {
       "id": "S-04",
