@@ -3225,33 +3225,70 @@ mod dom_route_tests {
         ));
     }
 
+    /// Serve one page to the probe's browser and stop the scan once the
+    /// probe has read a snapshot holding a hit for every sink in `sinks`.
+    ///
+    /// Not after a fixed delay: a slow machine needs longer than any
+    /// delay that still falls inside the probe's run. Once the hits are
+    /// recorded, a watcher in the page hooks the hit list's `toJSON`.
+    /// Only the probe's `JSON.stringify(window.__wpDomHits)` calls it, and
+    /// from there the page asks for `/done`, on which the scan is stopped.
+    /// If that never comes the scan is stopped after 30 seconds and the
+    /// test's own assertions report what was missing.
+    fn serve_and_stop_once_probe_saw(
+        l: std::net::TcpListener,
+        stop: Arc<Shared>,
+        page_script: &'static str,
+        sinks: &'static [&'static str],
+    ) -> std::thread::JoinHandle<()> {
+        use std::io::{Read, Write};
+        std::thread::spawn(move || {
+            l.set_nonblocking(true).unwrap();
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let wanted = serde_json::to_string(sinks).unwrap();
+            let body = format!(
+                "<html><head><link rel='icon' href='data:,'><script>setInterval(function(){{var want={wanted},h=window.__wpDomHits||[],seen=Object.create(null);for(var i=0;i<h.length;i++)seen[h[i].sink]=1;for(var j=0;j<want.length;j++)if(!seen[want[j]])return;if(!h.toJSON)h.toJSON=function(){{if(!window.__wpAsked){{window.__wpAsked=1;new Image().src='/done';}}return Array.prototype.slice.call(this);}};}},20);</script></head><script>{page_script}</script></html>"
+            );
+            while std::time::Instant::now() < give_up {
+                let Ok((mut stream, _)) = l.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut raw = [0; 4096];
+                let n = stream.read(&mut raw).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                if raw[..n].starts_with(b"GET /done") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    break;
+                }
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            stop.scan.stop.store(true, Ordering::SeqCst);
+        })
+    }
+
     #[test]
     fn dom_proven_hit_survives_later_cancellation_against_live_browser() {
         if chromium_binary().is_none() {
             return;
         }
-        use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let shared = Shared::new();
-        let stop = shared.clone();
-        let server = std::thread::spawn(move || {
-            let mut stream = loop {
-                let (mut stream, _) = l.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                    .unwrap();
-                let mut raw = [0; 4096];
-                if stream.read(&mut raw).unwrap_or(0) > 0 {
-                    break stream;
-                }
-            };
-            let body = "<html><head><link rel='icon' href='data:,'></head><script>document.write(location.hash)</script></html>";
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            drop(stream);
-            std::thread::sleep(std::time::Duration::from_millis(700));
-            stop.scan.stop.store(true, Ordering::SeqCst);
-        });
+        let server = serve_and_stop_once_probe_saw(
+            l,
+            shared.clone(),
+            "document.write(location.hash)",
+            &["document.write"],
+        );
         let result = dom_analysis_probe(
             &shared,
             &format!("http://127.0.0.1:{port}/?__proto__[query]=query"),
@@ -3279,28 +3316,15 @@ mod dom_route_tests {
         if chromium_binary().is_none() {
             return;
         }
-        use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let shared = Shared::new();
-        let stop = shared.clone();
-        let server = std::thread::spawn(move || {
-            let mut stream = loop {
-                let (mut stream, _) = l.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                    .unwrap();
-                let mut raw = [0; 4096];
-                if stream.read(&mut raw).unwrap_or(0) > 0 {
-                    break stream;
-                }
-            };
-            let body = r#"<html><head><link rel='icon' href='data:,'></head><script>var m=/__proto__\[([^\]]+)\]=(.*)/.exec(location.hash);if(m)Object.prototype[m[1]]=m[2];document.write(location.hash)</script></html>"#;
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            drop(stream);
-            std::thread::sleep(std::time::Duration::from_millis(700));
-            stop.scan.stop.store(true, Ordering::SeqCst);
-        });
+        let server = serve_and_stop_once_probe_saw(
+            l,
+            shared.clone(),
+            r#"var m=/__proto__\[([^\]]+)\]=(.*)/.exec(location.hash);if(m)Object.prototype[m[1]]=m[2];document.write(location.hash)"#,
+            &["Object.prototype", "document.write"],
+        );
         let result = dom_analysis_probe(
             &shared,
             &format!("http://127.0.0.1:{port}/?__proto__[query]=query"),
@@ -3333,28 +3357,15 @@ mod dom_route_tests {
         if chromium_binary().is_none() {
             return;
         }
-        use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let shared = Shared::new();
-        let stop = shared.clone();
-        let server = std::thread::spawn(move || {
-            let mut stream = loop {
-                let (mut stream, _) = l.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                    .unwrap();
-                let mut raw = [0; 4096];
-                if stream.read(&mut raw).unwrap_or(0) > 0 {
-                    break stream;
-                }
-            };
-            let body = "<html><head><link rel='icon' href='data:,'></head><script>document.write(window.name);document.body.innerHTML=document.referrer;document.createElement('iframe').srcdoc=location.hash</script></html>";
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            drop(stream);
-            std::thread::sleep(std::time::Duration::from_millis(700));
-            stop.scan.stop.store(true, Ordering::SeqCst);
-        });
+        let server = serve_and_stop_once_probe_saw(
+            l,
+            shared.clone(),
+            "document.write(window.name);document.body.innerHTML=document.referrer;document.createElement('iframe').srcdoc=location.hash",
+            &["document.write", "element.innerHTML", "iframe.srcdoc"],
+        );
         let result = dom_analysis_probe(
             &shared,
             &format!("http://127.0.0.1:{port}/?__proto__[query]=query"),
