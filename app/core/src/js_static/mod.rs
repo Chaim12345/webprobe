@@ -14,9 +14,12 @@
 //! workspace's minimum Rust). It accepts modern JavaScript, which Burp's
 //! own ES5-era grammar does not: code Burp drops is analysed here.
 //!
-//! Nothing is reported yet: the taint engine and Burp's source and sink
-//! tables are stage S2. External scripts (`<script src>`) are not fetched.
+//! An external script (`<script src>`) is a unit of its page when the
+//! caller has its body ([`script_units_with`], [`external::ScriptStore`]),
+//! in document order with the inline blocks, so a value set in one file
+//! and used in another is one flow.
 
+pub mod external;
 pub mod marks;
 pub mod report;
 pub mod tables;
@@ -40,6 +43,9 @@ pub struct Unit {
     /// whole attribute (`onload="init()"`), and the text was
     /// entity-decoded, so offsets inside it do not map one to one.
     pub attribute: bool,
+    /// The absolute URL of the external script this unit is the body of;
+    /// `start..end` is then the whole `src` attribute of its tag.
+    pub external: Option<String>,
 }
 
 const JAVASCRIPT_URL: &str = "javascript:";
@@ -57,6 +63,40 @@ const BOMS: &[&[u8]] = &[
 /// analyses them: script-tag units first, attribute units after. Empty for
 /// an attachment and for anything that is neither a script nor HTML.
 pub fn script_units(response: &[u8]) -> Vec<Unit> {
+    script_units_with(response, &mut |_| None)
+}
+
+/// The text of `response` when it is a script (not an attachment), as the
+/// one unit [`script_units`] makes of it.
+pub fn script_text(response: &[u8]) -> Option<String> {
+    let parts = crate::util::parse_http(response);
+    let body = &response[parts.head_len.min(response.len())..];
+    let content_type = crate::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    if crate::mime::burp_mime(&content_type, body) != "script" {
+        return None;
+    }
+    script_units(response).pop().map(|unit| unit.text)
+}
+
+/// `src` of a `<script>` on the page at `page_url`, as an absolute http(s)
+/// URL without a fragment.
+pub fn resolve(page_url: &str, src: &str) -> Option<String> {
+    let mut url = url::Url::parse(page_url).ok()?.join(src.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url.into())
+}
+
+/// [`script_units`], with the external scripts of an HTML response. For
+/// each `<script src>` in document order, `external` is given the `src`
+/// as written and returns the script's absolute URL and text, or `None`
+/// to leave it out (Burp: the fetched body, when its cache holds one).
+pub fn script_units_with(
+    response: &[u8],
+    external: &mut dyn FnMut(&str) -> Option<(String, String)>,
+) -> Vec<Unit> {
     let parts = crate::util::parse_http(response);
     let body_at = parts.head_len.min(response.len());
     let body = &response[body_at..];
@@ -79,9 +119,10 @@ pub fn script_units(response: &[u8]) -> Vec<Unit> {
                 start: body_at + skip,
                 end: response.len(),
                 attribute: false,
+                external: None,
             }]
         }
-        "HTML" => html_units(body, body_at),
+        "HTML" => html_units(body, body_at, external),
         _ => Vec::new(),
     }
 }
@@ -111,7 +152,11 @@ pub fn script_sources(response: &[u8]) -> Vec<String> {
     out
 }
 
-fn html_units(body: &[u8], body_at: usize) -> Vec<Unit> {
+fn html_units(
+    body: &[u8],
+    body_at: usize,
+    external: &mut dyn FnMut(&str) -> Option<(String, String)>,
+) -> Vec<Unit> {
     let mut emitter = DefaultEmitter::<usize>::new_with_span();
     // Without this the content of <script> is tokenized as markup.
     emitter.naively_switch_states(true);
@@ -131,6 +176,17 @@ fn html_units(body: &[u8], body_at: usize) -> Vec<Unit> {
                     let javascript = attr("language")
                         .is_none_or(|language| language.eq_ignore_ascii_case("javascript"));
                     in_script = attr("src").is_none() && javascript && !tag.self_closing;
+                    if let Some(src) = tag.attributes.get(b"src".as_slice())
+                        && let Some((url, text)) = external(&String::from_utf8_lossy(&src.value))
+                    {
+                        blocks.push(Unit {
+                            text,
+                            start: body_at + src.span.start,
+                            end: body_at + src.span.end,
+                            attribute: false,
+                            external: Some(url),
+                        });
+                    }
                     continue;
                 }
                 in_script = false;
@@ -153,6 +209,7 @@ fn html_units(body: &[u8], body_at: usize) -> Vec<Unit> {
                             start: body_at + value.span.start,
                             end: body_at + value.span.end,
                             attribute: true,
+                            external: None,
                         });
                     }
                 }
@@ -163,6 +220,7 @@ fn html_units(body: &[u8], body_at: usize) -> Vec<Unit> {
                     start: body_at + text.span.start,
                     end: body_at + text.span.end,
                     attribute: false,
+                    external: None,
                 });
             }
             Token::EndTag(_) => in_script = false,
@@ -414,6 +472,7 @@ mod tests {
             start: 0,
             end: 0,
             attribute: false,
+            external: None,
         }];
         let program = Program::build(&units);
         assert!(program.skipped.is_empty(), "{:?}", program.skipped);
@@ -438,5 +497,70 @@ mod tests {
             .concat();
             let _ = Program::build(&script_units(&script));
         });
+    }
+
+    #[test]
+    fn an_external_script_is_a_unit_in_document_order() {
+        let raw = response(
+            "text/html",
+            "",
+            b"<script>var a = 1;</script><script src=\"/js/lib.js?v=2#x\"></script>\
+              <script src=missing.js></script><script>var b = 2;</script><a onclick=\"go()\">x</a>",
+        );
+        let mut asked: Vec<String> = Vec::new();
+        let units = script_units_with(&raw, &mut |src| {
+            asked.push(src.to_string());
+            let url = resolve("http://shop.test/a/page?id=1", src)?;
+            url.ends_with("lib.js?v=2")
+                .then(|| (url, "var lib = 3;".to_string()))
+        });
+        assert_eq!(asked, ["/js/lib.js?v=2#x", "missing.js"]);
+        assert_eq!(
+            texts(&units),
+            ["var a = 1;", "var lib = 3;", "var b = 2;", "go()"]
+        );
+        assert_eq!(
+            units[1].external.as_deref(),
+            Some("http://shop.test/js/lib.js?v=2")
+        );
+        assert_eq!(
+            &raw[units[1].start..units[1].end],
+            b"src=\"/js/lib.js?v=2#x\"",
+            "the whole attribute, as for an on* attribute"
+        );
+        assert!(units[0].external.is_none() && units[3].external.is_none());
+        // Without bodies the result is what script_units gives.
+        assert_eq!(
+            texts(&script_units(&raw)),
+            ["var a = 1;", "var b = 2;", "go()"]
+        );
+    }
+
+    #[test]
+    fn script_urls_resolve_against_the_page() {
+        let page = "https://shop.test:443/a/b/page.html?q=1";
+        let r = |src: &str| resolve(page, src);
+        assert_eq!(r("x.js").as_deref(), Some("https://shop.test/a/b/x.js"));
+        assert_eq!(r("../x.js").as_deref(), Some("https://shop.test/a/x.js"));
+        assert_eq!(r("/x.js#frag").as_deref(), Some("https://shop.test/x.js"));
+        assert_eq!(
+            r("//cdn.test/x.js").as_deref(),
+            Some("https://cdn.test/x.js")
+        );
+        assert_eq!(
+            r(" http://cdn.test:8080/x.js ").as_deref(),
+            Some("http://cdn.test:8080/x.js")
+        );
+        // The page itself, in the same form (default port dropped).
+        assert_eq!(
+            r("").as_deref(),
+            Some("https://shop.test/a/b/page.html?q=1")
+        );
+        assert_eq!(r("data:text/javascript,1"), None);
+        assert_eq!(resolve("not a url", "x.js"), None);
+        // A script response's text is what the store keeps.
+        let script = response("application/javascript", "", b"\xEF\xBB\xBFvar a;");
+        assert_eq!(script_text(&script).as_deref(), Some("var a;"));
+        assert_eq!(script_text(&response("text/html", "", b"<p>x</p>")), None);
     }
 }

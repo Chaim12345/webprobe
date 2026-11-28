@@ -6037,6 +6037,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tungstenite",
+ "url",
  "webpki-roots 0.26.11",
  "webprobe-support",
  "x509-parser",
