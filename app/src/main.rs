@@ -852,7 +852,13 @@ impl App {
             hist_window_open: false,
             hist_window_filter: String::new(),
             hist_window_table: table::TableState::default(),
-            ext_sub: 0,
+            // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
+            // start (scripted runs and screenshots, like WEBPROBE_TAB).
+            ext_sub: std::env::var("WEBPROBE_EXT_PAGE")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n < 6)
+                .unwrap_or(0),
             ext_sel: None,
             ext_table: table::TableState::sorted(),
             ext_detail: 0,
