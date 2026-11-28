@@ -12,6 +12,7 @@ pub mod bcheck;
 pub mod burp_checks;
 pub mod burp_config;
 pub mod codec;
+pub mod collab_pump;
 pub mod collaborator;
 pub mod cookie_jar;
 pub mod crawl;
