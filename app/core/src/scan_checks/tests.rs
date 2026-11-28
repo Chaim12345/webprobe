@@ -296,6 +296,7 @@ fn registry_order_is_pinned() {
             "active.jwt",
             "active.expression-language-injection",
             "active.xpath-injection",
+            "active.static-js-reflected",
         ]
     );
     // Stage A4 (burp.Zwp6) runs once per stored-input pair.

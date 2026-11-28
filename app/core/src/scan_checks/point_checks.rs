@@ -1258,3 +1258,61 @@ impl PointCheck for SuspiciousInputTransformation {
         cx.progress();
     }
 }
+
+/// S-04: the reflected variant of the static JavaScript analysis (research
+/// §3, burp "buildConfirmDirectDomReflectionsStage"). A unique value is
+/// submitted at the insertion point; when it comes back inside the page's
+/// JavaScript as a string, the scripts of that response are analysed with
+/// that string as the only source. A flow from it to a sink is the
+/// family's "(reflected DOM-based)" issue. Nothing is executed. Runs only
+/// with "Use static JavaScript analysis" on.
+pub(crate) struct StaticJsReflected;
+
+impl PointCheck for StaticJsReflected {
+    fn id(&self) -> &'static str {
+        "active.static-js-reflected"
+    }
+    fn issue(&self) -> &'static str {
+        "Cross-site scripting (reflected DOM-based)"
+    }
+    fn applies_to(&self, _ip: &InsertionPoint) -> bool {
+        true
+    }
+    fn server_side(&self) -> bool {
+        false
+    }
+    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+        let on = crate::scan_config::shared_config(&cx.shared)
+            .lock()
+            .static_js;
+        if !on || cx.stopped() {
+            return;
+        }
+        let ip = pt.ip;
+        // Letters and digits only: it survives every encoding unchanged and
+        // reads the same as a JavaScript string body.
+        let payload = format!("wp{}", util::rnd_id(12));
+        let rec = Recorder::default();
+        let request = inject_payload(&cx.req, ip, &payload);
+        let Some(response) = rec.send(cx, &payload, request.as_bytes()) else {
+            return;
+        };
+        cx.progress();
+        if util::find_sub(&response, payload.as_bytes()).is_none() {
+            return;
+        }
+        let found = crate::js_static::report::analyse_reflected(&response, &payload);
+        let issues: Vec<ScanIssue> = found
+            .into_iter()
+            .map(|f| {
+                let mut issue = mk_point(&f.name, f.sev, f.confidence, &cx.entry, ip, f.detail)
+                    .with_evidence(evidence([rec.last(&payload)]));
+                issue.ident = f.ident;
+                issue
+            })
+            .collect();
+        if !issues.is_empty() {
+            cx.report(issues);
+        }
+    }
+}
