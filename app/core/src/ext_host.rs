@@ -319,6 +319,7 @@ impl JavaSidecar {
         }
         let classes = crate::paths::montoya_bridge_classes(&java, &api_jar)?;
         let mut cmd = Command::new(&java);
+        let mut writable = crate::sandbox::default_writable();
         if opts.headless {
             cmd.arg("-Djava.awt.headless=true");
         }
@@ -343,7 +344,17 @@ impl JavaSidecar {
             .clone()
             .or_else(|| crate::paths::config_dir().map(|c| c.join("extension-preferences")))
         {
+            // Created here so the write rule below can name it.
+            let _ = std::fs::create_dir_all(&p);
+            writable.push(p.clone());
             cmd.arg("--prefs").arg(p);
+        }
+        // The extension is third-party code. It may write its preferences,
+        // temporary files and the user's visible folders, but not the rest
+        // of the home directory (shell profiles, SSH keys, WebProbe's CA).
+        // WEBPROBE_EXT_SANDBOX=0 turns this off for an extension it breaks.
+        if std::env::var("WEBPROBE_EXT_SANDBOX").as_deref() != Ok("0") {
+            crate::sandbox::confine_writes(&mut cmd, &writable);
         }
         let mut child = cmd
             .arg(ext_jar)

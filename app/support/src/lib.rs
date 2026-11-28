@@ -29,6 +29,7 @@ pub mod paths;
 #[cfg(test)]
 mod property_tests;
 pub mod rules;
+pub mod sandbox;
 pub mod scan_filter;
 pub mod seq_bits;
 pub mod streaming;

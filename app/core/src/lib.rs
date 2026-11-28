@@ -40,7 +40,7 @@ pub mod strict_request;
 // Re-exported so `webprobe_core::<module>` paths are unchanged.
 pub use webprobe_support::{
     analysis, body, charset, compare, decoder_ops, diagnostics, hash_list, intercept_rules, jwt,
-    logger, mime, notice, organizer, paths, rules, seq_bits, streaming, sync, tls, util,
+    logger, mime, notice, organizer, paths, rules, sandbox, seq_bits, streaming, sync, tls, util,
     variations, xss,
 };
 
