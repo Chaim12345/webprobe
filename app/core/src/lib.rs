@@ -89,6 +89,8 @@ mod fuzz_tests;
 #[cfg(test)]
 mod parser_fuzz_tests;
 #[cfg(test)]
+mod parser_property_tests;
+#[cfg(test)]
 mod strict_chunked_tests;
 #[cfg(test)]
 mod strict_request_tests;

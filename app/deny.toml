@@ -1,0 +1,49 @@
+# cargo-deny policy (run from app/: `cargo deny check`).
+# `cargo audit` in CI already fails on known vulnerabilities; this adds
+# licence, source and banned-crate policy on top.
+
+[graph]
+all-features = true
+
+[advisories]
+# Vulnerabilities and unsound crates fail. An unmaintained crate fails only
+# when this workspace depends on it directly.
+unmaintained = "workspace"
+yanked = "deny"
+
+[licenses]
+confidence-threshold = 0.9
+# Permissive licences only. A copyleft or unknown licence in the graph
+# fails the check and needs a decision here.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    "NCSA",
+    # Fonts bundled by egui.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+
+# The workspace's own crates are private (`publish = false`) and carry no
+# licence field.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

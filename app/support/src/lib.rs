@@ -25,6 +25,8 @@ pub mod mime;
 pub mod notice;
 pub mod organizer;
 pub mod paths;
+#[cfg(test)]
+mod property_tests;
 pub mod rules;
 pub mod scan_filter;
 pub mod seq_bits;
