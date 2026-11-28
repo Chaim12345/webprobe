@@ -36,6 +36,31 @@ use webprobe_core::util::html_encode;
 pub enum ReportFormat {
     Html,
     Xml,
+    /// SARIF 2.1.0 (not a Burp format): for CI and code-scanning tools.
+    Sarif,
+}
+
+impl ReportFormat {
+    /// The file extension of the format.
+    pub fn extension(self) -> &'static str {
+        match self {
+            ReportFormat::Html => "html",
+            ReportFormat::Xml => "xml",
+            ReportFormat::Sarif => "sarif",
+        }
+    }
+
+    /// The format a report path asks for by its extension (HTML otherwise).
+    pub fn for_path(path: &str) -> Self {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".xml") {
+            ReportFormat::Xml
+        } else if lower.ends_with(".sarif") || lower.ends_with(".sarif.json") {
+            ReportFormat::Sarif
+        } else {
+            ReportFormat::Html
+        }
+    }
 }
 
 /// "Issue organization" (burp.Zraz combo: "By type", "By severity", "By URL").
@@ -1194,6 +1219,7 @@ pub fn render(issues: &[ReportIssue], o: &ReportOptions, now_secs: u64) -> Strin
     match o.format {
         ReportFormat::Html => html_report(issues, o, &when),
         ReportFormat::Xml => xml_report(issues, o, &when),
+        ReportFormat::Sarif => crate::sarif::sarif_report(issues, o),
     }
 }
 
