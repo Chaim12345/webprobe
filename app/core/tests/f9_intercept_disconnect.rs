@@ -762,7 +762,7 @@ fn held_response_body() {
     );
     assert!(wait_queue(&shared, 1, WAIT), "the response was not held",);
     let held_is_response = matches!(
-        shared.queue.lock().first().map(|i| i.kind.clone()),
+        shared.queue.lock().first().map(|i| i.kind),
         Some(webprobe_core::net::InterceptKind::Response { .. })
     );
     assert!(held_is_response, "the held item is not the response");
