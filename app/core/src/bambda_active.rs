@@ -228,6 +228,115 @@ pub fn load_enabled(shared: &Arc<Shared>) -> usize {
     loaded
 }
 
+/// What a test run of an active check did.
+pub struct TestRun {
+    pub issues: Vec<webprobe_support::issues::ScanIssue>,
+    /// Requests the check sent to the target.
+    pub requests: usize,
+    /// Insertion points the request has.
+    pub points: usize,
+}
+
+/// Most requests one test run may send.
+pub const MAX_TEST_REQUESTS: usize = 200;
+
+/// Run `script` once against `entry`, outside any scan: the check is
+/// compiled to a scratch directory, loaded in its own sidecar, given the
+/// request's insertion points, and unloaded afterwards. Its requests are
+/// really sent to `entry`'s host (at most [`MAX_TEST_REQUESTS`]). Nothing
+/// is added to the issue list; the caller decides.
+pub fn test_run(
+    shared: &Arc<Shared>,
+    script: &Script,
+    entry: &crate::net::HistEntry,
+) -> Result<TestRun, ActiveError> {
+    use webprobe_support::ext::{ProxyHooks, ScanHelper};
+    let java = crate::paths::java().map_err(|e| ActiveError::Tools(e.to_string()))?;
+    let api = crate::paths::montoya_jar().map_err(|e| ActiveError::Tools(e.to_string()))?;
+    let dir = std::env::temp_dir().join(format!(
+        "webprobe-bambda-test-{}-{}",
+        std::process::id(),
+        crate::util::rnd_id(8)
+    ));
+    let built = build(&java, &api, script, &dir);
+    let run = built.and_then(|()| {
+        let sidecar = JavaSidecar::spawn_opts(
+            &dir.to_string_lossy(),
+            Some(crate::ext_calls::host_link(shared)),
+            SidecarOptions::for_this_session(),
+        )
+        .map_err(ActiveError::Start)?;
+        let request = String::from_utf8_lossy(&entry.req_raw).into_owned();
+        // The points a scan would audit, by the current scan configuration.
+        let config = crate::scan_config::shared_config(shared).lock().clone();
+        let points = crate::scan::audit_points(&request, &config);
+
+        struct Target<'a> {
+            shared: &'a Shared,
+            entry: &'a crate::net::HistEntry,
+            request: &'a str,
+            points: &'a [crate::scan::InsertionPoint],
+            sent: std::sync::atomic::AtomicUsize,
+        }
+        impl ScanHelper for Target<'_> {
+            fn send(&self, request: &[u8]) -> Option<Vec<u8>> {
+                use std::sync::atomic::Ordering;
+                if self.sent.fetch_add(1, Ordering::SeqCst) >= MAX_TEST_REQUESTS {
+                    return None;
+                }
+                let e = self.entry;
+                let up = if e.https {
+                    crate::net::send_tls_raw(self.shared, &e.host, e.port, request)
+                } else {
+                    crate::net::send_raw(self.shared, &e.host, e.port, request)
+                };
+                up.resp
+            }
+            fn build(&self, point: usize, payload: &[u8]) -> Option<Vec<u8>> {
+                let ip = self.points.get(point)?;
+                Some(
+                    crate::scan::inject_payload(
+                        self.request,
+                        ip,
+                        &String::from_utf8_lossy(payload),
+                    )
+                    .into_bytes(),
+                )
+            }
+            fn stopped(&self) -> bool {
+                self.sent.load(std::sync::atomic::Ordering::SeqCst) >= MAX_TEST_REQUESTS
+            }
+        }
+        let target = Target {
+            shared,
+            entry,
+            request: &request,
+            points: &points,
+            sent: Default::default(),
+        };
+        let message = crate::ext_host::ScanMessage {
+            request: entry.req_raw.to_vec(),
+            response: entry.resp_raw.as_ref().map(|r| r.to_vec()),
+            service: crate::ext_host::HttpService::new(&entry.host, entry.port, entry.https),
+            points: points
+                .iter()
+                .map(|p| (p.name.clone(), p.decoded_value()))
+                .collect(),
+        };
+        let issues = sidecar.scan_active(&message, &target);
+        Ok(TestRun {
+            issues,
+            requests: target
+                .sent
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .min(MAX_TEST_REQUESTS),
+            points: points.len(),
+        })
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    run
+}
+
 /// [`load_enabled`] off the calling thread (starting a JVM takes a while);
 /// the outcome goes to the event log.
 pub fn load_enabled_in_background(shared: &Arc<Shared>) {
@@ -415,6 +524,99 @@ return AuditResult.auditResult(AuditIssue.auditIssue("Reflected probe",
         );
         drop(sidecar);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A test run against a live local target: the check is compiled,
+    /// loaded on its own, sends real requests at each insertion point of
+    /// the recorded request, and is not left in the extension host.
+    #[test]
+    fn a_test_run_sends_real_probes_and_leaves_nothing_loaded() {
+        use std::io::{Read, Write};
+        if crate::paths::java().is_err() || crate::paths::montoya_jar().is_err() {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Bambda regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        }
+        // Reflects the `q` parameter only.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(crate::sync::Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && conn.read_exact(&mut byte).is_ok() {
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head).into_owned();
+                let line = text.lines().next().unwrap_or_default().to_string();
+                let body = if line.contains("q=wp%3Cprobe%3E") || line.contains("q=wp<probe>") {
+                    "you said wp<probe>"
+                } else {
+                    "nothing"
+                };
+                log.lock().push(line);
+                let _ = conn.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let shared = crate::net::Shared::new();
+        let entry = crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/s?q=a&id=7".into(),
+            req_raw: format!("GET /s?q=a&id=7 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+                    .to_vec()
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        // The probe is URL-encoded by the insertion point; the page decodes it.
+        let script = Script::new(
+            "Reflection".into(),
+            Function::ScanCheckActive,
+            PROBE.replace(
+                r#"got.response().bodyToString().contains("wp<probe>")"#,
+                r#"got.response().bodyToString().contains("you said")"#,
+            ),
+        );
+        let run = test_run(&shared, &script, &entry).expect("the test run completes");
+        let requests = seen.lock().clone();
+        assert!(run.points >= 2, "q and id at least: {}", run.points);
+        assert_eq!(run.requests, requests.len(), "{requests:#?}");
+        assert!(run.requests >= 2 && run.requests <= MAX_TEST_REQUESTS);
+        assert_eq!(run.issues.len(), 1, "only q is reflected: {requests:#?}");
+        assert_eq!(run.issues[0].ident, "Reflected probe");
+        assert!(
+            run.issues[0]
+                .detail
+                .contains("The q parameter reflects input.")
+        );
+        crate::ext_host::with_host(&shared, |host| {
+            assert!(
+                host.extensions.is_empty(),
+                "a test run loads nothing for scans"
+            );
+        });
+        assert!(
+            shared.issues.lock().is_empty(),
+            "nor does it report by itself"
+        );
     }
 
     #[test]
