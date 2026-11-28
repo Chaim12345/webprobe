@@ -497,6 +497,16 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             let live = shared.ws_live.lock().get(&socket).cloned().ok_or("The proxied WebSocket has closed")?;
             let frame = crate::net::ws_frame(if binary { 0x82 } else { 0x81 }, &payload, to_server);
             live.inject.send((to_server, frame)).map_err(|_| "The proxied WebSocket has closed".to_string())?;
+            // Listed in WebSockets history like any other message of this
+            // connection, as Burp lists what an extension sends.
+            crate::net::ws_record(
+                shared,
+                &live.host,
+                socket,
+                if to_server { "client -> server" } else { "server -> client" },
+                if binary { "binary" } else { "text" },
+                &payload,
+            );
             Ok(Value::Null)
         }
         // Close both sides with a normal-closure frame each.
@@ -625,6 +635,27 @@ mod tests {
         let closes: Vec<(bool, Vec<u8>)> = rx.try_iter().collect();
         assert_eq!(closes.len(), 2);
         assert!(closes.iter().all(|(_, f)| f[0] & 0x0f == 8));
+        // Both sent messages are in WebSockets history, in order.
+        let rows = shared.ws_history.with_rows(|rows| {
+            rows.iter()
+                .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            rows,
+            [
+                (
+                    "client -> server".to_string(),
+                    "text".to_string(),
+                    b"hello".to_vec()
+                ),
+                (
+                    "server -> client".to_string(),
+                    "binary".to_string(),
+                    b"hello".to_vec()
+                ),
+            ]
+        );
         // A socket that is gone: send says so, close does nothing.
         assert!(
             dispatch(
