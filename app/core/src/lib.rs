@@ -49,6 +49,7 @@ pub(crate) mod h2_group;
 mod intruder_run_edge_tests;
 pub mod macros;
 pub mod net;
+pub mod ntlm;
 pub mod oob;
 pub mod passive_state;
 pub mod project;

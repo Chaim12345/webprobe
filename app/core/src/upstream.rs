@@ -289,8 +289,86 @@ pub fn connect_tls_target(
     } else {
         format!("{host}:{port}")
     };
-    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
-    if let Some(auth) = proxy_authorization(config) {
+    let reply = connect_exchange(
+        &mut stream,
+        &authority,
+        proxy_authorization(config).as_deref(),
+    )?;
+    if reply.status == "200" {
+        return Ok(stream);
+    }
+    // A proxy that wants NTLM (common in corporate networks) says so in its
+    // 407. NTLM authenticates a connection, so the whole handshake runs on
+    // a fresh one: negotiate, the proxy's challenge, then the answer.
+    if reply.status == "407" && !config.username.is_empty() && reply.offers_ntlm() {
+        let ntlm = |e: crate::ntlm::NtlmError| UpstreamError::HttpConnect(e.to_string());
+        let mut stream = connect_target(config, host, port)?;
+        let negotiate = crate::ntlm::negotiate_header().map_err(ntlm)?;
+        let challenged = connect_exchange(&mut stream, &authority, Some(&negotiate))?;
+        if challenged.status == "200" {
+            return Ok(stream);
+        }
+        let challenge = challenged
+            .proxy_authenticate()
+            .find_map(crate::ntlm::challenge_of)
+            .ok_or_else(|| {
+                UpstreamError::HttpConnect(format!(
+                    "the proxy offered NTLM but sent no challenge (status {})",
+                    challenged.status
+                ))
+            })?;
+        let answer =
+            crate::ntlm::authenticate_header(challenge, &config.username, &config.password)
+                .map_err(ntlm)?;
+        let done = connect_exchange(&mut stream, &authority, Some(&answer))?;
+        if done.status == "200" {
+            return Ok(stream);
+        }
+        return Err(UpstreamError::HttpConnect(format!(
+            "the proxy rejected the NTLM credentials (status {})",
+            done.status
+        )));
+    }
+    Err(UpstreamError::HttpConnect(format!(
+        "HTTP CONNECT rejected with status {}",
+        reply.status
+    )))
+}
+
+/// A proxy's answer to one CONNECT.
+struct ConnectReply {
+    status: String,
+    headers: Vec<(String, String)>,
+}
+
+impl ConnectReply {
+    fn proxy_authenticate(&self) -> impl Iterator<Item = &str> {
+        self.headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("proxy-authenticate"))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn offers_ntlm(&self) -> bool {
+        self.proxy_authenticate().any(crate::ntlm::offered)
+    }
+}
+
+/// Largest body of a refused CONNECT that is read off the connection so
+/// the next request on it starts clean.
+const MAX_CONNECT_ERROR_BODY: usize = 1024 * 1024;
+
+/// Send one CONNECT on `stream` and read the proxy's answer: the head, and
+/// the body of a refusal, so the connection can carry the next attempt.
+fn connect_exchange(
+    stream: &mut TcpStream,
+    authority: &str,
+    authorization: Option<&str>,
+) -> Result<ConnectReply, UpstreamError> {
+    let mut request = format!(
+        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: Keep-Alive\r\n"
+    );
+    if let Some(auth) = authorization {
         request.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
     }
     request.push_str("\r\n");
@@ -310,13 +388,21 @@ pub fn connect_tls_target(
             ));
         }
     }
-    let status = util::parse_http(&response).status;
-    if status != "200" {
-        return Err(UpstreamError::HttpConnect(format!(
-            "HTTP CONNECT rejected with status {status}"
-        )));
+    let parts = util::parse_http(&response);
+    if parts.status != "200" {
+        let length = util::get_header(&parts.headers, "Content-Length")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(MAX_CONNECT_ERROR_BODY);
+        let mut body = vec![0u8; length];
+        // A proxy that closes instead of sending the body ends the attempt
+        // on the next write; that error is the useful one.
+        let _ = stream.read_exact(&mut body);
     }
-    Ok(stream)
+    Ok(ConnectReply {
+        status: parts.status,
+        headers: parts.headers,
+    })
 }
 
 /// HTTP proxies receive absolute-form URIs; direct and SOCKS connections use origin form.
@@ -455,6 +541,98 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A proxy that answers 407 NTLM gets the three-message handshake on one
+    /// new connection, and the tunnel opens when the password is right.
+    #[test]
+    fn http_proxy_ntlm_handshake_opens_the_tunnel() {
+        fn proxy(listener: TcpListener, password: &'static str) -> thread::JoinHandle<Vec<String>> {
+            thread::spawn(move || {
+                let mut log = Vec::new();
+                // First connection: no NTLM yet, refuse and name the scheme.
+                let (mut first, _) = listener.accept().unwrap();
+                first
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let head = String::from_utf8_lossy(&read_head(&mut first, 65536)).into_owned();
+                log.push(format!(
+                    "first basic={}",
+                    head.contains("Proxy-Authorization: Basic")
+                ));
+                first
+                    .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied")
+                    .unwrap();
+                drop(first);
+                // Second connection: the handshake.
+                let (mut conn, _) = listener.accept().unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let negotiate = String::from_utf8_lossy(&read_head(&mut conn, 65536)).into_owned();
+                log.push(format!(
+                    "negotiate={}",
+                    negotiate.contains("\r\nProxy-Authorization: NTLM TlRMTVNTUAAB")
+                ));
+                let challenge = format!(
+                    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: {}\r\nContent-Length: 4\r\n\r\nbody",
+                    crate::ntlm::testing::challenge_header()
+                );
+                conn.write_all(challenge.as_bytes()).unwrap();
+                let answer = String::from_utf8_lossy(&read_head(&mut conn, 65536)).into_owned();
+                let header = answer
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Proxy-Authorization: "))
+                    .unwrap_or_default()
+                    .to_string();
+                if crate::ntlm::testing::accepts(&header, "CORP\\alice", password) {
+                    log.push("accepted".into());
+                    conn.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .unwrap();
+                    let mut payload = [0u8; 4];
+                    if conn.read_exact(&mut payload).is_ok() {
+                        conn.write_all(&payload).unwrap();
+                    }
+                } else {
+                    log.push("rejected".into());
+                    conn.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: NTLM\r\nContent-Length: 0\r\n\r\n")
+                        .unwrap();
+                }
+                log
+            })
+        }
+        let config = |port: u16| UpstreamConfig {
+            kind: UpstreamKind::Http,
+            host: "127.0.0.1".into(),
+            port: port.to_string(),
+            username: "CORP\\alice".into(),
+            password: "s3cret".into(),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = proxy(listener, "s3cret");
+        let mut tunnel = connect_tls_target(&config(port), "example.com", 443).expect("tunnel");
+        tunnel.write_all(b"ping").unwrap();
+        let mut echo = [0u8; 4];
+        tunnel.read_exact(&mut echo).unwrap();
+        assert_eq!(
+            &echo, b"ping",
+            "the tunnel carries bytes after the handshake"
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            ["first basic=true", "negotiate=true", "accepted"]
+        );
+
+        // A wrong password is reported as such.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = proxy(listener, "another");
+        let error = connect_tls_target(&config(port), "example.com", 443).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the proxy rejected the NTLM credentials (status 407)"
+        );
+        assert_eq!(server.join().unwrap().last().unwrap(), "rejected");
     }
 
     #[test]
