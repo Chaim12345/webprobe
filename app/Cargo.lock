@@ -6019,6 +6019,7 @@ dependencies = [
  "oxc_parser",
  "oxc_semantic",
  "oxc_span",
+ "oxc_syntax",
  "polling",
  "psl",
  "rand 0.8.8",
