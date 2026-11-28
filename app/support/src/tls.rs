@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::sync::Mutex;
 
@@ -73,14 +74,20 @@ fn check_ca_pair(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<(Vec<u8>, KeyPair)
 /// and takes effect on the next start. Returns the new CA's SHA-256
 /// fingerprint.
 pub fn import_ca(dir: &std::path::Path, cert: &[u8], key: &[u8]) -> Result<String, String> {
-    let (cert_der, key_der) = (der_of(cert), der_of(key));
+    let (cert_der, key_der) = (der_of(cert), Zeroizing::new(der_of(key)));
     check_ca_pair(&cert_der, &key_der)?;
     let enc = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
-    let saved = serde_json::json!({ "imported": true, "cert_der": enc(&cert_der), "key_pkcs8": enc(&key_der) });
+    // Built as text, not as a JSON value: every copy of the key made here
+    // is wiped when it goes out of scope. Base64 needs no JSON escaping.
+    let key_b64 = Zeroizing::new(enc(&key_der));
+    let saved = Zeroizing::new(format!(
+        r#"{{"imported":true,"cert_der":"{}","key_pkcs8":"{}"}}"#,
+        enc(&cert_der),
+        key_b64.as_str()
+    ));
     let _lock = lock_ca(dir).map_err(|e| format!("cannot lock CA directory: {e}"))?;
     let file = dir.join("ca.json");
-    write_private(dir, &file, saved.to_string().as_bytes())
-        .map_err(|e| format!("{}: {e}", file.display()))?;
+    write_private(dir, &file, saved.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     use sha2::Digest;
     Ok(sha2::Sha256::digest(&cert_der)
         .iter()
@@ -248,6 +255,29 @@ pub struct MitmAuthority {
     persisted: bool,
 }
 
+/// The parsed `ca.json`. It holds the private key as a string, which is
+/// wiped when this drops.
+struct SavedCa(serde_json::Value);
+
+impl Drop for SavedCa {
+    fn drop(&mut self) {
+        if let Some(serde_json::Value::String(key)) = self.0.get_mut("key_pkcs8") {
+            key.zeroize();
+        }
+    }
+}
+
+/// The CA's and the shared leaf's private keys do not outlive the authority
+/// in memory.
+impl Drop for MitmAuthority {
+    fn drop(&mut self) {
+        self.ca_key.zeroize();
+        if let Some(key) = self.leaf_key.get_mut() {
+            key.zeroize();
+        }
+    }
+}
+
 impl MitmAuthority {
     /// The persistent CA (created on first run), or an in-memory one in tests.
     pub fn new() -> Result<Self, String> {
@@ -289,6 +319,8 @@ impl MitmAuthority {
             && let Ok(text) =
                 crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES)
         {
+            // The file holds the private key: wipe this copy after use.
+            let text = Zeroizing::new(text);
             match Self::from_saved(&text) {
                 Ok(mut ca) => {
                     ca.persisted = dir.is_some();
@@ -311,15 +343,22 @@ impl MitmAuthority {
         };
         let ca_key = generate_rsa_key()?;
         if let (Some(d), Some(f)) = (&dir, &file) {
-            let saved = serde_json::json!({
-                "serial": seed.serial,
-                "not_before": seed.not_before,
-                "not_after": seed.not_after,
-                "key_pkcs8": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, ca_key.serialize_der()),
-            });
+            let key_der = Zeroizing::new(ca_key.serialize_der());
+            let key_b64 = Zeroizing::new(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                key_der.as_slice(),
+            ));
+            // Text, not a JSON value, so each copy of the key is wiped.
+            let saved = Zeroizing::new(format!(
+                r#"{{"serial":{},"not_before":{},"not_after":{},"key_pkcs8":"{}"}}"#,
+                seed.serial,
+                seed.not_before,
+                seed.not_after,
+                key_b64.as_str()
+            ));
             // Not fatal: a read-only config directory must not stop the
             // app from starting. The CA then lives for this run only.
-            if let Err(_e) = write_private(d, f, saved.to_string().as_bytes()) {
+            if let Err(_e) = write_private(d, f, saved.as_bytes()) {
                 tracing::error!(target: "webprobe", event_code = "tls.ca.save_failed", "Could not persist CA; it will change on next start");
             }
         }
@@ -329,7 +368,8 @@ impl MitmAuthority {
     }
 
     fn from_saved(text: &str) -> Result<Self, String> {
-        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let v = SavedCa(serde_json::from_str(text).map_err(|e| e.to_string())?);
+        let v = &v.0;
         if v["imported"].as_bool() == Some(true) {
             let b64 = |k: &str| {
                 base64::Engine::decode(
@@ -338,21 +378,26 @@ impl MitmAuthority {
                 )
                 .map_err(|e| format!("{k}: {e}"))
             };
-            return Self::from_imported(&b64("cert_der")?, &b64("key_pkcs8")?);
+            let key = Zeroizing::new(b64("key_pkcs8")?);
+            return Self::from_imported(&b64("cert_der")?, &key);
         }
         let seed = CaSeed {
             serial: v["serial"].as_u64().ok_or("no serial")?,
             not_before: v["not_before"].as_i64().ok_or("no not_before")?,
             not_after: v["not_after"].as_i64().ok_or("no not_after")?,
         };
-        let der = base64::Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            v["key_pkcs8"].as_str().ok_or("no key")?,
+        let der = Zeroizing::new(
+            base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                v["key_pkcs8"].as_str().ok_or("no key")?,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+        let key = KeyPair::from_pkcs8_der_and_sign_algo(
+            &PrivatePkcs8KeyDer::from(der.as_slice()),
+            &PKCS_RSA_SHA256,
         )
-        .map_err(|e| e.to_string())?;
-        let key =
-            KeyPair::from_pkcs8_der_and_sign_algo(&PrivatePkcs8KeyDer::from(der), &PKCS_RSA_SHA256)
-                .map_err(|e| format!("CA key: {e}"))?;
+        .map_err(|e| format!("CA key: {e}"))?;
         Self::from_seed(&seed, key)
     }
 
