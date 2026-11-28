@@ -4127,6 +4127,76 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
     );
 }
 
+/// The page that shows the stored input is audited before the request
+/// that stores it. Nothing asks for the page again during the audit, so
+/// the batch requests it once more at its end: the pair forms and stage
+/// A4 runs on it, as when the items come in the other order.
+#[test]
+fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
+    let (port, _) = guestbook(false);
+    let shared = Shared::new();
+    run_task(
+        &shared,
+        vec![
+            guestbook_entry(port, "GET", "/list", ""),
+            guestbook_entry(port, "POST", "/comment", "c=hi"),
+        ],
+    );
+    let pairs = shared.stored.pairs();
+    assert!(
+        pairs.iter().any(|p| p.point.name == "c"
+            && p.item.url().ends_with("/comment")
+            && p.retrieval.url().ends_with("/list")),
+        "pairs: {:?}",
+        pairs
+            .iter()
+            .map(|p| (p.item.url(), p.point.name.clone(), p.retrieval.url()))
+            .collect::<Vec<_>>()
+    );
+    let stored = issues_named(&shared, "Input returned in response (stored)");
+    let s = stored
+        .iter()
+        .find(|i| i.path == "/comment")
+        .expect("stored input issue");
+    assert!(
+        s.detail.contains("/list.<br><br>Burp has captured"),
+        "{}",
+        s.detail
+    );
+    assert_eq!(s.evidence.len(), 2, "injection and retrieval exchanges");
+    let xss = issues_named(&shared, "Cross-site scripting (stored)");
+    assert!(
+        xss.iter()
+            .any(|i| i.path == "/comment" && i.detail.contains("\"GET /list HTTP/1.1\"")),
+        "stored XSS from stage A4"
+    );
+    assert_eq!(
+        shared.scan.total.load(Ordering::SeqCst),
+        shared.scan.done.load(Ordering::SeqCst)
+    );
+}
+
+/// A batch that stored nothing asks for nothing more at its end.
+#[test]
+fn a_batch_without_stored_input_sends_no_extra_requests() {
+    let (port, hits) = guestbook(false);
+    let shared = Shared::new();
+    shared.stored.open_batch();
+    shared.stored.add_item({
+        let entry = guestbook_entry(port, "GET", "/list", "");
+        crate::stored::Item {
+            req: String::from_utf8_lossy(&entry.req_raw).into_owned(),
+            entry,
+            host: "127.0.0.1".into(),
+            port,
+            https: false,
+        }
+    });
+    crate::scan::run_stored_stage_claimed(&shared);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(!shared.scan.is_busy());
+}
+
 /// The G.11 stored families: input stored by POST /comment and embedded
 /// by GET /embed in style/attribute/form/link positions is found by
 /// stage A4's stored CSS, HPP, form-action and link-manipulation checks.

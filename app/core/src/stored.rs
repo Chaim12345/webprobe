@@ -141,6 +141,16 @@ impl StoredInputs {
         self.inner.lock().items.get(idx).cloned()
     }
 
+    /// Every registered item, by index.
+    pub(crate) fn items(&self) -> Vec<Item> {
+        self.inner.lock().items.clone()
+    }
+
+    /// Whether any point was given a token (something may have been stored).
+    pub(crate) fn has_tokens(&self) -> bool {
+        !self.inner.lock().tokens.is_empty()
+    }
+
     /// The token of `point` of item `item` (the same one each time).
     pub(crate) fn token(&self, item: usize, point: &InsertionPoint) -> String {
         let mut g = self.inner.lock();

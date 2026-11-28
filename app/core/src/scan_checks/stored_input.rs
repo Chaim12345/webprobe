@@ -667,6 +667,42 @@ impl PairCtx {
     }
 }
 
+/// Before stage A4 of a batch: every GET or HEAD item is requested once
+/// more and searched for the tokens of the other items' points. Tokens are
+/// placed item by item as the audit goes, so without this a pair forms
+/// only when the retrieving item happens to be audited after the storing
+/// one; a page audited first is never asked again.
+pub(crate) fn sweep_retrievals(shared: &Arc<Shared>) {
+    let report = {
+        let slot = crate::scan_config::shared_config(shared);
+        let config = slot.lock();
+        config.check_enabled(STORED_INPUT_ID)
+            && (is_burp_issue(STORED_INPUT_ISSUE) || shared.extra_checks.load(Ordering::SeqCst))
+            && config.issue_allowed(STORED_INPUT_ISSUE, true)
+    };
+    for (index, item) in shared.stored.items().into_iter().enumerate() {
+        if shared.scan.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let method = item.req.split_whitespace().next().unwrap_or("");
+        if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+            continue;
+        }
+        let request = item.req.as_bytes();
+        let response = send_one(shared, item.https, &item.host, item.port, request);
+        bump_progress(shared);
+        let Some(response) = response else {
+            continue;
+        };
+        for pair in shared.stored.observe(index, request, &response) {
+            if report {
+                let issue = stored_input_issue(&pair, request, &response);
+                PairCtx::new(shared.clone(), pair).report(vec![issue]);
+            }
+        }
+    }
+}
+
 /// Stage A4 (burp.Zwp6 / Zh7d): every stored check on every recorded pair,
 /// in the order the pairs were found. Stops at the next pair (and inside a
 /// check, at the next send) once the scan is stopped.
