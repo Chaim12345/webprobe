@@ -706,6 +706,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                         );
                         if sel == Some(e.id) {
                             ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                            highlight_strip(ui, rr, e.highlight);
                         } else if let Some(k) = e.highlight {
                             ui.painter().rect_filled(rr, 0.0, highlight_colours(k).0);
                         }
@@ -764,7 +765,16 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                                     menu = Some((e.id, *cmd));
                                 }
                             }
-                            ui.menu_button(RichText::new("Add notes").size(13.0), |ui| {
+                            // The note field must survive a click into it:
+                            // a menu closes on any click by default.
+                            egui::containers::menu::SubMenuButton::new(
+                                RichText::new("Add notes").size(13.0),
+                            )
+                            .config(
+                                egui::containers::menu::MenuConfig::new()
+                                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                            )
+                            .ui(ui, |ui| {
                                 let mut text = e.note.clone();
                                 let edit = ui.add(
                                     egui::TextEdit::singleline(&mut text)
@@ -1298,6 +1308,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     );
                                     if sel == Some(it.id) {
                                         ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                                        highlight_strip(ui, rr, it.highlight);
                                     } else if let Some(k) = it.highlight {
                                         ui.painter().rect_filled(rr, 0.0, highlight_colours(k).0);
                                     }

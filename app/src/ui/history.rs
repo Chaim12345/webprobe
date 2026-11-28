@@ -186,6 +186,15 @@ pub(crate) const HIGHLIGHT_CMDS: [&str; 9] = [
     "hl_0", "hl_1", "hl_2", "hl_3", "hl_4", "hl_5", "hl_6", "hl_7", "hl_8",
 ];
 
+/// A selected row is painted in the selection colour, which hides its
+/// highlight; this strip at the row's left edge keeps the colour visible.
+pub(crate) fn highlight_strip(ui: &egui::Ui, row: egui::Rect, highlight: Option<u8>) {
+    if let Some(k) = highlight {
+        let strip = egui::Rect::from_min_size(row.min, egui::vec2(5.0, row.height()));
+        ui.painter().rect_filled(strip, 0.0, highlight_colours(k).0);
+    }
+}
+
 pub(crate) fn highlight_colours(k: u8) -> (egui::Color32, egui::Color32) {
     let (bg, fg) = match k {
         0 => (0xFF6464, 0xFFFFFF),
@@ -639,6 +648,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                     egui::Stroke::new(1.0, c(0x5384B2)),
                     egui::StrokeKind::Outside,
                 );
+                highlight_strip(ui, row_rect, e.highlight);
             } else if let Some(k) = e.highlight {
                 ui.painter().rect_filled(
                     row_rect,
