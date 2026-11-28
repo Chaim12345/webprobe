@@ -8,60 +8,38 @@ pub fn now_secs() -> u64 {
 }
 
 // ---------- Base64 ----------
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
+/// Standard base64 with padding (the `base64` crate).
 pub fn b64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            B64[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            B64[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data)
 }
 
+/// Lenient standard base64, for text a user pastes or a server sends:
+/// whitespace and `=` are ignored wherever they are, padding is optional
+/// and a dangling final character is dropped. Any other character outside
+/// the alphabet is an error.
 pub fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
-    let mut bits: u32 = 0;
-    let mut nbits: u32 = 0;
-    let mut out = Vec::new();
-    for c in s.chars() {
-        if c == '=' || c.is_whitespace() {
-            continue;
-        }
-        let v = if c.is_ascii_uppercase() {
-            c as u32 - 'A' as u32
-        } else if c.is_ascii_lowercase() {
-            c as u32 - 'a' as u32 + 26
-        } else if c.is_ascii_digit() {
-            c as u32 - '0' as u32 + 52
-        } else if c == '+' {
-            62
-        } else if c == '/' {
-            63
-        } else {
-            return Err(format!("not a base64 character: {c}"));
-        };
-        bits = (bits << 6) | v;
-        nbits += 6;
-        if nbits >= 8 {
-            nbits -= 8;
-            out.push((bits >> nbits) as u8);
-        }
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let mut cleaned: String = s
+        .chars()
+        .filter(|c| *c != '=' && !c.is_whitespace())
+        .collect();
+    if let Some(bad) = cleaned
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || *c == '+' || *c == '/'))
+    {
+        return Err(format!("not a base64 character: {bad}"));
     }
-    Ok(out)
+    // One character alone carries six bits: not a byte.
+    if cleaned.len() % 4 == 1 {
+        cleaned.pop();
+    }
+    base64::Engine::decode(&LENIENT, cleaned).map_err(|e| e.to_string())
 }
 
 // ---------- Hex ----------
@@ -265,10 +243,11 @@ pub fn get_header(headers: &[(String, String)], name: &str) -> Option<String> {
 }
 
 pub fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
+    if needle.is_empty() {
         return None;
     }
-    hay.windows(needle.len()).position(|w| w == needle)
+    // SIMD substring search: this runs over every message.
+    memchr::memmem::find(hay, needle)
 }
 
 /// Byte offset just past the CRLFCRLF (or LFLF) that ends the message head.
@@ -367,88 +346,27 @@ pub fn hex_view(data: &[u8], limit: usize) -> String {
     s
 }
 
-// ---------- PNG writer (store-mode zlib, no crates) ----------
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (i, t) in table.iter_mut().enumerate() {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 {
-                0xEDB88320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-        }
-        *t = c;
-    }
-    let mut crc = 0xFFFF_FFFFu32;
-    for b in data {
-        crc = table[((crc ^ *b as u32) & 0xFF) as usize] ^ (crc >> 8);
-    }
-    crc ^ 0xFFFF_FFFF
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    let mut a: u32 = 1;
-    let mut b: u32 = 0;
-    for d in data {
-        a = (a + *d as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    (b << 16) | a
-}
-
-fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let mut body = Vec::with_capacity(4 + data.len());
-    body.extend_from_slice(kind);
-    body.extend_from_slice(data);
-    out.extend_from_slice(&body);
-    out.extend_from_slice(&crc32(&body).to_be_bytes());
-}
-
-/// Encode an RGBA8 image as PNG bytes (store-mode zlib, no external crates).
+// ---------- PNG writer ----------
+/// Encode an RGBA8 image as a compressed PNG (the `png` crate). A buffer
+/// shorter than `w * h * 4` is padded with transparent pixels; an image
+/// with no pixels gives no bytes.
 pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
-    let mut png = Vec::with_capacity(16 + w as usize * h as usize * 4 + 1024);
-    png.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&w.to_be_bytes());
-    ihdr.extend_from_slice(&h.to_be_bytes());
-    ihdr.push(8); // bit depth
-    ihdr.push(6); // RGBA
-    ihdr.extend_from_slice(&[0, 0, 0]);
-    png_chunk(&mut png, b"IHDR", &ihdr);
-
-    // raw scanlines with filter 0
-    let stride = w as usize * 4;
-    let mut raw = Vec::with_capacity(h as usize * (stride + 1));
-    for y in 0..h as usize {
-        raw.push(0u8);
-        let start = y * stride;
-        let end = start + stride;
-        if end <= rgba.len() {
-            raw.extend_from_slice(&rgba[start..end]);
-        }
+    if w == 0 || h == 0 {
+        return Vec::new();
     }
-
-    // zlib with stored blocks
-    let mut idat = Vec::with_capacity(raw.len() + raw.len() / 65535 * 5 + 64);
-    idat.push(0x78);
-    idat.push(0x01);
-    let mut off = 0usize;
-    while off < raw.len() {
-        let n = (raw.len() - off).min(65535);
-        let last = off + n >= raw.len();
-        idat.push(if last { 1 } else { 0 });
-        idat.extend_from_slice(&(n as u16).to_le_bytes());
-        idat.extend_from_slice(&(!(n as u16)).to_le_bytes());
-        idat.extend_from_slice(&raw[off..off + n]);
-        off += n;
+    let mut pixels = rgba.to_vec();
+    pixels.resize(w as usize * h as usize * 4, 0);
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let written = encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&pixels));
+    match written {
+        Ok(()) => out,
+        Err(_) => Vec::new(),
     }
-    idat.extend_from_slice(&adler32(&raw).to_be_bytes());
-    png_chunk(&mut png, b"IDAT", &idat);
-    png_chunk(&mut png, b"IEND", &[]);
-    png
 }
 
 #[cfg(test)]
