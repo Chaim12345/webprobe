@@ -503,6 +503,10 @@ pub(crate) fn scan_config_editor(
         }
     });
     ui.add_space(8.0);
+    // S-04: off unless turned on, as Burp's "use static analysis" is.
+    ui.checkbox(&mut config.static_js, "Use static JavaScript analysis")
+        .on_hover_text("Reads the JavaScript of each scanned page for flows from a source such as location.hash to a sink such as innerHTML, without running it, and reports them as the DOM-based issue types. Findings are not confirmed by execution; flows through functions are not followed yet.");
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Audit checks")
