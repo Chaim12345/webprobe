@@ -39,6 +39,7 @@ const SENTINEL_HOME: &[u8] = b"f9-sentinel-home: not a CA\n";
 const SENTINEL_XDG: &[u8] = b"f9-sentinel-xdg: not a CA\n";
 const CONTROL: &str = "control_normal_request_reaches_the_origin_and_returns";
 const HELD: &str = "held_request_is_released_when_the_client_disconnects";
+const HELD_RESPONSE: &str = "held_response_is_released_when_the_client_disconnects";
 const DETACHED: &str = "F9-PROXY-WORKERS-DETACHED";
 const WORKER_PANIC: &str = "F9-PROXY-WORKER-PANICKED";
 
@@ -724,6 +725,68 @@ fn held_body() {
     println!("CASE-COMPLETE: {HELD}");
 }
 
+/// #241 gap 2: the response hold. The request is held, forwarded, answered
+/// by the origin, and the response is then held; the client leaves while
+/// it is held, and the held response must leave the queue.
+fn held_response_body() {
+    let origin = Origin::start();
+    let shared = owned_shared();
+    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept_rules.lock().clear();
+    // Hold every response: the origin's has no Content-Type to match on.
+    shared.response_rules.lock().update(|r| {
+        r.enabled = true;
+        r.content_type_on = false;
+    });
+    let proxy = Proxy::start(Arc::clone(&shared));
+    let mut guard = HeldQueueGuard::new(Arc::clone(&shared));
+    let mut client = TcpStream::connect(("127.0.0.1", proxy.port)).expect("client connect");
+    client
+        .write_all(&request(origin.port))
+        .expect("client write");
+    let _ = client.flush();
+    assert!(
+        wait_queue(&shared, 1, WAIT),
+        "the request was not held first",
+    );
+    // Forward the held request; the origin answers and the response is held.
+    assert_eq!(guard.release(false), 1, "one held request to forward");
+    let end = Instant::now() + WAIT;
+    while origin.parsed.load(Ordering::SeqCst) == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        origin.parsed.load(Ordering::SeqCst),
+        1,
+        "the forwarded request did not reach the origin",
+    );
+    assert!(wait_queue(&shared, 1, WAIT), "the response was not held",);
+    let held_is_response = matches!(
+        shared.queue.lock().first().map(|i| i.kind),
+        Some(webprobe_core::net::InterceptKind::Response { .. })
+    );
+    assert!(held_is_response, "the held item is not the response");
+
+    disconnect(client);
+
+    let started = Instant::now();
+    let released = wait_queue(&shared, 0, WAIT);
+    println!(
+        "F9-EVIDENCE response_released={released} released_after={:?}",
+        started.elapsed()
+    );
+    assert!(
+        released,
+        "F9-TARGET-FAILURE: a held response outlived its client",
+    );
+    // Nothing is left to forward or drop, and the origin saw one request.
+    let forwarded = guard.release(false);
+    let dropped_at_teardown = guard.release(true);
+    assert_eq!((forwarded, dropped_at_teardown), (0, 0));
+    assert_eq!(origin.parsed.load(Ordering::SeqCst), 1);
+    println!("CASE-COMPLETE: {HELD_RESPONSE}");
+}
+
 /// A full close of the client connection: both directions shut down, then
 /// the socket is closed as the stream goes out of scope.
 fn disconnect(client: TcpStream) {
@@ -827,6 +890,51 @@ fn held_request_is_released_when_the_client_disconnects() {
     );
     assert!(
         run.stdout.contains(&format!("CASE-COMPLETE: {HELD}")),
+        "no CASE-COMPLETE line\nstdout:\n{}",
+        run.stdout,
+    );
+}
+
+#[test]
+fn held_response_is_released_when_the_client_disconnects() {
+    if child_branch(HELD_RESPONSE) {
+        held_response_body();
+        return;
+    }
+    let mut iso = Isolation::new("held-response");
+    iso.spawn(HELD_RESPONSE);
+    let run = iso.finish();
+    iso.verify_layout(true);
+    report(&run);
+    assert!(
+        !run.timed_out,
+        "F9-CLEANUP-TIMEOUT: the child had to be killed"
+    );
+    assert!(
+        run.status.is_some_and(|s| s.success()),
+        "child failed ({:?})\nstdout:\n{}\nstderr:\n{}",
+        run.status,
+        run.stdout,
+        run.stderr,
+    );
+    assert!(
+        !run.stdout.contains(DETACHED),
+        "a production worker could not be joined",
+    );
+    assert!(
+        !run.stdout.contains(WORKER_PANIC),
+        "a proxy worker panicked during teardown\nstdout:\n{}",
+        run.stdout,
+    );
+    assert_single_case(&run.stdout, true);
+    assert!(
+        run.stdout.contains("F9-EVIDENCE response_released=true"),
+        "the held response was not released\nstdout:\n{}",
+        run.stdout,
+    );
+    assert!(
+        run.stdout
+            .contains(&format!("CASE-COMPLETE: {HELD_RESPONSE}")),
         "no CASE-COMPLETE line\nstdout:\n{}",
         run.stdout,
     );
