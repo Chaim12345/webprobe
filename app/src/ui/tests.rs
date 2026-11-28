@@ -519,6 +519,28 @@ mod suite {
         assert!(!g.contains("Content-Length"));
     }
 
+    /// AR-09: Comparer keeps the bytes of a binary item, so two responses
+    /// whose text is the same lossy string still compare as different.
+    #[test]
+    fn comparer_keeps_the_bytes_of_binary_items() {
+        let mut c = crate::tool_state::ComparerState::default();
+        c.items.push("text".into());
+        c.push_bytes(b"HTTP/1.1 200 OK\r\n\r\n\x00\xfe\xff");
+        c.push_bytes(b"HTTP/1.1 200 OK\r\n\r\n\x00\xfd\xff");
+        c.push_bytes(b"plain");
+        assert_eq!(c.items[1], c.items[2], "the same lossy text");
+        assert_eq!((c.len_of(0), c.len_of(1), c.len_of(3)), (4, 22, 5));
+        assert_eq!(c.bytes_of(0), b"text");
+        let cmp =
+            crate::compare::compare(&c.bytes_of(1), &c.bytes_of(2), crate::compare::Unit::Bytes);
+        assert_eq!(cmp.differences, 1);
+        c.remove(1);
+        assert_eq!(c.bytes_of(1).last(), Some(&0xff));
+        assert_eq!(c.bytes_of(1)[20], 0xfd, "bytes follow their item");
+        c.set_items(vec!["a".into()]);
+        assert_eq!(c.bytes_of(0), b"a");
+    }
+
     /// AR-09: a byte typed in the Hex tab that is not UTF-8 shows as one
     /// replacement character (three bytes of text); the header must count
     /// the byte that is sent.

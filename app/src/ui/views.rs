@@ -29,6 +29,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new("This function lets you do a word- or byte-level comparison between different data. You can load, paste, or send data here from other tools and then select the comparison you want to perform.").size(12.5).color(theme::ink_dim()));
     ui.add_space(8.0);
     let items = app.comparer.items.clone();
+    let lens: Vec<usize> = (0..items.len()).map(|i| app.comparer.len_of(i)).collect();
     let cols = [
         table::Column::new("#", 70.0),
         table::Column::new("Length", 70.0),
@@ -58,7 +59,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         items.iter().cloned().enumerate().collect();
                     table::sort_rows(&mut rows, &st, |r, col| match col {
                         0 => format!("{:020}", r.0),
-                        1 => format!("{:020}", r.1.len()),
+                        1 => format!("{:020}", lens.get(r.0).copied().unwrap_or(0)),
                         _ => r.1.clone(),
                     });
                     let h = (full_h / 2.0 - 70.0).max(100.0);
@@ -102,7 +103,14 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                         19.0,
                                         &[
                                             (0, (i + 1).to_string(), None),
-                                            (1, d.len().to_string(), None),
+                                            (
+                                                1,
+                                                lens.get(*i)
+                                                    .copied()
+                                                    .unwrap_or(d.len())
+                                                    .to_string(),
+                                                None,
+                                            ),
                                             (2, preview, None),
                                         ],
                                     );
@@ -140,9 +148,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                 }
                 if b(ui, "Load") {
                     if let Ok(t) = std::fs::read(app.comparer.load_path.trim()) {
-                        app.comparer
-                            .items
-                            .push(String::from_utf8_lossy(&t).into_owned());
+                        app.comparer.push_bytes(&t);
                     } else {
                         feedback::toast(
                             feedback::Level::Error,
@@ -158,14 +164,12 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                 if b(ui, "Remove")
                     && let Some(i) = app.comparer.sel1.or(app.comparer.sel2)
                 {
-                    if i < app.comparer.items.len() {
-                        app.comparer.items.remove(i);
-                    }
+                    app.comparer.remove(i);
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
                 }
                 if b(ui, "Clear") {
-                    app.comparer.items.clear();
+                    app.comparer.clear();
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
                 }
@@ -193,9 +197,10 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                             _ => crate::compare::Unit::Words,
                         };
                         app.comparer.unit_label = label;
+                        // The items' real bytes: a binary body's text is lossy.
                         app.comparer.result = Some(crate::compare::compare(
-                            app.comparer_state.left.as_bytes(),
-                            app.comparer_state.right.as_bytes(),
+                            &app.comparer.bytes_of(a),
+                            &app.comparer.bytes_of(b),
                             unit,
                         ));
                         app.comparer.window = Some((a, b, bytes));
@@ -327,7 +332,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         } else {
                             &result.right
                         };
-                        let len: usize = raw.iter().map(|s| s.text.len()).sum();
+                        let len: usize = raw.iter().map(|s| s.raw.len()).sum();
                         let hexed;
                         let spans = if hex {
                             hexed = crate::compare::hex_spans(raw);

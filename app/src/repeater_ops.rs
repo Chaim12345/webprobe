@@ -1966,11 +1966,12 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::ToComparerRequest => {
-            app.comparer.items.push(req);
+            app.comparer
+                .push_bytes(&crate::util::restore_binary_body(req.as_bytes()));
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToComparerResponse => {
-            app.comparer.items.push(resp_text);
+            app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToDecoder => {
@@ -2026,8 +2027,9 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         }
         RepAction::CopyRaw => ctx.copy_text(req.clone()),
         RepAction::BothToComparer => {
-            app.comparer.items.push(req.clone());
-            app.comparer.items.push(resp_text);
+            app.comparer
+                .push_bytes(&crate::util::restore_binary_body(req.as_bytes()));
+            app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
             toast(Level::Success, "Request and response sent to Comparer");
         }
         RepAction::CompareWithPrevious => {
@@ -2041,10 +2043,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_response(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer
-                        .items
-                        .push(String::from_utf8_lossy(&prev).into_owned());
-                    app.comparer.items.push(resp_text);
+                    app.comparer.push_bytes(&prev);
+                    app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
