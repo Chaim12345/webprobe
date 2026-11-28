@@ -3284,21 +3284,38 @@ mod dom_route_tests {
         let port = l.local_addr().unwrap().port();
         let shared = Shared::new();
         let stop = shared.clone();
+        // The scan is stopped only after the probe has read a snapshot
+        // holding both hits, not after a fixed delay (a slow machine took
+        // longer than the 700 ms this test used to allow). Once both hits
+        // are recorded the page hooks the hit list's toJSON, which only the
+        // probe's `JSON.stringify(window.__wpDomHits)` calls, and asks for
+        // /done from there.
         let server = std::thread::spawn(move || {
-            let mut stream = loop {
-                let (mut stream, _) = l.accept().unwrap();
+            l.set_nonblocking(true).unwrap();
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let body = r#"<html><head><link rel='icon' href='data:,'></head><script>var m=/__proto__\[([^\]]+)\]=(.*)/.exec(location.hash);if(m)Object.prototype[m[1]]=m[2];document.write(location.hash)</script><script>setInterval(function(){var h=window.__wpDomHits||[],seen=Object.create(null);for(var i=0;i<h.length;i++)seen[h[i].sink]=1;if(seen["Object.prototype"]&&seen["document.write"]&&!h.toJSON)h.toJSON=function(){if(!window.__wpAsked){window.__wpAsked=1;new Image().src="/done";}return Array.prototype.slice.call(this);};},20);</script></html>"#;
+            while std::time::Instant::now() < give_up {
+                let Ok((mut stream, _)) = l.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                     .unwrap();
                 let mut raw = [0; 4096];
-                if stream.read(&mut raw).unwrap_or(0) > 0 {
-                    break stream;
+                let n = stream.read(&mut raw).unwrap_or(0);
+                if n == 0 {
+                    continue;
                 }
-            };
-            let body = r#"<html><head><link rel='icon' href='data:,'></head><script>var m=/__proto__\[([^\]]+)\]=(.*)/.exec(location.hash);if(m)Object.prototype[m[1]]=m[2];document.write(location.hash)</script></html>"#;
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            drop(stream);
-            std::thread::sleep(std::time::Duration::from_millis(700));
+                if raw[..n].starts_with(b"GET /done") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    break;
+                }
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
             stop.scan.stop.store(true, Ordering::SeqCst);
         });
         let result = dom_analysis_probe(
