@@ -93,8 +93,11 @@ Executed after the fix, with the isolated-child fixture described above:
   already behaves this way. Accepted by the owner on 2026-11-26 (issue #241): the
   alternative keeps requests from departed clients queued and forwardable.
 - Over TLS a clean close leaves the peer's close_notify record unread in the socket buffer, so
-  the peek sees data, not EOF: a clean TLS close is not detected, only a reset or a FIN without
-  close_notify. Detecting it needs a different primitive (for example POLLRDHUP).
+  a peek sees data, not EOF. Since 2026-11-28 (#275) `tcp_closed` asks the kernel with
+  `poll(POLLRDHUP)` on Linux and Android, which reports the FIN behind the unread record;
+  `io_traits::tests::a_fin_behind_unread_data_is_seen_where_the_kernel_reports_it` covers
+  that. macOS and Windows still use the peek and keep the gap: there a clean TLS close is
+  not detected, only a reset or a FIN without close_notify.
 - A forward racing the disconnect can still reach the origin: the UI removes the item before
   the next liveness poll. A further liveness check before the upstream write would narrow that
   window but cannot close it, because the client can still leave between the check and the write.
