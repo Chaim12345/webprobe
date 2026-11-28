@@ -1375,25 +1375,7 @@ pub fn retryable(error: &str) -> bool {
 
 /// base64url without padding (RFC 7540 §3.2 `HTTP2-Settings` header value).
 pub fn base64url(data: &[u8]) -> String {
-    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for chunk in data.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        out.push(TBL[(n >> 18) as usize & 63] as char);
-        out.push(TBL[(n >> 12) as usize & 63] as char);
-        if chunk.len() > 1 {
-            out.push(TBL[(n >> 6) as usize & 63] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(TBL[n as usize & 63] as char);
-        }
-    }
-    out
+    base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, data)
 }
 
 /// The `HTTP2-Settings` value for a SETTINGS frame with ENABLE_PUSH=0.

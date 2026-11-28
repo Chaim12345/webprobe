@@ -327,50 +327,11 @@ pub fn key_events(key: &str) -> Vec<egui::Event> {
     vec![egui::Event::Text(key.to_string())]
 }
 
-/// A deflate-compressed RGBA PNG. The MCP protocol caps a message at 1 MB;
-/// the uncompressed encoder in `util` makes a 1440x900 screenshot ~5 MB.
+/// A compressed RGBA PNG. The MCP protocol caps a message at 1 MB, which
+/// an uncompressed 1440x900 screenshot (~5 MB) would exceed.
 #[cfg(feature = "mcp")]
 pub fn compressed_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-    fn crc32(parts: &[&[u8]]) -> u32 {
-        let mut c = 0xffff_ffffu32;
-        for part in parts {
-            for &b in *part {
-                c ^= b as u32;
-                for _ in 0..8 {
-                    c = if c & 1 != 0 {
-                        0xedb8_8320 ^ (c >> 1)
-                    } else {
-                        c >> 1
-                    };
-                }
-            }
-        }
-        !c
-    }
-    fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        out.extend_from_slice(kind);
-        out.extend_from_slice(data);
-        out.extend_from_slice(&crc32(&[kind, data]).to_be_bytes());
-    }
-    let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
-    for row in rgba.chunks(w as usize * 4) {
-        raw.push(0); // filter: none
-        raw.extend_from_slice(row);
-    }
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    let _ = z.write_all(&raw);
-    let idat = z.finish().unwrap_or_default();
-    let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&w.to_be_bytes());
-    ihdr.extend_from_slice(&h.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
-    let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &idat);
-    chunk(&mut out, b"IEND", &[]);
-    out
+    crate::util::encode_png(w, h, rgba)
 }
 
 #[cfg(not(feature = "mcp"))]
