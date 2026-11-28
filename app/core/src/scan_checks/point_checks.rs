@@ -1303,7 +1303,15 @@ impl PointCheck for StaticJsReflected {
         if util::find_sub(&response, payload.as_bytes()).is_none() {
             return;
         }
-        let found = crate::js_static::report::analyse_reflected(&response, &payload, budget);
+        // With the page's external scripts the scan has seen: the value
+        // is often handed to a function of a script file.
+        let page_url = crate::passive_state::url_of(&cx.entry).unwrap_or_default();
+        let found = crate::js_static::report::analyse_reflected_page(
+            &response,
+            &payload,
+            &mut cx.shared.passive.scripts_of(&page_url),
+            budget,
+        );
         let issues: Vec<ScanIssue> = found
             .into_iter()
             .map(|f| {

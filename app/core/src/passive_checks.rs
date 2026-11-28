@@ -133,22 +133,6 @@ pub(crate) struct StaticFound {
     page: Option<HistEntry>,
 }
 
-/// The URL of an exchange, as [`crate::js_static::resolve`] writes URLs.
-fn static_js_url(e: &HistEntry) -> Option<String> {
-    let scheme = if e.https { "https" } else { "http" };
-    let host = if e.host.contains(':') {
-        format!("[{}]", e.host)
-    } else {
-        e.host.clone()
-    };
-    let path = if e.path.starts_with('/') {
-        &e.path
-    } else {
-        "/"
-    };
-    crate::js_static::resolve(&format!("{scheme}://{host}:{}{path}", e.port), "")
-}
-
 /// Analyse `response`, the page at `page_url`, with the external scripts
 /// `state` has seen. Returns the issues and the script URLs not seen yet.
 fn static_js_page(
@@ -191,7 +175,7 @@ fn static_js_found(cx: &PassiveCtx) -> Vec<StaticFound> {
             .map(|issue| StaticFound { issue, page: None })
             .collect::<Vec<_>>()
     };
-    let Some((state, url)) = cx.state.zip(static_js_url(cx.e)) else {
+    let Some((state, url)) = cx.state.zip(crate::passive_state::url_of(cx.e)) else {
         return own(report::analyse_within(cx.resp, budget));
     };
     if let Some(text) = crate::js_static::script_text(cx.resp) {
@@ -200,9 +184,10 @@ fn static_js_found(cx: &PassiveCtx) -> Vec<StaticFound> {
             return out;
         }
         for mut page in state.script_seen(&url, &text) {
-            let (Some(response), Some(page_url)) =
-                (page.entry.resp_raw.as_deref(), static_js_url(&page.entry))
-            else {
+            let (Some(response), Some(page_url)) = (
+                page.entry.resp_raw.as_deref(),
+                crate::passive_state::url_of(&page.entry),
+            ) else {
                 continue;
             };
             let (issues, _) = static_js_page(state, &page_url, response, budget);

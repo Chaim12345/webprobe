@@ -323,15 +323,22 @@ pub fn analyse_page(
         return Vec::new();
     }
     let deadline = Deadline::after(budget);
+    analyse_as(page_units(response, external), None, deadline)
+}
+
+/// The units of a page with the external scripts that fit the size limit.
+fn page_units(
+    response: &[u8],
+    external: &mut dyn FnMut(&str) -> Option<(String, String)>,
+) -> Vec<Unit> {
     let mut size: usize = script_units(response).iter().map(|u| u.text.len()).sum();
-    let units = script_units_with(response, &mut |src| {
+    script_units_with(response, &mut |src| {
         let (url, text) = external(src)?;
         (size + text.len() <= MAX_SOURCE_BYTES).then(|| {
             size += text.len();
             (url, text)
         })
-    });
-    analyse_as(units, None, deadline)
+    })
 }
 
 /// The reflected-variant issues of `response`, the answer to a request in
@@ -339,14 +346,23 @@ pub fn analyse_page(
 /// page's scripts equal to `payload` to a sink (research §3). No built-in
 /// source is used, and nothing is executed.
 pub fn analyse_reflected(response: &[u8], payload: &str, budget: Duration) -> Vec<StaticIssue> {
+    analyse_reflected_page(response, payload, &mut |_| None, budget)
+}
+
+/// [`analyse_reflected`] with the page's external scripts (see
+/// [`analyse_page`]): the value is often handed from an inline script to
+/// a function of a script file.
+pub fn analyse_reflected_page(
+    response: &[u8],
+    payload: &str,
+    external: &mut dyn FnMut(&str) -> Option<(String, String)>,
+    budget: Duration,
+) -> Vec<StaticIssue> {
     if budget.is_zero() {
         return Vec::new();
     }
-    analyse_as(
-        script_units(response),
-        Some(payload),
-        Deadline::after(budget),
-    )
+    let deadline = Deadline::after(budget);
+    analyse_as(page_units(response, external), Some(payload), deadline)
 }
 
 /// The stored-variant issues of `response`, the answer to a later request
@@ -354,12 +370,22 @@ pub fn analyse_reflected(response: &[u8], payload: &str, budget: Duration) -> Ve
 /// record with a submitting and a retrieving item is the stored variant).
 /// The analysis is the reflected one.
 pub fn analyse_stored(response: &[u8], payload: &str, budget: Duration) -> Vec<StaticIssue> {
+    analyse_stored_page(response, payload, &mut |_| None, budget)
+}
+
+/// [`analyse_stored`] with the page's external scripts.
+pub fn analyse_stored_page(
+    response: &[u8],
+    payload: &str,
+    external: &mut dyn FnMut(&str) -> Option<(String, String)>,
+    budget: Duration,
+) -> Vec<StaticIssue> {
     if budget.is_zero() {
         return Vec::new();
     }
     let deadline = Deadline::after(budget);
     analyse_variant(
-        script_units(response),
+        page_units(response, external),
         Some((payload, Variant::Stored)),
         deadline,
     )
@@ -502,6 +528,25 @@ mod tests {
         assert!(stored[0].name.ends_with("(stored DOM-based)"));
         assert!(issue_type_id(&stored[0].name) != 0);
         assert!(analyse_stored(&raw, "wpk3x9q2m1", Duration::ZERO).is_empty());
+        // The value handed to a function of an external script.
+        let handed = page("<script src=app.js></script><script>render(\"wpk3x9q2m1\");</script>");
+        let mut app = |_: &str| {
+            Some((
+                "http://shop.test/app.js".to_string(),
+                "function render(v) { document.write(v); }".to_string(),
+            ))
+        };
+        assert!(analyse_reflected(&handed, "wpk3x9q2m1", LONG).is_empty());
+        let found = analyse_reflected_page(&handed, "wpk3x9q2m1", &mut app, LONG);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0]
+                .detail
+                .contains("in <b>http://shop.test/app.js</b>")
+        );
+        let found = analyse_stored_page(&handed, "wpk3x9q2m1", &mut app, LONG);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].name.ends_with("(stored DOM-based)"));
         // Every family's reflected name is a known issue type.
         for check in CHECKS {
             assert_ne!(

@@ -394,7 +394,13 @@ impl StoredCheck for StaticJsStored {
         if util::find_sub(&response, payload.as_bytes()).is_none() {
             return;
         }
-        let found = crate::js_static::report::analyse_stored(&response, &payload, budget);
+        let page_url = crate::passive_state::url_of(&pair.retrieval.entry).unwrap_or_default();
+        let found = crate::js_static::report::analyse_stored_page(
+            &response,
+            &payload,
+            &mut cx.shared.passive.scripts_of(&page_url),
+            budget,
+        );
         let issues: Vec<ScanIssue> = found
             .into_iter()
             .map(|f| {
