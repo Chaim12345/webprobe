@@ -1458,6 +1458,19 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
                     let _ = cdp.call("Runtime.evaluate", serde_json::json!({"expression": js}));
                     cdp.pump(1500);
                     cdp.collect_bodies(&origin);
+                    // The page the submission leads to: its links join the
+                    // queue (a "thanks, see your comment" page is often the
+                    // only way to the page that shows what was stored).
+                    let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
+                    for l in revealed {
+                        let l = l.trim_end_matches('#').to_string();
+                        if same_origin(&l, &origin)
+                            && seen.len() < limits.max_locations
+                            && seen.insert(l.clone())
+                        {
+                            queue.push_back((l, depth + 1));
+                        }
+                    }
                 }
             }
             // Clickable elements, like Burp's browser crawler: each new one
@@ -3273,6 +3286,81 @@ mod dom_route_tests {
             }
             stop.scan.stop.store(true, Ordering::SeqCst);
         })
+    }
+
+    /// A link that appears only on the page a submitted form leads to is
+    /// crawled.
+    #[test]
+    fn links_on_the_page_after_a_form_submission_are_crawled_against_live_browser() {
+        use std::io::{Read, Write};
+        if chromium_binary().is_none() {
+            return;
+        }
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in l.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw);
+                    let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        body.len() >= length
+                    });
+                    if n == 0 || done {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&raw).into_owned();
+                let page = if head.starts_with("POST /comment") {
+                    "<html><body>thanks <a href=\"/after\">see it</a></body></html>"
+                } else if head.starts_with("GET /after") {
+                    "<html><body>the comment</body></html>"
+                } else if head.starts_with("GET / ") {
+                    "<html><body><form method=\"POST\" action=\"/comment\"><input name=\"c\" value=\"hi\"><input type=\"submit\"></form></body></html>"
+                } else {
+                    ""
+                };
+                let status = if page.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                        page.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let shared = Shared::new();
+        let seen = browser_crawl(&shared, &format!("http://127.0.0.1:{port}/")).unwrap();
+        let has = |method: &str, path: &str| {
+            seen.iter()
+                .any(|r| r.method == method && r.url.ends_with(path))
+        };
+        assert!(has("POST", "/comment"), "the form was submitted");
+        assert!(
+            has("GET", "/after"),
+            "seen: {:?}",
+            seen.iter()
+                .map(|r| format!("{} {}", r.method, r.url))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
