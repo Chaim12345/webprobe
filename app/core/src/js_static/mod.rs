@@ -19,6 +19,7 @@
 
 pub mod marks;
 pub mod tables;
+pub mod taint;
 
 use html5gum::{DefaultEmitter, Token, Tokenizer};
 use oxc_allocator::Allocator;

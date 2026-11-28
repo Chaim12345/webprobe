@@ -129,13 +129,18 @@ pub fn marks(program_source: &str) -> Vec<Mark> {
     if parsed.panicked {
         return Vec::new();
     }
+    marks_in(program_source, &parsed.program)
+}
+
+/// [`marks`] for a program that is already parsed from `program_source`.
+pub(super) fn marks_in(program_source: &str, program: &oxc_ast::ast::Program) -> Vec<Mark> {
     let mut marker = Marker {
         source: program_source,
         callees: HashSet::new(),
         objects: HashSet::new(),
         marks: Vec::new(),
     };
-    marker.visit_program(&parsed.program);
+    marker.visit_program(program);
     marker.marks.sort_by_key(|m| (m.start, m.end));
     marker.marks
 }
