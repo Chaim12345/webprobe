@@ -1,0 +1,114 @@
+//! AR-02: the Collaborator duties a front end without a frame loop needs.
+//!
+//! The desktop app keeps the payload pool stocked and matches interactions
+//! from its frame loop. `webprobe-headless` (and anything else that runs
+//! the engine without a UI) uses this worker instead: it registers with an
+//! interactsh server, stocks `Shared::oob` while a scan asks for payloads,
+//! polls for interactions and raises the issues they prove.
+use crate::collaborator::CollaboratorState;
+use crate::net::Shared;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Why the worker could not start.
+#[derive(Debug, thiserror::Error)]
+pub enum PumpError {
+    /// The server setting is not usable.
+    #[error(transparent)]
+    Server(#[from] crate::interactsh::RegisterError),
+    /// Registration with the server failed.
+    #[error("{0}")]
+    Register(String),
+}
+
+/// A running worker. Dropping it ends the worker at once; [`Pump::finish`]
+/// lets it keep polling for late interactions first.
+pub struct Pump {
+    until: std::sync::mpsc::Sender<Instant>,
+    worker: std::thread::JoinHandle<()>,
+    shared: Arc<Shared>,
+    /// The domain payloads are made under.
+    pub domain: String,
+}
+
+/// Register with `server` and start the worker. While it runs the engine
+/// has a payload supplier, so a scan waits for the pool instead of
+/// skipping its out-of-band checks.
+pub fn start(shared: &Arc<Shared>, server: &str) -> Result<Pump, PumpError> {
+    let (host, _) = crate::interactsh::parse_server(server)?;
+    let route = shared.upstream_for(&host);
+    let mut state = CollaboratorState::new();
+    let domain = state
+        .start_remote(server, &route)
+        .map_err(PumpError::Register)?;
+    let (until_tx, until_rx) = std::sync::mpsc::channel::<Instant>();
+    shared.oob.set_supplier(true);
+    let engine = shared.clone();
+    let worker = crate::util::spawn_contained("collaborator-pump", move || {
+        let mut until: Option<Instant> = None;
+        let mut last_poll = Instant::now();
+        loop {
+            match until_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(deadline) => until = Some(deadline),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if engine.oob.is_wanted() {
+                engine.oob.refill(200, 500, || {
+                    let p = state.generate_payload();
+                    (p.token, p.dns_name)
+                });
+            }
+            // Interactions arrive after the request that caused them.
+            if until.is_some() && last_poll.elapsed() >= Duration::from_secs(1) {
+                state.poll_now();
+                last_poll = Instant::now();
+            }
+            crate::scan::match_new_interactions(&engine, &state);
+            if until.is_some_and(|deadline| Instant::now() >= deadline) {
+                break;
+            }
+        }
+    });
+    Ok(Pump {
+        until: until_tx,
+        worker,
+        shared: shared.clone(),
+        domain,
+    })
+}
+
+impl Pump {
+    /// Keep polling for `wait`, match what arrives, then stop. Call it when
+    /// the traffic is done and before the issues are listed or saved.
+    pub fn finish(self, wait: Duration) {
+        let _ = self.until.send(Instant::now() + wait);
+        let _ = self.worker.join();
+        self.shared.oob.set_supplier(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_or_unreachable_server_is_an_error_and_leaves_no_supplier() {
+        let shared = Shared::new();
+        assert!(matches!(
+            start(&shared, "not a host/with path"),
+            Err(PumpError::Server(_))
+        ));
+        // Nothing listens on port 1: registration fails, typed as such.
+        assert!(matches!(
+            start(&shared, "127.0.0.1:1"),
+            Err(PumpError::Register(_))
+        ));
+        // With no worker the engine must not claim a supplier, or a scan
+        // would wait for payloads that never come.
+        shared.oob.want(true);
+        let t0 = Instant::now();
+        assert!(shared.oob.take(1, Duration::from_secs(2)).is_empty());
+        assert!(t0.elapsed() < Duration::from_millis(500));
+    }
+}

@@ -518,10 +518,9 @@ fn proxy(mut args: Vec<String>) {
         let _ = woken.recv_timeout(Duration::from_millis(200));
         while woken.try_recv().is_ok() {}
     }
-    if let Some((until, pump)) = collab_pump {
+    if let Some(pump) = collab_pump {
         // One last poll and match before the issues are listed and saved.
-        let _ = until.send(Instant::now() + Duration::from_secs(2));
-        let _ = pump.join();
+        pump.finish(Duration::from_secs(2));
     }
     // AR-05: live audits run on their own thread; let the last ones finish
     // before the issues are listed and saved.
@@ -546,62 +545,20 @@ fn proxy(mut args: Vec<String>) {
     }
 }
 
-/// AR-02: register with an interactsh server and run the worker that keeps
-/// the engine's Collaborator payload pool stocked and raises the issues
-/// interactions prove (the desktop frame loop's job in the GUI). Sending a
-/// deadline on the returned channel makes the worker poll until then and
-/// exit; dropping the sender ends it at once. Exits the process when the
-/// server cannot be registered with.
-fn start_collaborator(
-    shared: &Arc<net::Shared>,
-    server: &str,
-) -> (
-    std::sync::mpsc::Sender<Instant>,
-    std::thread::JoinHandle<()>,
-) {
-    let mut state = webprobe_core::collaborator::CollaboratorState::new();
-    let route = webprobe_core::interactsh::parse_server(server)
-        .map(|(host, _)| shared.upstream_for(&host))
-        .unwrap_or_else(|e| {
-            eprintln!("--collaborator {server}: {e}");
-            std::process::exit(1);
-        });
-    match state.start_remote(server, &route) {
-        Ok(domain) => eprintln!("Collaborator payloads use {domain}"),
+/// AR-02: start the engine's Collaborator worker for `server`
+/// (`webprobe_core::collab_pump`). Exits the process when the server cannot
+/// be registered with.
+fn start_collaborator(shared: &Arc<net::Shared>, server: &str) -> webprobe_core::collab_pump::Pump {
+    match webprobe_core::collab_pump::start(shared, server) {
+        Ok(pump) => {
+            eprintln!("Collaborator payloads use {}", pump.domain);
+            pump
+        }
         Err(e) => {
             eprintln!("--collaborator {server}: {e}");
             std::process::exit(1);
         }
     }
-    let (until_tx, until_rx) = std::sync::mpsc::channel::<Instant>();
-    let shared = shared.clone();
-    let pump = webprobe_core::util::spawn_contained("collaborator-pump", move || {
-        let mut until: Option<Instant> = None;
-        let mut last_poll = Instant::now();
-        loop {
-            match until_rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(deadline) => until = Some(deadline),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-            if shared.oob.is_wanted() {
-                shared.oob.refill(200, 500, || {
-                    let p = state.generate_payload();
-                    (p.token, p.dns_name)
-                });
-            }
-            // Interactions arrive after the request that caused them.
-            if until.is_some() && last_poll.elapsed() >= Duration::from_secs(1) {
-                state.poll_now();
-                last_poll = Instant::now();
-            }
-            scan::match_new_interactions(&shared, &state);
-            if until.is_some_and(|deadline| Instant::now() >= deadline) {
-                break;
-            }
-        }
-    });
-    (until_tx, pump)
 }
 
 fn scan_urls(mut args: Vec<String>) {
@@ -647,10 +604,9 @@ fn scan_urls(mut args: Vec<String>) {
         seen.extend(shared.crawl_items.snapshot());
         bambda_check(&shared, &check, &seen);
     }
-    if let Some((until, pump)) = pump {
+    if let Some(pump) = pump {
         eprintln!("waiting {collaborator_wait} s for Collaborator interactions");
-        let _ = until.send(Instant::now() + Duration::from_secs(collaborator_wait));
-        let _ = pump.join();
+        pump.finish(Duration::from_secs(collaborator_wait));
     }
     let issues = shared.issues.lock().clone();
     for i in &issues {
