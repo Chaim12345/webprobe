@@ -624,7 +624,11 @@ pub fn message_pane_ex(
             ui.add_space(3.0);
 
             let search_h = 30.0;
-            let body_h = (ui.available_height() - search_h).max(40.0);
+            // A horizontal scroll bar is drawn below the scrolled area: keep
+            // room for it, so it does not push the search row out of the pane.
+            let body_bottom = ui.cursor().top() + (ui.available_height() - search_h).max(40.0);
+            let body_h = (ui.available_height() - search_h - ui.spacing().scroll.allocated_width())
+                .max(40.0);
             let font = FontId::monospace(theme::FONT_MONO);
             let mut highlights = 0usize;
             let Some(full_bytes) = bytes else {
@@ -837,6 +841,7 @@ pub fn message_pane_ex(
                 )
                 .context_menu(|ui| menu(ui, None));
             }
+            ui.add_space((body_bottom - ui.cursor().top()).max(0.0));
             search_row(ui, id, st, highlights);
         },
     );
@@ -969,7 +974,11 @@ pub fn editable_pane_ex(
             }
             ui.add_space(3.0);
             let search_h = 30.0;
-            let body_h = (ui.available_height() - search_h).max(40.0);
+            // A horizontal scroll bar is drawn below the scrolled area: keep
+            // room for it, so it does not push the search row out of the pane.
+            let body_bottom = ui.cursor().top() + (ui.available_height() - search_h).max(40.0);
+            let body_h = (ui.available_height() - search_h - ui.spacing().scroll.allocated_width())
+                .max(40.0);
             let font = FontId::monospace(theme::FONT_MONO);
             let highlights = match_ranges_cs(text, &st.search, st.case_sensitive).len();
             egui::ScrollArea::both()
@@ -1141,6 +1150,7 @@ pub fn editable_pane_ex(
                         );
                     });
                 });
+            ui.add_space((body_bottom - ui.cursor().top()).max(0.0));
             search_row(ui, id, st, highlights);
         },
     );
