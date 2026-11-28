@@ -109,6 +109,108 @@ fn connect_intercepts_https_with_a_ca_signed_host_certificate() {
     assert_eq!(history[0].status, "200");
 }
 
+/// F9 (#241): a request held by the intercept on a MITM'd HTTPS
+/// connection leaves the queue when its client closes TLS cleanly
+/// (close_notify, then FIN). The close_notify record stays unread in the
+/// socket, so a peek sees data; on Linux the kernel reports the FIN behind
+/// it. Other platforms keep the documented gap, so this runs on Linux only.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn held_https_request_is_released_when_the_client_closes_tls_cleanly() {
+    let mut shared = Shared::new();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept_rules.lock().clear();
+
+    // An upstream that accepts and holds: the request must never be
+    // forwarded, so nothing has to answer.
+    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let upstream_port = upstream.local_addr().unwrap().port();
+    upstream.set_nonblocking(true).unwrap();
+    let stop_upstream = Arc::new(AtomicBool::new(false));
+    let stop2 = stop_upstream.clone();
+    let upstream_thread = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while !stop2.load(Ordering::SeqCst) {
+            if let Ok((s, _)) = upstream.accept() {
+                held.push(s);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let proxy_shared = shared.clone();
+    let proxy_thread = std::thread::spawn(move || {
+        let (stream, _) = proxy.accept().unwrap();
+        handle_conn(proxy_shared, stream);
+    });
+
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT localhost:{upstream_port} HTTP/1.1\r\nHost: localhost:{upstream_port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut connect_response = Vec::new();
+    while !connect_response.ends_with(b"\r\n\r\n") {
+        let mut byte = [0u8; 1];
+        client.read_exact(&mut byte).unwrap();
+        connect_response.push(byte[0]);
+    }
+    assert!(connect_response.starts_with(b"HTTP/1.1 200"));
+    let conn = ClientConnection::new(
+        browser_config(shared.mitm.ca_der()),
+        ServerName::try_from("localhost").unwrap(),
+    )
+    .unwrap();
+    let mut tls = StreamOwned::new(conn, client);
+    write!(
+        tls,
+        "GET /held HTTP/1.1\r\nHost: localhost:{upstream_port}\r\n\r\n"
+    )
+    .unwrap();
+    tls.flush().unwrap();
+
+    let wait_for = |want: usize| {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < end {
+            if shared.queue.lock().len() == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    assert!(wait_for(1), "the HTTPS request was not held");
+
+    // A clean TLS close: close_notify, then the socket.
+    tls.conn.send_close_notify();
+    let _ = tls.flush();
+    let _ = tls.sock.shutdown(std::net::Shutdown::Both);
+    drop(tls);
+
+    assert!(
+        wait_for(0),
+        "a held HTTPS request outlived a client that closed TLS cleanly"
+    );
+    proxy_thread.join().unwrap();
+    stop_upstream.store(true, Ordering::SeqCst);
+    upstream_thread.join().unwrap();
+    assert!(
+        shared.history.snapshot().is_empty(),
+        "nothing was forwarded"
+    );
+}
+
 struct DropRequest;
 impl crate::ext_host::ProxyHooks for DropRequest {
     fn extension_name(&self) -> &str {
