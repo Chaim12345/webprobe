@@ -86,6 +86,31 @@ pub fn script_units(response: &[u8]) -> Vec<Unit> {
     }
 }
 
+/// The `src` of every `<script>` tag of an HTML `response`, in document
+/// order, each once. These are the external scripts Burp fetches when
+/// "request missing dependencies" is on (research §1.2).
+pub fn script_sources(response: &[u8]) -> Vec<String> {
+    let parts = crate::util::parse_http(response);
+    let body = &response[parts.head_len.min(response.len())..];
+    let content_type = crate::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    if crate::mime::burp_mime(&content_type, body) != "HTML" {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for token in Tokenizer::new(body).flatten() {
+        if let Token::StartTag(tag) = token
+            && tag.name.as_slice() == b"script"
+            && let Some(src) = tag.attributes.get(b"src".as_slice())
+        {
+            let src = String::from_utf8_lossy(&src.value).trim().to_string();
+            if !src.is_empty() && !out.contains(&src) {
+                out.push(src);
+            }
+        }
+    }
+    out
+}
+
 fn html_units(body: &[u8], body_at: usize) -> Vec<Unit> {
     let mut emitter = DefaultEmitter::<usize>::new_with_span();
     // Without this the content of <script> is tokenized as markup.
@@ -341,6 +366,18 @@ mod tests {
         let handler = program.source.find("show(document.body)").unwrap();
         assert_eq!(program.locate(handler, &units), Some((4, 0)));
         assert_eq!(program.locate(0, &units), Some((0, 0)));
+    }
+
+    #[test]
+    fn script_sources_lists_each_external_script_of_an_html_page_once() {
+        let raw = response(
+            "text/html",
+            "",
+            br#"<script src="/a.js"></script><script>var inline = 1;</script>
+<SCRIPT SRC='https://cdn.test/b.js'></SCRIPT><script src=" /a.js "></script><img src="/x.png">"#,
+        );
+        assert_eq!(script_sources(&raw), ["/a.js", "https://cdn.test/b.js"]);
+        assert!(script_sources(&response("application/javascript", "", b"var a;")).is_empty());
     }
 
     #[test]

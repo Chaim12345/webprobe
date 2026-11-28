@@ -980,6 +980,61 @@ impl Drop for StoredBatch {
     }
 }
 
+/// Most scripts fetched for one page.
+const MAX_MISSING_SCRIPTS: usize = 20;
+
+/// S-04: the same-origin external scripts of page `e` that are not among
+/// the scanned items yet, fetched now. Empty unless static JavaScript
+/// analysis is on. `seen` holds what is known or was already fetched.
+fn missing_scripts(
+    shared: &Arc<Shared>,
+    e: &HistEntry,
+    seen: &mut std::collections::HashSet<(String, u16, String)>,
+) -> Vec<HistEntry> {
+    if !crate::scan_config::shared_config(shared).lock().static_js {
+        return Vec::new();
+    }
+    let Some(response) = e.resp_raw.as_ref() else {
+        return Vec::new();
+    };
+    let request = String::from_utf8_lossy(&e.req_raw).into_owned();
+    let parts = util::parse_http(&e.req_raw);
+    let host_header = util::get_header(&parts.headers, "Host").unwrap_or_else(|| e.host.clone());
+    let mut out = Vec::new();
+    for src in crate::js_static::script_sources(response) {
+        if out.len() >= MAX_MISSING_SCRIPTS || shared.scan.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let Some(path) = same_origin_path(&src, e.https, &host_header, &e.path) else {
+            continue;
+        };
+        if !seen.insert((e.host.clone(), e.port, path.clone())) {
+            continue;
+        }
+        let raw = get_request_like(&request, &path).into_bytes();
+        let up = if e.https {
+            net::send_tls_raw(shared, &e.host, e.port, &raw)
+        } else {
+            net::send_raw(shared, &e.host, e.port, &raw)
+        };
+        let Some(resp) = up.resp else { continue };
+        let status = util::parse_http(&resp).status;
+        out.push(HistEntry {
+            id: 0,
+            method: "GET".into(),
+            host: e.host.clone(),
+            port: e.port,
+            https: e.https,
+            path,
+            status,
+            req_raw: raw.into(),
+            resp_raw: Some(resp.into()),
+            ..Default::default()
+        });
+    }
+    out
+}
+
 pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool) {
     let _stored = StoredBatch::open_with(shared, true);
     let _tool = crate::net::tool_scope("Scanner");
@@ -1109,6 +1164,14 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
             step(shared, &items);
         }
         let static_refs = crate::crawl::static_reference_corpus(&items);
+        // S-04: with static JavaScript analysis on, the same-origin scripts
+        // of the scanned pages that the crawl did not bring are fetched and
+        // analysed too (Burp's "request missing dependencies").
+        let known: std::collections::HashSet<(String, u16, String)> = items
+            .iter()
+            .map(|e| (e.host.clone(), e.port, e.path.clone()))
+            .collect();
+        let mut fetched = known.clone();
         for e in items.into_iter().filter(|e| {
             crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs)
         }) {
@@ -1116,6 +1179,10 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
                 return;
             }
             let mut passive = passive_check_for(shared, &e);
+            for script in missing_scripts(shared, &e, &mut fetched) {
+                passive.extend(passive_check_for(shared, &script));
+                shared.add_crawl_items(std::iter::once(script));
+            }
             // The same visibility rule add_passive_issues applies.
             if !shared.extra_checks.load(Ordering::SeqCst) {
                 passive.retain(|i| {
