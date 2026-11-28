@@ -594,13 +594,12 @@ pub fn payloads_reflected(
         .collect()
 }
 
-/// RFC 4180 field quoting.
+/// One CSV field, quoted as RFC 4180 asks, with the formula guard the
+/// Logger and Organizer exports use: a payload or response value that
+/// starts with `=`, `+`, `-` or `@` is prefixed with `'`, so opening the
+/// results in a spreadsheet does not run it.
 pub fn csv_field(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
+    crate::logger::csv_field(s)
 }
 
 /// Bash single-quoting.
