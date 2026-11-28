@@ -449,6 +449,40 @@ fn an_h2_response_can_be_intercepted_and_edited() {
     assert_eq!(r[0].1, b"<p>edited!!</p>");
 }
 
+/// F9 (#241): a request held by the intercept on an HTTP/2 stream leaves
+/// the queue when the client resets that stream, and is never forwarded.
+#[test]
+fn a_held_h2_request_is_released_when_its_stream_is_reset() {
+    let shared = proxy();
+    let port = upstream(&shared, Arc::new(Mutex::new(None)));
+    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept_rules.lock().clear();
+    let mut c = Client::new(connect(&shared, port, &[b"h2"]));
+    c.request(1, "GET", "/held", &format!("localhost:{port}"), None);
+    let wait_for = |want: usize| {
+        for _ in 0..500 {
+            if shared.queue.lock().len() == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    assert!(wait_for(1), "the HTTP/2 request was not held");
+    // RST_STREAM (type 3) on stream 1 with CANCEL (8).
+    c.io.write_all(&frame(3, 0, 1, &8u32.to_be_bytes()))
+        .unwrap();
+    c.io.flush().unwrap();
+    assert!(
+        wait_for(0),
+        "a held HTTP/2 request outlived the reset of its stream"
+    );
+    assert!(
+        shared.history.snapshot().is_empty(),
+        "the reset request was forwarded"
+    );
+}
+
 #[test]
 fn server_sent_events_stream_over_h2() {
     let shared = proxy();
