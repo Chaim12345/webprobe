@@ -515,19 +515,22 @@ pub fn pooled_oob(shared: &Shared, req_raw: &[u8]) -> Vec<(String, String, Strin
 /// work as in any scan) and run the stored checks over the batch's pairs.
 pub fn run_stored_stage_claimed(shared: &Arc<Shared>) {
     shared.scan.wait_idle(None);
-    if shared.stored.pairs().is_empty() {
+    // Nothing was submitted for storing: nothing can come back.
+    if !shared.stored.has_tokens() {
         return;
     }
     let Some(guard) = crate::scan_run::try_claim(&shared.scan) else {
         return;
     };
     shared.scan.done.store(0, Ordering::SeqCst);
-    shared
-        .scan
-        .total
-        .store(shared.stored.pairs().len() * 30, Ordering::SeqCst);
+    shared.scan.total.store(
+        shared.stored.pairs().len() * 30 + shared.stored.items().len(),
+        Ordering::SeqCst,
+    );
     let _tool = crate::net::tool_scope("Scanner");
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Pages audited before the item that stored into them.
+        checks::sweep_retrievals(shared);
         checks::run_stored_stage(shared)
     }));
     if run.is_err() {
