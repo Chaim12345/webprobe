@@ -5,6 +5,7 @@
 
 pub mod analysis;
 pub mod body;
+pub mod charset;
 pub mod compare;
 pub mod decoder_ops;
 pub mod dedup;
