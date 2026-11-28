@@ -48,6 +48,25 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
+/// The usage text after a line saying what was wrong with the command line.
+fn usage_because(problem: &str) -> ! {
+    eprintln!("webprobe-headless: {problem}");
+    usage()
+}
+
+/// What to say about arguments left over after every known option was
+/// taken: the first one is unknown, or (for `scan`) there is no URL.
+fn leftover_problem(args: &[String], wants_urls: bool) -> Option<String> {
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        return Some(format!("unknown option '{flag}'"));
+    }
+    match (wants_urls, args.first()) {
+        (true, None) => Some("no URL to scan".into()),
+        (false, Some(extra)) => Some(format!("unexpected argument '{extra}'")),
+        _ => None,
+    }
+}
+
 /// Burp puts its flags before the command word; accept that order too by
 /// rotating `proxy` / `scan` to the front.
 fn burp_command_first(args: &mut Vec<String>) {
@@ -185,7 +204,7 @@ fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConf
 fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
     if i + 1 >= args.len() {
-        usage();
+        usage_because(&format!("option '{name}' needs a value"));
     }
     let v = args.remove(i + 1);
     args.remove(i);
@@ -429,8 +448,8 @@ fn proxy(mut args: Vec<String>) {
     let bambda_filter = take_opt(&mut args, "--bambda-filter");
     let bambda_column = take_opt(&mut args, "--bambda-column");
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
-    if !args.is_empty() {
-        usage();
+    if let Some(problem) = leftover_problem(&args, false) {
+        usage_because(&problem);
     }
     let shared = net::Shared::new();
     webprobe_core::scan_config::shared_config(&shared)
@@ -581,8 +600,8 @@ fn scan_urls(mut args: Vec<String>) {
         Some("thorough") => 2,
         Some(_) => usage(),
     };
-    if args.is_empty() || args.iter().any(|a| a.starts_with("--")) {
-        usage();
+    if let Some(problem) = leftover_problem(&args, true) {
+        usage_because(&problem);
     }
     let shared = net::Shared::new();
     shared.scan_speed.store(speed, Ordering::SeqCst);
@@ -746,6 +765,25 @@ mod tests {
         assert_eq!(cell_text(Some(&Cell::Text("fixture".into()))), "fixture");
         assert_eq!(cell_text(Some(&Cell::Failed("boom".into()))), "Error: boom");
         assert_eq!(cell_text(None), "");
+    }
+
+    #[test]
+    fn leftover_arguments_are_named() {
+        let unknown = strings(&["http://a.test/", "--bogus"]);
+        assert_eq!(
+            leftover_problem(&unknown, true).as_deref(),
+            Some("unknown option '--bogus'")
+        );
+        assert_eq!(
+            leftover_problem(&[], true).as_deref(),
+            Some("no URL to scan")
+        );
+        assert_eq!(leftover_problem(&strings(&["http://a.test/"]), true), None);
+        assert_eq!(leftover_problem(&[], false), None);
+        assert_eq!(
+            leftover_problem(&strings(&["extra"]), false).as_deref(),
+            Some("unexpected argument 'extra'")
+        );
     }
 
     #[test]
