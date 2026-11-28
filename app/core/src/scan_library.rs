@@ -133,6 +133,14 @@ const TYPED: &[(&str, Kind)] = &[
     ),
     ("scanner.issues_reported.selected_issues", Kind::List),
     (
+        "scanner.javascript_analysis.use_static_analysis",
+        Kind::Bool,
+    ),
+    (
+        "scanner.javascript_analysis.max_static_time_per_item",
+        Kind::Int,
+    ),
+    (
         "scanner.insertion_point_types.insert_url_params",
         Kind::Bool,
     ),
@@ -514,6 +522,8 @@ pub const APPLIED: &[&str] = &[
     "scanner.issues_reported.select_individual_issues",
     "scanner.issues_reported.scan_only_selected_issues",
     "scanner.issues_reported.selected_issues",
+    "scanner.javascript_analysis.use_static_analysis",
+    "scanner.javascript_analysis.max_static_time_per_item",
     "scanner.insertion_point_types.insert_url_params",
     "scanner.insertion_point_types.insert_body_params",
     "scanner.insertion_point_types.insert_cookies",
@@ -582,6 +592,12 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
             c.disabled_insertion
                 .insert(crate::scan_config::NESTED_KEY.to_string());
         }
+    }
+    if let Some(on) = flag("scanner.javascript_analysis.use_static_analysis") {
+        c.static_js = on;
+    }
+    if let Some(v) = int("scanner.javascript_analysis.max_static_time_per_item") {
+        c.static_js_seconds = v.min(crate::scan_config::MAX_STATIC_JS_SECONDS);
     }
     c.issues = IssueFilter::from_tree(tree);
     let pick = |p: &str, names: &[&str; 3]| {
@@ -994,6 +1010,24 @@ mod tests {
             (a.config.crawl.max_minutes, a.speed, a.accuracy),
             (10, 0, 1)
         );
+        // S-04: Burp's static analysis switch and time per item apply, and
+        // a configuration without them leaves the current values alone.
+        assert_eq!(
+            (a.config.static_js, a.config.static_js_seconds),
+            (false, 30)
+        );
+        let maximum = cfg(
+            "m",
+            r#"{"scanner":{"javascript_analysis":{"use_static_analysis":true,"max_static_time_per_item":600}}}"#,
+        );
+        let m = apply(&[&maximum], &cur, 1, 1);
+        assert_eq!(
+            (m.config.static_js, m.config.static_js_seconds),
+            (true, 600)
+        );
+        assert!(not_applied(&[&maximum]).is_empty());
+        let kept = apply(&[&fast], &m.config, 1, 1).config;
+        assert_eq!((kept.static_js, kept.static_js_seconds), (true, 600));
         assert!(!a.config.insertion_enabled("header") && a.config.insertion_enabled("url"));
         assert!(
             !a.config.check_enabled("active.csrf"),

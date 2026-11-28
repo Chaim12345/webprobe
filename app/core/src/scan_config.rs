@@ -22,6 +22,9 @@ pub struct ProjectScanner {
     /// S-04: "Use static JavaScript analysis" (off unless turned on).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub static_js_analysis: bool,
+    /// S-04: seconds of static analysis per item (absent: Burp's 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_js_seconds: Option<u64>,
     /// Insertion point types switched off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_insertion_points: Vec<String>,
@@ -76,6 +79,7 @@ impl Default for ProjectScanner {
             extra_checks: false,
             disabled_checks: Vec::new(),
             static_js_analysis: false,
+            static_js_seconds: None,
             disabled_insertion_points: Vec::new(),
             crawl_max_depth: None,
             crawl_max_locations: None,
@@ -117,7 +121,7 @@ pub use webprobe_support::insertion::INSERTION_TYPES;
 pub const NESTED_KEY: &str = "nested";
 pub const NESTED_LABEL: &str = "Use nested insertion points";
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScanConfig {
     /// Check ids (see `scan::check_catalogue`) that do not run.
     pub disabled_checks: BTreeSet<String>,
@@ -125,6 +129,9 @@ pub struct ScanConfig {
     /// it on (Burp's `use_static_analysis`); it gates every check whose id
     /// starts with [`crate::js_static::report::ID_PREFIX`].
     pub static_js: bool,
+    /// Seconds the static analysis may spend on one item (Burp's
+    /// `max_static_time_per_item`, default 30); 0 runs none.
+    pub static_js_seconds: u64,
     /// Insertion point type keys (see [`INSERTION_TYPES`]) not attacked.
     pub disabled_insertion: BTreeSet<String>,
     /// Crawl limits for "Crawl and audit" scans.
@@ -188,12 +195,34 @@ impl CrawlLimits {
     }
 }
 
+impl Default for ScanConfig {
+    fn default() -> Self {
+        ScanConfig {
+            disabled_checks: BTreeSet::new(),
+            static_js: false,
+            static_js_seconds: crate::js_static::report::DEFAULT_SECONDS,
+            disabled_insertion: BTreeSet::new(),
+            crawl: CrawlLimits::default(),
+            issues: None,
+            http: crate::burp_config::HttpOptions::default(),
+            bchecks: Vec::new(),
+        }
+    }
+}
+
 impl ScanConfig {
     pub fn check_enabled(&self, id: &str) -> bool {
-        if id.starts_with(crate::js_static::report::ID_PREFIX) && !self.static_js {
+        if id.starts_with(crate::js_static::report::ID_PREFIX)
+            && !(self.static_js && self.static_js_seconds > 0)
+        {
             return false;
         }
         !self.disabled_checks.contains(id)
+    }
+
+    /// The time the static JavaScript analysis may spend on one item.
+    pub fn static_js_budget(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.static_js_seconds)
     }
 
     /// Whether checks for issue `name` run and report (see
@@ -220,6 +249,10 @@ impl ScanConfig {
         ScanConfig {
             disabled_checks: s.disabled_checks.iter().cloned().collect(),
             static_js: s.static_js_analysis,
+            static_js_seconds: s
+                .static_js_seconds
+                .unwrap_or(crate::js_static::report::DEFAULT_SECONDS)
+                .min(MAX_STATIC_JS_SECONDS),
             disabled_insertion: s.disabled_insertion_points.iter().cloned().collect(),
             crawl: CrawlLimits {
                 max_depth: s.crawl_max_depth.unwrap_or(d.max_depth).clamp(1, 50),
@@ -247,6 +280,8 @@ impl ScanConfig {
     pub fn save_into(&self, s: &mut ProjectScanner) {
         s.disabled_checks = self.disabled_checks.iter().cloned().collect();
         s.static_js_analysis = self.static_js;
+        s.static_js_seconds = Some(self.static_js_seconds)
+            .filter(|n| *n != crate::js_static::report::DEFAULT_SECONDS);
         s.disabled_insertion_points = self.disabled_insertion.iter().cloned().collect();
         s.crawl_max_depth = Some(self.crawl.max_depth);
         s.crawl_max_locations = Some(self.crawl.max_locations);
@@ -265,6 +300,10 @@ impl ScanConfig {
         });
     }
 }
+
+/// The longest static analysis time per item a setting may ask for: an
+/// hour (Burp's largest built-in value is 600).
+pub const MAX_STATIC_JS_SECONDS: u64 = 3600;
 
 pub(crate) const SPEEDS: [&str; 3] = ["fast", "normal", "thorough"];
 pub(crate) const ACCURACIES: [&str; 3] = [
@@ -322,6 +361,10 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "scan_type_javascript_analysis": f.types_on & webprobe_support::scan_filter::CAT_JAVASCRIPT != 0,
                 "select_individual_issues": f.selected.is_some(),
                 "selected_issues": selected,
+            },
+            "javascript_analysis": {
+                "use_static_analysis": c.static_js,
+                "max_static_time_per_item": c.static_js_seconds,
             },
             "insertion_point_types": serde_json::Value::Object(ipt),
             "misc_insertion_point_options": {"use_nested_insertion_points": c.insertion_enabled(NESTED_KEY)},
