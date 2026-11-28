@@ -33,6 +33,7 @@ pub mod interactsh;
 mod intercept_release_tests;
 pub mod intruder;
 pub mod intruder_run;
+pub mod js_static;
 #[cfg(test)]
 mod jwt_tests;
 pub mod strict_chunked;
