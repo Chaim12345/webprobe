@@ -310,7 +310,8 @@ fn registry_order_is_pinned() {
             "active.form-action-hijacking-stored",
             "active.open-redirection-stored",
             "active.sql-injection-second-order",
-            "active.suspicious-input-transformation-stored"
+            "active.suspicious-input-transformation-stored",
+            "active.static-js-stored"
         ]
     );
     let requests: Vec<(&str, Scope, Option<&str>)> = REQUEST_CHECKS

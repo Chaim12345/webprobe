@@ -207,6 +207,13 @@ enum Variant {
     Dom,
     /// From a value the scanner submitted that came back in the page.
     Reflected,
+    /// From a value the scanner submitted earlier, in another request.
+    Stored,
+}
+
+/// The issue name of a family's stored variant.
+pub fn stored_name(dom_name: &str) -> String {
+    dom_name.replace("(DOM-based)", "(stored DOM-based)")
 }
 
 /// The issue name of a family's reflected variant.
@@ -269,6 +276,7 @@ fn issue(
         name: match variant {
             Variant::Dom => check.name.to_string(),
             Variant::Reflected => reflected_name(check.name),
+            Variant::Stored => stored_name(check.name),
         },
         sev,
         confidence: if tentative {
@@ -341,16 +349,40 @@ pub fn analyse_reflected(response: &[u8], payload: &str, budget: Duration) -> Ve
     )
 }
 
+/// The stored-variant issues of `response`, the answer to a later request
+/// made after `payload` was submitted in another one (research §3: the
+/// record with a submitting and a retrieving item is the stored variant).
+/// The analysis is the reflected one.
+pub fn analyse_stored(response: &[u8], payload: &str, budget: Duration) -> Vec<StaticIssue> {
+    if budget.is_zero() {
+        return Vec::new();
+    }
+    let deadline = Deadline::after(budget);
+    analyse_variant(
+        script_units(response),
+        Some((payload, Variant::Stored)),
+        deadline,
+    )
+}
+
 fn analyse_as(units: Vec<Unit>, payload: Option<&str>, deadline: Deadline) -> Vec<StaticIssue> {
+    analyse_variant(units, payload.map(|p| (p, Variant::Reflected)), deadline)
+}
+
+fn analyse_variant(
+    units: Vec<Unit>,
+    payload: Option<(&str, Variant)>,
+    deadline: Deadline,
+) -> Vec<StaticIssue> {
     if units.is_empty() || units.iter().map(|u| u.text.len()).sum::<usize>() > MAX_SOURCE_BYTES {
         return Vec::new();
     }
     let program = Program::build(&units);
     let mut out: Vec<StaticIssue> = Vec::new();
     let (found, variant) = match payload {
-        Some(payload) => (
+        Some((payload, variant)) => (
             findings_from_literal_until(&program.source, payload, deadline, &program.unordered),
-            Variant::Reflected,
+            variant,
         ),
         None => (
             findings_until(&program.source, deadline, &program.unordered),
@@ -463,6 +495,13 @@ mod tests {
         // The same page has no base-variant flow, and another value is not found.
         assert!(analyse(&raw).is_empty());
         assert!(analyse_reflected(&raw, "somethingelse", LONG).is_empty());
+        // The same flow when the value was submitted in an earlier request.
+        let stored = analyse_stored(&raw, "wpk3x9q2m1", LONG);
+        assert_eq!(stored.len(), all.len());
+        assert_eq!(stored[0].name, stored_name(CHECKS[stored[0].family].name));
+        assert!(stored[0].name.ends_with("(stored DOM-based)"));
+        assert!(issue_type_id(&stored[0].name) != 0);
+        assert!(analyse_stored(&raw, "wpk3x9q2m1", Duration::ZERO).is_empty());
         // Every family's reflected name is a known issue type.
         for check in CHECKS {
             assert_ne!(

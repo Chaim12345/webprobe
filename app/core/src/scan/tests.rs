@@ -3957,6 +3957,19 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                 } else {
                     "<html><body>report ready</body></html>".to_string()
                 })
+            } else if head.starts_with("GET /widget") {
+                // The newest comment as a JavaScript string that a
+                // script writes into the page (the stored static
+                // JavaScript analysis lab). `/widget-safe` only keeps it.
+                let newest = comments.lock().last().cloned().unwrap_or_default();
+                let use_it = if head.starts_with("GET /widget-safe") {
+                    "window.kept = c;"
+                } else {
+                    "document.getElementById('o').innerHTML = c;"
+                };
+                Some(format!(
+                    "<html><body><div id=o></div><script>var c = \"{newest}\"; {use_it}</script></body></html>"
+                ))
             } else if head.starts_with("GET /decoded") {
                 // The newest comment URL-decoded once more (the stored
                 // suspicious input transformation lab).
@@ -4225,6 +4238,73 @@ fn stage_a4_finds_stored_open_redirection() {
     assert!(
         run("/list").is_empty(),
         "a page that shows the input does not redirect"
+    );
+}
+
+/// S-04, stored variant: a value stored by POST /comment comes back as a
+/// JavaScript string in GET /widget, where a script writes it into the
+/// page. Found by reading the script, only with static analysis on; a
+/// page that keeps the string without using it raises nothing.
+#[test]
+fn stage_a4_finds_stored_dom_xss_by_static_analysis() {
+    let name = "Cross-site scripting (stored DOM-based)";
+    let run = |retrieval: &str, on: bool, seconds: u64| {
+        let (port, _) = guestbook(false);
+        let shared = Shared::new();
+        {
+            let slot = crate::scan_config::shared_config(&shared);
+            let mut config = slot.lock();
+            config.static_js = on;
+            config.static_js_seconds = seconds;
+        }
+        let item = |method: &str, path: &str, body: &str| {
+            let entry = guestbook_entry(port, method, path, body);
+            crate::stored::Item {
+                req: String::from_utf8_lossy(&entry.req_raw).into_owned(),
+                entry,
+                host: "127.0.0.1".into(),
+                port,
+                https: false,
+            }
+        };
+        let pair = crate::stored::Pair {
+            item: item("POST", "/comment", "c=hi"),
+            point: InsertionPoint::new(IpKind::Body, "c", "hi"),
+            retrieval: item("GET", retrieval, ""),
+            injection: (vec![], None),
+        };
+        let cx = checks::PairCtx::new(shared.clone(), pair);
+        checks::STORED_CHECKS
+            .iter()
+            .find(|c| c.id() == "active.static-js-stored")
+            .unwrap()
+            .run(&cx);
+        issues_named(&shared, name)
+    };
+    let hits = run("/widget", true, 30);
+    assert_eq!(hits.len(), 1);
+    let h = &hits[0];
+    assert_eq!(h.path, "/comment");
+    assert_eq!((h.sev.as_str(), h.confidence.as_str()), ("high", "Firm"));
+    assert_eq!(h.type_id, 0x0020_0312);
+    assert!(
+        h.detail.contains("submitted in the")
+            && h.detail.contains("\"GET /widget HTTP/1.1\"")
+            && h.detail.contains("the value submitted in the request")
+            && h.detail.contains("not confirmed"),
+        "{}",
+        h.detail
+    );
+    assert_eq!(h.evidence.len(), 2, "injection and retrieval exchanges");
+    assert!(run("/widget", false, 30).is_empty(), "off unless turned on");
+    assert!(run("/widget", true, 0).is_empty(), "no time, no analysis");
+    assert!(
+        run("/widget-safe", true, 30).is_empty(),
+        "kept as a string but never written"
+    );
+    assert!(
+        run("/list", true, 30).is_empty(),
+        "shown in the page, not in a script"
     );
 }
 
