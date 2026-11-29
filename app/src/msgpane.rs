@@ -61,6 +61,9 @@ pub struct PaneState {
     /// Pasted line breaks follow the HTTP message's CRLF (UAT-06); off for
     /// non-HTTP payloads such as WebSocket messages.
     pub crlf_paste: bool,
+    /// The text of an editable pane had the keyboard focus on the last
+    /// frame (extension hotkeys of the message editor fire only then).
+    pub focused: bool,
     /// The lines last shown, keyed by message fingerprint and view: a large
     /// JSON/XML body used to be pretty-printed again on every frame.
     pub(crate) lines_cache: Option<LinesCache>,
@@ -79,6 +82,7 @@ impl Default for PaneState {
             sel: None,
             live_url_encode: false,
             crlf_paste: true,
+            focused: false,
             lines_cache: None,
         }
     }
@@ -941,6 +945,8 @@ pub fn editable_pane_ex(
 ) -> bool {
     let width = ui.available_width();
     let mut changed = false;
+    // Set again below when the text view is showing and has the keyboard.
+    st.focused = false;
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
         egui::Layout::top_down(egui::Align::Min),
@@ -1050,6 +1056,7 @@ pub fn editable_pane_ex(
                         // cursor survive; needed up front for paste handling.
                         let edit_id = ui.make_persistent_id(egui::Id::unique((id, "text")));
                         let focused = ui.memory(|m| m.has_focus(edit_id));
+                        st.focused = focused;
                         if focused && take_paste(ui, edit_id, text, st.crlf_paste) {
                             changed = true;
                         }
@@ -1121,7 +1128,10 @@ pub fn editable_pane_ex(
                             });
                             out.response.context_menu(|ui| menu(ui, sel));
                         }
-                        if out.response.has_focus()
+                        // `focused` is the memory's view of the keyboard focus;
+                        // `Response::has_focus` also needs the OS window to
+                        // have it, which a scripted run may never give.
+                        if (out.response.has_focus() || focused)
                             && !secondary
                             && let Some(cr) = out.cursor_range
                         {

@@ -21,6 +21,10 @@ import burp.api.montoya.ui.contextmenu.ContextMenuItemsProvider;
 import burp.api.montoya.ui.contextmenu.InvocationType;
 import burp.api.montoya.ui.contextmenu.MessageEditorHttpRequestResponse;
 import burp.api.montoya.ui.editor.EditorOptions;
+import burp.api.montoya.ui.hotkey.HotKey;
+import burp.api.montoya.ui.hotkey.HotKeyContext;
+import burp.api.montoya.ui.hotkey.HotKeyEvent;
+import burp.api.montoya.ui.hotkey.HotKeyHandler;
 import burp.api.montoya.ui.editor.extension.EditorCreationContext;
 import burp.api.montoya.ui.editor.extension.EditorMode;
 import burp.api.montoya.ui.editor.extension.ExtensionProvidedEditor;
@@ -88,6 +92,18 @@ final class Ui {
          .append(",\"activeChecks\":").append(Engine.activeCount())
          .append(",\"passiveChecks\":").append(Engine.passiveCount())
          .append(",\"wsHandlers\":").append(Engine.wsCount());
+        s.append(",\"hotkeys\":[");
+        synchronized (HOTKEYS) {
+            int h = 0;
+            for (Map.Entry<String, HotKeyReg> e : HOTKEYS.entrySet()) {
+                HotKeyReg r = e.getValue();
+                s.append(h++ > 0 ? "," : "").append("{\"id\":").append(Wire.Json.esc(e.getKey()))
+                 .append(",\"context\":").append(Wire.Json.esc(r.context))
+                 .append(",\"name\":").append(Wire.Json.esc(r.name))
+                 .append(",\"keys\":").append(Wire.Json.esc(r.keys)).append('}');
+            }
+        }
+        s.append(']');
         for (String key : new String[] { "generators", "processors", "sessionActions" }) {
             s.append(",\"").append(key).append("\":[");
             int j = 0;
@@ -197,11 +213,25 @@ final class Ui {
                 .on("createHttpRequestEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.HttpRequestEditor.class, a))
                 .on("createHttpResponseEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.HttpResponseEditor.class, a))
                 .on("createWebSocketMessageEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.WebSocketMessageEditor.class, a))
-                // Accepted so the extension loads, but never fired: WebProbe
-                // does not bind extension hotkeys. Said once per extension.
+                // registerHotKeyHandler(HotKey, handler), (context, keys, handler)
+                // and (context, HotKey, handler). WebProbe is told of each one
+                // and asks for the handler to run when the keys are pressed.
                 .on("registerHotKeyHandler", a -> {
-                    if (Api.REPORTED.add("hotkeys are not bound")) Logs.output("This extension registered a hotkey. WebProbe accepts the registration but does not bind extension hotkeys, so it will not fire.");
-                    return Api.registration(() -> { });
+                    int at = a[0] instanceof HotKeyContext ? 1 : 0;
+                    String context = at == 1 ? ((HotKeyContext) a[0]).name() : "";
+                    String name = a[at] instanceof HotKey hk ? String.valueOf(hk.name()) : "";
+                    String keys = a[at] instanceof HotKey hk ? String.valueOf(hk.hotkey()) : String.valueOf(a[at]);
+                    HotKeyHandler handler = (HotKeyHandler) a[at + 1];
+                    String id;
+                    synchronized (HOTKEYS) {
+                        id = String.valueOf(++hotKeySeq);
+                        HOTKEYS.put(id, new HotKeyReg(context, name, keys, handler));
+                    }
+                    pushState();
+                    return Api.registration(() -> {
+                        synchronized (HOTKEYS) { HOTKEYS.remove(id); }
+                        pushState();
+                    });
                 })
                 .on("applyThemeToComponent", a -> null)
                 .on("currentTheme", a -> Theme.LIGHT)
@@ -303,6 +333,37 @@ final class Ui {
         }
     }
 
+    // ------------------------------------------------------------ hotkeys
+
+    /** One registered hotkey. `context` is a HotKeyContext name, or empty
+     *  when the extension named none. */
+    record HotKeyReg(String context, String name, String keys, HotKeyHandler handler) {}
+    static final Map<String, HotKeyReg> HOTKEYS = new LinkedHashMap<>();
+    static int hotKeySeq = 0;
+
+    /** WebProbe saw a registered hotkey pressed: run its handler with the
+     *  message it was pressed on; reply with any message the handler set. */
+    static String hotkey(int id, Map<String, Object> m) {
+        edited = new byte[2][];
+        HotKeyReg r;
+        synchronized (HOTKEYS) { r = HOTKEYS.get(Wire.str(m, "hotkey", "")); }
+        boolean ok = r != null;
+        if (ok) {
+            try {
+                HotKeyEvent ev = eventObject(m).as(HotKeyEvent.class);
+                HotKeyHandler handler = r.handler();
+                onEdt(() -> handler.handle(ev));
+            } catch (Throwable t) {
+                Logs.error("[bridge] hotkey handler failed: " + Logs.trace(t));
+                ok = false;
+            }
+        }
+        StringBuilder s = new StringBuilder("{\"id\":" + id + ",\"ok\":" + ok);
+        if (edited[0] != null) s.append(",\"request\":").append(Wire.Json.esc(Wire.b64(edited[0])));
+        if (edited[1] != null) s.append(",\"response\":").append(Wire.Json.esc(Wire.b64(edited[1])));
+        return s.append('}').toString();
+    }
+
     // ------------------------------------------------------------ context menus
 
     /** Items of the last menu, by id, for menu-invoke. */
@@ -378,8 +439,14 @@ final class Ui {
         return Messages.requestResponse(req, resp, Messages.annotations("", HighlightColor.NONE));
     }
 
-    @SuppressWarnings("unchecked")
     static ContextMenuEvent event(Map<String, Object> m) {
+        return eventObject(m).on("selectedIssues", a -> List.of()).as(ContextMenuEvent.class);
+    }
+
+    /** What ContextMenuEvent and HotKeyEvent share: the messages, the
+     *  editor, the tool and where it happened. */
+    @SuppressWarnings("unchecked")
+    static Api.Obj eventObject(Map<String, Object> m) {
         List<HttpRequestResponse> selected = new ArrayList<>();
         Object msgs = m.get("messages");
         if (msgs instanceof List<?> l) for (Object o : l) selected.add(pair((Map<String, Object>) o));
@@ -395,13 +462,11 @@ final class Ui {
         return Api.obj()
                 .on("messageEditorRequestResponse", a -> ed)
                 .on("selectedRequestResponses", a -> ed.isPresent() ? List.of() : selected)
-                .on("selectedIssues", a -> List.of())
                 .on("invocationType", a -> invocation)
                 .on("isFrom", a -> { for (Object x : Messages.many(a)) if (x == invocation) return true; return false; })
                 .on("toolType", a -> tool.toolType())
                 .on("isFromTool", a -> tool.isFromTool((burp.api.montoya.core.ToolType[]) Messages.many(a).toArray(new burp.api.montoya.core.ToolType[0])))
-                .on("inputEvent", a -> { throw Api.unsupported("ContextMenuEvent", "inputEvent"); })
-                .as(ContextMenuEvent.class);
+                .on("inputEvent", a -> { throw Api.unsupported("ContextMenuEvent", "inputEvent"); });
     }
 
     static MessageEditorHttpRequestResponse editorMessage(Map<String, Object> em, HttpRequestResponse rr) {

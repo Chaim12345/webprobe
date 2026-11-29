@@ -1,4 +1,5 @@
-// R-20: registerHotKeyHandler is accepted and api.project() answers.
+// R-20: registerHotKeyHandler registers and deregisters, and api.project()
+// answers. HotKeyFireExtension covers a hotkey being fired.
 // A purpose-built test extension, not evidence of unmodified BApp parity.
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;

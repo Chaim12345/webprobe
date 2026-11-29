@@ -38,6 +38,7 @@
 //   -> {"type":"menu","id":N,"tool","invocation","messages":[{request,response,host,port,secure}],
 //       "editor":{"context","start","end","caret"}}   <= {"id":N,"items":[{"id","label"}]}
 //   -> {"type":"menu-invoke","id":N,"item":id}         <= {"id":N,"ok","request"?,"response"?}
+//   -> {"type":"hotkey","id":N,"hotkey":id, ...as "menu"} <= {"id":N,"ok","request"?,"response"?}
 //   -> {"type":"editors","id":N,request,response,host,port,secure,tool}
 //                                                      <= {"id":N,"editors":[{"caption","enabled","request"}]}
 //   -> {"type":"editor-get","id":N}                    <= {"id":N,"request"?}
@@ -178,7 +179,7 @@ public class MontoyaBridge {
             case "request": case "response": return "http";
             case "scan-active": return "active";
             case "scan-passive": return "passive";
-            case "menu": case "menu-invoke": case "editors": case "editor-get": return "ui";
+            case "menu": case "menu-invoke": case "hotkey": case "editors": case "editor-get": return "ui";
             case "intruder-generate": case "intruder-process": return "intruder";
             case "ws-open": case "ws-message": case "ws-close": return "ws";
             case "session-action": return "session";
@@ -202,6 +203,7 @@ public class MontoyaBridge {
             String reply = switch (type) {
                 case "menu" -> Ui.menu(mid, msg);
                 case "menu-invoke" -> Ui.invoke(mid, Wire.str(msg, "item", ""));
+                case "hotkey" -> Ui.hotkey(mid, msg);
                 case "editors" -> Ui.editors(mid, msg);
                 case "editor-get" -> Ui.edited(mid);
                 case "scan-active" -> Engine.scanActive(mid, msg);

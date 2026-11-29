@@ -167,6 +167,11 @@ pub trait ProxyHooks: Send + Sync {
     fn invoke_menu_item(&self, _id: &str) -> MenuOutcome {
         MenuOutcome::default()
     }
+    /// Run the handler of a hotkey the extension registered, with where it
+    /// was pressed; a message the handler set in the editor comes back.
+    fn invoke_hotkey(&self, _id: &str, _ctx: &MenuContext) -> MenuOutcome {
+        MenuOutcome::default()
+    }
     /// Hand a message to the extension's own editors (shown in its window).
     fn open_in_editors(&self, _msg: &MenuMessage, _tool: &str) -> Vec<EditorTab> {
         Vec::new()
@@ -294,6 +299,22 @@ pub struct ExtUi {
     pub ws_handlers: usize,
     /// Session handling actions (`http().registerSessionHandlingAction`).
     pub session_actions: Vec<String>,
+    /// Hotkeys (`userInterface().registerHotKeyHandler`).
+    pub hotkeys: Vec<ExtHotKey>,
+}
+
+/// A hotkey an extension registered.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtHotKey {
+    /// The extension host's id for it, for [`ProxyHooks::invoke_hotkey`].
+    pub id: String,
+    /// Montoya `HotKeyContext` name (`HTTP_MESSAGE_EDITOR`, ...); empty
+    /// when the extension named none.
+    pub context: String,
+    /// The label the extension gave it; may be empty.
+    pub name: String,
+    /// The keys as the extension wrote them, e.g. `Ctrl+Shift+Y`.
+    pub keys: String,
 }
 
 /// One exchange handed to extension scan checks, with WebProbe's

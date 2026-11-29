@@ -251,6 +251,43 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     // (they run off the UI thread and arrive on a later frame).
                     let ext_target = format!("Repeater:{}", app.shared.repeaters.lock()[i].id);
                     let ext_edit = crate::ext_menu::take_edit(&ext_target);
+                    // Extension hotkeys of the message editor, while its text
+                    // has the keyboard (as of the last frame). Asked before
+                    // the editor is drawn, so a hotkey is not also typed
+                    // into it (Ctrl+U deletes to the start of the line).
+                    // The selection is located as for the menu: by its
+                    // first occurrence in the request.
+                    if app.repeater.req_pane.focused {
+                        let current = text.clone();
+                        let sel = app.repeater.req_pane.sel.and_then(|(a, b)| {
+                            (a < b).then(|| current.chars().skip(a).take(b - a).collect::<String>())
+                        });
+                        crate::ext_menu::hotkeys(
+                            ui,
+                            &ext_shared,
+                            "HTTP_MESSAGE_EDITOR",
+                            Some(&ext_target),
+                            || {
+                                let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+                                let raw = crlf(&current);
+                                let (start, end) = sel
+                                    .as_deref()
+                                    .map(crlf)
+                                    .and_then(|s| raw.find(&s).map(|a| (a, a + s.len())))
+                                    .unwrap_or((0, 0));
+                                Some(webprobe_core::ext_host::MenuContext {
+                                    tool: "Repeater".into(),
+                                    invocation: "MESSAGE_EDITOR_REQUEST".into(),
+                                    messages: vec![webprobe_core::ext_host::MenuMessage {
+                                        request: raw.into_bytes(),
+                                        response: None,
+                                        service: rep_service.clone(),
+                                    }],
+                                    editor: Some(("REQUEST".into(), start, end, start)),
+                                })
+                            },
+                        );
+                    }
                     let mut menu = |ui: &mut Ui, sel: Option<String>| {
                         if let Some(a) = crate::repeater_ops::request_menu(
                             ui,
