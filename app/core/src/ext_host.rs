@@ -44,6 +44,11 @@ impl crate::net::ExtHookSource for ExtensionHost {
 }
 
 /// The enabled extensions' hooks on this `Shared`, in host order.
+/// The keys of an extension hotkey as modifiers and a key name.
+pub fn hotkey_chord(keys: &str) -> Option<webprobe_support::hotkey::Chord> {
+    webprobe_support::hotkey::parse(keys)
+}
+
 pub fn active_hooks(
     shared: &crate::net::Shared,
 ) -> Vec<Arc<dyn webprobe_support::ext::ProxyHooks>> {
@@ -212,7 +217,7 @@ impl Lane {
             "request" | "response" => Lane::Http,
             "scan-active" => Lane::Active,
             "scan-passive" => Lane::Passive,
-            "menu" | "menu-invoke" | "editors" | "editor-get" => Lane::Ui,
+            "menu" | "menu-invoke" | "hotkey" | "editors" | "editor-get" => Lane::Ui,
             "intruder-generate" | "intruder-process" => Lane::Intruder,
             "ws-open" | "ws-message" | "ws-close" => Lane::Ws,
             "session-action" => Lane::Session,
@@ -442,6 +447,22 @@ impl JavaSidecar {
                                 processors: names("processors"),
                                 ws_handlers: n("wsHandlers"),
                                 session_actions: names("sessionActions"),
+                                hotkeys: msg["hotkeys"]
+                                    .as_array()
+                                    .map(|a| {
+                                        let text = |v: &serde_json::Value, k: &str| -> String {
+                                            v[k].as_str().unwrap_or("").to_string()
+                                        };
+                                        a.iter()
+                                            .map(|h| ExtHotKey {
+                                                id: text(h, "id"),
+                                                context: text(h, "context"),
+                                                name: text(h, "name"),
+                                                keys: text(h, "keys"),
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
                             };
                         }
                         Some("persist") => *data.lock() = Some(msg["data"].clone()),
@@ -1051,6 +1072,25 @@ impl ProxyHooks for JavaSidecar {
 
     fn invoke_menu_item(&self, id: &str) -> MenuOutcome {
         let Some(reply) = self.ask(serde_json::json!({"type": "menu-invoke", "item": id})) else {
+            return MenuOutcome::default();
+        };
+        MenuOutcome {
+            ok: reply["ok"].as_bool().unwrap_or(false),
+            request: b64_field(&reply, "request"),
+            response: b64_field(&reply, "response"),
+        }
+    }
+
+    fn invoke_hotkey(&self, id: &str, ctx: &MenuContext) -> MenuOutcome {
+        let mut line = serde_json::json!({
+            "type": "hotkey", "hotkey": id, "tool": ctx.tool, "invocation": ctx.invocation,
+            "messages": ctx.messages.iter().map(message_json).collect::<Vec<_>>(),
+        });
+        if let Some((context, start, end, caret)) = &ctx.editor {
+            line["editor"] =
+                serde_json::json!({"context": context, "start": start, "end": end, "caret": caret});
+        }
+        let Some(reply) = self.ask(line) else {
             return MenuOutcome::default();
         };
         MenuOutcome {
@@ -1705,8 +1745,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// R-20: WebProbe is told of each registered hotkey, and firing one
+    /// runs its handler with the message and selection it was pressed on;
+    /// a request the handler sets comes back.
+    #[test]
+    fn montoya_hotkey_fires_its_handler() {
+        let Some(dir) = stage_extension("HotKeyFireExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("hotkey extension loads");
+        let keys = eventually(|| {
+            let keys = sc.ui().map(|u| u.hotkeys).unwrap_or_default();
+            (keys.len() == 4).then_some(keys)
+        });
+        let listed: Vec<(&str, &str, &str)> = keys
+            .iter()
+            .map(|k| (k.context.as_str(), k.name.as_str(), k.keys.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("HTTP_MESSAGE_EDITOR", "Tag request", "Ctrl+Shift+U"),
+                ("PROXY_HTTP_HISTORY", "", "Ctrl+Alt+H"),
+                ("", "Anywhere", "F9"),
+                ("HTTP_MESSAGE_EDITOR", "", "Ctrl+Shift+B"),
+            ],
+            "the deregistered one is not listed"
+        );
+        let msg = MenuMessage {
+            request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
+            response: None,
+            service: HttpService::new("qa.test", 80, false),
+        };
+        let editor = MenuContext {
+            tool: "Repeater".into(),
+            invocation: "MESSAGE_EDITOR_REQUEST".into(),
+            messages: vec![msg.clone()],
+            editor: Some(("REQUEST".into(), 4, 6, 4)),
+        };
+        let out = sc.invoke_hotkey(&keys[0].id, &editor);
+        assert!(out.ok, "{:#?}", sc.errors());
+        let edited = String::from_utf8(out.request.expect("the handler set the request")).unwrap();
+        assert!(
+            edited.contains("\r\nX-Hotkey: Repeater REQUEST 4-6 true true 0\r\n"),
+            "{edited}"
+        );
+        // A table row: the selected message, no editor, nothing set.
+        let row = MenuContext {
+            tool: "Proxy".into(),
+            invocation: "PROXY_HISTORY".into(),
+            messages: vec![msg],
+            editor: None,
+        };
+        let out = sc.invoke_hotkey(&keys[1].id, &row);
+        assert_eq!((out.ok, out.request), (true, None));
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("history hotkey: 1 /x editor=false"))
+                .then_some(())
+        });
+        // A handler that throws, and an id that is not registered.
+        assert!(!sc.invoke_hotkey(&keys[3].id, &editor).ok);
+        assert!(!sc.invoke_hotkey("999", &editor).ok);
+        // The bridge still answers afterwards.
+        assert!(sc.invoke_hotkey(&keys[2].id, &row).ok);
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-20: an extension that registers hotkeys or asks for the project
-    /// loads. The hotkeys are accepted, not bound.
+    /// loads.
     #[test]
     fn montoya_hotkey_registration_and_project() {
         let Some(dir) = stage_extension("HotKeyProjectExtension") else {

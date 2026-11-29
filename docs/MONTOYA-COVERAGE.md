@@ -29,7 +29,7 @@ so WebProbe does not ship it.
 | scanner | partial | `bChecks`; `startAudit` queues each added request as an active-scan task under WebProbe's own scan settings (the built-in configuration and the ranges of `addRequest(request, ranges)` are ignored; request count is audited items; error and insertion-point counts are 0); `startCrawl` crawls without auditing, reports items found as its request count, never reports errors, and `delete` forgets the task without stopping a running crawl; `generateReport` writes the issues it is given without their requests and responses; an audit issue handler hears of a new issue within about a second (the issue list is polled) |
 | scope | full | the change handler fires only for changes made through the API |
 | siteMap | full | |
-| userInterface | partial | `registerHotKeyHandler` is accepted but the hotkey is never bound, so it does not fire; WebSocket message editors are accepted but not shown; Swing shows in the extension's own window, not inside WebProbe's |
+| userInterface | partial | `registerHotKeyHandler` hotkeys fire in the Repeater request editor (`HTTP_MESSAGE_EDITOR`, while its text has the keyboard) and on the selected Proxy history row (`PROXY_HTTP_HISTORY`); other contexts (Intruder results, Organizer, site map, other editors) are accepted but never fire, and key names WebProbe does not know are ignored; WebSocket message editors are accepted but not shown; Swing shows in the extension's own window, not inside WebProbe's |
 | utilities | partial | `rankingUtils`, `shellUtils`, Brotli |
 | websockets | partial | `createWebSocket` connects from the sidecar itself: not through WebProbe's upstream proxy settings, not listed in WebSockets history, and `upgradeResponse` is empty |
 
@@ -61,10 +61,10 @@ works. Loading them unmodified is still to do.
 | BApp (store version) | `MontoyaApi` accessors used | Unsupported calls it references |
 |---|---|---|
 | Reshaper (28) | comparer decoder extension http intruder logging organizer persistence proxy repeater scope siteMap userInterface utilities websockets | WebSocket `sendTextMessage` / `sendBinaryMessage` (proxy and created sockets) |
-| Hackvertor (68) | ai burpSuite http intruder logging persistence repeater userInterface utilities websockets | `ai` (reports itself switched off); hotkey registration (accepted, not bound) |
+| Hackvertor (68) | ai burpSuite http intruder logging persistence repeater userInterface utilities websockets | `ai` (reports itself switched off); hotkey registration (fires in the Repeater request editor and the Proxy history only) |
 | InQL (27) | burpSuite extension http intruder logging persistence proxy repeater scanner userInterface | `burpSuite().exportProjectOptionsAsJson` |
-| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson`, `websockets().createWebSocket`; hotkey registration (accepted, not bound) |
-| Turbo Intruder (69) | collaborator http organizer userInterface utilities | `utilities().rankingUtils`; hotkey registration (accepted, not bound) |
+| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson`, `websockets().createWebSocket`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| Turbo Intruder (69) | collaborator http organizer userInterface utilities | `utilities().rankingUtils`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
 | HTTP Request Smuggler (52) | burpSuite http organizer scanner scope siteMap userInterface utilities websockets | `websockets().createWebSocket` |
 | Stepper (10) | burpSuite extension http intruder logging persistence project repeater userInterface | none known (`project()` now answers) |
 | Backslash Powered Scanner (29) | http organizer scope userInterface utilities websockets | `websockets().createWebSocket` |

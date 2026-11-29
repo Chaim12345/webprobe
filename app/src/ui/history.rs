@@ -1006,6 +1006,21 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         }
     }
     app.history_sel = selected;
+    // Extension hotkeys of the proxy history table: on the selected row,
+    // while no text field has the keyboard.
+    if let Some(id) = selected
+        && !ui.ctx().egui_wants_keyboard_input()
+    {
+        crate::ext_menu::hotkeys(ui, &ext_shared, "PROXY_HTTP_HISTORY", None, || {
+            let entry = ext_shared.history.get(id)?;
+            Some(webprobe_core::ext_host::MenuContext {
+                tool: "Proxy".into(),
+                invocation: "PROXY_HISTORY".into(),
+                messages: vec![crate::ext_menu::message_of(&entry)],
+                editor: None,
+            })
+        });
+    }
     ui.add_space(2.0);
     splitter(ui, &mut app.split_detail, pane_h);
     detail(app, ui);
