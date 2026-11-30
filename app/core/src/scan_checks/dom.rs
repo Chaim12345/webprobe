@@ -311,7 +311,7 @@ pub(crate) fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomPro
                 complete: false,
                 cancelled: cx.stopped(),
                 proven_hits: Vec::new(),
-                diagnostic: e.chars().take(500).collect(),
+                diagnostic: e.to_string().chars().take(500).collect(),
             });
             // A crashed/timed-out probe is not a clean bill of health: say so
             // in the scan log (the cached empty hit set only avoids

@@ -899,7 +899,7 @@ const CDP_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 
 /// Why a DevTools (CDP) connection or call failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum CdpError {
+pub enum CdpError {
     #[error("not a ws:// url")]
     NotWebSocketUrl,
     /// The TCP connection to the browser could not be made.
@@ -2743,6 +2743,46 @@ pub struct DomProbeResult {
     pub diagnostic: String,
 }
 
+/// Why a DOM probe could not run or finish. The text is what the scan log
+/// and the DOM record show.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DomProbeError {
+    #[error("DOM run probe budget spent")]
+    BudgetSpent,
+    #[error("scan stopped while waiting for a DOM browser slot")]
+    StoppedWaitingForBrowser,
+    #[error("scan stopped")]
+    Stopped,
+    #[error("scan stopped before stored submission")]
+    StoppedBeforeStored,
+    #[error("scan stopped before navigation")]
+    StoppedBeforeNavigation,
+    /// No browser binary (the text of the lookup error).
+    #[error("{0}")]
+    Binary(String),
+    /// A loopback port for the browser could not be reserved.
+    #[error("{0}")]
+    Port(String),
+    #[error("browser start: {0}")]
+    BrowserStart(String),
+    #[error("browser DevTools endpoint did not come up")]
+    NoEndpoint,
+    #[error("invalid DOM origin")]
+    InvalidOrigin,
+    #[error(transparent)]
+    Cdp(#[from] CdpError),
+    /// The caller's stored-variant sender failed (its text).
+    #[error("{0}")]
+    Submit(String),
+}
+
+/// Callers that carry the error as text keep working with `?`.
+impl From<DomProbeError> for String {
+    fn from(error: DomProbeError) -> String {
+        error.to_string()
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
@@ -2757,7 +2797,7 @@ pub fn dom_analysis_probe(
     https: bool,
     stored: &str,
     submit: impl FnOnce() -> Result<(), String>,
-) -> Result<DomProbeResult, String> {
+) -> Result<DomProbeResult, DomProbeError> {
     dom_probe_with_binary(
         shared,
         url,
@@ -2781,12 +2821,12 @@ fn submit_dom_stored_variant(
     route: &mut DomRoute,
     stored: &str,
     submit: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<(), DomProbeError> {
     if stored.is_empty() {
         return Ok(());
     }
     route.sent += 1;
-    submit()
+    submit().map_err(DomProbeError::Submit)
 }
 
 #[expect(
@@ -2804,18 +2844,18 @@ fn dom_probe_with_binary(
     stored: &str,
     submit: impl FnOnce() -> Result<(), String>,
     binary: Result<String, String>,
-) -> Result<DomProbeResult, String> {
+) -> Result<DomProbeResult, DomProbeError> {
     // Run budget first: over-budget probes fail closed without spawning
     // a browser, and concurrent callers wait for a browser slot.
     let budget = &crate::scan::scan_dedup_of(shared).dom_budget;
     if !budget.spend_probe() {
-        return Err("DOM run probe budget spent".to_string());
+        return Err(DomProbeError::BudgetSpent);
     }
     let stop = shared.clone();
     let _permit = budget
         .acquire_browser(&move || stop.scan.stop.load(Ordering::SeqCst))
-        .ok_or("scan stopped while waiting for a DOM browser slot")?;
-    let bin = binary?;
+        .ok_or(DomProbeError::StoppedWaitingForBrowser)?;
+    let bin = binary.map_err(DomProbeError::Binary)?;
     let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
     let authority = rest.split('/').next().unwrap_or("");
     let target_host = if let Some(rest) = authority.strip_prefix('[') {
@@ -2828,9 +2868,9 @@ fn dom_probe_with_binary(
             .to_string()
     };
     let dport = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| e.to_string())?
+        .map_err(|e| DomProbeError::Port(e.to_string()))?
         .local_addr()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| DomProbeError::Port(e.to_string()))?
         .port();
     let profile = std::env::temp_dir().join(format!("webprobe-dom-{}-{dport}", std::process::id()));
     // Egress blockade: every Chromium network stack connection must
@@ -2840,9 +2880,9 @@ fn dom_probe_with_binary(
     // (speculative preconnect/prefetch, background services): it has no
     // route out. DNS is likewise confined to the target host.
     let dead_proxy = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| e.to_string())?
+        .map_err(|e| DomProbeError::Port(e.to_string()))?
         .local_addr()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| DomProbeError::Port(e.to_string()))?
         .port();
     let mut cmd = std::process::Command::new(&bin);
     crate::util::own_process_group(&mut cmd);
@@ -2875,12 +2915,12 @@ fn dom_probe_with_binary(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| format!("browser start: {e}"))?;
+        .map_err(|e| DomProbeError::BrowserStart(e.to_string()))?;
     let result = (|| {
         let mut ws_url = None;
         for _ in 0..75 {
             if shared.scan.stop.load(Ordering::SeqCst) {
-                return Err("scan stopped".to_string());
+                return Err(DomProbeError::Stopped);
             }
             if let Some(list) = http_get_local(dport, "/json/list") {
                 let v: serde_json::Value = serde_json::from_str(&list).unwrap_or_default();
@@ -2894,10 +2934,10 @@ fn dom_probe_with_binary(
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        let mut cdp = Cdp::connect(&ws_url.ok_or("browser DevTools endpoint did not come up")?)?;
+        let mut cdp = Cdp::connect(&ws_url.ok_or(DomProbeError::NoEndpoint)?)?;
         cdp.dom_route = Some(DomRoute {
             shared: shared.clone(),
-            origin: origin_of(url).ok_or("invalid DOM origin")?,
+            origin: origin_of(url).ok_or(DomProbeError::InvalidOrigin)?,
             host: host.into(),
             port,
             https,
@@ -2925,7 +2965,7 @@ fn dom_probe_with_binary(
             serde_json::json!({"source": dom_instrument_js(url, canary, stored)}),
         )?;
         if shared.scan.stop.load(Ordering::SeqCst) {
-            return Err("scan stopped before stored submission".into());
+            return Err(DomProbeError::StoppedBeforeStored);
         }
         // Count an optional stored submission against the same per-probe
         // request budget. With an empty token the variant is disabled, so
@@ -2936,7 +2976,7 @@ fn dom_probe_with_binary(
             submit,
         )?;
         if shared.scan.stop.load(Ordering::SeqCst) {
-            return Err("scan stopped before navigation".into());
+            return Err(DomProbeError::StoppedBeforeNavigation);
         }
         let base = url.split('#').next().unwrap_or(url);
         cdp.call(
