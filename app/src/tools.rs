@@ -951,7 +951,8 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
     let mut jar = app.shared.cookie_jar.lock().clone();
     let before = jar.clone();
     let tool_row = |ui: &mut Ui, label: &str, list: &mut Vec<String>| {
-        ui.horizontal(|ui| {
+        // Wraps at a narrow width instead of running past the pane (#391).
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
             for tool in crate::cookie_jar::TOOLS {
                 let mut on = list.iter().any(|t| t == tool);
@@ -1148,7 +1149,8 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     let mut remove = None;
     for (i, rule) in rules.iter_mut().enumerate() {
         ui.push_id(("session_rule", i), |ui| {
-            ui.horizontal(|ui| {
+            // Wraps at a narrow width, so "Remove" stays reachable (#391).
+            ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut rule.enabled, "");
                 ui.add(egui::TextEdit::singleline(&mut rule.name).desired_width(150.0));
                 egui::ComboBox::from_id_salt("action")
@@ -1237,7 +1239,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     remove = Some(i);
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add_space(24.0);
                 ui.label(
                     RichText::new("Tools scope:")
@@ -1256,7 +1258,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                 }
             });
             if rule.action == "check session" {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add_space(24.0);
                     ui.label(
                         RichText::new("Look for expression:")
