@@ -920,7 +920,21 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
             }
         }
         if !progressed {
-            std::thread::sleep(Duration::from_millis(2));
+            // Nothing to relay: block until a side has bytes (or closes).
+            // Injected messages arrive on a channel the kernel cannot
+            // watch, so a connection that takes them looks more often. A
+            // side without a socket (an HTTP/2 stream) is polled as before.
+            let open = [
+                (client_open, client.socket()),
+                (upstream_open, upstream.socket()),
+            ];
+            let sockets: Vec<_> = open.iter().filter(|o| o.0).filter_map(|o| o.1).collect();
+            if open.iter().any(|o| o.0 && o.1.is_none()) {
+                std::thread::sleep(Duration::from_millis(2));
+            } else {
+                let idle = if inject.is_some() { 20 } else { 250 };
+                webprobe_support::io_traits::wait_readable(&sockets, Duration::from_millis(idle));
+            }
         }
     }
     shared.ws.live.lock().remove(&socket);

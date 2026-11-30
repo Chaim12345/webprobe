@@ -40,6 +40,37 @@ pub trait ProxyIo: Read + Write {
     fn peer_closed(&self) -> bool {
         false
     }
+    /// The socket underneath, when there is one to wait on (an HTTP/2
+    /// stream has none).
+    fn socket(&self) -> Option<&TcpStream> {
+        None
+    }
+}
+
+/// Block until one of `sockets` has something to read (data, EOF or an
+/// error) or `timeout` passes. A relay that found nothing to do waits here
+/// instead of waking every few milliseconds (AR-06).
+///
+/// Where the kernel cannot be asked (not Linux, or the poll failed) this is
+/// a short sleep, which is what the relay did before.
+pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if !sockets.is_empty() {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let mut fds: Vec<PollFd> = sockets
+            .iter()
+            .map(|s| PollFd::new(*s, PollFlags::IN | PollFlags::RDHUP))
+            .collect();
+        let wait = Timespec {
+            tv_sec: timeout.as_secs() as _,
+            tv_nsec: timeout.subsec_nanos() as _,
+        };
+        match poll(&mut fds, Some(&wait)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => return,
+            Err(_) => {}
+        }
+    }
+    std::thread::sleep(timeout.min(Duration::from_millis(2)));
 }
 
 /// The peer closed or reset the connection, seen without consuming data.
@@ -88,6 +119,9 @@ impl ProxyIo for TcpStream {
     fn peer_closed(&self) -> bool {
         tcp_closed(self)
     }
+    fn socket(&self) -> Option<&TcpStream> {
+        Some(self)
+    }
 }
 
 impl<S: ProxyIo> ProxyIo for rustls::StreamOwned<rustls::ServerConnection, S> {
@@ -97,6 +131,9 @@ impl<S: ProxyIo> ProxyIo for rustls::StreamOwned<rustls::ServerConnection, S> {
     fn peer_closed(&self) -> bool {
         self.get_ref().peer_closed()
     }
+    fn socket(&self) -> Option<&TcpStream> {
+        self.get_ref().socket()
+    }
 }
 
 impl ProxyIo for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
@@ -105,6 +142,9 @@ impl ProxyIo for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     }
     fn peer_closed(&self) -> bool {
         tcp_closed(self.get_ref())
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        Some(self.get_ref())
     }
 }
 
@@ -168,6 +208,9 @@ impl<S: ProxyIo> ProxyIo for Preloaded<S> {
     fn peer_closed(&self) -> bool {
         self.pending.is_empty() && self.inner.peer_closed()
     }
+    fn socket(&self) -> Option<&TcpStream> {
+        self.inner.socket()
+    }
 }
 
 #[cfg(test)]
@@ -193,6 +236,31 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         check()
+    }
+
+    /// AR-06: an idle wait lasts its timeout; data or a close ends it early.
+    #[test]
+    fn wait_readable_returns_on_data_or_close_and_otherwise_waits() {
+        let (server, mut client) = pair();
+        let long = Duration::from_secs(5);
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            let t = std::time::Instant::now();
+            wait_readable(&[&server], Duration::from_millis(80));
+            assert!(t.elapsed() >= Duration::from_millis(70), "idle: waited");
+        }
+        client.write_all(b"x").unwrap();
+        let t = std::time::Instant::now();
+        wait_readable(&[&server], long);
+        assert!(t.elapsed() < Duration::from_secs(2), "data wakes the wait");
+        let mut b = [0u8; 1];
+        assert_eq!((&server).read(&mut b).unwrap(), 1);
+        client.shutdown(Shutdown::Write).unwrap();
+        let t = std::time::Instant::now();
+        wait_readable(&[&server], long);
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "a close wakes the wait"
+        );
     }
 
     #[test]
