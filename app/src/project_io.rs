@@ -249,7 +249,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             request: r.request.clone(),
             response: project::ProjectRepeater::encode_response(r.response.as_deref()).0,
             response_b64: project::ProjectRepeater::encode_response(r.response.as_deref()).1,
-            request_body_b64: project::ProjectRepeater::encode_request_body(&r.request),
+            request_body_b64: app
+                .repeater
+                .body_of(r.id, &r.request)
+                .map(|b| webprobe_core::util::b64_encode(&b)),
             result_line: r.result_line.clone(),
         })
         .collect();
@@ -597,15 +600,22 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         })
         .collect();
     if content {
+        // AR-09: a captured binary body is sent as captured again, and each
+        // tab keeps its own (two tabs can share one lossy text).
+        let mut bodies = std::collections::HashMap::new();
         *app.shared.repeaters.lock() = data
             .repeaters
             .iter()
-            .inspect(|r| {
-                // AR-09: a captured binary body is sent as captured again.
+            .map(|r| {
+                let id = app.shared.rep.new_tab_id();
                 r.restore_request_body();
+                if let Some(body) = webprobe_core::util::binary_body_of(r.request.as_bytes()) {
+                    bodies.insert(id, body);
+                }
+                (id, r)
             })
-            .map(|r| net::RepTab {
-                id: app.shared.rep.new_tab_id(),
+            .map(|(id, r)| net::RepTab {
+                id,
                 name: r.name.clone(),
                 host: r.host.clone(),
                 port: r.port,
@@ -619,6 +629,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                 ws: None,
             })
             .collect();
+        app.repeater.bodies = bodies;
         // R-12: the project's groups over the tabs' fresh ids.
         let fresh: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
         app.rep_groups =

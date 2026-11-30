@@ -235,15 +235,19 @@ pub fn send_history_to_repeater(app: &mut App) {
 
 /// Open a new Repeater tab holding `e`'s request (history and Logger menus).
 pub(crate) fn send_entry_to_repeater(app: &mut App, e: &net::HistEntry) {
-    let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
+    let request = request_for_tools(&e.req_raw);
+    // AR-09: the tab keeps the bytes of a binary body just remembered for
+    // it, before another entry with the same text is sent here.
+    app.repeater.capture_body(id, &request);
+    let mut reps = app.shared.repeaters.lock();
     reps.push(net::RepTab {
         id,
         name: id.to_string(),
         host: e.host.clone(),
         port: e.port,
         https: e.https,
-        request: request_for_tools(&e.req_raw),
+        request,
         // Burp opens a new Repeater tab with no response until Send.
         response: None,
         result_line: String::new(),
