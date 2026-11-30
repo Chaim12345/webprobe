@@ -1153,7 +1153,23 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
                 });
             });
     });
+    // Escape closes the window, as it closes the command palette, unless the
+    // key belongs to something on top of it (#393).
+    let on_top = app.settings_open || app.palette.open || app.search_open;
+    if !on_top && escape_closes_window(ctx) {
+        open = false;
+    }
     if !open {
         app.intr_results_open = false;
     }
+}
+
+/// Whether an Escape press should close a window: not while a text field
+/// has the keyboard (Escape belongs to it) or a menu or popup is open (Escape
+/// closes that first). Consumes the key when it answers true.
+pub(crate) fn escape_closes_window(ctx: &egui::Context) -> bool {
+    if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+        return false;
+    }
+    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }

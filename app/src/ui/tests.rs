@@ -875,6 +875,57 @@ mod logger_menu_tests {
         assert!(after < 400.0, "scrolled into view: {after}");
     }
 
+    /// #393: Escape closes the Intruder results window, but not while a text
+    /// field has the keyboard or a popup is open.
+    #[test]
+    fn escape_closes_a_window_only_when_nothing_else_wants_it() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 400.0));
+        let field = egui::Id::unique("escape_test_field");
+        let mut text = String::new();
+        let mut frame = |escape: bool, focus_field: bool, ctx: &egui::Context| {
+            let events = if escape {
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]
+            } else {
+                Vec::new()
+            };
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut closes = false;
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(field));
+                    if focus_field {
+                        ui.memory_mut(|m| m.request_focus(field));
+                    }
+                });
+                closes = crate::intruder_ui::escape_closes_window(ctx);
+            });
+            out.drop_without_applying_deltas();
+            closes
+        };
+        // Nothing focused: Escape closes the window, and only Escape does.
+        frame(false, false, &ctx);
+        assert!(!frame(false, false, &ctx), "no key, no close");
+        assert!(frame(true, false, &ctx), "Escape closes");
+        // A text field has the keyboard: Escape is its own.
+        frame(false, true, &ctx);
+        frame(false, true, &ctx);
+        assert!(
+            !frame(true, true, &ctx),
+            "Escape in a text field stays there"
+        );
+    }
+
     /// A project with no Repeater tab (a fresh temporary one, or after the
     /// last tab is closed) shows an empty state; the view used to index the
     /// empty list and panic. Send and the editor shortcuts are safe too.
