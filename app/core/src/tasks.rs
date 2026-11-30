@@ -414,10 +414,18 @@ mod tests {
         // A cancelled or finished task can be removed; an open one cannot.
         let c = enqueue(&shared, "third", TaskKind::Audit(Vec::new()));
         pause(&shared, c);
+        // The empty task can finish before the pause lands; Paused and
+        // Finished are both stable, so read which one it is before removing.
+        let c_state = state_of(&shared, c);
         remove(&shared, c);
         remove(&shared, a);
         let ids: Vec<u64> = shared.tasks.lock().iter().map(|t| t.id).collect();
-        assert!(!ids.contains(&a) && ids.contains(&c) && ids.contains(&b));
+        assert!(!ids.contains(&a) && ids.contains(&b));
+        match c_state {
+            Some(TaskState::Paused) => assert!(ids.contains(&c), "an open task is not removed"),
+            Some(TaskState::Finished) => assert!(!ids.contains(&c), "a finished task is removed"),
+            other => panic!("the third task should be paused or finished, got {other:?}"),
+        }
     }
 
     /// Cancelling a running task stops it: the item in flight is not
