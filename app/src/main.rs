@@ -59,6 +59,8 @@ use webprobe_core::organizer;
 use webprobe_core::project;
 use webprobe_core::project_files;
 use webprobe_core::rest_api;
+mod browser_launch;
+mod extensions_ui;
 mod project_io;
 mod project_start;
 mod proxy_settings;
@@ -66,6 +68,8 @@ mod recovery;
 mod repeater_groups;
 mod repeater_ops;
 mod report;
+mod sequencer_ui;
+mod sessions_ui;
 use webprobe_core::rules;
 mod rules_ui;
 use webprobe_core::scan;
@@ -405,7 +409,7 @@ impl eframe::App for App {
         // Held messages (HTTP and WebSocket) go on as they are: no proxy
         // thread stays blocked waiting for a verdict.
         webprobe_core::net::intercept_release_all(&self.shared, false);
-        tools::close_launched_browsers(&self.shared);
+        browser_launch::close_launched_browsers(&self.shared);
         if autosave_enabled() && autosave_signature(self) != (0, 0, 0) {
             let _ = project_io::save_project(self, true);
         }

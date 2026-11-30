@@ -452,7 +452,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.palette.open = true;
                     }
                     if icon_btn(ui, theme::icon::GLOBE, "Open browser") {
-                        match crate::tools::launch_preconfigured_browser(&app.shared) {
+                        match crate::browser_launch::launch_preconfigured_browser(&app.shared) {
                             Ok(m) => feedback::toast(feedback::Level::Success, m),
                             Err(e) => feedback::toast(feedback::Level::Error, e),
                         }
@@ -607,18 +607,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 egui::ScrollArea::vertical()
                     .id_salt("sequencer_tab")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| crate::tools::sequencer(app, ui));
+                    .show(ui, |ui| crate::sequencer_ui::sequencer(app, ui));
             }
             Tab::Comparer => comparer(app, ui),
             Tab::Logger => logger_view(app, ui),
             Tab::Organizer => organizer_view(app, ui),
-            Tab::Sessions => crate::tools::sessions(app, ui),
+            Tab::Sessions => crate::sessions_ui::sessions(app, ui),
             Tab::Decoder => decoder(app, ui),
             Tab::Search => crate::tools::search(app, ui),
             Tab::Collaborator => {
                 crate::collaborator_ui::show(&mut app.collab_state, ui, &app.shared)
             }
-            Tab::Extensions => crate::tools::extensions(app, ui),
+            Tab::Extensions => crate::extensions_ui::extensions(app, ui),
             Tab::BurpAi => burp_ai(app, ui),
             Tab::Discover => discover(app, ui),
         });

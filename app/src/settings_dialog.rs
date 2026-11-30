@@ -205,7 +205,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Appearance => crate::tools::appearance_options(ui),
         SettingsPane::Hotkeys => crate::shortcuts::settings_panel(app, ui),
         SettingsPane::Proxy => crate::ui::proxy_options(app, ui),
-        SettingsPane::Sessions => crate::tools::sessions(app, ui),
+        SettingsPane::Sessions => crate::sessions_ui::sessions(app, ui),
         SettingsPane::Intruder => {
             title(ui, "Intruder");
             note(
@@ -315,7 +315,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(4.0);
             crate::project_io::project_controls(app, ui);
         }
-        SettingsPane::Extensions => crate::tools::extensions(app, ui),
+        SettingsPane::Extensions => crate::extensions_ui::extensions(app, ui),
         SettingsPane::ConfigurationLibrary => {
             title(ui, "Configuration library");
             crate::scan_library_ui::library_page(app, ui);
