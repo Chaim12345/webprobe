@@ -75,7 +75,7 @@ pub const ACTIONS: &[ActionDef] = &[
         "Send to Organizer",
         "Send",
         "Ctrl+O",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "explain_this",
