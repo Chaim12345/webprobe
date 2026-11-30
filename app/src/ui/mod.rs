@@ -156,6 +156,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     } else {
+        // "Explain selected text": the selection an editor handed over.
+        if let Some(picked) = crate::msgpane::take_explain() {
+            app.ai.input = format!("Explain this:\n\n{picked}");
+            app.tab = Tab::BurpAi;
+        }
         // An editor hotkey no editor took last frame is dropped.
         crate::msgpane::request_command(None);
         for idx in app.shell.shortcuts.handle(ctx) {

@@ -122,6 +122,10 @@ pub enum Transform {
 pub enum EditorCommand {
     Convert(Transform),
     DeleteLine,
+    /// Copy the selection (or the whole message) in its Pretty form.
+    CopyPrettified,
+    /// Hand the selection to the assistant ("Explain selected text").
+    Explain,
     /// Put the keyboard in the pane's search box.
     Search,
     SearchPrevious,
@@ -154,6 +158,31 @@ fn take_command(wanted: impl Fn(EditorCommand) -> bool) -> Option<EditorCommand>
     match *pending {
         Some(c) if wanted(c) => pending.take(),
         _ => None,
+    }
+}
+
+/// Text an editor handed over for "Explain selected text"; the app picks it
+/// up on the next frame (the editor has no access to the assistant).
+static EXPLAIN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn take_explain() -> Option<String> {
+    EXPLAIN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+/// What "Copy prettified" puts on the clipboard: the selection
+/// pretty-printed when there is one, else the whole message as the Pretty
+/// tab shows it.
+pub fn prettified(text: &str, sel: Option<(usize, usize)>) -> String {
+    match sel.filter(|(a, b)| a < b) {
+        Some((a, b)) => pretty_body(&text[byte_at(text, a)..byte_at(text, b)]),
+        None => message_lines(text.as_bytes(), true)
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 
@@ -1190,6 +1219,32 @@ pub fn editable_pane_ex(
                         } else {
                             None
                         };
+                        if let Some(EditorCommand::Explain) = command {
+                            let picked = st
+                                .sel
+                                .filter(|(a, b)| a < b)
+                                .map(|(a, b)| text[byte_at(text, a)..byte_at(text, b)].to_string());
+                            match picked {
+                                Some(p) => {
+                                    *EXPLAIN
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                        Some(p);
+                                    ui.ctx().request_repaint();
+                                }
+                                None => crate::feedback::toast(
+                                    crate::feedback::Level::Warn,
+                                    "Select the text to explain first",
+                                ),
+                            }
+                        }
+                        if let Some(EditorCommand::CopyPrettified) = command {
+                            ui.ctx().copy_text(prettified(text, st.sel));
+                            crate::feedback::toast(
+                                crate::feedback::Level::Success,
+                                "Copied prettified",
+                            );
+                        }
                         if let Some(EditorCommand::DeleteLine) = command {
                             let at = delete_line(text, st.sel.map_or(0, |s| s.0));
                             set_cursor(ui.ctx(), edit_id, at);
@@ -2062,6 +2117,17 @@ mod tests {
         // Not Base64, or bytes that are not text: left alone.
         assert_eq!(transform_text(Transform::Base64Decode, "***"), None);
         assert_eq!(transform_text(Transform::Base64Decode, "//4="), None);
+        // Copy prettified: the selection alone, or the whole message.
+        let msg = "POST / HTTP/1.1\r\nHost: h\r\n\r\n{\"a\":1}";
+        let whole = prettified(msg, None);
+        assert!(whole.starts_with("POST / HTTP/1.1\nHost: h\n"), "{whole}");
+        assert!(whole.contains("\"a\": 1"), "{whole}");
+        let body_at = msg.find('{').unwrap();
+        let picked = prettified(msg, Some((body_at, msg.len())));
+        assert!(
+            picked.starts_with('{') && picked.contains("\"a\": 1"),
+            "{picked}"
+        );
         // Delete line: the line under the cursor goes, with its break.
         let mut lines = "one\r\ntwo\r\nthree".to_string();
         assert_eq!(delete_line(&mut lines, 6), 5);
