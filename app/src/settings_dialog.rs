@@ -262,22 +262,22 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             title(ui, "Tasks");
             note(ui, "Settings used by scans and by the live passive audit.");
             use std::sync::atomic::Ordering;
-            let mut live = app.shared.scan_enabled.load(Ordering::SeqCst);
+            let mut live = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
             if ui
                 .checkbox(&mut live, "Live passive audit of proxied traffic")
                 .changed()
             {
-                app.shared.scan_enabled.store(live, Ordering::SeqCst);
+                app.shared.scan_cfg.enabled.store(live, Ordering::SeqCst);
             }
             for (label, atom, names) in [
                 (
                     "Audit speed",
-                    &app.shared.scan_speed,
+                    &app.shared.scan_cfg.speed,
                     ["Fast", "Normal", "Thorough"],
                 ),
                 (
                     "Audit accuracy",
-                    &app.shared.scan_accuracy,
+                    &app.shared.scan_cfg.accuracy,
                     [
                         "Minimize false negatives",
                         "Normal",

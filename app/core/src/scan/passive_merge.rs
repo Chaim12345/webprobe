@@ -29,7 +29,7 @@ pub fn add_passive_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
     // WebProbe-only passive checks (no Burp KnowledgeBase entry) stay off
     // unless Settings > Scanner > "WebProbe extra checks" is on, so the
     // default issue list is the one Burp would produce.
-    if !shared.extra_checks.load(Ordering::SeqCst) {
+    if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
         // Issues extensions report are theirs to name.
         issues.retain(|i| {
             is_burp_issue(&i.name) || i.detail.contains("<p>Reported by the extension ")

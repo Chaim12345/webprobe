@@ -1473,7 +1473,7 @@
       "acceptance": "F5: the ~25 setting fields of Shared become one versioned settings snapshot value; Shared is split into owned subsystem types (pattern of ProxyHistory / ScanRun); the UI no longer reaches 60+ Shared fields directly. F7 typed errors (thiserror) at the project and send boundaries touched.",
       "effort": "M",
       "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30 (#429, #431, #432): the module graph has no cycles (arch baseline cycles: []); Shared is 81 fields (91 at the start of #38): host_admission, bcheck_defs, stream_skips, bcheck_ran, task_runner, macro_last_response, api_config/api_started and browser_port moved to tool-state slots (tool_slot!), live_passive_issues removed (never written). Open: the settings snapshot, and the per-message and UI-read fields."
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30 (#429-#436 and the follow-up): the module graph has no cycles (arch baseline cycles: []); Shared is 35 fields (91 at the start of #38). Single-owner state moved to tool-state slots (tool_slot!); live_passive_issues removed (never written); ws, listen, conn, intercept, egress, session, ids, wakeup, crawl and scan_cfg are owned subsystem values (net/*_state.rs). Open: the versioned settings snapshot, and the remaining per-message and UI-read fields."
     },
     {
       "id": "AR-04",

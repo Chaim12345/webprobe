@@ -124,7 +124,7 @@ impl StoredCheck for OpenRedirectionStored {
             let chain = cx.send_following(&pair.retrieval, &pair.retrieval.req);
             record(chain.into_iter().next())
         };
-        let speed = ScanSpeed::from_u8(cx.shared.scan_speed.load(Ordering::SeqCst));
+        let speed = ScanSpeed::from_u8(cx.shared.scan_cfg.speed.load(Ordering::SeqCst));
         if let Some(hit) = run_open_redirect_check(&ip.value, speed, send) {
             let log = log.borrow();
             let ev: Vec<ScanEvidence> = log.iter().rev().take(2).rev().cloned().collect();
@@ -213,7 +213,7 @@ impl StoredCheck for SqlInjectionSecondOrder {
             resp?;
             Some(String::from_utf8_lossy(&retrieve(true)?).into_owned())
         };
-        let speed = ScanSpeed::from_u8(cx.shared.scan_speed.load(Ordering::SeqCst));
+        let speed = ScanSpeed::from_u8(cx.shared.scan_cfg.speed.load(Ordering::SeqCst));
         if let Some(hit) = run_sql_error_check(&ip.value, &baseline, speed, send) {
             let general = hit.database == "General";
             let text = format!(
@@ -611,7 +611,7 @@ impl PairCtx {
     }
 
     pub(crate) fn report(&self, mut issues: Vec<ScanIssue>) {
-        if !self.shared.extra_checks.load(Ordering::SeqCst) {
+        if !self.shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
             issues.retain(|i| is_burp_issue(&i.name));
         }
         {
@@ -677,7 +677,8 @@ pub(crate) fn sweep_retrievals(shared: &Arc<Shared>) {
         let slot = crate::scan_config::shared_config(shared);
         let config = slot.lock();
         config.check_enabled(STORED_INPUT_ID)
-            && (is_burp_issue(STORED_INPUT_ISSUE) || shared.extra_checks.load(Ordering::SeqCst))
+            && (is_burp_issue(STORED_INPUT_ISSUE)
+                || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
             && config.issue_allowed(STORED_INPUT_ISSUE, true)
     };
     for (index, item) in shared.stored.items().into_iter().enumerate() {
@@ -724,7 +725,8 @@ pub(crate) fn run_stored_stage(shared: &Arc<Shared>) {
         }
         let cx = PairCtx::new(shared.clone(), pair.clone());
         for check in STORED_CHECKS {
-            let runs = (is_burp_issue(check.issue()) || shared.extra_checks.load(Ordering::SeqCst))
+            let runs = (is_burp_issue(check.issue())
+                || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
                 && config.issue_allowed(check.issue(), true);
             if runs
                 && check.applies_to(&pair.point)
@@ -818,7 +820,7 @@ pub(crate) fn run_stored_stage_budgeted(
             if permit.validate_shared(shared).is_err() || permit.ledger().reserve(&[]).is_err() {
                 return Finish::Incomplete;
             }
-            if (is_burp_issue(check.issue()) || shared.extra_checks.load(Ordering::SeqCst))
+            if (is_burp_issue(check.issue()) || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
                 && enabled
                 && check.applies_to(&cx.pair.point)
                 && !(check.server_side() && cx.pair.point.skips_server_side())

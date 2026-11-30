@@ -110,8 +110,10 @@ pub fn start_active_scan(
     );
 
     let settings = checks::Settings {
-        speed: ScanSpeed::from_u8(shared.scan_speed.load(Ordering::SeqCst)),
-        accuracy: crate::variations::Accuracy::from_u8(shared.scan_accuracy.load(Ordering::SeqCst)),
+        speed: ScanSpeed::from_u8(shared.scan_cfg.speed.load(Ordering::SeqCst)),
+        accuracy: crate::variations::Accuracy::from_u8(
+            shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+        ),
     };
     let (oob, smtp) = (oob.to_vec(), smtp.to_vec());
     // Async Phase 1 (issue #42): the scan body is one engine task on the
@@ -386,9 +388,9 @@ impl ExperimentalEngine {
             let config = crate::scan_config::shared_config(shared).lock().clone();
             let points = audit_points(&req, &config);
             let settings = checks::Settings {
-                speed: ScanSpeed::from_u8(shared.scan_speed.load(Ordering::SeqCst)),
+                speed: ScanSpeed::from_u8(shared.scan_cfg.speed.load(Ordering::SeqCst)),
                 accuracy: crate::variations::Accuracy::from_u8(
-                    shared.scan_accuracy.load(Ordering::SeqCst),
+                    shared.scan_cfg.accuracy.load(Ordering::SeqCst),
                 ),
             };
             let cx = checks::ScanCtx::start(
@@ -1190,7 +1192,7 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
             }
             passive.extend(passive_check_for(shared, &e));
             // The same visibility rule add_passive_issues applies.
-            if !shared.extra_checks.load(Ordering::SeqCst) {
+            if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
                 passive.retain(|i| {
                     is_burp_issue(&i.name) || i.detail.contains("<p>Reported by the extension ")
                 });

@@ -7,17 +7,6 @@ pub struct Shared {
     pub mitm: crate::tls::MitmAuthority,
     pub history: crate::history::ProxyHistory,
     pub events: Mutex<Vec<String>>,
-    /// Dashboard task 1, "Live passive crawl from Proxy": while on, links in
-    /// proxied responses are added to the site map as unrequested items.
-    pub crawl_capture: AtomicBool,
-    /// Unrequested site-map items found by the live passive crawl:
-    /// (origin "scheme://host[:port]", path).
-    pub site_links: Mutex<std::collections::BTreeSet<(String, String)>>,
-    /// Items requested by the crawler (site map contents that are not proxy
-    /// history, as in Burp).
-    pub crawl_items: crate::history::ProxyHistory,
-    /// Report WebProbe-only passive checks (names Burp's KB does not have).
-    pub extra_checks: AtomicBool,
     pub repeaters: Mutex<Vec<RepTab>>,
     /// The private listener of the embedded browser (0 until first opened).
     /// Browsers opened from WebProbe (main pid, profile dir), closed on exit.
@@ -30,7 +19,6 @@ pub struct Shared {
     /// What extensions sent to tools whose state is the desktop app's
     /// (Intruder, Comparer, Decoder); the app takes them every frame.
     pub tool_sends: Mutex<Vec<webprobe_support::ext::ToolSend>>,
-    pub scan_enabled: AtomicBool,
     /// The active scanner's run state (claim, stop, pause, progress).
     pub scan: Arc<crate::scan_run::ScanRun>,
     /// The current scan run's dedup sets (swapped fresh at run start).
@@ -46,15 +34,6 @@ pub struct Shared {
     pub rep: crate::repeater_run::RepeaterRun,
     /// The scan task queue (`tasks.rs`).
     pub tasks: Mutex<Vec<webprobe_support::tasks::ScanTask>>,
-    /// Burp scan configuration "Audit speed" (burp.Zsv7): 0 fast, 1 normal, 2 thorough.
-    pub scan_speed: AtomicU8,
-    /// Which checks run and which insertion point types are attacked.
-    // The scan configuration lives in tool_state (scan_config::shared_config).
-    /// Burp scan configuration "Audit accuracy" (burp.Zgnf): 0 minimise false
-    /// negatives, 1 normal, 2 minimise false positives.
-    pub scan_accuracy: AtomicU8,
-    /// unique locations already passively audited (CrawlDefaults.json max 1500)
-    pub scan_locations: Mutex<std::collections::BTreeSet<String>>,
     /// Match and replace rule lists (Proxy options; separate request/response sets)
     pub mr_request: Mutex<Arc<crate::rules::CompiledMrRules>>,
     pub mr_response: Mutex<Arc<crate::rules::CompiledMrRules>>,
@@ -65,6 +44,10 @@ pub struct Shared {
     /// each tool stores its own state type here (keeps `Shared` free of
     /// tool-module types).
     pub tool_state: ToolState,
+    /// Scanner switches and settings that are not part of the scan configuration: live audit, speed, accuracy, extra checks and the passive location cap.
+    pub scan_cfg: ScanSettings,
+    /// Crawler and site map state of the proxy: the capture switch, discovered links and crawl-only items.
+    pub crawl: CrawlState,
     /// Front-end wake-up: the callback and its coalescing state.
     pub wakeup: WakeState,
     /// Id counters for the numbered things (history rows, issues, crawl items, tasks).
@@ -142,10 +125,6 @@ impl Shared {
             mitm,
             history: Default::default(),
             events: Mutex::new(Vec::new()),
-            extra_checks: AtomicBool::new(false),
-            crawl_capture: AtomicBool::new(true),
-            site_links: Mutex::new(std::collections::BTreeSet::new()),
-            crawl_items: Default::default(),
             repeaters: Mutex::new(vec![RepTab {
                 id: 1,
                 name: "1".into(),
@@ -183,13 +162,9 @@ impl Shared {
             stored: Default::default(),
             passive: Default::default(),
             rep: Default::default(),
-            scan_enabled: AtomicBool::new(true),
             tasks: Mutex::new(Vec::new()),
 
             // AuditDefaults.json: scan_speed / scan_accuracy "normal"
-            scan_speed: AtomicU8::new(1),
-            scan_accuracy: AtomicU8::new(1),
-            scan_locations: Mutex::new(std::collections::BTreeSet::new()),
             mr_request: Mutex::new(Arc::new(crate::rules::CompiledMrRules::default())),
             mr_response: Mutex::new(Arc::new(crate::rules::CompiledMrRules::default())),
             scope: Mutex::new(ScopeRules::default()),
@@ -201,6 +176,8 @@ impl Shared {
             session: SessionState::default(),
             ids: IdCounters::default(),
             wakeup: WakeState::default(),
+            crawl: CrawlState::default(),
+            scan_cfg: ScanSettings::default(),
             tool_state: ToolState::new(),
             diff_tracker: Mutex::new(DiffTracker::default()),
             ext_hooks: Mutex::new(Box::new(NoExtHooks)),
@@ -245,7 +222,7 @@ impl Shared {
     /// Add crawl-only site map items (Target), bodies in the on-disk store
     /// like Proxy history.
     pub fn add_crawl_items(&self, items: impl IntoIterator<Item = HistEntry>) {
-        self.crawl_items.extend(items);
+        self.crawl.items.extend(items);
     }
 
     pub fn push_history(&self, e: HistEntry) {

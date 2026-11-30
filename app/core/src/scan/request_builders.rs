@@ -56,7 +56,7 @@ pub fn oob_slots(shared: &Shared, req_raw: &[u8]) -> Vec<String> {
     let config = crate::scan_config::shared_config(shared).lock().clone();
     slots_for(
         req_raw,
-        ScanSpeed::from_u8(shared.scan_speed.load(Ordering::SeqCst)),
+        ScanSpeed::from_u8(shared.scan_cfg.speed.load(Ordering::SeqCst)),
         &config,
     )
 }

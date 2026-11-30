@@ -190,13 +190,14 @@ fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConf
     let applied = scan_library::apply(
         &refs,
         &base,
-        shared.scan_speed.load(Ordering::SeqCst),
-        shared.scan_accuracy.load(Ordering::SeqCst),
+        shared.scan_cfg.speed.load(Ordering::SeqCst),
+        shared.scan_cfg.accuracy.load(Ordering::SeqCst),
     );
     *slot.lock() = applied.config;
-    shared.scan_speed.store(applied.speed, Ordering::SeqCst);
+    shared.scan_cfg.speed.store(applied.speed, Ordering::SeqCst);
     shared
-        .scan_accuracy
+        .scan_cfg
+        .accuracy
         .store(applied.accuracy, Ordering::SeqCst);
 }
 
@@ -643,7 +644,7 @@ fn scan_urls(mut args: Vec<String>) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
-    shared.scan_speed.store(speed, Ordering::SeqCst);
+    shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
     // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
     // too, not only in proxy mode.
     webprobe_core::scan_config::shared_config(&shared)
@@ -666,7 +667,7 @@ fn scan_urls(mut args: Vec<String>) {
     // S-03: the custom passive check sees every exchange the scan recorded.
     if let Some(check) = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck) {
         let mut seen = shared.history.snapshot();
-        seen.extend(shared.crawl_items.snapshot());
+        seen.extend(shared.crawl.items.snapshot());
         bambda_check(&shared, &check, &seen);
     }
     if let Some(pump) = pump {
@@ -697,7 +698,7 @@ fn scan_urls(mut args: Vec<String>) {
             format,
             ..Default::default()
         };
-        let mut known: Vec<net::HistEntry> = shared.crawl_items.snapshot();
+        let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
         known.extend(shared.history.snapshot().iter().cloned());
         let chosen = report::select_issues(&issues, &options);
         let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {

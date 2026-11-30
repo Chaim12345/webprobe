@@ -2906,7 +2906,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     let org = app.shared.organizer.lock();
     let crawl_items: Vec<project::ProjectHistory> = app
         .shared
-        .crawl_items
+        .crawl
+        .items
         .snapshot()
         .iter()
         .map(to_project_history)
@@ -3021,14 +3022,14 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     });
     let locked_upstream = app.shared.egress.upstream.lock().clone();
     let locked_upstream_rules = app.shared.egress.rules.lock().clone();
-    let locked_site_links = app.shared.site_links.lock().iter().cloned().collect();
+    let locked_site_links = app.shared.crawl.links.lock().iter().cloned().collect();
     let scan_cfg = webprobe_core::scan_config::shared_config(&app.shared)
         .lock()
         .clone();
     let mut locked_scanner = project::ProjectScanner {
-        speed: app.shared.scan_speed.load(Ordering::SeqCst),
-        accuracy: app.shared.scan_accuracy.load(Ordering::SeqCst),
-        extra_checks: app.shared.extra_checks.load(Ordering::SeqCst),
+        speed: app.shared.scan_cfg.speed.load(Ordering::SeqCst),
+        accuracy: app.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+        extra_checks: app.shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
         ..Default::default()
     };
     scan_cfg.save_into(&mut locked_scanner);
@@ -3075,8 +3076,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         strip_sec_websocket_extensions: app.shared.ws.strip_extensions.load(Ordering::SeqCst),
     };
     let locked_tasks = project::ProjectTasks {
-        live_passive_crawl: app.shared.crawl_capture.load(Ordering::SeqCst),
-        live_audit: app.shared.scan_enabled.load(Ordering::SeqCst),
+        live_passive_crawl: app.shared.crawl.capture.load(Ordering::SeqCst),
+        live_audit: app.shared.scan_cfg.enabled.load(Ordering::SeqCst),
         scans: project::ProjectScanTask::save_all(&app.shared.tasks.lock()),
     };
     project::ProjectData {
@@ -3419,7 +3420,8 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .fetch_max(history_max + 1, Ordering::SeqCst);
         let crawl_max = app
             .shared
-            .crawl_items
+            .crawl
+            .items
             .with_rows(|h| h.iter().map(|e| e.id).max())
             .unwrap_or(0);
         app.shared
@@ -3477,9 +3479,10 @@ pub fn restore_project(app: &mut App, quiet: bool) {
 fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: bool) {
     if content {
         app.shared
-            .crawl_items
+            .crawl
+            .items
             .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
-        *app.shared.site_links.lock() = data.site_links.iter().cloned().collect();
+        *app.shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
     }
     let cs = &data.collaborator;
     if let Some(server) = cs.server.as_ref().filter(|s| !s.trim().is_empty()) {
@@ -3495,12 +3498,15 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     *webprobe_core::scan_config::shared_config(&app.shared).lock() =
         crate::scan_config::ScanConfig::from_saved(s);
     app.shared
-        .scan_speed
+        .scan_cfg
+        .speed
         .store(s.speed.min(2), Ordering::SeqCst);
     app.shared
-        .scan_accuracy
+        .scan_cfg
+        .accuracy
         .store(s.accuracy.min(2), Ordering::SeqCst);
     app.shared
+        .scan_cfg
         .extra_checks
         .store(s.extra_checks, Ordering::SeqCst);
     let (library, selection) = (s.library.clone(), s.library_selection.clone());
@@ -3563,10 +3569,12 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             .log(&format!("Project listeners not restored: {e}"));
     }
     app.shared
-        .crawl_capture
+        .crawl
+        .capture
         .store(data.tasks.live_passive_crawl, Ordering::SeqCst);
     app.shared
-        .scan_enabled
+        .scan_cfg
+        .enabled
         .store(data.tasks.live_audit, Ordering::SeqCst);
     if !content {
         return;
@@ -3833,13 +3841,13 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         let applied = webprobe_core::scan_library::apply(
                             &refs,
                             &base,
-                            app.shared.scan_speed.load(Ordering::SeqCst),
-                            app.shared.scan_accuracy.load(Ordering::SeqCst),
+                            app.shared.scan_cfg.speed.load(Ordering::SeqCst),
+                            app.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
                         );
                         *slot.lock() = applied.config;
-                        app.shared.scan_speed.store(applied.speed, Ordering::SeqCst);
+                        app.shared.scan_cfg.speed.store(applied.speed, Ordering::SeqCst);
                         app.shared
-                            .scan_accuracy
+                            .scan_cfg.accuracy
                             .store(applied.accuracy, Ordering::SeqCst);
                     }
                     if notes.is_empty() {
@@ -4106,7 +4114,7 @@ mod save_restore_tests {
     fn settings_restore_keeps_traffic_and_writes_nothing() {
         let mut app = crate::App::new(net::Shared::in_memory());
         app.project_path = "/nonexistent/should-not-be-written.json".into();
-        app.shared.scan_speed.store(2, Ordering::SeqCst);
+        app.shared.scan_cfg.speed.store(2, Ordering::SeqCst);
         let snap = crate::settings_dialog::snapshot(&mut app).unwrap();
         app.shared.push_history(net::HistEntry {
             id: 77,
@@ -4170,7 +4178,7 @@ mod save_restore_tests {
         );
         let ids: Vec<u64> = app.shared.history.snapshot().iter().map(|e| e.id).collect();
         assert_eq!(ids, vec![5, 6]);
-        assert_eq!(app.shared.crawl_items.snapshot()[0].id, 7);
+        assert_eq!(app.shared.crawl.items.snapshot()[0].id, 7);
     }
 
     /// Saving must not deadlock (two locks of one mutex in a single statement

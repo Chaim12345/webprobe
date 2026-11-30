@@ -287,7 +287,8 @@ fn live_juice_crawl_scan() {
     }
     std::fs::write(format!("{dir}/webprobe-crawl-issues.txt"), &out).unwrap();
     let items: String = shared
-        .crawl_items
+        .crawl
+        .items
         .snapshot()
         .iter()
         .map(|e| {
@@ -2255,7 +2256,7 @@ fn huge_bodies_are_capped_at_256kb() {
 fn passive_issues_are_deduplicated_per_host_and_path() {
     let shared = net::Shared::new();
     // X-Powered-By is a WebProbe extra check (no Burp KB entry).
-    shared.extra_checks.store(true, Ordering::SeqCst);
+    shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
     let mut h = CLEAN_HEADERS.to_vec();
     h.push(("X-Powered-By", "Express"));
     let e = entry("/app", true, &resp("200 OK", &h, "<html></html>"));
@@ -2741,7 +2742,7 @@ fn characterisation_active_scan_issue_list() {
     let port = characterisation_server();
     let shared = net::Shared::new();
     // Every check, the WebProbe-only ones included, is characterised.
-    shared.extra_checks.store(true, Ordering::SeqCst);
+    shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
     let host = format!("127.0.0.1:{port}");
     let form = "amount=10&csrf_token=abcdef123456";
     let xml = "<?xml version=\"1.0\"?><user><n>bob</n></user>";

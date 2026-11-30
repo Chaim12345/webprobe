@@ -226,26 +226,27 @@ pub fn record_entry_verbatim(
         e.path.split('?').next().unwrap_or("")
     );
     e.diffs = shared.diff_tracker.lock().diff(&loc, diff_attrs(&e));
-    e.audited = shared.scan_enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
+    e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
     shared.push_history(e.clone());
     // Live passive crawl (Dashboard task 1): "Add links. Add item itself, same
     // domain and URLs in suite scope."
-    if shared.crawl_capture.load(Ordering::SeqCst)
+    if shared.crawl.capture.load(Ordering::SeqCst)
         && let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks())
     {
         let origin = history_host(&e);
-        let mut links = shared.site_links.lock();
+        let mut links = shared.crawl.links.lock();
         for path in hooks.crawl_links(&origin, &e.path, resp) {
             links.insert((origin.clone(), path));
         }
     }
     // live passive audit (AuditDefaults.json: scan_type_passive enabled),
     // bounded by the crawler's unique-location cap (CrawlDefaults.json: 1500)
-    let hooks = if scan && shared.scan_enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico" {
-        scan_hooks()
-    } else {
-        None
-    };
+    let hooks =
+        if scan && shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico" {
+            scan_hooks()
+        } else {
+            None
+        };
     if let Some(hooks) = hooks {
         let loc = format!(
             "{}:{}{}",
@@ -257,7 +258,7 @@ pub fn record_entry_verbatim(
         // has no scheme, so with any include rule nothing was ever in scope.
         let within_scope = in_scope(shared, &(history_host(&e) + &e.path));
         let within_cap = {
-            let mut locs = shared.scan_locations.lock();
+            let mut locs = shared.scan_cfg.locations.lock();
             if locs.contains(&loc) || locs.len() < hooks.crawl_max_unique_locations() {
                 locs.insert(loc);
                 true

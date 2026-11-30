@@ -336,7 +336,7 @@ pub fn find_references(entries: &[HistEntry], origin: &str, path: &str) -> Vec<(
 /// Everything the site map shows: proxy history plus crawler items.
 pub fn site_entries(app: &crate::App) -> Vec<HistEntry> {
     let mut v = app.shared.history.snapshot();
-    v.extend(app.shared.crawl_items.snapshot().iter().cloned());
+    v.extend(app.shared.crawl.items.snapshot().iter().cloned());
     v
 }
 
@@ -480,10 +480,12 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             .retain(|e| !is_in_branch(e, origin, branch))
             + app
                 .shared
-                .crawl_items
+                .crawl
+                .items
                 .retain(|e| !is_in_branch(e, origin, branch));
         app.shared
-            .site_links
+            .crawl
+            .links
             .lock()
             .retain(|(o, p)| !(o == origin && p.starts_with(branch)));
         app.hist_cache_key.clear();
@@ -496,7 +498,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
     ui.separator();
     let copy = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
         let entries = site_entries(app);
-        let links: Vec<(String, String)> = app.shared.site_links.lock().iter().cloned().collect();
+        let links: Vec<(String, String)> = app.shared.crawl.links.lock().iter().cloned().collect();
         let urls = urls_in_branch(&entries, &links, origin, prefix);
         let n = urls.len();
         ui.ctx().copy_text(urls.join("\n"));
