@@ -11,10 +11,6 @@
       "scan_lifecycle",
       "scan_resolver",
       "tasks"
-    ],
-    [
-      "h2_group",
-      "send_group"
     ]
   ],
   "metrics": {
