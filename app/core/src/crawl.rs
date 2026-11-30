@@ -616,7 +616,7 @@ impl DomRoute {
         {
             return blocked();
         }
-        let Some(path) = crate::scan::same_origin_path(
+        let Some(path) = crate::scan_send::same_origin_path(
             url,
             self.https,
             self.origin.split_once("://").unwrap().1,
@@ -704,14 +704,14 @@ impl DomRoute {
             return blocked();
         }
         self.sent += 1;
-        let response = crate::scan::send_one(
+        let response = crate::scan_send::send_one(
             &self.shared,
             self.https,
             &self.host,
             self.port,
             raw.as_bytes(),
         );
-        crate::scan::checks::bump_progress(&self.shared);
+        self.shared.scan.bump_progress();
         let Some(response) = response else {
             return blocked();
         };
@@ -2847,7 +2847,7 @@ fn dom_probe_with_binary(
 ) -> Result<DomProbeResult, DomProbeError> {
     // Run budget first: over-budget probes fail closed without spawning
     // a browser, and concurrent callers wait for a browser slot.
-    let budget = &crate::scan::scan_dedup_of(shared).dom_budget;
+    let budget = &shared.scan_dedup().dom_budget;
     if !budget.spend_probe() {
         return Err(DomProbeError::BudgetSpent);
     }
@@ -3109,7 +3109,7 @@ mod dom_route_tests {
         for mode in ["budget", "missing", "cancelled", "broken"] {
             let shared = Shared::new();
             if mode == "budget" {
-                let state = crate::scan::scan_dedup_of(&shared);
+                let state = shared.scan_dedup();
                 for _ in 0..webprobe_support::dedup::DOM_MAX_PROBES_PER_RUN {
                     assert!(state.dom_budget.spend_probe());
                 }

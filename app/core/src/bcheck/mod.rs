@@ -15,7 +15,6 @@ use std::fmt;
 
 pub mod exec;
 pub mod runner;
-pub(crate) mod scan;
 
 // Shared across the mutually recursive interpolation/expression parsers, so a
 // nested string cannot reset the budget. Each thread parses independently.

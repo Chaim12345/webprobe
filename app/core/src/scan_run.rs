@@ -45,6 +45,12 @@ pub struct ScanRun {
 const MAX_COLLECTED: usize = 10_000;
 
 impl ScanRun {
+    /// One more unit of work finished; the total never trails the done count.
+    pub fn bump_progress(&self) {
+        let done = self.done.fetch_add(1, Ordering::SeqCst) + 1;
+        self.total.fetch_max(done, Ordering::SeqCst);
+    }
+
     /// Start collecting the scanner's own issues (drops an earlier set).
     pub fn begin_collect(&self) {
         *self.collected.lock() = Some(Vec::new());

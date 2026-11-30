@@ -385,6 +385,12 @@ impl Shared {
 
     /// Legacy UI-only messages. Never forward these to an external subscriber:
     /// some callers include traffic, extension output or arbitrary error text.
+    /// The scan run's current dedup sets (the ones swapped in when the
+    /// latest scan run started; `Shared::new`'s until then).
+    pub fn scan_dedup(&self) -> Arc<webprobe_support::dedup::ScanDedup> {
+        Arc::clone(&self.scan_state.lock())
+    }
+
     pub fn log(&self, msg: &str) {
         let ts = util::now_secs();
         {

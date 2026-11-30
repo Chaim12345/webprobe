@@ -54,6 +54,7 @@ pub use passive_helpers::*;
 mod passive_entry;
 pub use passive_entry::*;
 
+pub(crate) mod bcheck_checks;
 mod engine;
 mod hooks;
 mod state;

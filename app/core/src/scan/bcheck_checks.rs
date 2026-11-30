@@ -5,9 +5,9 @@
 
 use std::time::Duration;
 
-use super::exec::{Collaborator, Exchange, IoError, RequestData, ResponseData};
-use super::runner::{InsertionPoint as BcheckIp, Transport, run_definition};
-use super::{Definition, GivenMode, InsertionPointKind, parse};
+use crate::bcheck::exec::{Collaborator, Exchange, IoError, RequestData, ResponseData};
+use crate::bcheck::runner::{InsertionPoint as BcheckIp, Transport, run_definition};
+use crate::bcheck::{Definition, GivenMode, InsertionPointKind, parse};
 use crate::net::{HistEntry, Shared};
 use crate::scan::checks::ScanCtx;
 use crate::scan::insertion::{InsertionPoint, IpKind};
@@ -268,7 +268,7 @@ impl Collaborator for ScanCollab {
         }
     }
 
-    fn has_interaction(&mut self, kind: super::InteractionKind) -> bool {
+    fn has_interaction(&mut self, kind: crate::bcheck::InteractionKind) -> bool {
         // Interactions land after the response that triggered them: poll
         // briefly instead of judging on the first, likely-empty, read.
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -281,10 +281,16 @@ impl Collaborator for ScanCollab {
                 }
                 let k = i.kind();
                 let matches = match kind {
-                    super::InteractionKind::Any => true,
-                    super::InteractionKind::Dns => k == crate::collaborator::InteractionKind::Dns,
-                    super::InteractionKind::Http => k == crate::collaborator::InteractionKind::Http,
-                    super::InteractionKind::Smtp => k == crate::collaborator::InteractionKind::Smtp,
+                    crate::bcheck::InteractionKind::Any => true,
+                    crate::bcheck::InteractionKind::Dns => {
+                        k == crate::collaborator::InteractionKind::Dns
+                    }
+                    crate::bcheck::InteractionKind::Http => {
+                        k == crate::collaborator::InteractionKind::Http
+                    }
+                    crate::bcheck::InteractionKind::Smtp => {
+                        k == crate::collaborator::InteractionKind::Smtp
+                    }
                 };
                 if matches {
                     self.counted.insert(i.id);
@@ -310,7 +316,11 @@ impl Collaborator for ScanCollab {
 }
 
 /// Convert a runner issue to a scan issue on the audited entry.
-fn to_scan_issue(i: super::runner::Issue, e: &HistEntry, evidence: Vec<ScanEvidence>) -> ScanIssue {
+fn to_scan_issue(
+    i: crate::bcheck::runner::Issue,
+    e: &HistEntry,
+    evidence: Vec<ScanEvidence>,
+) -> ScanIssue {
     let confidence = match i.confidence.to_ascii_lowercase().as_str() {
         "certain" => "Certain",
         "firm" => "Firm",

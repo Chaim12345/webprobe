@@ -1,10 +1,10 @@
 //! Host-probe admission and attempts, separate from stored-input pairing.
 //! A failed exchange is never retried by another item in the same scope.
 use crate::net::Shared;
-use crate::scan::ScanDedup;
 use crate::sync::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
+use webprobe_support::dedup::ScanDedup;
 
 const MAX_KEYS: usize = 4096;
 
@@ -154,12 +154,10 @@ pub(crate) fn admit(shared: &Arc<Shared>) -> Option<(AuditOwner, Arc<AttemptScop
     let slot = host_admission(shared);
     let mut admission = slot.0.lock();
     let guard = crate::scan_run::try_claim(&shared.scan)?;
-    let scope = admission.batch.clone().unwrap_or_else(|| {
-        AttemptScope::new(
-            crate::scan::scan_dedup_of(shared),
-            admission.session.clone(),
-        )
-    });
+    let scope = admission
+        .batch
+        .clone()
+        .unwrap_or_else(|| AttemptScope::new(shared.scan_dedup(), admission.session.clone()));
     admission.active = Arc::downgrade(&scope);
     Some((
         AuditOwner {
@@ -200,10 +198,7 @@ pub(crate) fn open_batch(shared: &Arc<Shared>, fresh_crawl: bool) -> BatchOwner 
             *shared.scan_state.lock() = Arc::new(ScanDedup::default());
             // Completed session claims survive new crawls. Only run attempts reset.
         }
-        AttemptScope::new(
-            crate::scan::scan_dedup_of(shared),
-            admission.session.clone(),
-        )
+        AttemptScope::new(shared.scan_dedup(), admission.session.clone())
     };
     admission.batch = Some(scope.clone());
     admission.batch_leases = 1;
@@ -249,10 +244,7 @@ mod tests {
         assert!(admit(&shared).is_none());
         let batch = open_batch(&shared, true);
         assert!(Arc::ptr_eq(&first, &batch.scope));
-        assert!(Arc::ptr_eq(
-            &first.dedup,
-            &crate::scan::scan_dedup_of(&shared)
-        ));
+        assert!(Arc::ptr_eq(&first.dedup, &shared.scan_dedup()));
         let nested = open_batch(&shared, true);
         close_batch(&shared, &nested);
         let c = claimed(&first, "unknown");
@@ -320,10 +312,10 @@ mod more_tests {
     fn outer_close_cannot_end_nested_scope_and_capture_precedes_first_probe() {
         let shared = Shared::new();
         let (guard, scope) = admit(&shared).unwrap();
-        let prior = crate::scan::scan_dedup_of(&shared);
+        let prior = shared.scan_dedup();
         let outer = open_batch(&shared, true);
         assert!(Arc::ptr_eq(&scope, &outer.scope));
-        assert!(Arc::ptr_eq(&prior, &crate::scan::scan_dedup_of(&shared)));
+        assert!(Arc::ptr_eq(&prior, &shared.scan_dedup()));
         let nested = open_batch(&shared, true);
         close_batch(&shared, &outer);
         drop(guard);
@@ -430,5 +422,5 @@ mod cancellation_identity_tests {
 pub(crate) fn experimental_scope(shared: &Arc<Shared>) -> Arc<AttemptScope> {
     let slot = host_admission(shared);
     let state = slot.0.lock();
-    AttemptScope::new(crate::scan::scan_dedup_of(shared), state.session.clone())
+    AttemptScope::new(shared.scan_dedup(), state.session.clone())
 }

@@ -940,45 +940,7 @@ fn build_points(req: &str, sink: &mut Sink) {
 
 // ---------------------------------------------------------------- encoders
 
-/// burp.Zc1o, the URL-parameter encoder (URL / body parameters, cookies and
-/// parameter names): space " # % & + , / : ; < = > ? \ ^ ` { | } and every
-/// byte outside printable ASCII are percent-encoded. Its "leave as is" set
-/// (Zc1o.Zr) is configuration Burp fills at runtime; WebProbe assumes it
-/// empty. Used for the new point kinds and for nested content; the existing
-/// kinds keep [`encode_query_payload`].
-pub(crate) fn encode_url_param(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        let special = matches!(
-            b,
-            b' ' | b'"'
-                | b'#'
-                | b'%'
-                | b'&'
-                | b'+'
-                | b','
-                | b'/'
-                | b':'
-                | b';'
-                | b'<'
-                | b'='
-                | b'>'
-                | b'?'
-                | b'\\'
-                | b'^'
-                | b'`'
-                | b'{'
-                | b'|'
-                | b'}'
-        );
-        if special || !(0x21..0x7f).contains(&b) {
-            out.push_str(&format!("%{b:02X}"));
-        } else {
-            out.push(b as char);
-        }
-    }
-    out
-}
+pub(crate) use crate::util::encode_url_param;
 
 /// burp.Zbk2 (XML_PARAM): `<` and `&` as entities, NUL / CR / LF as
 /// `&#x00;` / `&#x0d;` / `&#x0a;` (net.portswigger.Zsh.Zc).
