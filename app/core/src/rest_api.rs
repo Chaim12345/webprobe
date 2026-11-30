@@ -818,6 +818,82 @@ mod tests {
         let _ = shared;
     }
 
+    /// A scan task reports the issues its own scan raised. An issue added by
+    /// something else while the task runs (live passive auditing of proxied
+    /// traffic, a manual issue) is in the project's issue list but never in
+    /// the task's events (#249).
+    #[test]
+    fn scan_task_does_not_report_unrelated_issues() {
+        // A lab whose first answer is slow, so the scan is still running when
+        // the unrelated issue arrives (the rest answer at once).
+        let lab = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lab_port = lab.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut first = true;
+            for s in lab.incoming().flatten() {
+                let mut s = s;
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                if std::mem::take(&mut first) {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 36\r\nconnection: close\r\n\r\n<html><body><p>lab</p></body></html>",
+                );
+            }
+        });
+        let (shared, port) = start_test_server(&keyed_api());
+        let (code, body) = request(
+            port,
+            "POST",
+            "/test-key/v0.1/scan",
+            Some(&format!("{{\"urls\":[\"http://127.0.0.1:{lab_port}/\"]}}")),
+        );
+        assert_eq!(code, 201, "{body}");
+        let task_id = body["task_id"].as_str().unwrap().to_string();
+        // The task is running: raise an issue the scan did not.
+        crate::scan::add_issues(
+            &shared,
+            vec![crate::scan::ScanIssue {
+                sev: "low".into(),
+                name: "Unrelated issue from elsewhere".into(),
+                host: "elsewhere.test".into(),
+                path: "/".into(),
+                ..Default::default()
+            }],
+        );
+        let mut events = Vec::new();
+        let mut status = String::new();
+        for _ in 0..240 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let (code, body) =
+                request(port, "GET", &format!("/test-key/v0.1/scan/{task_id}"), None);
+            assert_eq!(code, 200);
+            status = body["scan_status"].as_str().unwrap().to_string();
+            events = body["issue_events"].as_array().cloned().unwrap_or_default();
+            assert!(
+                events
+                    .iter()
+                    .all(|e| e["issue"]["name"] != "Unrelated issue from elsewhere"),
+                "the task reported an issue its scan did not raise: {events:?}"
+            );
+            if status != "running" {
+                break;
+            }
+        }
+        assert_eq!(status, "succeeded", "scan did not finish");
+        assert!(
+            shared
+                .issues
+                .lock()
+                .iter()
+                .any(|i| i.name == "Unrelated issue from elsewhere"),
+            "the unrelated issue is still in the project's list"
+        );
+        let _ = events;
+    }
+
     /// Unknown endpoints and tasks are 404; a bad scan body is 400.
     #[test]
     fn error_statuses() {
