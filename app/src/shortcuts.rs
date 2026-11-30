@@ -26,8 +26,6 @@ pub enum Support {
     Wired,
     /// The focused egui text editor already handles it; we must not consume it.
     EditorNative,
-    /// Burp command with no WebProbe equivalent yet.
-    Missing,
 }
 
 pub struct ActionDef {
@@ -82,7 +80,7 @@ pub const ACTIONS: &[ActionDef] = &[
         "Explain selected text",
         "Burp AI",
         "Ctrl+E",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "forward_intercepted_proxy_message",
@@ -188,7 +186,7 @@ pub const ACTIONS: &[ActionDef] = &[
         "Copy prettified",
         "Edit",
         "Ctrl+Alt+C",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_paste",
@@ -391,14 +389,14 @@ pub const ACTIONS: &[ActionDef] = &[
         "Send to Burp AI",
         "Burp AI",
         "Ctrl+G",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "open_burp_at",
         "Send to Burp AI",
         "Burp AI",
         "Ctrl+Shift+G",
-        Support::Missing,
+        Support::Wired,
     ),
 ];
 
@@ -1049,8 +1047,6 @@ pub fn palette_ui(
     chosen
 }
 
-const SUPPORT_HINT: &str = "WebProbe does not have this Burp command yet";
-
 /// Dashboard-side hotkey settings panel. Owns the capture handshake so the
 /// table itself stays free of app state.
 pub fn settings_panel(app: &mut crate::App, ui: &mut Ui) {
@@ -1126,13 +1122,7 @@ pub fn settings_ui(
                             );
                         }
                         ui.horizontal(|ui| {
-                            let label =
-                                RichText::new(def.label)
-                                    .size(12.0)
-                                    .color(match def.support {
-                                        Support::Missing => theme::ink_hint(),
-                                        _ => theme::ink_dim(),
-                                    });
+                            let label = RichText::new(def.label).size(12.0).color(theme::ink_dim());
                             ui.add_sized([300.0, 20.0], egui::Label::new(label).truncate());
                             let shown = shortcuts
                                 .chord_for(idx)
@@ -1167,13 +1157,6 @@ pub fn settings_ui(
                                 if let Err(e) = shortcuts.save() {
                                     *notice = Some(e);
                                 }
-                            }
-                            if def.support == Support::Missing {
-                                ui.label(
-                                    RichText::new(SUPPORT_HINT)
-                                        .size(12.0)
-                                        .color(theme::ink_hint()),
-                                );
                             }
                         });
                     }
@@ -1317,7 +1300,10 @@ mod tests {
         let mut s = Shortcuts::with_defaults();
         let all = s.palette_rows("");
         assert!(all.iter().all(|&i| ACTIONS[i].support == Support::Wired));
-        assert!(!all.contains(&index_of("explain_this").unwrap()));
+        // What the text editor handles itself is not a palette command.
+        assert!(!all.contains(&index_of("editor_copy").unwrap()));
+        // Every command of Burp's table is either dispatched or the editor's.
+        assert!(all.contains(&index_of("explain_this").unwrap()));
 
         let filtered = s.palette_rows("repeater");
         assert!(

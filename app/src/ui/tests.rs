@@ -1270,3 +1270,21 @@ fn logger_and_organizer_tab_hotkeys_switch_tabs() {
         assert!(app.tab == tab, "{id}");
     }
 }
+
+/// The assistant hotkeys fill its prompt and open its tab; nothing is sent.
+#[test]
+fn assistant_hotkeys_open_the_tab_with_the_exchange_as_the_prompt() {
+    let idx = |id| crate::shortcuts::index_of(id).unwrap();
+    let mut app = crate::App::new(net::Shared::in_memory());
+    run_shortcut(&mut app, idx("open_burp_at"));
+    assert!(app.tab == Tab::BurpAi && app.ai.input.is_empty());
+    app.shared.repeaters.lock()[0].request = "GET /for-ai HTTP/1.1\r\nHost: h\r\n\r\n".into();
+    app.tab = Tab::Repeater;
+    run_shortcut(&mut app, idx("send_to_burp_at"));
+    assert!(app.tab == Tab::BurpAi);
+    assert!(
+        app.ai.input.contains("GET /for-ai HTTP/1.1"),
+        "{}",
+        app.ai.input
+    );
+}

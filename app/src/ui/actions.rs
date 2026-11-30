@@ -90,6 +90,31 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
                 _ => T::Base64Encode,
             })));
         }
+        // The assistant: nothing is sent until the user presses Send there.
+        "explain_this" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::Explain))
+        }
+        "open_burp_at" => app.tab = Tab::BurpAi,
+        "send_to_burp_at" if app.tab == Tab::Repeater => {
+            if let Some((req, resp)) = current_repeater_exchange(app) {
+                let resp = (!resp.is_empty()).then(|| resp.into_bytes());
+                app.ai.input = crate::ai::explain_prompt(req.as_bytes(), resp.as_deref());
+                app.tab = Tab::BurpAi;
+            }
+        }
+        "send_to_burp_at" => match app.hist.sel.and_then(|id| app.shared.history.get(id)) {
+            Some(e) => {
+                app.ai.input = crate::ai::explain_prompt(
+                    &request_for_tools(&e.req_raw).into_bytes(),
+                    e.resp_raw.as_deref(),
+                );
+                app.tab = Tab::BurpAi;
+            }
+            None => feedback::toast(feedback::Level::Warn, "Select a history entry first"),
+        },
+        "editor_copy_prettified" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::CopyPrettified))
+        }
         "editor_delete_line" => {
             crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::DeleteLine))
         }
