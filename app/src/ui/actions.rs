@@ -73,6 +73,23 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         "switch_to_proxy" => app.tab = Tab::Proxy,
         "switch_to_intruder" => app.tab = Tab::Intruder,
         "switch_to_repeater" => app.tab = Tab::Repeater,
+        // Convert the selection of the focused message editor.
+        "editor_url_decode"
+        | "editor_url_encode_key_characters"
+        | "editor_html_decode"
+        | "editor_html_encode_key_characters"
+        | "editor_base64_decode"
+        | "editor_base64_encode" => {
+            use crate::msgpane::Transform as T;
+            crate::msgpane::request_transform(Some(match def.id {
+                "editor_url_decode" => T::UrlDecode,
+                "editor_url_encode_key_characters" => T::UrlEncodeKey,
+                "editor_html_decode" => T::HtmlDecode,
+                "editor_html_encode_key_characters" => T::HtmlEncodeKey,
+                "editor_base64_decode" => T::Base64Decode,
+                _ => T::Base64Encode,
+            }));
+        }
         "switch_to_logger" => app.tab = Tab::Logger,
         "switch_to_organizer" => app.tab = Tab::Organizer,
         "go_to_previous_tab" => cycle_tab(app, -1),

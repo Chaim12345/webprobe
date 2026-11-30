@@ -106,6 +106,84 @@ fn set_cursor(ctx: &egui::Context, edit_id: egui::Id, at: usize) {
     state.store(ctx, edit_id);
 }
 
+/// Burp's "convert selection" editor hotkeys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transform {
+    UrlDecode,
+    UrlEncodeKey,
+    HtmlDecode,
+    HtmlEncodeKey,
+    Base64Decode,
+    Base64Encode,
+}
+
+/// The transform a hotkey asked for this frame. Hotkeys are handled before
+/// the tabs are drawn; the focused editor takes it when it is drawn.
+static PENDING_TRANSFORM: std::sync::Mutex<Option<Transform>> = std::sync::Mutex::new(None);
+
+/// Ask the focused editor to convert its selection (`None` drops a request
+/// no editor took).
+pub fn request_transform(t: Option<Transform>) {
+    *PENDING_TRANSFORM
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = t;
+}
+
+fn take_transform() -> Option<Transform> {
+    PENDING_TRANSFORM
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+/// `selected` converted; None when it cannot be (Base64 that is not valid,
+/// or that decodes to bytes a text editor cannot hold).
+pub fn transform_text(t: Transform, selected: &str) -> Option<String> {
+    Some(match t {
+        Transform::UrlDecode => util::url_decode(selected),
+        Transform::UrlEncodeKey => {
+            crate::repeater_ops::encode_typed(selected).unwrap_or_else(|| selected.to_string())
+        }
+        Transform::HtmlDecode => util::html_decode(selected),
+        Transform::HtmlEncodeKey => {
+            let mut out = String::with_capacity(selected.len() + 8);
+            for ch in selected.chars() {
+                match ch {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '"' => out.push_str("&quot;"),
+                    '\'' => out.push_str("&#x27;"),
+                    ch => out.push(ch),
+                }
+            }
+            out
+        }
+        Transform::Base64Decode => {
+            String::from_utf8(util::b64_decode(selected.trim()).ok()?).ok()?
+        }
+        Transform::Base64Encode => util::b64_encode(selected.as_bytes()),
+    })
+}
+
+/// Replace characters `a..b` of `text` with their conversion; the new
+/// selection (character offsets), or None when nothing was converted.
+pub fn transform_selection(
+    text: &mut String,
+    (a, b): (usize, usize),
+    t: Transform,
+) -> Option<(usize, usize)> {
+    if a >= b {
+        return None;
+    }
+    let byte_at = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    let (from, to) = (byte_at(a), byte_at(b));
+    let new = transform_text(t, &text[from..to])?;
+    let end = a + new.chars().count();
+    text.replace_range(from..to, &new);
+    Some((a, end))
+}
+
 /// UAT-06: take this frame's paste events away from egui's TextEdit and
 /// insert them at the cursor ourselves, replacing the selection, with the
 /// buffer's line-break convention (egui-winit hands pastes over with CRLF
@@ -1060,6 +1138,28 @@ pub fn editable_pane_ex(
                         if focused && take_paste(ui, edit_id, text, st.crlf_paste) {
                             changed = true;
                         }
+                        // A "convert selection" hotkey pressed this frame.
+                        if focused && let Some(t) = take_transform() {
+                            match st.sel.and_then(|sel| transform_selection(text, sel, t)) {
+                                Some((a, b)) => {
+                                    let mut state = egui::TextEdit::load_state(ui.ctx(), edit_id)
+                                        .unwrap_or_default();
+                                    state.cursor.set_char_range(Some(
+                                        egui::text::CCursorRange::two(
+                                            egui::text::CCursor::new(a),
+                                            egui::text::CCursor::new(b),
+                                        ),
+                                    ));
+                                    state.store(ui.ctx(), edit_id);
+                                    st.sel = Some((a, b));
+                                    changed = true;
+                                }
+                                None => crate::feedback::toast(
+                                    crate::feedback::Level::Warn,
+                                    "Select text that can be converted first",
+                                ),
+                            }
+                        }
                         let typing = st.live_url_encode
                             && focused
                             && ui.input(|i| {
@@ -1867,5 +1967,49 @@ mod tests {
             r.contains("Hi") && r.contains("there") && !r.contains("<p>"),
             "{r}"
         );
+    }
+
+    /// Burp's convert-selection hotkeys: only the selection changes, and
+    /// the new selection covers the result.
+    #[test]
+    fn convert_selection_hotkeys_replace_only_the_selection() {
+        let mut t = "a=\u{e9}<b>&c".to_string();
+        // Characters 3..8 are "<b>&c", after the two-byte e-acute.
+        assert_eq!(
+            transform_selection(&mut t, (3, 8), Transform::HtmlEncodeKey),
+            Some((3, 18))
+        );
+        assert_eq!(t, "a=\u{e9}&lt;b&gt;&amp;c");
+        assert_eq!(
+            transform_selection(&mut t, (3, 18), Transform::HtmlDecode),
+            Some((3, 8))
+        );
+        assert_eq!(t, "a=\u{e9}<b>&c");
+
+        assert_eq!(
+            transform_text(Transform::UrlEncodeKey, "a b&c=d").as_deref(),
+            Some("a%20b%26c%3dd")
+        );
+        assert_eq!(
+            transform_text(Transform::UrlDecode, "a%20b%26c").as_deref(),
+            Some("a b&c")
+        );
+        assert_eq!(
+            transform_text(Transform::Base64Encode, "hi there").as_deref(),
+            Some("aGkgdGhlcmU=")
+        );
+        assert_eq!(
+            transform_text(Transform::Base64Decode, "aGkgdGhlcmU=").as_deref(),
+            Some("hi there")
+        );
+        // Not Base64, or bytes that are not text: left alone.
+        assert_eq!(transform_text(Transform::Base64Decode, "***"), None);
+        assert_eq!(transform_text(Transform::Base64Decode, "//4="), None);
+        let mut same = "abc".to_string();
+        assert_eq!(
+            transform_selection(&mut same, (1, 1), Transform::UrlDecode),
+            None
+        );
+        assert_eq!(same, "abc");
     }
 }
