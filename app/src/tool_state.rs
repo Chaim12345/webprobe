@@ -73,10 +73,41 @@ impl ComparerState {
         self.raws.clear();
     }
 
-    /// Replace the items with text ones (a loaded project).
+    /// Replace the items with text ones.
     pub fn set_items(&mut self, items: Vec<String>) {
         self.items = items;
         self.raws.clear();
+    }
+
+    /// The bytes of the lossy items, base64, as a project file keeps them;
+    /// empty when every item is plain text.
+    pub fn saved_raws(&self) -> Vec<Option<String>> {
+        if self.raws.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        (0..self.items.len())
+            .map(|i| {
+                self.raws
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .map(|raw| crate::util::b64_encode(raw))
+            })
+            .collect()
+    }
+
+    /// Replace the items with a loaded project's: text, and the bytes of the
+    /// lossy ones. Bytes that are not valid base64, or whose text is not the
+    /// item's, are dropped, so the item stays the text it shows.
+    pub fn set_items_with_raws(&mut self, items: Vec<String>, saved: &[Option<String>]) {
+        self.raws = items
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let raw = crate::util::b64_decode(saved.get(i)?.as_deref()?).ok()?;
+                (String::from_utf8_lossy(&raw) == text.as_str()).then_some(raw)
+            })
+            .collect();
+        self.items = items;
     }
 }
 

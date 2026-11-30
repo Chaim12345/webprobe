@@ -541,6 +541,63 @@ mod suite {
         assert_eq!(c.bytes_of(0), b"a");
     }
 
+    /// AR-09: the bytes of a binary Comparer item are saved with the project
+    /// and come back; an older project (no bytes) and bytes that do not match
+    /// their item load as plain text.
+    #[test]
+    fn comparer_keeps_the_bytes_of_binary_items_across_a_project_save() {
+        let mut c = crate::tool_state::ComparerState::default();
+        assert!(c.saved_raws().is_empty(), "nothing saved when empty");
+        c.push_bytes(b"text");
+        assert!(c.saved_raws().is_empty(), "nothing saved for plain text");
+        c.push_bytes(&[0x00, 0xfe, 0xff, 0x41]);
+        c.push_bytes(&[0x00, 0xfd, 0xff, 0x41]);
+        let saved = c.saved_raws();
+        assert_eq!(saved.len(), 3);
+        assert_eq!(saved[0], None);
+        // Through the project file's own JSON.
+        let editors = webprobe_core::project::ProjectEditors {
+            comparer_items: c.items.clone(),
+            comparer_raws: saved,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&editors).unwrap();
+        let back: webprobe_core::project::ProjectEditors = serde_json::from_str(&json).unwrap();
+        let mut loaded = crate::tool_state::ComparerState::default();
+        loaded.set_items_with_raws(back.comparer_items, &back.comparer_raws);
+        assert_eq!(loaded.bytes_of(0), b"text");
+        assert_eq!(loaded.bytes_of(1), [0x00, 0xfe, 0xff, 0x41]);
+        assert_eq!(loaded.bytes_of(2), [0x00, 0xfd, 0xff, 0x41]);
+        assert_eq!(loaded.items[1], loaded.items[2], "the same lossy text");
+        let cmp = crate::compare::compare(
+            &loaded.bytes_of(1),
+            &loaded.bytes_of(2),
+            crate::compare::Unit::Bytes,
+        );
+        assert_eq!(cmp.differences, 1, "still told apart after a reload");
+        // Through the app's own snapshot and apply of a project.
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        app.comparer.push_bytes(&[0x00, 0xfe, 0xff, 0x41]);
+        app.comparer.push_bytes(&[0x00, 0xfd, 0xff, 0x41]);
+        let data = crate::tools::project_snapshot(&mut app);
+        let mut other = crate::App::new(webprobe_core::net::Shared::in_memory());
+        crate::tools::apply_project(&mut other, &data, true);
+        assert_eq!(other.comparer.bytes_of(0), [0x00, 0xfe, 0xff, 0x41]);
+        assert_eq!(other.comparer.bytes_of(1), [0x00, 0xfd, 0xff, 0x41]);
+        // An older project has no bytes: the items are their text.
+        let old: webprobe_core::project::ProjectEditors =
+            serde_json::from_str(r#"{"comparer_items":["a","b"]}"#).unwrap();
+        assert!(old.comparer_raws.is_empty());
+        loaded.set_items_with_raws(old.comparer_items, &old.comparer_raws);
+        assert_eq!(loaded.bytes_of(1), b"b");
+        // Bytes that are not the item's text, or not base64, are dropped.
+        let wrong = vec![Some(crate::util::b64_encode(&[0xff, 0xfe]))];
+        loaded.set_items_with_raws(vec!["other".into()], &wrong);
+        assert_eq!(loaded.bytes_of(0), b"other");
+        loaded.set_items_with_raws(vec!["x".into()], &[Some("not base64!".into())]);
+        assert_eq!(loaded.bytes_of(0), b"x");
+    }
+
     /// AR-09: a byte typed in the Hex tab that is not UTF-8 shows as one
     /// replacement character (three bytes of text); the header must count
     /// the byte that is sent.
