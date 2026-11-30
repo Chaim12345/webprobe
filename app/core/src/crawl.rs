@@ -3298,53 +3298,64 @@ mod dom_route_tests {
         }
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
+        // One thread per connection: the browser opens idle speculative
+        // connections, and a serial server would sit on one until its read
+        // timeout while the real request waits behind it.
         std::thread::spawn(move || {
             for stream in l.incoming() {
                 let Ok(mut s) = stream else { continue };
-                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                loop {
-                    let n = s.read(&mut buf).unwrap_or(0);
-                    raw.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&raw);
-                    let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-                        let length = head
-                            .lines()
-                            .find_map(|line| {
-                                line.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        body.len() >= length
-                    });
-                    if n == 0 || done {
-                        break;
+                std::thread::spawn(move || {
+                    // Long enough for a speculative connection the browser
+                    // opens early and uses much later.
+                    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        raw.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&raw);
+                        let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                            let length = head
+                                .lines()
+                                .find_map(|line| {
+                                    line.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
+                            body.len() >= length
+                        });
+                        if n == 0 || done {
+                            break;
+                        }
                     }
-                }
-                let head = String::from_utf8_lossy(&raw).into_owned();
-                let page = if head.starts_with("POST /comment") {
-                    "<html><body>thanks <a href=\"/after\">see it</a></body></html>"
-                } else if head.starts_with("GET /after") {
-                    "<html><body>the comment</body></html>"
-                } else if head.starts_with("GET / ") {
-                    "<html><body><form method=\"POST\" action=\"/comment\"><input name=\"c\" value=\"hi\"><input type=\"submit\"></form></body></html>"
-                } else {
-                    ""
-                };
-                let status = if page.is_empty() {
-                    "404 Not Found"
-                } else {
-                    "200 OK"
-                };
-                let _ = s.write_all(
+                    if raw.is_empty() {
+                        // An unused speculative connection: nothing to answer.
+                        return;
+                    }
+                    let head = String::from_utf8_lossy(&raw).into_owned();
+                    let page = if head.starts_with("POST /comment") {
+                        "<html><body>thanks <a href=\"/after\">see it</a></body></html>"
+                    } else if head.starts_with("GET /after") {
+                        "<html><body>the comment</body></html>"
+                    } else if head.starts_with("GET / ") {
+                        "<html><body><form method=\"POST\" action=\"/comment\"><input name=\"c\" value=\"hi\"><input type=\"submit\"></form></body></html>"
+                    } else {
+                        ""
+                    };
+                    let status = if page.is_empty() {
+                        "404 Not Found"
+                    } else {
+                        "200 OK"
+                    };
+                    let _ = s.write_all(
                     format!(
                         "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
                         page.len()
                     )
                     .as_bytes(),
                 );
+                });
             }
         });
         let shared = Shared::new();
@@ -3353,7 +3364,13 @@ mod dom_route_tests {
             seen.iter()
                 .any(|r| r.method == method && r.url.ends_with(path))
         };
-        assert!(has("POST", "/comment"), "the form was submitted");
+        assert!(
+            has("POST", "/comment"),
+            "the form was not submitted; seen: {:?}",
+            seen.iter()
+                .map(|r| format!("{} {}", r.method, r.url))
+                .collect::<Vec<_>>()
+        );
         assert!(
             has("GET", "/after"),
             "seen: {:?}",
