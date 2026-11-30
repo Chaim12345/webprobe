@@ -31,12 +31,11 @@ pub fn load_recent(file: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn save_recent(file: &Path, list: &[String]) -> Result<(), String> {
+pub fn save_recent(file: &Path, list: &[String]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(dir)?;
     }
     std::fs::write(file, serde_json::to_string_pretty(list).unwrap_or_default())
-        .map_err(|e| e.to_string())
 }
 
 /// Record `path` as the most recently used project (best effort).
@@ -58,12 +57,37 @@ pub struct Summary {
     pub bytes: u64,
 }
 
+/// Why a project file did not pass [`check`].
+#[derive(Debug, thiserror::Error)]
+pub enum CheckError {
+    /// The file is not there or cannot be read.
+    #[error("cannot open {path}: {source}")]
+    Open {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// The header, version or JSON is not sound.
+    #[error(transparent)]
+    Project(#[from] crate::project::ProjectError),
+}
+
+/// Callers that report text keep working with `?`.
+impl From<CheckError> for String {
+    fn from(error: CheckError) -> String {
+        error.to_string()
+    }
+}
+
 /// Read and validate a project file without touching the running session:
 /// the header, version and JSON must all be sound. A damaged file is
 /// reported, never half-loaded.
-pub fn check(path: &Path) -> Result<Summary, String> {
+pub fn check(path: &Path) -> Result<Summary, CheckError> {
     let bytes = std::fs::metadata(path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))?
+        .map_err(|source| CheckError::Open {
+            path: path.display().to_string(),
+            source,
+        })?
         .len();
     let data = crate::project::load(path)?;
     Ok(Summary {
@@ -142,19 +166,19 @@ mod tests {
         assert!(check(&cut).is_err());
         let other = d.join("other.json");
         std::fs::write(&other, "SOMETHING ELSE 2\n{}").unwrap();
-        assert!(
-            check(&other)
-                .unwrap_err()
-                .contains("not a WebProbe project file")
-        );
+        let error = check(&other).unwrap_err();
+        assert!(matches!(error, CheckError::Project(_)), "{error:?}");
+        assert!(error.to_string().contains("not a WebProbe project file"));
         // Headerless JSON is the older project format and still opens.
         let legacy = d.join("legacy.json");
         std::fs::write(&legacy, "{\"version\":2}").unwrap();
         assert_eq!(check(&legacy).unwrap().history, 0);
+        let error = check(&d.join("missing.json")).unwrap_err();
+        assert!(matches!(&error, CheckError::Open { .. }), "{error:?}");
+        assert!(error.to_string().starts_with("cannot open "), "{error}");
         assert!(
-            check(&d.join("missing.json"))
-                .unwrap_err()
-                .contains("cannot open")
+            std::error::Error::source(&error).is_some(),
+            "the cause is kept"
         );
         let _ = std::fs::remove_dir_all(&d);
     }

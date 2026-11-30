@@ -219,7 +219,8 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     .add_enabled(!path.is_empty(), egui::Button::new("Check"))
                     .clicked()
                 {
-                    let r = project_files::check(std::path::Path::new(&path));
+                    let r = project_files::check(std::path::Path::new(&path))
+                        .map_err(|e| e.to_string());
                     app.chooser.checked = Some((path.clone(), r));
                 }
                 if ui
