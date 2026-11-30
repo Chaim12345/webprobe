@@ -135,7 +135,10 @@ fn placeholder_free_unicode_is_unchanged() {
 #[test]
 fn repeated_adjacent_and_unknown_placeholders_are_independent() {
     let shared = shared();
-    *shared.macro_last_response.lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
     assert_eq!(
         expand_placeholders(&shared, "{token}{token}/{missing}/{}"),
         "abcabc/{missing}/{}"
@@ -145,7 +148,10 @@ fn repeated_adjacent_and_unknown_placeholders_are_independent() {
 #[test]
 fn unmatched_opening_brace_does_not_discard_suffix() {
     let shared = shared();
-    *shared.macro_last_response.lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
     assert_eq!(
         expand_placeholders(&shared, "{token}/tail{unfinished"),
         "abc/tail{unfinished"
@@ -155,7 +161,10 @@ fn unmatched_opening_brace_does_not_discard_suffix() {
 #[test]
 fn placeholder_cookie_value_takes_precedence_over_body_member() {
     let shared = shared();
-    *shared.macro_last_response.lock() =
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() =
         b"HTTP/1.1 200 OK\r\nSet-Cookie: token=cookie==; HttpOnly\r\n\r\n{\"token\":\"body\"}"
             .to_vec();
     assert_eq!(
@@ -167,7 +176,7 @@ fn placeholder_cookie_value_takes_precedence_over_body_member() {
 #[test]
 fn placeholders_extract_form_fields_with_either_attribute_order() {
     let shared = shared();
-    *shared.macro_last_response.lock() = b"HTTP/1.1 200 OK\r\n\r\n<input name='csrf' value='form-token'><input value='second' name='nonce'>".to_vec();
+    *shared.tool_state.get_or_insert::<webprobe_core::net::MacroLastResponse>().lock() = b"HTTP/1.1 200 OK\r\n\r\n<input name='csrf' value='form-token'><input value='second' name='nonce'>".to_vec();
     assert_eq!(
         expand_placeholders(&shared, "{csrf}/{nonce}"),
         "form-token/second"
@@ -177,8 +186,10 @@ fn placeholders_extract_form_fields_with_either_attribute_order() {
 #[test]
 fn placeholders_extract_json_numbers_booleans_and_empty_strings() {
     let shared = shared();
-    *shared.macro_last_response.lock() =
-        b"HTTP/1.1 200 OK\r\n\r\n{\"count\":-12,\"ready\":false,\"empty\":\"\"}".to_vec();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"count\":-12,\"ready\":false,\"empty\":\"\"}".to_vec();
     assert_eq!(
         expand_placeholders(&shared, "{count}/{ready}/{empty}"),
         "-12/false/"
@@ -188,19 +199,25 @@ fn placeholders_extract_json_numbers_booleans_and_empty_strings() {
 #[test]
 fn placeholder_reads_the_latest_macro_response_not_a_cached_value() {
     let shared = shared();
-    *shared.macro_last_response.lock() =
-        b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=first\r\n\r\n".to_vec();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=first\r\n\r\n".to_vec();
     assert_eq!(expand_placeholders(&shared, "{sid}"), "first");
-    *shared.macro_last_response.lock() =
-        b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=second\r\n\r\n".to_vec();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=second\r\n\r\n".to_vec();
     assert_eq!(expand_placeholders(&shared, "{sid}"), "second");
 }
 
 #[test]
 fn substituted_values_are_not_recursively_expanded() {
     let shared = shared();
-    *shared.macro_last_response.lock() =
-        b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"{other}\",\"other\":\"secret\"}".to_vec();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"{other}\",\"other\":\"secret\"}".to_vec();
     assert_eq!(expand_placeholders(&shared, "{token}"), "{other}");
 }
 
@@ -230,7 +247,10 @@ fn later_cookie_rule_overrides_earlier_rule_for_the_same_name() {
 #[test]
 fn set_header_expands_placeholders_and_preserves_colons_in_value() {
     let shared = shared();
-    *shared.macro_last_response.lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
     shared
         .session_rules
         .lock()
@@ -245,8 +265,10 @@ fn set_header_expands_placeholders_and_preserves_colons_in_value() {
 #[test]
 fn set_cookie_expands_and_trims_while_preserving_equals_in_value() {
     let shared = shared();
-    *shared.macro_last_response.lock() =
-        b"HTTP/1.1 200 OK\r\nSet-Cookie: token=abc==\r\n\r\n".to_vec();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\nSet-Cookie: token=abc==\r\n\r\n".to_vec();
     shared
         .session_rules
         .lock()

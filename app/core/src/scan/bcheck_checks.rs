@@ -500,11 +500,11 @@ fn run_active_def(
 /// (Burp's per-host / per-path semantics); the scan claim resets the set.
 /// Retract a claim after a failed run so a later request retries.
 fn unclaim(shared: &Shared, check: &str, key: &str) {
-    shared.bcheck_ran.lock().remove(&format!("{check}|{key}"));
+    bcheck_ran(shared).lock().remove(&format!("{check}|{key}"));
 }
 
 fn claim_once(shared: &Shared, check: &str, key: &str) -> bool {
-    shared.bcheck_ran.lock().insert(format!("{check}|{key}"))
+    bcheck_ran(shared).lock().insert(format!("{check}|{key}"))
 }
 
 /// Passive pass: `given response` definitions over the audited exchange.
@@ -549,6 +549,15 @@ pub(crate) fn bcheck_passive_issues(shared: &Shared, e: &HistEntry) -> Vec<ScanI
     out
 }
 
+crate::net::tool_slot!(
+    /// BCheck host/path checks already run this scan (check|key), reset per scan claim.
+    BcheckRan(crate::sync::Mutex<std::collections::HashSet<String>>)
+);
+
+fn bcheck_ran(shared: &Shared) -> BcheckRan {
+    shared.tool_state.get_or_insert()
+}
+
 /// Parsed definitions cached against the sources they came from.
 type DefsCache = Option<(Vec<String>, std::sync::Arc<Vec<crate::bcheck::Definition>>)>;
 
@@ -563,7 +572,7 @@ fn defs_cache(shared: &Shared) -> BcheckDefsCache {
 /// Reset the per-scan host/path claim set (called when a scan claims the
 /// scanner).
 pub(crate) fn reset_scan_state(shared: &Shared) {
-    shared.bcheck_ran.lock().clear();
+    bcheck_ran(shared).lock().clear();
     *defs_cache(shared).0.lock() = None;
 }
 

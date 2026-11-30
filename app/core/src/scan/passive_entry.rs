@@ -21,11 +21,10 @@ pub fn passive_check_for(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
 }
 
 /// Live passive auditing of a proxied exchange: the switched-off checks
-/// apply, but the issue selection is live passive's own
-/// (`Shared::live_passive_issues`), not the scan configuration's.
+/// apply, and the issue selection is the scan configuration's (live passive
+/// has no selection of its own).
 pub fn passive_check_live(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
-    let filter = shared.live_passive_issues.lock().clone();
-    passive_check_filtered(shared, e, filter.as_ref())
+    passive_check_filtered(shared, e, None)
 }
 
 pub fn passive_check_filtered(

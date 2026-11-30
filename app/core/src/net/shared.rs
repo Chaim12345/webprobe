@@ -50,9 +50,6 @@ pub struct Shared {
     pub listener_http2: AtomicBool,
     /// Streaming responses (Settings > Network > HTTP; R-06).
     pub streaming: Mutex<crate::streaming::StreamSettings>,
-    /// (host, reason) pairs already reported as skipped for a streaming
-    /// response: the Event log says it once per host and reason.
-    pub stream_skips: Mutex<std::collections::HashSet<(String, &'static str)>>,
     /// The Organizer's items (shared, so extensions can add and read them).
     pub organizer: Mutex<crate::organizer::Organizer>,
     /// What extensions sent to tools whose state is the desktop app's
@@ -67,8 +64,6 @@ pub struct Shared {
     pub oob: crate::oob::OobState,
     /// Stored input pairing of the current scan run (D-10).
     pub stored: crate::stored::StoredInputs,
-    /// BCheck host/path checks already run this scan (check|key), reset per scan claim.
-    pub bcheck_ran: Mutex<std::collections::HashSet<String>>,
     /// Passive-scan state across responses (password fields and values
     /// per host); project-scoped, cleared on project load.
     pub passive: crate::passive_state::PassiveState,
@@ -79,7 +74,6 @@ pub struct Shared {
     /// The scan task queue (`tasks.rs`).
     pub tasks: Mutex<Vec<webprobe_support::tasks::ScanTask>>,
     pub next_task_id: AtomicU64,
-    pub task_runner: AtomicBool,
     /// Called when engine state a front end shows has changed (new traffic,
     /// a held message, a log line): lets a UI redraw on events instead of
     /// polling. Calls are coalesced: see [`Shared::wake`].
@@ -94,11 +88,6 @@ pub struct Shared {
     pub scan_speed: AtomicU8,
     /// Which checks run and which insertion point types are attacked.
     // The scan configuration lives in tool_state (scan_config::shared_config).
-    /// Issue selection of live passive auditing of proxied traffic: its
-    /// own setting, as Burp's live passive tasks have their own
-    /// configuration (None = every issue type). A scan's library
-    /// selection never changes it.
-    pub live_passive_issues: Mutex<Option<webprobe_support::scan_filter::IssueFilter>>,
     /// Burp scan configuration "Audit accuracy" (burp.Zgnf): 0 minimise false
     /// negatives, 1 normal, 2 minimise false positives.
     pub scan_accuracy: AtomicU8,
@@ -160,10 +149,6 @@ pub struct Shared {
     /// responses of the tools it monitors, applied to the requests of the
     /// tools its rule covers.
     pub cookie_jar: Mutex<crate::cookie_jar::CookieJar>,
-    /// The final response of the macro that ran most recently: session rules
-    /// fill `{name}` placeholders in their values from it (a bearer token out
-    /// of a JSON login response, for instance).
-    pub macro_last_response: Mutex<Vec<u8>>,
     /// Which requests the Intercept tab holds (Burp's request interception
     /// rules table).
     pub intercept_rules: Mutex<crate::intercept_rules::CompiledInterceptRules>,
@@ -299,26 +284,22 @@ impl Shared {
             issues: Mutex::new(Vec::new()),
             listener_http2: AtomicBool::new(true),
             streaming: Mutex::new(crate::streaming::StreamSettings::default()),
-            stream_skips: Mutex::new(std::collections::HashSet::new()),
             organizer: Mutex::new(crate::organizer::Organizer::new()),
             tool_sends: Mutex::new(Vec::new()),
             scan: Default::default(),
             scan_state: Default::default(),
             oob: Default::default(),
             stored: Default::default(),
-            bcheck_ran: Mutex::new(std::collections::HashSet::new()),
             passive: Default::default(),
             rep: Default::default(),
             scan_enabled: AtomicBool::new(true),
             active_connections: AtomicUsize::new(0),
             tasks: Mutex::new(Vec::new()),
             next_task_id: AtomicU64::new(1),
-            task_runner: AtomicBool::new(false),
             waker: Mutex::new(None),
             last_wake_ms: Mutex::new(None),
             wakes_coalesced: AtomicU64::new(0),
 
-            live_passive_issues: Mutex::new(None),
             // AuditDefaults.json: scan_speed / scan_accuracy "normal"
             scan_speed: AtomicU8::new(1),
             scan_accuracy: AtomicU8::new(1),
@@ -346,7 +327,6 @@ impl Shared {
             ip_cache: Mutex::new(std::collections::HashMap::new()),
             tool_log: Mutex::new(Vec::new()),
             cookie_jar: Mutex::new(crate::cookie_jar::CookieJar::default()),
-            macro_last_response: Mutex::new(Vec::new()),
             intercept_rules: Mutex::new(crate::intercept_rules::CompiledInterceptRules::new(
                 crate::intercept_rules::defaults(),
             )),
