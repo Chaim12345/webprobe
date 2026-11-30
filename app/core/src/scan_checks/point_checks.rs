@@ -467,6 +467,24 @@ pub(crate) fn xpath_boolean_pairs(value: &str) -> Vec<(String, String)> {
     ]
 }
 
+/// `%2F` as `%2f`: servers echo either case.
+fn lowercase_escapes(encoded: &str) -> String {
+    let mut out = String::with_capacity(encoded.len());
+    let mut hex = 0;
+    for c in encoded.chars() {
+        if hex > 0 {
+            out.push(c.to_ascii_lowercase());
+            hex -= 1;
+        } else {
+            out.push(c);
+            if c == '%' {
+                hex = 2;
+            }
+        }
+    }
+    out
+}
+
 pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
     fn strip(response: &[u8], needle: &[u8]) -> Vec<u8> {
         if needle.is_empty() {
@@ -481,8 +499,39 @@ pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
         out.extend_from_slice(rest);
         out
     }
-    let plain = strip(response, payload.as_bytes());
-    let stripped = strip(&plain, util::html_encode(payload).as_bytes());
+    // The payload as text, HTML-encoded, and in the URL-encoded forms it
+    // travels in (a page that prints the request URL echoes those): an
+    // echo is not the application evaluating the condition.
+    let mut forms = vec![
+        payload.to_string(),
+        util::html_encode(payload),
+        crate::scan::encode_query_payload(payload),
+        util::encode_url_param(payload),
+        payload.replace(' ', "+"),
+        // Everything but unreserved characters, as a strict encoder writes it.
+        payload
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect(),
+    ];
+    forms.extend(
+        forms
+            .clone()
+            .iter()
+            .filter(|f| f.contains('%'))
+            .map(|f| lowercase_escapes(f)),
+    );
+    // Longest first, so a form is not broken up by a shorter one inside it.
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    let stripped = forms
+        .iter()
+        .fold(response.to_vec(), |acc, form| strip(&acc, form.as_bytes()));
     let parts = util::parse_http(&stripped);
     if util::get_header(&parts.headers, "Content-Length").is_none() {
         return stripped;
