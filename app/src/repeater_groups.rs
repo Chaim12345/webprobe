@@ -369,7 +369,7 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
         feedback::Level::Info,
         format!("Sending group \"{name}\" ({} requests)", items.len()),
     );
-    std::thread::spawn(move || {
+    webprobe_core::util::spawn_named("send-group", move || {
         let _tool = net::tool_scope("Repeater");
         let sh_report = sh.clone();
         let report = move |n: usize, r: send_group::GroupResult| {

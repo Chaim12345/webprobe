@@ -493,7 +493,7 @@ fn run(
         (true, Box::new(stderr) as Box<dyn Read + Send>),
     ] {
         let tx = tx.clone();
-        std::thread::spawn(move || {
+        crate::util::spawn_named("bambda-output", move || {
             let mut bytes = Vec::new();
             let result = pipe
                 .take(MAX_OUTPUT as u64 + 1)
