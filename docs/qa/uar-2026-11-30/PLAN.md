@@ -96,10 +96,11 @@ defects) and `UX-FINDINGS.md` (heuristic review with severity).
 | P5 matrix + tests | `TEST-MATRIX.md` (54 executable checks) | Done |
 | P6 report | `QA-REPORT.md`, `UX-FINDINGS.md` | Done |
 
-Outcome: 53/54 checks pass. One functional defect (D-02, column headers do
-not sort), one parity gap (D-05, Repeater result line), five minor items.
-D-01, D-03 and D-04 from the earlier partial run are closed as not
-reproducible or fixed.
+Outcome: 54/54 checks pass. Two defects found and fixed in this branch:
+D-02 (column headers did not sort on click - the column chooser's frame-level
+click sense swallowed the cell click) and D-05 (Repeater result line had no
+status code). Five minor UI/UX items remain open (D-06 to D-10). D-01, D-03
+and D-04 from the earlier partial run are closed as not reproducible or fixed.
 
 Re-run with `scripts/uar/up.sh`, `scripts/uar/seed.py`, then
 `python3 scripts/uar/suite.py` (exits non-zero if any check fails).

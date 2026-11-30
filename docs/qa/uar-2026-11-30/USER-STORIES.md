@@ -149,13 +149,13 @@ that** I do not configure a proxy by hand.
 
 ## D. HTTP history analysis
 
-### US-014 — See what went through 🟡
+### US-014 — See what went through 🟢
 **As a** tester, **I want** a sortable, filterable history, **so that** I can
 find the interesting request among hundreds.
 
 **Acceptance criteria**
 - [x] Columns: # Host Method URL Params Edited Status code Length MIME type Extension Title Notes TLS IP Cookies Time Listener port.
-- [ ] Clicking a header sorts; clicking again reverses; a third state restores insertion order. **Fails: D-02.** The click never reaches the column cell; only an assistive-technology click sorts.
+- [x] Clicking a header sorts; clicking again reverses. (D-02 fixed: the column chooser no longer sits on top of the cells. A third "unsorted" state is still not offered - Burp has one, WebProbe toggles asc/desc.)
 - [x] A text filter plus method/status/MIME filters narrow the list.
 - [x] The `N of M` counter is visible and turns orange when filtered.
 - [x] Binary/image/CSS rows are hidden by default with a summary filter line.
@@ -208,7 +208,7 @@ I can probe one endpoint.
 **Acceptance criteria**
 - [x] Repeater tabs are numbered, with `+` to add and `×` to close.
 - [x] `Send` issues the request and shows length, time and protocol.
-- [ ] The result line names the response status (Burp: `HTTP/1.1 501 ...`). **Fails: D-05.** Shows `556 bytes | 1 millis | HTTP/1.1`.
+- [x] The result line names the response status (Burp: `HTTP/1.1 501 ...`). D-05 fixed: `Done  HTTP/1.0 200 OK | 296 bytes | 1 millis | HTTP/1.1`.
 - [x] `Cancel` aborts an in-flight request.
 - [x] The response has Pretty/Raw/Hex/Render and a find bar.
 

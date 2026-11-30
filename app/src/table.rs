@@ -275,6 +275,10 @@ fn table_body_inner<R, F>(
     // the sorted column, 1px dividers you can drag, and a right-click menu that
     // switches columns on and off.
     let visible = state.visible_indices(columns);
+    // Each column's response carries the chooser, so the menu does not need a
+    // click-sensing widget laid over the cells (that one swallowed the sort
+    // clicks).
+    let mut cells: Vec<egui::Response> = Vec::new();
     let header = egui::Frame::NONE
         .fill(theme::header_bg())
         .show(ui, |ui| {
@@ -296,6 +300,7 @@ fn table_body_inner<R, F>(
                     };
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::click());
+                    cells.push(resp.clone());
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::accesskit::Role::ColumnHeader,
@@ -361,19 +366,31 @@ fn table_body_inner<R, F>(
             });
         })
         .response;
-    egui::Popup::context_menu(&header.interact(egui::Sense::click()))
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            for (i, col) in columns.iter().enumerate() {
-                let mut on = state.is_visible(i);
-                if ui.checkbox(&mut on, &col.label).changed() {
-                    if state.hidden.len() < columns.len() {
-                        state.hidden.resize(columns.len(), true);
+    // The empty strip right of the last column opens the same chooser.
+    let right = cells.last().map_or(header.rect.left(), |r| r.rect.right());
+    let filler = egui::Rect::from_min_max(egui::pos2(right, header.rect.top()), header.rect.max);
+    let filler = (filler.width() > 2.0).then(|| {
+        ui.interact(
+            filler,
+            ui.scope_id().with(("header_filler", id)),
+            egui::Sense::click(),
+        )
+    });
+    for resp in cells.iter().chain(filler.iter()) {
+        egui::Popup::context_menu(resp)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                for (i, col) in columns.iter().enumerate() {
+                    let mut on = state.is_visible(i);
+                    if ui.checkbox(&mut on, &col.label).changed() {
+                        if state.hidden.len() < columns.len() {
+                            state.hidden.resize(columns.len(), true);
+                        }
+                        state.hidden[i] = on;
                     }
-                    state.hidden[i] = on;
                 }
-            }
-        });
+            });
+    }
 
     // `body_height` is what the caller could spare (it may have reserved room for
     // an action row); the pane's own remainder is the other bound.

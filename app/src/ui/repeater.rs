@@ -582,20 +582,31 @@ pub(crate) fn repeater_send(app: &mut App) {
                             }
                             grouped.push(ch);
                         }
-                        match followed {
-                            0 => format!("Done\t{grouped} bytes | {ms} millis | {protocol}"),
-                            1 => format!("Done (followed 1 redirection)\t{grouped} bytes | {ms} millis | {protocol}"),
-                            n => format!("Done (followed {n} redirections)\t{grouped} bytes | {ms} millis | {protocol}"),
+                        let status = crate::repeater_ops::status_line(resp);
+                        let done = match followed {
+                            0 => "Done".to_string(),
+                            1 => "Done (followed 1 redirection)".to_string(),
+                            n => format!("Done (followed {n} redirections)"),
+                        };
+                        if status.is_empty() {
+                            format!("{done}\t{grouped} bytes | {ms} millis | {protocol}")
+                        } else {
+                            format!("{done}\t{status} | {grouped} bytes | {ms} millis | {protocol}")
                         }
                     }
                     None => format!("error: {}", up.error.clone().unwrap_or_default()),
                 };
                 r.response_sources.resize_with(r.history.len(), || None);
                 r.response_sources.push(Some(source));
-                r.history.push((sent_req, r.response.clone(), r.result_line.clone()));
+                r.history
+                    .push((sent_req, r.response.clone(), r.result_line.clone()));
                 r.hist_pos = r.history.len() - 1;
             }
-            line = reps.iter().find(|r| r.id == tab_id).map(|r| r.result_line.clone()).unwrap_or_default();
+            line = reps
+                .iter()
+                .find(|r| r.id == tab_id)
+                .map(|r| r.result_line.clone())
+                .unwrap_or_default();
             line.clone()
         });
         // Burp reports the outcome in the status line only; errors still toast.

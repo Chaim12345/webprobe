@@ -128,6 +128,13 @@ impl Service {
     }
 }
 
+/// The response status line (`HTTP/1.1 501 Unsupported method`), which Burp
+/// puts in Repeater's result line so the outcome is visible without reading the
+/// response pane. Empty when the bytes hold no status line.
+pub fn status_line(resp: &[u8]) -> String {
+    util::parse_http(resp).first.trim().to_string()
+}
+
 /// A response's redirect: (status, Location value) when it is a 3xx with a
 /// Location header (Burp's default "understand 3xx status code" rule).
 pub fn redirect_of(resp: &[u8]) -> Option<(u16, String)> {

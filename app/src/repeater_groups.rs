@@ -384,8 +384,18 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
                                 .arrival
                                 .map(|(a, total)| format!(" | arrival {a}/{total}"))
                                 .unwrap_or_default();
+                            let status = r
+                                .response
+                                .as_deref()
+                                .map(crate::repeater_ops::status_line)
+                                .unwrap_or_default();
+                            let head = if status.is_empty() {
+                                "Done".to_string()
+                            } else {
+                                format!("Done\t{status}")
+                            };
                             format!(
-                                "Done\t{} bytes | {} millis | {}{arrival}",
+                                "{head}\t{} bytes | {} millis | {}{arrival}",
                                 r.response.as_ref().map_or(0, Vec::len),
                                 r.elapsed_ms,
                                 r.protocol

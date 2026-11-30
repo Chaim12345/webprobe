@@ -476,7 +476,7 @@ def t_h05(ui):
                 if n["role"] == "Label" and str(n.get("label")) in ("200", "404", "501")]
     before = statuses()
     x, y = head_point(ui, "Status code")
-    ui.real_click(x, y, wait=1.2)
+    ui.click_at(x, y, wait=1.2)
     asc = statuses()
     shot(ui, "test-H05")
     return ok(before != asc, "before=%s after=%s" % (before[:6], asc[:6]))

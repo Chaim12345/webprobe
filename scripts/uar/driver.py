@@ -25,6 +25,7 @@ class UI:
     def __init__(self):
         self.c = Client()
         self.log = []
+        self._origin = None
 
     def close(self):
         self.c.close()
@@ -93,11 +94,31 @@ class UI:
         _text(self.c.call("click_at", {"x": float(x), "y": float(y)}))
         time.sleep(wait)
 
+    def origin(self):
+        """Window origin on screen: xdotool works in screen coordinates while
+        every other helper here uses window coordinates."""
+        if self._origin is None:
+            import subprocess
+            out = subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--name", "^WebProbe$"],
+                capture_output=True, text=True, check=False,
+            ).stdout.split()
+            wid = out[0] if out else "0"
+            geo = subprocess.run(
+                ["xdotool", "getwindowgeometry", "--shell", wid],
+                capture_output=True, text=True, check=False,
+            ).stdout
+            vals = dict(l.split("=", 1) for l in geo.split() if "=" in l)
+            self._origin = (int(vals.get("X", 0)), int(vals.get("Y", 0)))
+        return self._origin
+
     def real_click(self, x, y, wait=0.8):
         """A real X11 click: press and release arrive in separate frames, like a
         human mouse. Needed for widgets that ignore same-frame injections."""
         import subprocess
-        subprocess.run(["xdotool", "mousemove", str(int(x)), str(int(y))], check=False)
+        ox, oy = self.origin()
+        subprocess.run(["xdotool", "mousemove", str(int(ox + x)), str(int(oy + y))],
+                       check=False)
         time.sleep(0.25)
         subprocess.run(["xdotool", "click", "1"], check=False)
         time.sleep(wait)

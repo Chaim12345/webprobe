@@ -26,18 +26,21 @@ change. Defect ids match `QA-REPORT.md` where the finding is a functional bug.
 
 ## Findings
 
-### 1. Sorting is invisible *and* dead (high — D-02)
+### 1. Sorting was invisible *and* dead (high — D-02, fixed)
 
-The most common table gesture in Burp is clicking a column header. Here it
-does nothing, and there is no other way to sort: no menu item, no shortcut, no
-tooltip. A user concludes the table cannot be sorted at all. Because the same
-`table_body` draws every table, the loss is app-wide.
+The most common table gesture in Burp is clicking a column header. It did
+nothing, and there was no other way to sort: no menu item, no shortcut, no
+tooltip. A user concluded the table could not be sorted at all, and because
+the same `table_body` draws every table, the loss was app-wide. Fixed by
+hanging the column chooser on each header cell; the click now sorts and paints
+the arrow. Still missing for full parity: Burp's third click state returns the
+table to insertion order, WebProbe only toggles ascending/descending.
 
-### 2. The Repeater result line does not answer "did it work?" (medium — D-05)
+### 2. The Repeater result line did not answer "did it work?" (medium — D-05, fixed)
 
-`556 bytes | 1 millis | HTTP/1.1` is what the user sees after `Send`. The
-status code - the thing being tested - is only in the response pane. Burp
-leads with `HTTP/1.1 501 Unsupported method`. Put the status first.
+`556 bytes | 1 millis | HTTP/1.1` was what the user saw after `Send`; the
+status code - the thing being tested - was only in the response pane. It now
+reads `Done  HTTP/1.0 200 OK | 296 bytes | 1 millis | HTTP/1.1`, as Burp does.
 
 ### 3. Collaborator copies something you cannot see (medium — D-07)
 
@@ -80,8 +83,8 @@ window immediately, including tables and panes, and revert cleanly.
 
 ## Suggested order of work
 
-1. D-02 (sorting) - one file, unblocks a core table behaviour everywhere.
-2. D-05 (status in the result line) - one format string.
-3. D-07 (show the Collaborator payload) - one label beside the copy button.
-4. D-10 (reset the Settings search on open), then D-06/D-08/D-09 - polish
+1. ~~D-02 (sorting)~~ and ~~D-05 (status in the result line)~~ - fixed in this
+   branch.
+2. D-07 (show the Collaborator payload) - one label beside the copy button.
+3. D-10 (reset the Settings search on open), then D-06/D-08/D-09 - polish
    and accessibility.

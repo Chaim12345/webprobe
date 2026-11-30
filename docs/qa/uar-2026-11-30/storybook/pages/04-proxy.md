@@ -25,7 +25,7 @@
 | `Intercept is on/off` | Toggles interception | S05 |
 | `Forward` / `Drop` | Release or discard the held request | inventory |
 | History table row | Fills Request/Response/Inspector | H02 |
-| Column header click | Should sort | H05 (fails, D-02) |
+| Column header click | Sorts, arrow on the sorted column | H05 |
 | Column header right-click | Column chooser | H06 |
 | `Filter settings` | Opens the filter dialog | H07 |
 | Top `Search` box | Quick filter, `Filter on` toggle | H08 |

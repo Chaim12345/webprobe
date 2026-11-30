@@ -1,9 +1,9 @@
 # WebProbe QA report — UAR 2026-11-30
 
-**Verdict: PASS WITH ISSUES.** 53 of 54 automated checks pass against the live
-app on `parity/2026-11-17`. One real defect remains in shared table code
-(column headers do not sort on click), plus one parity gap in the Repeater
-result line and five minor UI/UX items.
+**Verdict: PASS.** 54 of 54 automated checks pass against the live app on
+`parity/2026-11-17`. The run found two real defects - column headers did not
+sort on click, and the Repeater result line had no status code - and both are
+fixed in this branch (see *Changes made*). Five minor UI/UX items remain open.
 
 ## What was exercised
 
@@ -16,7 +16,7 @@ where the injected click was not enough. Traffic came from
 | Area | Checks | Result |
 |---|---|---|
 | Shell, tabs, status bar, event log | S01-S12 | 12/12 |
-| Proxy history (select, views, find, sort, filter, menus, sends) | H01-H12 | 11/12 |
+| Proxy history (select, views, find, sort, filter, menus, sends) | H01-H12 | 12/12 |
 | Repeater | R01-R03 | 3/3 |
 | Intruder | I01-I02 | 2/2 |
 | Target (scope, site map, issues) | T01-T03 | 3/3 |
@@ -36,13 +36,14 @@ positions, Target scope and site map, Decoder, Comparer, Sequencer, Organizer,
 Logger, Extensions and the six menus all behave the way Burp does, and the
 places where a backend is missing are shown disabled rather than hidden.
 
-The one functional break is sorting. A tester who clicks the "Status code"
-header to sort by status - the most common table gesture in Burp - gets
-nothing at all, in every table in the app.
+The one functional break was sorting: a tester who clicked the "Status code"
+header - the most common table gesture in Burp - got nothing, in every table
+in the app. It is fixed; `H05` now reorders the history from
+`200, 501, 404, 404, 404, 200` to `200, 200, 200, 404, 404, 404` on one click.
 
 ## Defects
 
-### D-02 — Column headers do not sort on click (high)
+### D-02 — Column headers do not sort on click (high) — FIXED
 
 Every table in WebProbe is drawn by `app/src/table.rs`. The header draws a
 clickable cell per column and checks `resp.clicked()`, but the frame-level
@@ -70,21 +71,32 @@ That split (pointer click dead, AccessKit click alive, right-click alive) is
 what the frame-level `interact` explains. It affects history, Intruder,
 Target, Organizer, Logger and Comparer tables alike.
 
-Suggested fix: hang the context menu on each cell's response instead of the
-frame response, or hit-test the pointer against the column rects inside the
-frame response and set `sort_col`/`sort_asc` there.
+Fix applied: the chooser now hangs on each column cell's own response, plus a
+separate click-sensing widget for the empty strip right of the last column, so
+no widget is laid over the cells. Verified after the fix: one MCP pointer
+click on `Status code` sorts and paints the arrow (`test-H05.png`), and
+right-click still opens the chooser (`H06`, `test-H06.png`). The probe shot
+taken right after that click, `storybook/shots/probe-h05-clickat.png`, shows
+the rows in status order.
 
-Screenshot: `storybook/shots/test-H05.png` (rows unchanged after the click),
-`storybook/shots/probe-h05c.png` (sorted and arrowed after an AccessKit click).
+Note for future runs: `driver.real_click` (xdotool) was also broken, because
+it passed window coordinates to a screen-coordinate tool - the window sits at
+(81, 77) under openbox. It now offsets by the window origin. That was a
+harness bug, not a product one, and it is why earlier xdotool attempts looked
+dead.
 
-### D-05 — Repeater result line omits the status code (medium, parity)
+### D-05 — Repeater result line omits the status code (medium, parity) — FIXED
 
 `app/src/repeater_groups.rs` formats the result line as
 `"Done\t{bytes} bytes | {ms} millis | {protocol}"`. The screenshot
 `storybook/shots/test-R01.png` shows `556 bytes | 1 millis | HTTP/1.1`, while
 Burp shows `HTTP/1.1 501 Unsupported method` - the one thing a tester looks at
-to know whether the resend worked. The status is visible in the response pane,
-so this is a glanceability gap rather than lost information.
+to know whether the resend worked.
+
+Fix applied: `repeater_ops::status_line` reads the first line of the response
+bytes and both send paths (single tab in `ui/repeater.rs`, group send in
+`repeater_groups.rs`) put it after `Done`. `R01` now reports
+`Done  HTTP/1.0 200 OK | 296 bytes | 1 millis | HTTP/1.1`.
 
 ### D-06 — Repeater tab close cross is small and low-contrast (low)
 
@@ -123,6 +135,32 @@ is painted, but the header's accessibility label stays `Status code` rather
 than `Status code ↑` (observed in `storybook/shots/probe-d09.png`, where the
 rows are sorted by status but the header label is plain). Screen-reader users
 cannot tell which column is sorted.
+
+## Changes made in this branch
+
+Two product fixes, both small and both re-verified by the suite:
+
+| Fix | Files | Evidence |
+|---|---|---|
+| Column chooser moved off the frame response onto each header cell, so a header click sorts (D-02) | `app/src/table.rs` | `H05` before/after, `H06` still passes |
+| Repeater result line starts with the response status (D-05) | `app/src/repeater_ops.rs`, `app/src/ui/repeater.rs`, `app/src/repeater_groups.rs` | `R01` result line now `HTTP/1.0 200 OK | 296 bytes | 1 millis | HTTP/1.1` |
+
+Harness fix: `scripts/uar/driver.py` `real_click` now offsets by the window
+origin before calling `xdotool`.
+
+Run for this report (all from `app/`, Rust 1.100.0):
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all -- --check` | clean |
+| `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | clean |
+| `python3 ../scripts/arch-gate.py` | ok |
+| `cargo test -p webprobe --locked --bin webprobe -- table repeater` | 54 passed |
+| `cargo test -p webprobe --locked --bin webprobe -- sort header column` | 13 passed |
+| `python3 scripts/uar/suite.py` | 54/54 passed, exit 0 |
+
+Not run: the whole workspace test suite (hosted CI covers it) and the desktop
+app without the `mcp` feature.
 
 ## Closed since the last run
 

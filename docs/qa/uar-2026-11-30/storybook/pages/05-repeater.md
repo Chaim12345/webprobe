@@ -13,7 +13,7 @@ response views (`--pretty`, `--raw`, `--hex`, `--render`), result line
 |---|---|---|
 | `+` | New tab (numbered 1..N) | R03 |
 | Tab `x` | Closes the tab | R03 |
-| `Send` | Sends; result line shows bytes/millis/protocol | R01 |
+| `Send` | Sends; result line shows the status, bytes, millis, protocol | R01 |
 | `Cancel` | Disabled while idle | R02 |
 | `<-` `->` | History navigation | inventory |
 | Request `Pretty`/`Raw`/`Hex` | View switch | inventory |
