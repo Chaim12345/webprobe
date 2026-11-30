@@ -965,6 +965,76 @@ mod logger_menu_tests {
         assert_eq!(stored(&ctx), Some((String::new(), 0)));
     }
 
+    /// #382: the Repeater tab's close cross is big enough to find and in the
+    /// ink colour on the selected tab (the others use the dim ink), and
+    /// clicking it closes the tab.
+    #[test]
+    fn the_repeater_close_cross_is_visible_and_works() {
+        let mut app = App::new(net::Shared::in_memory());
+        {
+            let mut reps = app.shared.repeaters.lock();
+            reps.clear();
+            for n in 1..=2 {
+                let id = app.shared.rep.new_tab_id();
+                reps.push(crate::repeater_ops::new_tab(
+                    id,
+                    "example.com",
+                    443,
+                    true,
+                    format!("GET /{n} HTTP/1.1\r\nHost: example.com\r\n\r\n"),
+                ));
+            }
+        }
+        app.repeater.sel = 0;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 300.0));
+        let frame = |events: Vec<egui::Event>, app: &mut App, ctx: &egui::Context| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut crosses: Vec<(egui::Rect, egui::Color32, f32)> = Vec::new();
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default()
+                    .show(ui, |ui| crate::repeater_ops::tab_strip(app, ui));
+            });
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape
+                    && t.galley.text() == crate::repeater_ops::CLOSE_CROSS
+                {
+                    let format = &t.galley.job.sections[0].format;
+                    crosses.push((t.visual_bounding_rect(), format.color, format.font_id.size));
+                }
+            }
+            out.drop_without_applying_deltas();
+            crosses
+        };
+        let mut crosses = Vec::new();
+        for _ in 0..3 {
+            crosses = frame(vec![], &mut app, &ctx);
+        }
+        assert_eq!(crosses.len(), 2, "{crosses:?}");
+        crosses.sort_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
+        let (selected, other) = (crosses[0], crosses[1]);
+        assert!(selected.2 >= 15.0 && other.2 >= 15.0, "size: {crosses:?}");
+        assert_eq!(selected.1, theme::ink(), "the selected tab's cross");
+        assert_eq!(other.1, theme::ink_dim(), "the other tab's cross");
+        // Clicking the second cross closes the second tab.
+        let at = other.0.center();
+        let click = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at)], &mut app, &ctx);
+        frame(vec![click(true)], &mut app, &ctx);
+        frame(vec![click(false)], &mut app, &ctx);
+        frame(vec![], &mut app, &ctx);
+        assert_eq!(app.shared.repeaters.lock().len(), 1, "one tab closed");
+    }
+
     /// A project with no Repeater tab (a fresh temporary one, or after the
     /// last tab is closed) shows an empty state; the view used to index the
     /// empty list and panic. Send and the editor shortcuts are safe too.
