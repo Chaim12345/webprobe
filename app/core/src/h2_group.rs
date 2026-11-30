@@ -31,7 +31,7 @@ pub fn run_single_connection(
         Err(e) => {
             on_result(
                 0,
-                send_group::finish_item(shared, first, &first.request, Err(e), None),
+                send_group::finish_item(shared, first, &first.request, Err(e.to_string()), None),
             );
             return SequenceEnd::Cancelled(0);
         }
@@ -148,8 +148,9 @@ pub fn run_parallel_single_packet(
             return SequenceEnd::Completed;
         }
     };
-    let run = send_group::open_conn(shared, &first.host, first.port, first.https, true).and_then(
-        |conn| {
+    let run = send_group::open_conn(shared, &first.host, first.port, first.https, true)
+        .map_err(String::from)
+        .and_then(|conn| {
             let mut conn = Conn::new(conn);
             let burst = conn.burst_frames(&reqs).map_err(|e| e.message())?;
             // The single packet: every stream's request in one write.
@@ -163,8 +164,7 @@ pub fn run_parallel_single_packet(
                 responses.push(conn.finish_stream(sid).map_err(|e| e.message()));
             }
             Ok((arrival, responses))
-        },
-    );
+        });
     let (arrival, responses) = match run {
         Ok(ok) => ok,
         Err(e) => {
