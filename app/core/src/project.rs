@@ -993,6 +993,11 @@ pub struct ProjectEditors {
     pub intruder_target: String,
     #[serde(default)]
     pub comparer_items: Vec<String>,
+    /// For a Comparer item whose text is lossy (a binary body or file), its
+    /// bytes in base64, by position in `comparer_items`; `None` for a text
+    /// item. Absent in older projects, whose binary items load as text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comparer_raws: Vec<Option<String>>,
     #[serde(default)]
     pub macro_name: String,
     #[serde(default)]
@@ -2247,6 +2252,7 @@ mod tests {
             editors: ProjectEditors {
                 intruder_target: "https://example.com".into(),
                 comparer_items: vec!["a".into(), "b".into()],
+                comparer_raws: Vec::new(),
                 macro_name: "Macro 1".into(),
                 macro_request: "GET /login HTTP/1.1\r\n\r\n".into(),
                 sequencer_manual: "tok1\ntok2".into(),
@@ -2332,6 +2338,25 @@ mod tests {
         assert_eq!(
             back.editors.comparer_items,
             vec!["a".to_string(), "b".to_string()]
+        );
+    }
+
+    #[test]
+    fn comparer_bytes_round_trip_and_older_projects_load_without_them() {
+        let mut data = sample();
+        data.editors.comparer_raws = vec![None, Some("AP/+QQ==".into())];
+        let back = import_json(&export_json(&data).unwrap()).unwrap();
+        assert_eq!(back.editors.comparer_raws, data.editors.comparer_raws);
+        // No bytes: the field is left out of the file, and a file without it
+        // still loads.
+        let plain = export_json(&sample()).unwrap();
+        assert!(!plain.contains("comparer_raws"));
+        assert!(
+            import_json(&plain)
+                .unwrap()
+                .editors
+                .comparer_raws
+                .is_empty()
         );
     }
 

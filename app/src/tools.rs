@@ -3185,6 +3185,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         editors: project::ProjectEditors {
             intruder_target: app.intr_target.clone(),
             comparer_items: app.comparer.items.clone(),
+            comparer_raws: app.comparer.saved_raws(),
             macro_name: app.macro_name.clone(),
             macro_request: app.macro_request.clone(),
             sequencer_manual: app.sequencer.manual.clone(),
@@ -3614,7 +3615,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     let ed = &data.editors;
     app.intr_target = ed.intruder_target.clone();
-    app.comparer.set_items(ed.comparer_items.clone());
+    app.comparer
+        .set_items_with_raws(ed.comparer_items.clone(), &ed.comparer_raws);
     if !ed.macro_name.is_empty() {
         app.macro_name = ed.macro_name.clone();
     }
