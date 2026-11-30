@@ -46,6 +46,7 @@ pub use webprobe_support::{
     variations, xss,
 };
 
+pub mod group_exchange;
 pub(crate) mod h2_group;
 #[cfg(test)]
 mod intruder_run_edge_tests;

@@ -6,9 +6,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::group_exchange::{self, GroupItem, GroupResult, SequenceEnd};
 use crate::h2::{self, Conn};
 use crate::net::{Shared, UpstreamConn};
-use crate::send_group::{self, GroupItem, GroupResult, SequenceEnd};
 
 /// Send every item over one h2 connection, in order. Opens the connection
 /// on the first item's target (single-connection groups pass validation
@@ -26,12 +26,18 @@ pub fn run_single_connection(
         return SequenceEnd::Cancelled(0);
     }
     let _tool = crate::net::tool_scope("Repeater");
-    let conn = match send_group::open_conn(shared, &first.host, first.port, first.https, true) {
+    let conn = match group_exchange::open_conn(shared, &first.host, first.port, first.https, true) {
         Ok(c) => c,
         Err(e) => {
             on_result(
                 0,
-                send_group::finish_item(shared, first, &first.request, Err(e.to_string()), None),
+                group_exchange::finish_item(
+                    shared,
+                    first,
+                    &first.request,
+                    Err(e.to_string()),
+                    None,
+                ),
             );
             return SequenceEnd::Cancelled(0);
         }
@@ -40,7 +46,7 @@ pub fn run_single_connection(
         // h2 without TLS (h2c) is not a Repeater group case.
         on_result(
             0,
-            send_group::finish_item(
+            group_exchange::finish_item(
                 shared,
                 first,
                 &first.request,
@@ -56,7 +62,7 @@ pub fn run_single_connection(
             return SequenceEnd::Cancelled(n);
         }
         let t0 = std::time::Instant::now();
-        let (req, hook, prepared) = match send_group::hooked(shared, item) {
+        let (req, hook, prepared) = match group_exchange::hooked(shared, item) {
             Ok((r, h)) => (r, h, Ok(())),
             Err(e) => (item.request.clone(), None, Err(e)),
         };
@@ -68,8 +74,9 @@ pub fn run_single_connection(
         let unknown = outcome
             .as_ref()
             .err()
-            .is_some_and(|e| send_group::unknown_host(e));
-        let mut r = send_group::finish_item(shared, item, &req, outcome.map(|r| (r, None)), hook);
+            .is_some_and(|e| group_exchange::unknown_host(e));
+        let mut r =
+            group_exchange::finish_item(shared, item, &req, outcome.map(|r| (r, None)), hook);
         r.elapsed = t0.elapsed();
         on_result(n, r);
         if unknown {
@@ -99,13 +106,13 @@ pub fn run_parallel_single_packet(
     let _tool = crate::net::tool_scope("Repeater");
     let total = items.len();
     // Transform every request first (cookie jar, session rules — the same
-    // two steps send_group::hooked applies) so the whole burst can go out
+    // two steps group_exchange::hooked applies) so the whole burst can go out
     // in one write.
     let mut requests = Vec::with_capacity(total);
     let mut hooks = Vec::with_capacity(total);
     let mut preparation_error = None;
     for item in items {
-        match send_group::hooked(shared, item) {
+        match group_exchange::hooked(shared, item) {
             Ok((req, hook)) => {
                 requests.push(req);
                 hooks.push(hook);
@@ -142,13 +149,13 @@ pub fn run_parallel_single_packet(
                 let hook = hooks[n].take();
                 on_result(
                     n,
-                    send_group::finish_item(shared, item, &req, Err(e.clone()), hook),
+                    group_exchange::finish_item(shared, item, &req, Err(e.clone()), hook),
                 );
             }
             return SequenceEnd::Completed;
         }
     };
-    let run = send_group::open_conn(shared, &first.host, first.port, first.https, true)
+    let run = group_exchange::open_conn(shared, &first.host, first.port, first.https, true)
         .map_err(String::from)
         .and_then(|conn| {
             let mut conn = Conn::new(conn);
@@ -173,7 +180,7 @@ pub fn run_parallel_single_packet(
                 let hook = hooks[n].take();
                 on_result(
                     n,
-                    send_group::finish_item(shared, item, &req, Err(e.clone()), hook),
+                    group_exchange::finish_item(shared, item, &req, Err(e.clone()), hook),
                 );
             }
             return SequenceEnd::Completed;
@@ -190,7 +197,7 @@ pub fn run_parallel_single_packet(
         let outcome = responses[n].clone().map(|r| (r, at));
         on_result(
             n,
-            send_group::finish_item(shared, item, &req, outcome, hook),
+            group_exchange::finish_item(shared, item, &req, outcome, hook),
         );
     }
     SequenceEnd::Completed
@@ -276,7 +283,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let got = Arc::new(crate::sync::Mutex::new(Vec::new()));
         let keep = got.clone();
-        let end = send_group::run_parallel(&shared, &items, &cancel, move |n, r| {
+        let end = run_parallel_single_packet(&shared, &items, &cancel, move |n, r| {
             keep.lock().push((n, r))
         });
         assert_eq!(end, SequenceEnd::Completed);
