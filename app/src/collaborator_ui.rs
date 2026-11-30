@@ -70,6 +70,17 @@ fn listener_notes(ui: &mut Ui, protocol: &str) {
     }
 }
 
+/// The text of the newest payload as "Copy to clipboard" copies it (with or
+/// without the server location, following the checkbox), or `None` before
+/// any was generated.
+fn last_payload_text(state: &CollaboratorState) -> Option<String> {
+    let last = state.payloads().last()?;
+    Some(crate::collaborator::payload_text(
+        &last.dns_name,
+        state.include_server,
+    ))
+}
+
 /// Burp's Collaborator tab (live 52685): onboarding until "Get started",
 /// then the client: Copy to clipboard / Poll now / "Include Collaborator
 /// server location", the interactions table and Description / Request to
@@ -146,6 +157,35 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
             );
         });
     });
+    // The payload last generated stays on screen with a copy button beside
+    // it, as in Burp: the toast fades, and a new payload would invalidate
+    // the old URL for correlation (#383).
+    if let Some(text) = last_payload_text(state) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Last payload:")
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&text)
+                        .monospace()
+                        .size(12.5)
+                        .color(theme::ink()),
+                )
+                .selectable(true),
+            );
+            if ui
+                .button("Copy again")
+                .on_hover_text("Copy this payload again without generating a new one")
+                .clicked()
+            {
+                ui.ctx().copy_text(text.clone());
+                crate::feedback::toast(crate::feedback::Level::Success, format!("Copied {text}"));
+            }
+        });
+    }
     ui.add_space(6.0);
     if state.ui_settings {
         egui::Frame::NONE
@@ -641,5 +681,57 @@ mod tests {
     fn dark_success_status_keeps_legacy_green() {
         assert_eq!(success_color(theme::Palette::Dark), c(theme::GOOD));
         assert_ne!(success_color(theme::Palette::Light), c(theme::GOOD));
+    }
+
+    /// #383: the generated payload stays on the tab, follows the "Include
+    /// Collaborator server location" checkbox, and "Copy again" does not
+    /// generate a new one.
+    #[test]
+    fn the_last_payload_stays_on_the_tab() {
+        let shared = webprobe_core::net::Shared::in_memory();
+        let mut state = CollaboratorState::new();
+        state.ui_started = true;
+        assert_eq!(last_payload_text(&state), None);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 600.0));
+        let texts = |state: &mut CollaboratorState| {
+            let mut found: Vec<String> = Vec::new();
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| show(state, ui, &shared));
+                });
+                found.clear();
+                for cs in &out.shapes {
+                    if let egui::epaint::Shape::Text(t) = &cs.shape {
+                        found.push(t.galley.text().to_string());
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+            found
+        };
+        let before = texts(&mut state);
+        assert!(!before.iter().any(|t| t == "Last payload:"), "{before:?}");
+        let payload = state.generate_payload();
+        state.include_server = false;
+        let short = crate::collaborator::payload_text(&payload.dns_name, false);
+        let shown = texts(&mut state);
+        assert!(shown.iter().any(|t| t == "Last payload:"), "{shown:?}");
+        assert!(shown.iter().any(|t| *t == short), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "Copy again"));
+        // With the server location the whole name is shown.
+        state.include_server = true;
+        let full = texts(&mut state);
+        assert!(full.iter().any(|t| *t == payload.dns_name), "{full:?}");
+        // Showing it generates nothing: the newest payload is the same one.
+        assert_eq!(state.payloads().len(), 1);
+        assert_eq!(
+            state.payloads().last().map(|p| p.token.clone()),
+            Some(payload.token)
+        );
     }
 }
