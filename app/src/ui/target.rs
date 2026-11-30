@@ -141,6 +141,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     let has_active = scan_total > 0 || busy;
     // Scan tasks have card ids 1000 + task id (0 and 1 are the live tasks).
     let task_list: Vec<crate::tasks::ScanTask> = app.shared.tasks.lock().clone();
+    let issue_owners = crate::scan::issue_owners(&app.shared);
+    let card_owns = |card: usize, issue: u64| match (card, issue_owners.get(&issue)) {
+        (1, None) => true,
+        (2, Some(0)) => true,
+        (card, Some(task)) if card >= 1000 => (card - 1000) as u64 == *task,
+        _ => false,
+    };
     let card_task = |id: usize| -> Option<&crate::tasks::ScanTask> {
         id.checked_sub(1000)
             .and_then(|t| task_list.iter().find(|x| x.id as usize == t))
@@ -521,7 +528,10 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             }
                             if id != 0 {
                                 ui.add_space(4.0);
-                                let v = counts(&|_| true);
+                                // Each card counts its own findings: a
+                                // scan task's, the direct scan's, or (the
+                                // live audit) what no scan reported.
+                                let v = counts(&|i| card_owns(id, i.id));
                                 ui.horizontal(|ui| {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -635,7 +645,14 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 );
                 ui.add_space(10.0);
                 match app.dash.sub {
-                    0 => dashboard_summary(app, ui, &all_issues),
+                    0 => {
+                        let own: Vec<_> = all_issues
+                            .iter()
+                            .filter(|i| card_owns(app.dash.task, i.id))
+                            .cloned()
+                            .collect();
+                        dashboard_summary(app, ui, &own)
+                    }
                     1 => {
                         let rows: Vec<net::HistEntry> = app
                             .shared
