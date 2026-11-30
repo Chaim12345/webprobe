@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="t d">
+<title id="t">WebProbe: prove the behavior, compete on parity</title><desc id="d">Burp feature workflows are compared against WebProbe, tested in labs, modeled where stateful, and protected with CI.</desc>
+<defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#071629"/><stop offset="1" stop-color="#17274b"/></linearGradient><linearGradient id="b" x2="1"><stop stop-color="#123c60"/><stop offset="1" stop-color="#0d2945"/></linearGradient><marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#66c8ff"/></marker></defs>
+<rect width="1600" height="900" rx="28" fill="url(#bg)"/><circle cx="1440" cy="70" r="260" fill="#2478b7" opacity=".10"/>
+<g font-family="Inter,Arial,sans-serif">
+<text x="72" y="88" fill="#f3f7ff" font-size="49" font-weight="800">WebProbe: prove the behavior. Compete on parity.</text>
+<text x="75" y="132" fill="#a7c1df" font-size="23">A practical assurance strategy for becoming a credible Burp alternative</text>
+<rect x="65" y="205" width="340" height="390" rx="22" fill="url(#b)" stroke="#3c9be0" stroke-width="3"/>
+<text x="235" y="255" text-anchor="middle" fill="#eff8ff" font-size="29" font-weight="700">Burp workflows</text>
+<g fill="#d9edff" font-size="22"><text x="105" y="315">01  Scanner</text><text x="105" y="362">02  Proxy / HTTP history</text><text x="105" y="409">03  Repeater / Intruder</text><text x="105" y="456">04  Sequencer / OAST</text><text x="105" y="503">05  Montoya / BChecks</text><text x="105" y="550">06  Projects / reporting</text></g>
+<path d="M415 400H475" stroke="#66c8ff" stroke-width="5" marker-end="url(#a)"/>
+<rect x="495" y="205" width="320" height="390" rx="22" fill="#10394b" stroke="#29c6c9" stroke-width="3"/>
+<text x="655" y="255" text-anchor="middle" fill="#e9ffff" font-size="29" font-weight="700">Differential QA</text>
+<g fill="#d7f9fa" font-size="21"><text x="540" y="325">• Pinned Burp version</text><text x="540" y="375">• Same loopback fixture</text><text x="540" y="425">• Request / response diff</text><text x="540" y="475">• Evidence + reproduction</text><text x="540" y="525">• Capability scorecard</text></g>
+<path d="M825 400H885" stroke="#66c8ff" stroke-width="5" marker-end="url(#a)"/>
+<rect x="905" y="205" width="300" height="390" rx="22" fill="#302752" stroke="#a18aff" stroke-width="3"/>
+<text x="1055" y="255" text-anchor="middle" fill="#f4edff" font-size="29" font-weight="700">Formal assurance</text>
+<g fill="#e6dcff" font-size="21"><text x="950" y="325">• TLA+ state machines</text><text x="950" y="375">• everystate exploration</text><text x="950" y="425">• Safety / liveness</text><text x="950" y="475">• Counterexample traces</text><text x="950" y="525">• Trace conformance</text></g>
+<path d="M1215 400H1270" stroke="#66c8ff" stroke-width="5" marker-end="url(#a)"/>
+<rect x="1290" y="245" width="245" height="140" rx="18" fill="#0b4438" stroke="#39d7a0" stroke-width="3"/>
+<text x="1412" y="300" text-anchor="middle" fill="#b2ffe1" font-size="25" font-weight="700">CI protected</text><text x="1412" y="340" text-anchor="middle" fill="#e0fff1" font-size="19">Regression gates</text>
+<rect x="1290" y="420" width="245" height="140" rx="18" fill="#49232e" stroke="#ff7387" stroke-width="3"/>
+<text x="1412" y="475" text-anchor="middle" fill="#ffc2cc" font-size="24" font-weight="700">Gap found</text><text x="1412" y="515" text-anchor="middle" fill="#ffe8ec" font-size="19">Fix + retest</text>
+<path d="M1412 570V655H800V690" fill="none" stroke="#8abde9" stroke-width="4" marker-end="url(#a)"/>
+<rect x="240" y="690" width="1120" height="112" rx="20" fill="#102d4b" stroke="#438fca" stroke-width="2"/>
+<text x="800" y="738" text-anchor="middle" fill="#f2f8ff" font-size="27" font-weight="700">Implement → compare → model critical state → regress → publish evidence</text>
+<text x="800" y="777" text-anchor="middle" fill="#a7c2df" font-size="20">Parity proves the workflow matches. Formal methods prove selected state guarantees.</text>
+<rect x="65" y="830" width="1470" height="43" rx="10" fill="#3d3218" stroke="#e7bd56"/>
+<text x="800" y="859" text-anchor="middle" fill="#ffe8a8" font-size="19" font-weight="700">A checked model is not proof of the Rust implementation — and is never a substitute for Burp differential tests.</text>
+</g></svg>
