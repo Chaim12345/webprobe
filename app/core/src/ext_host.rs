@@ -296,16 +296,65 @@ const MAX_STDERR_LINE: usize = 64 * 1024;
 /// up to `codec::MAX_BODY`.
 const MAX_BRIDGE_LINE: usize = crate::codec::MAX_BODY / 3 * 4 + 1024 * 1024;
 
+/// Why the sidecar JVM could not be started, or stopped answering. The text
+/// is what the Extensions tab and the event log show.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SidecarError {
+    /// The JVM, the Montoya API jar or the bridge classes are not available
+    /// (the resolver's account of what is missing and where it looked).
+    #[error("{0}")]
+    Resource(String),
+    #[error("Extension jar not found: {0}")]
+    JarNotFound(String),
+    #[error("bad class path: {0}")]
+    ClassPath(String),
+    #[error("could not write extension data: {0}")]
+    ExtensionData(String),
+    #[error("java launch failed: {0}")]
+    Launch(String),
+    #[error("sidecar stdin unavailable")]
+    StdinUnavailable,
+    #[error("sidecar stdout unavailable")]
+    StdoutUnavailable,
+    #[error("sidecar is dead")]
+    Dead,
+    #[error("sidecar closed stdout (extension load failure?)")]
+    StdoutClosed,
+    #[error("sidecar stdin closed")]
+    StdinClosed,
+    #[error("sidecar did not answer in time")]
+    Timeout,
+    #[error("unexpected ping reply: {0}")]
+    UnexpectedPing(String),
+    /// The extension did not load; the JVM's last lines say why.
+    #[error("{cause}; {}", .jvm.join(" | "))]
+    LoadFailed {
+        cause: Box<SidecarError>,
+        jvm: Vec<String>,
+    },
+}
+
+/// Callers that report text (the extension store, the Bambda runner) get it
+/// through this conversion.
+impl From<SidecarError> for String {
+    fn from(error: SidecarError) -> String {
+        error.to_string()
+    }
+}
+
 impl JavaSidecar {
     /// Launch without a host link (sendRequest fails, events go only to
     /// the Errors pane).
-    pub fn spawn(ext_jar: &str) -> Result<JavaSidecar, String> {
+    pub fn spawn(ext_jar: &str) -> Result<JavaSidecar, SidecarError> {
         Self::spawn_with(ext_jar, None)
     }
 
     /// Launches the sidecar JVM and waits for it to load the extension
     /// (the ping reply only comes back after `initialize()` completed).
-    pub fn spawn_with(ext_jar: &str, link: Option<Arc<HostLink>>) -> Result<JavaSidecar, String> {
+    pub fn spawn_with(
+        ext_jar: &str,
+        link: Option<Arc<HostLink>>,
+    ) -> Result<JavaSidecar, SidecarError> {
         Self::spawn_opts(ext_jar, link, SidecarOptions::for_this_session())
     }
 
@@ -314,22 +363,24 @@ impl JavaSidecar {
         ext_jar: &str,
         link: Option<Arc<HostLink>>,
         opts: SidecarOptions,
-    ) -> Result<JavaSidecar, String> {
+    ) -> Result<JavaSidecar, SidecarError> {
         // The Montoya API classes come from the jar the resolver finds; the
         // bridge is WebProbe's own source, embedded and written out.
-        let java = crate::paths::java().map_err(|m| m.to_string())?;
-        let api_jar = crate::paths::montoya_jar().map_err(|m| m.to_string())?;
+        let java = crate::paths::java().map_err(|m| SidecarError::Resource(m.to_string()))?;
+        let api_jar =
+            crate::paths::montoya_jar().map_err(|m| SidecarError::Resource(m.to_string()))?;
         if !std::path::Path::new(ext_jar).exists() {
-            return Err(format!("Extension jar not found: {ext_jar}"));
+            return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
-        let classes = crate::paths::montoya_bridge_classes(&java, &api_jar)?;
+        let classes = crate::paths::montoya_bridge_classes(&java, &api_jar)
+            .map_err(SidecarError::Resource)?;
         let mut cmd = Command::new(&java);
         let mut writable = crate::sandbox::default_writable();
         if opts.headless {
             cmd.arg("-Djava.awt.headless=true");
         }
         let cp = std::env::join_paths([api_jar.as_path(), classes.as_path()])
-            .map_err(|e| format!("bad class path: {e}"))?;
+            .map_err(|e| SidecarError::ClassPath(e.to_string()))?;
         cmd.arg("-cp").arg(cp).arg("MontoyaBridge");
         if opts.startup {
             cmd.arg("--startup");
@@ -341,7 +392,7 @@ impl JavaSidecar {
                 crate::util::now_secs()
             ));
             std::fs::write(&f, d.to_string())
-                .map_err(|e| format!("could not write extension data: {e}"))?;
+                .map_err(|e| SidecarError::ExtensionData(e.to_string()))?;
             cmd.arg("--data").arg(f);
         }
         if let Some(p) = opts
@@ -367,7 +418,7 @@ impl JavaSidecar {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("java launch failed: {e}"))?;
+            .map_err(|e| SidecarError::Launch(e.to_string()))?;
         let errors = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         if let Some(stderr) = child.stderr.take() {
             let errors = Arc::clone(&errors);
@@ -379,8 +430,8 @@ impl JavaSidecar {
                 }
             });
         }
-        let mut stdin = child.stdin.take().ok_or("sidecar stdin unavailable")?;
-        let stdout = BufReader::new(child.stdout.take().ok_or("sidecar stdout unavailable")?);
+        let mut stdin = child.stdin.take().ok_or(SidecarError::StdinUnavailable)?;
+        let stdout = BufReader::new(child.stdout.take().ok_or(SidecarError::StdoutUnavailable)?);
         let (to_bridge, writer_rx) = std::sync::mpsc::channel::<String>();
         crate::util::spawn_contained("ext_host", move || {
             for line in writer_rx {
@@ -517,7 +568,10 @@ impl JavaSidecar {
                 return Err(if tail.is_empty() {
                     e
                 } else {
-                    format!("{e}; {}", tail.join(" | "))
+                    SidecarError::LoadFailed {
+                        cause: Box::new(e),
+                        jvm: tail,
+                    }
                 });
             }
         }
@@ -525,7 +579,7 @@ impl JavaSidecar {
     }
 
     /// The name the extension gave itself (`extension().setName`).
-    fn ping(&self) -> Result<String, String> {
+    fn ping(&self) -> Result<String, SidecarError> {
         // The first ping waits for the JVM to compile the bridge and run the
         // extension's initialize(): about 20 s on an idle machine, over 60 s
         // under a build. Generous, but bounded.
@@ -539,7 +593,7 @@ impl JavaSidecar {
                 .and_then(|n| n.as_str())
                 .unwrap_or_default()
                 .to_string()),
-            other => Err(format!("unexpected ping reply: {other:?}")),
+            other => Err(SidecarError::UnexpectedPing(format!("{other:?}"))),
         }
     }
 
@@ -576,7 +630,7 @@ impl JavaSidecar {
         &self,
         msg: serde_json::Value,
         wait: std::time::Duration,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, SidecarError> {
         self.exchange_with(msg, wait, &mut |_, _| Err("no scan is running".into()))
     }
 
@@ -590,9 +644,9 @@ impl JavaSidecar {
         msg: serde_json::Value,
         wait: std::time::Duration,
         on_call: &mut dyn FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, String>,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, SidecarError> {
         if self.dead.load(Ordering::Relaxed) {
-            return Err("sidecar is dead".into());
+            return Err(SidecarError::Dead);
         }
         let kind = msg["type"].as_str().unwrap_or("").to_string();
         let lane = Lane::of(&kind);
@@ -608,7 +662,7 @@ impl JavaSidecar {
         };
         if closed {
             self.mark_dead("stdout closed");
-            return Err("sidecar closed stdout (extension load failure?)".into());
+            return Err(SidecarError::StdoutClosed);
         }
         let sent = self
             .to_bridge
@@ -618,7 +672,7 @@ impl JavaSidecar {
         if !sent {
             self.router.lock().pending.remove(&id);
             self.mark_dead("stdin closed");
-            return Err("sidecar stdin closed".into());
+            return Err(SidecarError::StdinClosed);
         }
         let mut deadline = std::time::Instant::now() + wait;
         let outcome = loop {
@@ -667,11 +721,11 @@ impl JavaSidecar {
                         ),
                     );
                 }
-                Err("sidecar did not answer in time".into())
+                Err(SidecarError::Timeout)
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 self.mark_dead("stdout closed");
-                Err("sidecar closed stdout (extension load failure?)".into())
+                Err(SidecarError::StdoutClosed)
             }
         }
     }
@@ -1546,7 +1600,7 @@ mod tests {
         }
         let sidecar = match JavaSidecar::spawn(jar) {
             Ok(s) => s,
-            Err(e) if e.contains("java launch failed") => {
+            Err(e) if matches!(e, SidecarError::Launch(_)) => {
                 eprintln!("skipping: no java toolchain ({e})");
                 return;
             }
@@ -1745,6 +1799,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #34: the sidecar's start and exchange failures are typed and read as
+    /// they always did.
+    #[test]
+    fn sidecar_errors_are_typed_and_keep_their_text() {
+        let texts = [
+            (
+                SidecarError::JarNotFound("x.jar".into()),
+                "Extension jar not found: x.jar",
+            ),
+            (SidecarError::ClassPath("bad".into()), "bad class path: bad"),
+            (
+                SidecarError::ExtensionData("disk full".into()),
+                "could not write extension data: disk full",
+            ),
+            (
+                SidecarError::Launch("no such file".into()),
+                "java launch failed: no such file",
+            ),
+            (SidecarError::StdinUnavailable, "sidecar stdin unavailable"),
+            (
+                SidecarError::StdoutUnavailable,
+                "sidecar stdout unavailable",
+            ),
+            (SidecarError::Dead, "sidecar is dead"),
+            (
+                SidecarError::StdoutClosed,
+                "sidecar closed stdout (extension load failure?)",
+            ),
+            (SidecarError::StdinClosed, "sidecar stdin closed"),
+            (SidecarError::Timeout, "sidecar did not answer in time"),
+            (
+                SidecarError::UnexpectedPing("Some(\"x\")".into()),
+                "unexpected ping reply: Some(\"x\")",
+            ),
+            (SidecarError::Resource("no JDK".into()), "no JDK"),
+        ];
+        for (error, text) in texts {
+            assert_eq!(error.to_string(), text);
+            assert_eq!(String::from(error), text);
+        }
+        // A load failure keeps the cause and the JVM's last lines apart, and
+        // reads as "cause; line | line".
+        let failed = SidecarError::LoadFailed {
+            cause: Box::new(SidecarError::StdoutClosed),
+            jvm: vec!["Exception in thread main".into(), "at X.init".into()],
+        };
+        assert_eq!(
+            failed.to_string(),
+            "sidecar closed stdout (extension load failure?); Exception in thread main | at X.init"
+        );
+        // Starting from a jar that is not there says so (or, without a JDK
+        // here, that the JVM is missing).
+        match JavaSidecar::spawn("/no/such/extension.jar") {
+            Err(SidecarError::JarNotFound(path)) => assert_eq!(path, "/no/such/extension.jar"),
+            Err(SidecarError::Resource(_)) => {}
+            Err(other) => panic!("unexpected: {other:?}"),
+            Ok(_) => panic!("started a sidecar from a jar that does not exist"),
+        }
+    }
+
     /// R-20: WebProbe is told of each registered hotkey, and firing one
     /// runs its handler with the message and selection it was pressed on;
     /// a request the handler sets comes back.
@@ -1874,7 +1988,10 @@ mod tests {
             ) {
                 Ok(sc) => sc,
                 Err(e) => {
-                    println!("BAPP {file} | LOAD FAILED | {}", e.replace('\n', " / "));
+                    println!(
+                        "BAPP {file} | LOAD FAILED | {}",
+                        e.to_string().replace('\n', " / ")
+                    );
                     continue;
                 }
             };
