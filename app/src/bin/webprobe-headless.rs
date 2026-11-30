@@ -16,7 +16,7 @@
 //!         (R-16). A script that fails to compile or throws prints its
 //!         error to stderr and the run continues unfiltered.
 //!
-//!     webprobe-headless scan URL... [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough]
+//!     webprobe-headless scan URL... [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print every
 //!         issue as one JSON object per line. --report also writes Burp's
@@ -41,7 +41,7 @@ use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -202,6 +202,16 @@ fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConf
 }
 
 /// Value of `--name V` in `args`, removing both.
+/// `--scan-concurrency N`: insertion points an active scan audits at once
+/// (1..=999; absent: 10, Burp's default).
+fn take_scan_concurrency(args: &mut Vec<String>) -> Option<usize> {
+    let value = take_opt(args, "--scan-concurrency")?;
+    match value.parse::<usize>() {
+        Ok(n) if (1..=net::MAX_SCAN_CONCURRENCY).contains(&n) => Some(n),
+        _ => usage_because("--scan-concurrency takes a number from 1 to 999"),
+    }
+}
+
 fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
     if i + 1 >= args.len() {
@@ -482,11 +492,15 @@ fn proxy(mut args: Vec<String>) {
     let bambda_filter = take_opt(&mut args, "--bambda-filter");
     let bambda_column = take_opt(&mut args, "--bambda-column");
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
+    let scan_concurrency = take_scan_concurrency(&mut args);
     let static_js = take_static_js(&mut args);
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
     static_js.apply(&shared);
     webprobe_core::scan_config::shared_config(&shared)
         .lock()
@@ -630,6 +644,7 @@ fn scan_urls(mut args: Vec<String>) {
         .map(|s| s.parse().unwrap_or_else(|_| usage()))
         .unwrap_or(10);
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
+    let scan_concurrency = take_scan_concurrency(&mut args);
     // AR-02: keep the scan as a project the desktop app can open.
     let project_file = take_opt(&mut args, "--project");
     // S-04: static JavaScript analysis (off unless asked for).
@@ -644,6 +659,9 @@ fn scan_urls(mut args: Vec<String>) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
     shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
     // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
     // too, not only in proxy mode.

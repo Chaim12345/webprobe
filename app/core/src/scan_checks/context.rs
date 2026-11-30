@@ -224,7 +224,7 @@ impl ScanCtx {
 }
 
 /// Scan-wide state that checks share across insertion points.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct ScanState {
     /// Markers injected so far, for the stored-echo pass: a marker that
     /// survives into a later response was persisted server-side

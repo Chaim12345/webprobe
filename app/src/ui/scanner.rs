@@ -236,6 +236,16 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
                 }
             });
         app.shared.scan_cfg.accuracy.store(acc, Ordering::SeqCst);
+        // AR-05: Burp's resource pool "Maximum concurrent requests".
+        let mut workers = app.shared.scan_cfg.concurrency();
+        ui.label(RichText::new("Concurrent requests").size(12.0).color(theme::ink_dim()));
+        if ui
+            .add(egui::DragValue::new(&mut workers).range(1..=net::MAX_SCAN_CONCURRENCY))
+            .on_hover_text("How many insertion points an active scan audits at once. 1 sends one request at a time, for targets that cannot take more.")
+            .changed()
+        {
+            app.shared.scan_cfg.concurrency.store(workers, Ordering::SeqCst);
+        }
         ui.add_space(16.0);
         let mut extra = app.shared.scan_cfg.extra_checks.load(Ordering::SeqCst);
         if ui
