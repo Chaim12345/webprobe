@@ -606,10 +606,10 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     let pane_h = ui.available_height();
     // The split detail is the message pane; keep at least 40% of the space for it.
     // Burp gives the message area a bit more than half of the tab.
-    if app.split_detail < 0.0 || app.split_detail == 260.0 {
-        app.split_detail = (pane_h * 0.58).max(260.0);
+    if app.detail.split < 0.0 || app.detail.split == 260.0 {
+        app.detail.split = (pane_h * 0.58).max(260.0);
     }
-    let table_h = (pane_h - app.split_detail.min(pane_h * 0.75)).max(120.0);
+    let table_h = (pane_h - app.detail.split.min(pane_h * 0.75)).max(120.0);
     // The column visibility is read inside the row closure, so it is snapshotted
     // here rather than borrowed from the table state the body mutably holds.
     let visible = app.hist.table.hidden.clone();
@@ -985,7 +985,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
             }
             "notes" => {
                 app.hist.sel = Some(e.id);
-                app.dock_sel = 1;
+                app.detail.dock_sel = 1;
             }
             cmd if cmd.starts_with("hl_") => {
                 let k = HIGHLIGHT_CMDS
@@ -1024,6 +1024,6 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         });
     }
     ui.add_space(2.0);
-    splitter(ui, &mut app.split_detail, pane_h);
+    splitter(ui, &mut app.detail.split, pane_h);
     detail(app, ui);
 }

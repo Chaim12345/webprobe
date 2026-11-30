@@ -225,7 +225,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     let status_h = 26.0;
     let body_h = (ui.available_height() - status_h).max(120.0);
     let dock_w = 32.0;
-    let side_w = if app.dock_sel < 2 { 330.0 } else { 0.0 };
+    let side_w = if app.detail.dock_sel < 2 { 330.0 } else { 0.0 };
     let mut rep_action: Option<crate::repeater_ops::RepAction> = None;
     // Request | response divider: draggable (Burp's split pane), kept in
     // the project layout as a fraction of the two panes' width.
@@ -404,7 +404,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             "rep_insp",
                             reqb.as_deref(),
                             resp.as_deref(),
-                            &mut app.insp_state,
+                            &mut app.detail.insp,
                             true,
                         ) {
                             let mut reps = app.shared.repeaters.lock();
@@ -421,8 +421,8 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         r.y_range(),
                         egui::Stroke::new(1.0, theme::line()),
                     );
-                    if let Some(i) = crate::msgpane::side_dock(ui, app.dock_sel) {
-                        app.dock_sel = if app.dock_sel == i { 2 } else { i };
+                    if let Some(i) = crate::msgpane::side_dock(ui, app.detail.dock_sel) {
+                        app.detail.dock_sel = if app.detail.dock_sel == i { 2 } else { i };
                     }
                 });
             });

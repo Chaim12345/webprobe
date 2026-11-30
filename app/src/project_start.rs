@@ -24,7 +24,7 @@ fn after_switch(app: &mut App, path: &str, what: &str) {
     app.target.site_cache_key.clear();
     app.hist.sel = None;
     project_files::note_used(path);
-    app.project_status = what.to_string();
+    app.proj.status = what.to_string();
     feedback::toast(Level::Success, format!("{what}: {path}"));
 }
 
@@ -50,7 +50,7 @@ pub fn open(app: &mut App, path: &str) -> Result<(), String> {
     project_files::check(p)?;
     save_current(app)?;
     let data = webprobe_core::project::load(p).map_err(|e| format!("{path}: {e}"))?;
-    app.project_path = path.to_string();
+    app.proj.path = path.to_string();
     crate::project_io::apply_project(app, &data, true);
     after_switch(app, path, "Opened project");
     Ok(())
@@ -91,7 +91,7 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
     if let Some(p) = path {
         // Compared as resolved paths: "./x.json" and "x.json" are one file,
         // also when it does not exist yet.
-        if resolved(p) == resolved(&app.project_path) {
+        if resolved(p) == resolved(&app.proj.path) {
             return Err(format!("{p} is the current project"));
         }
         if taken(p) {
@@ -136,7 +136,7 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
     crate::project_io::apply_project(app, &webprobe_core::project::ProjectData::default(), true);
     // Cross-response passive state (password tracking) is per project.
     app.shared.passive.clear();
-    app.project_path = target.clone();
+    app.proj.path = target.clone();
     if path.is_some() {
         // The switch has happened, so a failed first save can only be
         // reported, not aborted.
@@ -146,7 +146,7 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
         app.hist.cache_key.clear();
         app.target.site_cache_key.clear();
         app.hist.sel = None;
-        app.project_status = "temporary project".into();
+        app.proj.status = "temporary project".into();
         feedback::toast(Level::Success, "Temporary project started");
     }
     Ok(())
@@ -171,12 +171,12 @@ fn summary_line(s: &project_files::Summary) -> String {
 }
 
 pub fn window(app: &mut App, ctx: &egui::Context) {
-    if !app.chooser.open {
+    if !app.proj.chooser.open {
         return;
     }
     let mut shown = true;
     let mut action: Option<StartAction> = None;
-    let title = if app.chooser.at_start {
+    let title = if app.proj.chooser.at_start {
         "Welcome to WebProbe"
     } else {
         "Project"
@@ -188,9 +188,9 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui: &mut Ui| {
             ui.set_width(560.0);
-            if app.chooser.at_start {
+            if app.proj.chooser.at_start {
                 ui.label(RichText::new("Current project").strong());
-                ui.monospace(&app.project_path);
+                ui.monospace(&app.proj.path);
                 if ui.button("Continue with this project").clicked() {
                     action = Some(Box::new(|_| Ok(())));
                 }
@@ -209,19 +209,19 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             );
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut app.chooser.path)
+                    egui::TextEdit::singleline(&mut app.proj.chooser.path)
                         .hint_text("/path/to/project.json")
                         .desired_width(330.0)
                         .font(egui::TextStyle::Monospace),
                 );
-                let path = app.chooser.path.trim().to_string();
+                let path = app.proj.chooser.path.trim().to_string();
                 if ui
                     .add_enabled(!path.is_empty(), egui::Button::new("Check"))
                     .clicked()
                 {
                     let r = project_files::check(std::path::Path::new(&path))
                         .map_err(|e| e.to_string());
-                    app.chooser.checked = Some((path.clone(), r));
+                    app.proj.chooser.checked = Some((path.clone(), r));
                 }
                 if ui
                     .add_enabled(!path.is_empty(), egui::Button::new("Open"))
@@ -238,7 +238,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     action = Some(Box::new(move |app| new_project(app, Some(&p))));
                 }
             });
-            if let Some((p, r)) = &app.chooser.checked {
+            if let Some((p, r)) = &app.proj.chooser.checked {
                 let (text, colour) = match r {
                     Ok(s) => (format!("{p}: {}", summary_line(s)), theme::ink_dim()),
                     Err(e) => (e.clone(), crate::theme::c(theme::BAD)),
@@ -274,13 +274,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     if let Some(f) = action {
         match f(app) {
             Ok(()) => {
-                app.chooser.open = false;
-                app.chooser.checked = None;
+                app.proj.chooser.open = false;
+                app.proj.chooser.checked = None;
             }
             Err(e) => feedback::toast(Level::Error, e),
         }
     } else if !shown {
-        app.chooser.open = false;
+        app.proj.chooser.open = false;
     }
 }
 
@@ -295,7 +295,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::new(net::Shared::in_memory());
-        app.project_path = dir.join("original.json").display().to_string();
+        app.proj.path = dir.join("original.json").display().to_string();
         app.shared.push_history(net::HistEntry {
             id: 77,
             host: "previous-project.test".into(),
@@ -392,7 +392,7 @@ mod tests {
         let (mut app, dir) = session_with_traffic("new-temporary");
         new_project(&mut app, None).unwrap();
         assert_empty_session(&app);
-        assert_eq!(app.project_status, "temporary project");
+        assert_eq!(app.proj.status, "temporary project");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -418,13 +418,13 @@ mod tests {
     fn new_project_aborts_when_current_session_cannot_be_saved() {
         let (mut app, dir) = session_with_traffic("new-abort");
         let target = dir.join("new.json");
-        app.project_path = unsaveable_path(&dir);
+        app.proj.path = unsaveable_path(&dir);
         let err = new_project(&mut app, Some(target.to_str().unwrap())).unwrap_err();
         assert!(
             err.contains("could not be saved"),
             "unexpected error: {err}"
         );
-        assert!(app.project_path.ends_with("original.json"));
+        assert!(app.proj.path.ends_with("original.json"));
         assert_eq!(
             app.shared.history.snapshot().len(),
             1,
@@ -439,13 +439,13 @@ mod tests {
         let (mut app, dir) = session_with_traffic("open-abort");
         let target = dir.join("empty.json");
         project::save(&target, &project::ProjectData::default()).unwrap();
-        app.project_path = unsaveable_path(&dir);
+        app.proj.path = unsaveable_path(&dir);
         let err = open(&mut app, target.to_str().unwrap()).unwrap_err();
         assert!(
             err.contains("could not be saved"),
             "unexpected error: {err}"
         );
-        assert!(app.project_path.ends_with("original.json"));
+        assert!(app.proj.path.ends_with("original.json"));
         assert_eq!(
             app.shared.history.snapshot().len(),
             1,
@@ -464,7 +464,7 @@ mod tests {
         // The refusal happens before the leaving-save: the current project
         // file was never written.
         assert!(
-            !std::path::Path::new(&app.project_path).exists(),
+            !std::path::Path::new(&app.proj.path).exists(),
             "a refused switch still saved the session"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -477,7 +477,7 @@ mod tests {
         project::save(&target, &project::ProjectData::default()).unwrap();
         // The current session cannot be saved, so the refusal proves the
         // destination check runs before the save attempt.
-        app.project_path = unsaveable_path(&dir);
+        app.proj.path = unsaveable_path(&dir);
         let err = new_project(&mut app, Some(target.to_str().unwrap())).unwrap_err();
         assert!(err.contains("already exists"), "unexpected error: {err}");
         let _ = std::fs::remove_dir_all(dir);
@@ -486,7 +486,7 @@ mod tests {
     #[test]
     fn new_project_refuses_the_current_path() {
         let (mut app, dir) = session_with_traffic("new-same");
-        let current = app.project_path.clone();
+        let current = app.proj.path.clone();
         let err = new_project(&mut app, Some(&current)).unwrap_err();
         assert!(err.contains("current project"), "unexpected error: {err}");
         assert_eq!(app.shared.history.snapshot().len(), 1);

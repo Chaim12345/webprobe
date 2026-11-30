@@ -1003,7 +1003,7 @@ mod logger_menu_tests {
         let stored = |ctx: &egui::Context| {
             ctx.data_mut(|d| d.get_temp::<(String, u8)>(crate::settings_dialog::state_id()))
         };
-        app.settings_open = true;
+        app.shell.settings_open = true;
         run(&mut app, &ctx);
         // The user types a search and picks a scope; the dialog remembers it
         // while it is open.
@@ -1016,10 +1016,10 @@ mod logger_menu_tests {
         run(&mut app, &ctx);
         assert_eq!(stored(&ctx), Some(("hotkey".to_string(), 1)));
         // Closed (however): the next opening starts fresh.
-        app.settings_open = false;
+        app.shell.settings_open = false;
         run(&mut app, &ctx);
         assert_eq!(stored(&ctx), None);
-        app.settings_open = true;
+        app.shell.settings_open = true;
         run(&mut app, &ctx);
         assert_eq!(stored(&ctx), Some((String::new(), 0)));
     }

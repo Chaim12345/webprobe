@@ -59,9 +59,9 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         "go_to_previous_tab" => cycle_tab(app, -1),
         "go_to_next_tab" => cycle_tab(app, 1),
         "open_command_palette" => {
-            app.palette.open = true;
-            app.palette.query.clear();
-            app.palette.sel = 0;
+            app.shell.palette.open = true;
+            app.shell.palette.query.clear();
+            app.shell.palette.sel = 0;
         }
         _ => feedback::toast(
             feedback::Level::Info,

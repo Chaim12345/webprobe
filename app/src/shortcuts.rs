@@ -1054,7 +1054,7 @@ const SUPPORT_HINT: &str = "WebProbe does not have this Burp command yet";
 /// Dashboard-side hotkey settings panel. Owns the capture handshake so the
 /// table itself stays free of app state.
 pub fn settings_panel(app: &mut crate::App, ui: &mut Ui) {
-    if let Some(idx) = app.hotkey_capture {
+    if let Some(idx) = app.shell.hotkey_capture {
         let label = ACTIONS.get(idx).map(|d| d.label).unwrap_or("command");
         ui.label(
             RichText::new(format!(
@@ -1064,11 +1064,11 @@ pub fn settings_panel(app: &mut crate::App, ui: &mut Ui) {
             .color(c(theme::ORANGE)),
         );
     }
-    let mut notice = app.hotkey_notice.clone();
-    let pressed = settings_ui(ui, &mut app.shortcuts, &mut notice);
-    app.hotkey_notice = notice;
+    let mut notice = app.shell.hotkey_notice.clone();
+    let pressed = settings_ui(ui, &mut app.shell.shortcuts, &mut notice);
+    app.shell.hotkey_notice = notice;
     if pressed.is_some() {
-        app.hotkey_capture = pressed;
+        app.shell.hotkey_capture = pressed;
     }
     ui.label(
         RichText::new("Hotkeys are user settings: they apply to every project on this machine.")

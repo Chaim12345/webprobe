@@ -38,11 +38,11 @@ pub fn copy_path(project_path: &str) -> String {
 /// Project > Save copy: write the current state next to the project file
 /// without changing which file the project is saved to.
 pub fn save_project_copy(app: &mut App) {
-    let original = app.project_path.clone();
-    app.project_path = copy_path(&original);
-    let target = app.project_path.clone();
+    let original = app.proj.path.clone();
+    app.proj.path = copy_path(&original);
+    let target = app.proj.path.clone();
     let _ = crate::project_io::save_project(app, true);
-    app.project_path = original;
+    app.proj.path = original;
     if std::path::Path::new(&target).exists() {
         feedback::toast(Level::Success, format!("Project copy saved to {target}"));
     } else {
@@ -252,14 +252,14 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
 pub fn help_menu(app: &mut App, ui: &mut Ui) {
     off(ui, "WebProbe documentation");
     if ui.button("Getting started").clicked() {
-        app.onboarding_hidden = false;
+        app.shell.onboarding_hidden = false;
         app.tab = Tab::Dashboard;
         ui.close();
     }
     off(ui, "Using WebProbe");
     if ui.button("Keyboard shortcuts").clicked() {
-        app.settings_help = crate::ui::SettingsPane::Hotkeys;
-        app.settings_open = true;
+        app.shell.settings_help = crate::ui::SettingsPane::Hotkeys;
+        app.shell.settings_open = true;
         ui.close();
     }
     ui.separator();

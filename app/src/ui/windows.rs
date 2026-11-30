@@ -36,6 +36,7 @@ pub(crate) fn settings_window(app: &mut App, ctx: &egui::Context) {
 pub(crate) fn memory_usage(app: &mut App) -> (f64, f64) {
     let now = std::time::Instant::now();
     if app
+        .diag
         .mem_at
         .map(|t| now.duration_since(t).as_secs_f32() > 2.0)
         .unwrap_or(true)
@@ -48,10 +49,10 @@ pub(crate) fn memory_usage(app: &mut App) -> (f64, f64) {
             .process(pid)
             .map(|p| p.memory() as f64 / 1_048_576.0)
             .unwrap_or(0.0);
-        app.mem = (used, sys.total_memory() as f64 / 1_048_576.0);
-        app.mem_at = Some(now);
+        app.diag.mem = (used, sys.total_memory() as f64 / 1_048_576.0);
+        app.diag.mem_at = Some(now);
     }
-    app.mem
+    app.diag.mem
 }
 
 /// Burp's Event log: a window listing the application log, newest first.

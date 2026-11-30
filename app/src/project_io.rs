@@ -128,7 +128,7 @@ fn report_save_result(
 ) {
     match result {
         Ok(()) => {
-            app.project_status = format!("saved {target}");
+            app.proj.status = format!("saved {target}");
             if !quiet {
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
@@ -137,7 +137,7 @@ fn report_save_result(
             }
         }
         Err(e) => {
-            app.project_status = format!("save failed: {e}");
+            app.proj.status = format!("save failed: {e}");
             crate::feedback::toast(crate::feedback::Level::Error, format!("Save failed: {e}"));
         }
     }
@@ -438,8 +438,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             intruder_sub: Some(app.intr.sub),
             sequencer_sub: Some(app.sequencer.sub),
             dashboard_task: Some(app.dash.task),
-            dock: Some(app.dock_sel),
-            split_detail: Some(app.split_detail),
+            dock: Some(app.detail.dock_sel),
+            split_detail: Some(app.detail.split),
             rep_split: Some(app.repeater.split),
             map_split: Some(app.target.map_split),
             repeater_tab: Some(app.repeater.sel),
@@ -480,7 +480,7 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
             .display()
             .to_string()
     } else {
-        app.project_path.clone()
+        app.proj.path.clone()
     };
     let data = project_snapshot(app);
     if background {
@@ -710,18 +710,18 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {
-    match project::load(std::path::Path::new(&app.project_path)) {
+    match project::load(std::path::Path::new(&app.proj.path)) {
         Ok(data) => {
             apply_project(app, &data, true);
-            app.project_status = format!("restored {}", app.project_path);
+            app.proj.status = format!("restored {}", app.proj.path);
             if !quiet {
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
-                    format!("Project restored from {}", app.project_path),
+                    format!("Project restored from {}", app.proj.path),
                 );
             }
         }
-        Err(e) => app.project_status = format!("restore failed: {e}"),
+        Err(e) => app.proj.status = format!("restore failed: {e}"),
     }
 }
 
@@ -879,10 +879,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.dash.task = v.min(2);
     }
     if let Some(v) = l.dock {
-        app.dock_sel = v.min(2);
+        app.detail.dock_sel = v.min(2);
     }
     if let Some(v) = l.split_detail {
-        app.split_detail = v.clamp(80.0, 2000.0);
+        app.detail.split = v.clamp(80.0, 2000.0);
     }
     if let Some(v) = l.rep_split {
         app.repeater.split = v.clamp(0.15, 0.85);
@@ -1001,7 +1001,7 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
                 .color(theme::ink_faint()),
         );
         ui.add(
-            egui::TextEdit::singleline(&mut app.project_path)
+            egui::TextEdit::singleline(&mut app.proj.path)
                 .desired_width(330.0)
                 .font(egui::TextStyle::Monospace),
         );
@@ -1012,8 +1012,8 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
             restore_project(app, false);
         }
     });
-    if !app.project_status.is_empty() {
-        hint(ui, &app.project_status);
+    if !app.proj.status.is_empty() {
+        hint(ui, &app.proj.status);
     }
     burp_options_json(app, ui);
 }
