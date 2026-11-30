@@ -130,12 +130,14 @@ pub fn sort_rows<R>(rows: &mut [R], state: &TableState, key: impl Fn(&R, usize) 
     if state.sort_col == usize::MAX || rows.len() < 2 {
         return;
     }
-    rows.sort_by(|a, b| {
-        let ka = key(a, state.sort_col);
-        let kb = key(b, state.sort_col);
-        let ord = ka.cmp(&kb);
-        if state.sort_asc { ord } else { ord.reverse() }
-    });
+    // The key of each row is built once, not at every comparison: at 50,000
+    // rows that is 50,000 strings instead of about 1.6 million (AR-07). Both
+    // directions keep equal rows in the order they came in.
+    if state.sort_asc {
+        rows.sort_by_cached_key(|r| key(r, state.sort_col));
+    } else {
+        rows.sort_by_cached_key(|r| std::cmp::Reverse(key(r, state.sort_col)));
+    }
 }
 
 /// Filter rows by a case-insensitive substring over `text`.
@@ -156,6 +158,50 @@ pub fn filter_rows<R: Clone>(
 
 /// What a column header tells assistive technology: its label, and for the
 /// sorted column the direction as its value.
+/// Put `fresh` rows into `old`, which [`sort_rows`] already ordered with
+/// the same `state` and `key`, giving what sorting all of them would give
+/// when the fresh rows came first in the unsorted input (new traffic on
+/// top). Each fresh row costs a binary search, not a sort of the table:
+/// a sorted table used to be rebuilt for every new row (AR-07).
+pub fn merge_sorted_rows<R>(
+    old: Vec<R>,
+    mut fresh: Vec<R>,
+    state: &TableState,
+    key: impl Fn(&R, usize) -> String,
+) -> Vec<R> {
+    if state.sort_col == usize::MAX {
+        fresh.extend(old);
+        return fresh;
+    }
+    let (col, asc) = (state.sort_col, state.sort_asc);
+    sort_rows(&mut fresh, state, &key);
+    // Where each fresh row goes: before the first old row that does not
+    // sort ahead of it, so it lands in front of old rows with an equal key.
+    let at: Vec<usize> = fresh
+        .iter()
+        .map(|row| {
+            let k = key(row, col);
+            old.partition_point(|o| {
+                let ord = key(o, col).cmp(&k);
+                if asc { ord.is_lt() } else { ord.is_gt() }
+            })
+        })
+        .collect();
+    let mut out = Vec::with_capacity(old.len() + fresh.len());
+    let mut fresh = fresh.into_iter().zip(at).peekable();
+    for (i, row) in old.into_iter().enumerate() {
+        while let Some((_, pos)) = fresh.peek() {
+            if *pos > i {
+                break;
+            }
+            out.extend(fresh.next().map(|f| f.0));
+        }
+        out.push(row);
+    }
+    out.extend(fresh.map(|f| f.0));
+    out
+}
+
 fn header_info(label: &str, sorted_ascending: Option<bool>) -> egui::WidgetInfo {
     egui::WidgetInfo {
         current_text_value: sorted_ascending.map(|ascending| {
@@ -864,6 +910,37 @@ mod tests {
         sort_rows(&mut data, &state, |r, _| r.1.clone());
         assert_eq!(data[0].1, "GET");
         assert_eq!(data[2].1, "POST");
+    }
+
+    /// AR-07: merging new rows into a sorted table gives exactly what
+    /// sorting everything gives, ties included, in both directions.
+    #[test]
+    fn merging_new_rows_equals_sorting_all_of_them() {
+        // (key, arrival number); a small key range forces ties.
+        let row = |n: u32| ((n.wrapping_mul(2654435761) >> 7) % 9, n);
+        let key = |r: &(u32, u32), _: usize| format!("{:03}", r.0);
+        for asc in [true, false] {
+            let mut st = TableState::sorted();
+            st.sort_col = 0;
+            st.sort_asc = asc;
+            // The table as built so far: newest first, then sorted.
+            let mut table: Vec<(u32, u32)> = (0..200).rev().map(row).collect();
+            sort_rows(&mut table, &st, key);
+            let mut seen = 200;
+            for batch in [1u32, 3, 1, 17, 2] {
+                let fresh: Vec<(u32, u32)> = (seen..seen + batch).rev().map(row).collect();
+                seen += batch;
+                table = merge_sorted_rows(table, fresh, &st, key);
+                let mut all: Vec<(u32, u32)> = (0..seen).rev().map(row).collect();
+                sort_rows(&mut all, &st, key);
+                assert_eq!(table, all, "asc={asc} after {seen} rows");
+            }
+        }
+        // Unsorted: new rows go on top.
+        let merged = merge_sorted_rows(vec![2, 1], vec![4, 3], &TableState::sorted(), |r, _| {
+            r.to_string()
+        });
+        assert_eq!(merged, [4, 3, 2, 1]);
     }
 
     #[test]

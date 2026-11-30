@@ -1513,7 +1513,7 @@
       "acceptance": "F11: one engine-to-UI event channel instead of five polled/diffed channels; append-only history view before histories grow past ~50k rows.",
       "effort": "M",
       "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: history.rows_since is already append-only; reopen only with a measurement at about 50k rows (#259)."
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: history.rows_since is already append-only; reopen only with a measurement at about 50k rows (#259). Measured the same day at 50,000 rows (test history_view_cost_at_50k_rows, run by hand): a history table sorted by a column was rebuilt for every new request, 137 ms sorted by URL. Sort keys are now built once per row (68 ms for a full rebuild) and new rows are merged into the sorted view (11 ms for one row). Not measured: Logger, site map and the other tables; an event channel was not built."
     },
     {
       "id": "AR-08",
