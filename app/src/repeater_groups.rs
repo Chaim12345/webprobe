@@ -334,7 +334,9 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
                     host,
                     port,
                     https: r.https,
-                    request: r.request.clone().into_bytes(),
+                    // AR-09: a binary body goes out as its bytes, not as
+                    // the editor's lossy text.
+                    request: app.repeater.wire(r.id, &r.request),
                     http2: crate::repeater_ops::is_http2(&r.request),
                     websocket: r.ws.is_some(),
                 }

@@ -225,7 +225,69 @@ pub struct RepeaterState {
     /// store their own views, so this structural change removes no state.
     pub view: usize,
     pub req_view: usize,
+    /// AR-09: the bytes of each tab's binary request body, by tab id. The
+    /// editor holds text, and two different bodies can read the same there
+    /// (`ff` and `fe` are both U+FFFD), so the text alone cannot say which
+    /// bytes a tab holds.
+    pub bodies: std::collections::HashMap<u64, Vec<u8>>,
 }
+
+/// Where the body of request text starts.
+fn body_at(request: &str) -> Option<usize> {
+    request.find("\r\n\r\n").map(|i| i + 4)
+}
+
+impl RepeaterState {
+    /// This tab's own bytes for `request`, when its body text is still
+    /// their lossy view.
+    fn own_body(&self, tab: u64, request: &str) -> Option<(usize, &[u8])> {
+        let start = body_at(request)?;
+        let body = self.bodies.get(&tab)?;
+        (String::from_utf8_lossy(body) == request[start..]).then_some((start, body.as_slice()))
+    }
+
+    /// Take the bytes now remembered for `request` as this tab's: after the
+    /// tab was made, or its editor changed the message (a hex edit can
+    /// change a byte without changing the text).
+    pub fn capture_body(&mut self, tab: u64, request: &str) {
+        match crate::util::binary_body_of(request.as_bytes()) {
+            Some(body) => self.bodies.insert(tab, body),
+            None => self.bodies.remove(&tab),
+        };
+    }
+
+    /// Before a tab's request is shown or sent: make its own bytes the ones
+    /// remembered for that text, whatever another tab with the same text
+    /// did since. A tab seen for the first time takes what is remembered.
+    pub fn sync_body(&mut self, tab: u64, request: &str) {
+        match self.own_body(tab, request) {
+            Some((start, body)) => {
+                if crate::util::binary_body_of(request.as_bytes()).as_deref() != Some(body) {
+                    let raw = [&request.as_bytes()[..start], body].concat();
+                    crate::util::remember_binary_body(&raw);
+                }
+            }
+            None => self.capture_body(tab, request),
+        }
+    }
+
+    /// The bytes to send or save for a tab's request text.
+    pub fn wire(&self, tab: u64, request: &str) -> Vec<u8> {
+        match self.own_body(tab, request) {
+            Some((start, body)) => [&request.as_bytes()[..start], body].concat(),
+            None => crate::util::restore_binary_body(request.as_bytes()),
+        }
+    }
+
+    /// The binary body to store with a saved tab, if it has one.
+    pub fn body_of(&self, tab: u64, request: &str) -> Option<Vec<u8>> {
+        match self.own_body(tab, request) {
+            Some((_, body)) => Some(body.to_vec()),
+            None => crate::util::binary_body_of(request.as_bytes()),
+        }
+    }
+}
+
 impl Default for RepeaterState {
     fn default() -> Self {
         Self {
@@ -240,6 +302,7 @@ impl Default for RepeaterState {
             sel: 0,
             view: 0,
             req_view: 1,
+            bodies: Default::default(),
         }
     }
 }
@@ -258,5 +321,56 @@ mod tests {
         assert_eq!(state.sel, 0);
         assert_eq!(state.view, 0);
         assert_eq!(state.req_view, 1);
+    }
+}
+
+#[cfg(test)]
+mod repeater_body_tests {
+    use super::RepeaterState;
+    use crate::util;
+
+    /// AR-09 (#240): two tabs whose requests are the same text (same head,
+    /// bodies that read as the same lossy character) each send and save
+    /// their own bytes, in whichever order they are shown, edited or sent.
+    #[test]
+    fn tabs_with_the_same_request_text_keep_their_own_body_bytes() {
+        let head = "POST /ar09-same-head HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n\r\n";
+        let raw = |b: u8| [head.as_bytes(), &[b]].concat();
+        let text = format!("{head}\u{fffd}");
+        let mut st = RepeaterState::default();
+        // Tab 1 is made from a capture ending ff, tab 2 from one ending fe.
+        util::remember_binary_body(&raw(0xff));
+        st.capture_body(1, &text);
+        util::remember_binary_body(&raw(0xfe));
+        st.capture_body(2, &text);
+        assert_eq!(st.wire(1, &text), raw(0xff));
+        assert_eq!(st.wire(2, &text), raw(0xfe));
+        assert_eq!(st.body_of(1, &text), Some(vec![0xff]));
+
+        // Showing or sending tab 1 makes the Hex tab and the send worker
+        // (which only have the text) see tab 1's byte; then tab 2's.
+        st.sync_body(1, &text);
+        assert_eq!(util::restore_binary_body(text.as_bytes()), raw(0xff));
+        st.sync_body(2, &text);
+        assert_eq!(util::restore_binary_body(text.as_bytes()), raw(0xfe));
+
+        // A hex edit in tab 1 that leaves the text as it was.
+        st.sync_body(1, &text);
+        let mut edited = text.clone();
+        assert!(crate::msgpane::set_hex_byte(&mut edited, head.len(), "fd"));
+        assert_eq!(edited, text);
+        st.capture_body(1, &edited);
+        assert_eq!(st.wire(1, &text), raw(0xfd));
+        assert_eq!(st.wire(2, &text), raw(0xfe), "tab 2 is untouched");
+
+        // A body typed over as text is sent as typed and holds no bytes.
+        let typed = format!("{head}a");
+        st.sync_body(1, &typed);
+        assert_eq!(st.wire(1, &typed), typed.as_bytes());
+        assert_eq!(st.body_of(1, &typed), None);
+        // A tab first seen takes what is remembered for its text: the
+        // newest, which is tab 1's hex edit.
+        st.sync_body(3, &text);
+        assert_eq!(st.wire(3, &text), raw(0xfd));
     }
 }

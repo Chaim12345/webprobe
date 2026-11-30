@@ -249,10 +249,16 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         .repeater
                         .sel
                         .min(app.shared.repeaters.lock().len().saturating_sub(1));
-                    let (mut text, has_resp) = {
+                    let (tab_id, mut text, has_resp) = {
                         let reps = app.shared.repeaters.lock();
-                        (reps[i].request.clone(), reps[i].response.is_some())
+                        (
+                            reps[i].id,
+                            reps[i].request.clone(),
+                            reps[i].response.is_some(),
+                        )
                     };
+                    // AR-09: the Hex tab and Send use this tab's own bytes.
+                    app.repeater.sync_body(tab_id, &text);
                     app.repeater.req_pane.live_url_encode = app.rops.url_encode_live;
                     // E-03: Burp's request-editor context menu.
                     let rops = &mut app.rops;
@@ -359,12 +365,16 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         body_h,
                         Some(&mut menu),
                     ) {
+                        app.repeater.capture_body(tab_id, &text);
                         app.shared.repeaters.lock()[i].request = text;
                     }
-                    // An extension action that set the editor's request.
+                    // An extension action that set the editor's request; a
+                    // binary body it gave is kept as bytes (AR-09).
                     if let Some(raw) = ext_edit {
-                        app.shared.repeaters.lock()[i].request =
-                            String::from_utf8_lossy(&raw).into_owned();
+                        let text = String::from_utf8_lossy(&raw).into_owned();
+                        util::remember_binary_body(&raw);
+                        app.repeater.capture_body(tab_id, &text);
+                        app.shared.repeaters.lock()[i].request = text;
                     }
                 });
                 strip.cell(|ui| {
@@ -499,6 +509,8 @@ pub(crate) fn repeater_send(app: &mut App) {
     if app.repeater.update_cl {
         let mut reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
+        // The length is that of this tab's own bytes (AR-09).
+        app.repeater.sync_body(reps[i].id, &reps[i].request);
         let fixed = update_content_length(&reps[i].request);
         reps[i].request = fixed;
     }
@@ -534,6 +546,9 @@ pub(crate) fn repeater_send(app: &mut App) {
         }
         (r.id, r.request.clone(), r.host.clone(), r.port, r.https)
     };
+    // AR-09: the worker restores the body from what is remembered for this
+    // text; make that this tab's bytes.
+    app.repeater.sync_body(tab_id, &request);
     let r#gen = app.shared.rep.begin(tab_id);
     let sh = app.shared.clone();
     // E-02: Repeater settings > Follow redirections / Process cookies.
