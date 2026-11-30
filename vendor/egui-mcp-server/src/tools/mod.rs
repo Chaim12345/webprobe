@@ -34,8 +34,16 @@ pub fn success_response(message: impl Into<String>) -> ToolResult {
 }
 
 /// Helper to create an error JSON response
+///
+/// Tool handlers return plain strings through rmcp's generated router, so the
+/// MCP `isError` flag is always false. The body therefore states the failure
+/// explicitly (`success: false`, `is_error: true`) and carries a stable
+/// `error` code plus a human-readable `message`; clients must inspect the
+/// body instead of relying on `isError`.
 pub fn error_response(error_type: &str, message: impl Into<String>) -> ToolResult {
     json!({
+        "success": false,
+        "is_error": true,
         "error": error_type,
         "message": message.into()
     })
@@ -48,6 +56,29 @@ pub fn not_connected_error() -> ToolResult {
         "not_connected",
         "No egui application socket found. Make sure the egui app is running with egui-mcp-client.",
     )
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::{error_response, success_response};
+
+    #[test]
+    fn error_body_is_self_describing() {
+        let body: serde_json::Value =
+            serde_json::from_str(&error_response("ipc_timeout", "no reply")).expect("valid json");
+        assert_eq!(body["success"], false);
+        assert_eq!(body["is_error"], true);
+        assert_eq!(body["error"], "ipc_timeout");
+        assert_eq!(body["message"], "no reply");
+    }
+
+    #[test]
+    fn success_body_stays_successful() {
+        let body: serde_json::Value =
+            serde_json::from_str(&success_response("clicked")).expect("valid json");
+        assert_eq!(body["success"], true);
+        assert!(body.get("is_error").is_none());
+    }
 }
 
 /// Helper to create a "not available on this platform" error response
