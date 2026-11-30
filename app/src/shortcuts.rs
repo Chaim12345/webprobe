@@ -223,21 +223,21 @@ pub const ACTIONS: &[ActionDef] = &[
         "Search in editor",
         "Search text",
         "Ctrl+S",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_go_to_previous_search_match",
         "Previous search result in editor",
         "Search text",
         "Ctrl+Comma",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_go_to_next_search_match",
         "Next search result in editor",
         "Search text",
         "Ctrl+Period",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_url_decode",
@@ -300,7 +300,7 @@ pub const ACTIONS: &[ActionDef] = &[
         "Delete line",
         "Edit",
         "Ctrl+D",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_go_to_previous_word",

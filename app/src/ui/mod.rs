@@ -156,8 +156,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     } else {
-        // A convert-selection hotkey no editor took last frame is dropped.
-        crate::msgpane::request_transform(None);
+        // An editor hotkey no editor took last frame is dropped.
+        crate::msgpane::request_command(None);
         for idx in app.shell.shortcuts.handle(ctx) {
             run_shortcut(app, idx);
         }
