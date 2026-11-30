@@ -926,6 +926,45 @@ mod logger_menu_tests {
         );
     }
 
+    /// #386: Settings opens with an empty search, not the one left when it
+    /// was closed.
+    #[test]
+    fn settings_opens_with_an_empty_search() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let run = |app: &mut App, ctx: &egui::Context| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| crate::settings_dialog::window(app, ui.ctx()));
+            out.drop_without_applying_deltas();
+        };
+        let stored = |ctx: &egui::Context| {
+            ctx.data_mut(|d| d.get_temp::<(String, u8)>(crate::settings_dialog::state_id()))
+        };
+        app.settings_open = true;
+        run(&mut app, &ctx);
+        // The user types a search and picks a scope; the dialog remembers it
+        // while it is open.
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                crate::settings_dialog::state_id(),
+                ("hotkey".to_string(), 1u8),
+            )
+        });
+        run(&mut app, &ctx);
+        assert_eq!(stored(&ctx), Some(("hotkey".to_string(), 1)));
+        // Closed (however): the next opening starts fresh.
+        app.settings_open = false;
+        run(&mut app, &ctx);
+        assert_eq!(stored(&ctx), None);
+        app.settings_open = true;
+        run(&mut app, &ctx);
+        assert_eq!(stored(&ctx), Some((String::new(), 0)));
+    }
+
     /// A project with no Repeater tab (a fresh temporary one, or after the
     /// last tab is closed) shows an empty state; the view used to index the
     /// empty list and panic. Send and the editor shortcuts are safe too.

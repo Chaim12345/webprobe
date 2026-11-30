@@ -655,13 +655,21 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
     }
 }
 
+/// Where the dialog keeps its search text and scope pill between frames.
+pub(crate) fn state_id() -> egui::Id {
+    egui::Id::unique("settings_dialog_state")
+}
+
 pub fn window(app: &mut App, ctx: &egui::Context) {
     if !app.settings_open {
+        // However it was closed, the next opening starts fresh: an empty
+        // search and the whole tree, as Burp's does (#386).
+        ctx.data_mut(|d| d.remove::<(String, u8)>(state_id()));
         return;
     }
     let mut open = app.settings_open;
     let mut close = false;
-    let state_id = egui::Id::unique("settings_dialog_state");
+    let state_id = state_id();
     let (mut query, mut pill): (String, u8) =
         ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
     egui::Window::new("Settings")
