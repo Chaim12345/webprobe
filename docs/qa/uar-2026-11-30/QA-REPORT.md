@@ -26,7 +26,7 @@ where the injected click was not enough. Traffic came from
 | Menus (6 top menus) | M01-M06, MA1-MA7 | 13/13 |
 
 Full row-by-row evidence: `TEST-MATRIX.md`. Screenshots: `storybook/shots/`
-(161 images, one or more per check).
+(one or more per check).
 
 ## Does the app do the job a Burp user expects?
 
