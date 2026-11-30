@@ -645,6 +645,45 @@ mod logger_menu_tests {
         assert!(log_row_entry(&shared, &row).is_none());
     }
 
+    /// A project with no Repeater tab (a fresh temporary one, or after the
+    /// last tab is closed) shows an empty state; the view used to index the
+    /// empty list and panic. Send and the editor shortcuts are safe too.
+    #[test]
+    fn the_repeater_view_with_no_tabs_shows_an_empty_state() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.repeaters.lock().clear();
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let mut texts = String::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| repeater(&mut app, ui));
+            });
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push_str(t.galley.text());
+                    texts.push('\n');
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert!(texts.contains("No Repeater tabs"), "{texts}");
+        // Nothing to send, and the helpers that index the list are guarded.
+        repeater_send(&mut app);
+        assert!(!app.shared.rep.is_busy());
+        assert!(!crate::repeater_ops::load_redirect(&mut app));
+        assert!(app.shared.repeaters.lock().is_empty());
+        assert_eq!(crate::repeater_ops::selected(0, 0), None);
+        assert_eq!(crate::repeater_ops::selected(5, 0), None);
+        assert_eq!(crate::repeater_ops::selected(5, 3), Some(2));
+        assert_eq!(crate::repeater_ops::selected(1, 3), Some(1));
+    }
+
     /// Real egui frames: right-click a Logger row and the menu opens with
     /// Burp's Send to Organizer / Repeater entries.
     #[test]

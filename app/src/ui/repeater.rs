@@ -23,6 +23,27 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         crate::repeater_ops::ws_repeater_view(app, ui, id);
         return;
     }
+    // A new project has no tab (and the last one can be closed): show how to
+    // get one instead of indexing an empty list.
+    if app.shared.repeaters.lock().is_empty() {
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("No Repeater tabs")
+                    .strong()
+                    .size(15.0)
+                    .color(theme::ink()),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Click + to open one, or send a request here from Proxy history (Ctrl+R).",
+                )
+                .color(theme::ink_faint()),
+            );
+        });
+        return;
+    }
 
     let busy = app.shared.rep.is_busy();
     let (target, result_line, https) = {
@@ -472,6 +493,9 @@ pub(crate) fn update_content_length(req: &str) -> String {
 }
 
 pub(crate) fn repeater_send(app: &mut App) {
+    if app.shared.repeaters.lock().is_empty() {
+        return;
+    }
     if app.repeater.update_cl {
         let mut reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
