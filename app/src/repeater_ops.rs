@@ -1645,6 +1645,10 @@ pub(crate) fn selected(sel: usize, len: usize) -> Option<usize> {
     len.checked_sub(1).map(|last| sel.min(last))
 }
 
+/// The glyph and size of a Repeater tab's close cross.
+pub(crate) const CLOSE_CROSS: &str = "\u{00d7}";
+pub(crate) const CLOSE_CROSS_SIZE: f32 = 16.0;
+
 pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
     let tabs: Vec<(u64, String)> = app
         .shared
@@ -1737,14 +1741,22 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
                                 crate::repeater_groups::menu_section(ui, app, i);
                             });
                     }
+                    // Large enough to find at 100% zoom, in the ink colour on the
+                    // selected tab and the dim ink on the others (#382).
+                    let cross = if app.repeater.sel == i {
+                        theme::ink()
+                    } else {
+                        theme::ink_dim()
+                    };
                     if ui
                         .add(
-                            egui::Label::new(
-                                RichText::new("\u{00d7}")
-                                    .size(12.0)
-                                    .color(theme::ink_faint()),
+                            egui::Button::new(
+                                RichText::new(CLOSE_CROSS)
+                                    .size(CLOSE_CROSS_SIZE)
+                                    .color(cross),
                             )
-                            .sense(egui::Sense::click()),
+                            .frame(false)
+                            .min_size(egui::vec2(18.0, 18.0)),
                         )
                         .on_hover_text("Close tab")
                         .clicked()
