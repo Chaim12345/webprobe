@@ -503,6 +503,33 @@ mod suite {
         assert_eq!(crate::ui::add_marker("ab", (1, 1)), "a\u{00A7}\u{00A7}b");
     }
 
+    /// AR-09: two proxied requests (absolute form, Proxy-Connection) whose
+    /// binary bodies read as the same lossy text each get their own bytes
+    /// back when their tool text is sent.
+    #[test]
+    fn tool_requests_with_the_same_lossy_body_keep_their_own_bytes() {
+        let raw = |path: &str, body: u8| {
+            let mut r = format!(
+                "POST http://h:1{path} HTTP/1.1\r\nHost: h:1\r\nProxy-Connection: Keep-Alive\r\n\r\n"
+            )
+            .into_bytes();
+            r.push(body);
+            r
+        };
+        let a = crate::ui::request_for_tools(&raw("/ar09-tool-a", 0xff));
+        let b = crate::ui::request_for_tools(&raw("/ar09-tool-b", 0xfe));
+        assert!(a.ends_with('\u{fffd}') && b.ends_with('\u{fffd}'));
+        let sent_a = webprobe_core::util::restore_binary_body(a.as_bytes());
+        let sent_b = webprobe_core::util::restore_binary_body(b.as_bytes());
+        assert_eq!(
+            sent_a.last(),
+            Some(&0xff),
+            "the first tab sends its own byte"
+        );
+        assert_eq!(sent_b.last(), Some(&0xfe));
+        assert!(sent_a.starts_with(b"POST /ar09-tool-a HTTP/1.1\r\n"));
+    }
+
     #[test]
     fn tools_get_origin_form_without_proxy_connection() {
         let r = crate::ui::request_for_tools(b"GET http://h:1/a?b=1 HTTP/1.1\r\nHost: h:1\r\nProxy-Connection: Keep-Alive\r\nAccept: */*\r\n\r\n");
