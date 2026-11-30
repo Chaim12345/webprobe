@@ -145,8 +145,21 @@ pub fn start_active_scan(
                     host_scope,
                 );
                 checks::run_stored_seeding(&cx, &points);
-                checks::run_point_checks(&cx, &points);
-                checks::run_request_checks(&cx);
+                if shared.scan_cfg.concurrency() > 1 {
+                    // AR-05: the request-level checks do not wait for the
+                    // insertion points; they run beside them.
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| {
+                            let _worker = crate::util::enter_worker("scan-request");
+                            let _tool = crate::net::tool_scope("Scanner");
+                            checks::run_request_checks(&cx);
+                        });
+                        checks::run_point_checks(&cx, &points);
+                    });
+                } else {
+                    checks::run_point_checks(&cx, &points);
+                    checks::run_request_checks(&cx);
+                }
                 checks::run_extension_checks(&cx, &points);
                 checks::run_bcheck_checks(&cx, &points);
                 // A scan on its own runs stage A4 now; a batch runs it once its
