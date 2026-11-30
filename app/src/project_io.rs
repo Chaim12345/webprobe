@@ -507,9 +507,10 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     result.map_err(|e| e.to_string())
 }
 
-/// End the work the outgoing session started outside the scan queue: the
-/// Intruder attack (its results go with it), Sequencer's live capture and a
-/// content discovery session, and its scans (AR-06).
+/// End the work the outgoing session started: the Intruder attack (its
+/// results go with it), Sequencer's live capture, a content discovery
+/// session, Repeater sends, WebSocket Repeater connections, a site map
+/// comparison and its scans (AR-06).
 fn stop_session_work(app: &mut App) {
     crate::intruder_ui::stop(app);
     app.intr.x.run = None;
@@ -521,6 +522,15 @@ fn stop_session_work(app: &mut App) {
     if let Some(run) = &app.eng.discovery.run {
         run.stop.store(true, Ordering::SeqCst);
     }
+    // Repeater: a send or a group send in flight is abandoned (a late
+    // response is dropped), and WebSocket Repeater's connections, whose
+    // tabs are about to go, are closed.
+    app.shared.rep.cancel();
+    crate::repeater_groups::cancel(app);
+    for session in webprobe_core::ws_repeater::sessions(&app.shared) {
+        webprobe_core::ws_repeater::close(&session);
+    }
+    app.eng.compare.stop();
     // Scan tasks still open are dropped in favour of the project's, and a
     // scan in flight is told to stop and given a moment to: what it finds
     // after the switch would land in the new project's issue list.

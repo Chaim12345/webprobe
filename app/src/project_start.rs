@@ -429,7 +429,16 @@ mod tests {
         assert!(!discovery.stop.load(Ordering::SeqCst));
         assert!(app.intr.results_open);
 
+        let tab = app.shared.repeaters.lock()[0].id;
+        let sending = app.shared.rep.begin(tab);
         new_project(&mut app, None).unwrap();
+        assert!(!app.shared.rep.is_busy(), "the Repeater send was abandoned");
+        assert_ne!(
+            app.shared.rep.begin(tab),
+            sending + 1,
+            "its late response is stale"
+        );
+        app.shared.rep.cancel();
         assert!(capture.load(Ordering::SeqCst), "live capture was stopped");
         assert!(
             discovery.stop.load(Ordering::SeqCst),

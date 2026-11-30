@@ -128,6 +128,13 @@ fn project_site_map(path: &str) -> Result<Vec<HistEntry>, String> {
 }
 
 impl CompareUi {
+    /// Stop a comparison that is still re-requesting.
+    pub fn stop(&self) {
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Open the wizard from a site map node.
     pub fn open_for(&mut self, origin: &str, branch: &str) {
         self.open = true;
