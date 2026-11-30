@@ -123,45 +123,47 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = &ui.ctx().clone();
     // M-06: key capture for the hotkey settings table comes first, so the
     // pressed chord becomes a binding instead of firing a command.
-    if app.hotkey_capture.is_some() {
+    if app.shell.hotkey_capture.is_some() {
         match crate::shortcuts::capture(ctx) {
             crate::shortcuts::Capture::Idle => {}
             crate::shortcuts::Capture::Cancelled => {
-                app.hotkey_capture = None;
-                app.hotkey_notice = None;
+                app.shell.hotkey_capture = None;
+                app.shell.hotkey_notice = None;
             }
             crate::shortcuts::Capture::Chord(chord) => {
-                let idx = app.hotkey_capture.take().unwrap_or(0);
+                let idx = app.shell.hotkey_capture.take().unwrap_or(0);
                 let label = crate::shortcuts::ACTIONS
                     .get(idx)
                     .map(|d| d.label)
                     .unwrap_or("hotkey");
                 let shown = chord.format();
-                match app.shortcuts.set(idx, Some(chord)) {
+                match app.shell.shortcuts.set(idx, Some(chord)) {
                     Ok(()) => {
-                        app.hotkey_notice = None;
-                        match app.shortcuts.save() {
+                        app.shell.hotkey_notice = None;
+                        match app.shell.shortcuts.save() {
                             Ok(()) => feedback::toast(
                                 feedback::Level::Success,
                                 format!("{label}: {shown}"),
                             ),
-                            Err(e) => app.hotkey_notice = Some(e),
+                            Err(e) => app.shell.hotkey_notice = Some(e),
                         }
                     }
                     Err(e) => {
                         // Refused duplicate: keep the table as it was.
-                        app.hotkey_notice = Some(e);
+                        app.shell.hotkey_notice = Some(e);
                     }
                 }
             }
         }
     } else {
-        for idx in app.shortcuts.handle(ctx) {
+        for idx in app.shell.shortcuts.handle(ctx) {
             run_shortcut(app, idx);
         }
     }
     // Command palette (Ctrl+K) and the Settings window are drawn above every tab.
-    if let Some(idx) = crate::shortcuts::palette_ui(&mut app.palette, &mut app.shortcuts, ctx) {
+    if let Some(idx) =
+        crate::shortcuts::palette_ui(&mut app.shell.palette, &mut app.shell.shortcuts, ctx)
+    {
         run_shortcut(app, idx);
     }
     settings_window(app, ctx);
@@ -198,12 +200,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.close();
                     }
                     if ui.button("Settings").clicked() {
-                        app.settings_open = true;
+                        app.shell.settings_open = true;
                         ui.close();
                     }
                     if ui.button("Configuration library").clicked() {
-                        app.settings_open = true;
-                        app.settings_help = SettingsPane::ConfigurationLibrary;
+                        app.shell.settings_open = true;
+                        app.shell.settings_help = SettingsPane::ConfigurationLibrary;
                         ui.close();
                     }
                     ui.separator();
@@ -228,8 +230,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.close();
                     }
                     if ui.button("New or open project\u{2026}").clicked() {
-                        app.chooser.open = true;
-                        app.chooser.at_start = false;
+                        app.proj.chooser.open = true;
+                        app.proj.chooser.at_start = false;
                         ui.close();
                     }
                     let recent = webprobe_core::project_files::recent_file()
@@ -298,7 +300,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
                 let title = format!(
                     "WebProbe - {}",
-                    std::path::Path::new(&app.project_path)
+                    std::path::Path::new(&app.proj.path)
                         .file_name()
                         .map(|f| f.to_string_lossy().into_owned())
                         .unwrap_or_default()
@@ -443,13 +445,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         .clicked()
                     };
                     if icon_btn(ui, theme::icon::GEAR, "Settings") {
-                        app.settings_open = true;
+                        app.shell.settings_open = true;
                     }
                     if icon_btn(ui, theme::icon::MAGNIFYING_GLASS, "Search") {
                         app.search.open = true;
                     }
                     if icon_btn(ui, theme::icon::TERMINAL, "Command palette (Ctrl+K)") {
-                        app.palette.open = true;
+                        app.shell.palette.open = true;
                     }
                     if icon_btn(ui, theme::icon::GLOBE, "Open browser") {
                         match crate::browser_launch::launch_preconfigured_browser(&app.shared) {

@@ -226,8 +226,8 @@ pub(crate) fn proxy(app: &mut App, ui: &mut Ui) {
         app.proxy_sub,
     ) {
         if sub == 4 {
-            app.settings_help = SettingsPane::Proxy;
-            app.settings_open = true;
+            app.shell.settings_help = SettingsPane::Proxy;
+            app.shell.settings_open = true;
         } else {
             app.proxy_sub = sub;
         }

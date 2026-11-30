@@ -416,15 +416,15 @@ pub fn issue_detail(
 ) -> bool {
     let mut toggle_fp = false;
     let labels = tab_labels(issue.evidence.len());
-    if app.issue_tab >= labels.len() {
-        app.issue_tab = 0;
+    if app.detail.issue_tab >= labels.len() {
+        app.detail.issue_tab = 0;
     }
     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    if let Some(i) = crate::ui::sub_tabs_pub(ui, &refs, app.issue_tab) {
-        app.issue_tab = i;
+    if let Some(i) = crate::ui::sub_tabs_pub(ui, &refs, app.detail.issue_tab) {
+        app.detail.issue_tab = i;
     }
     let h = ui.available_height().max(120.0);
-    match tab_target(app.issue_tab) {
+    match tab_target(app.detail.issue_tab) {
         None => {
             egui::ScrollArea::vertical()
                 .id_salt("issue_advisory")
@@ -548,7 +548,15 @@ pub fn issue_detail(
             } else {
                 ("issue_req", "Request")
             };
-            crate::msgpane::message_pane(ui, id, title, bytes, &mut app.issue_pane, is_response, h);
+            crate::msgpane::message_pane(
+                ui,
+                id,
+                title,
+                bytes,
+                &mut app.detail.issue_pane,
+                is_response,
+                h,
+            );
         }
     }
     toggle_fp

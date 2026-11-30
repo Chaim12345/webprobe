@@ -661,13 +661,13 @@ pub(crate) fn state_id() -> egui::Id {
 }
 
 pub fn window(app: &mut App, ctx: &egui::Context) {
-    if !app.settings_open {
+    if !app.shell.settings_open {
         // However it was closed, the next opening starts fresh: an empty
         // search and the whole tree, as Burp's does (#386).
         ctx.data_mut(|d| d.remove::<(String, u8)>(state_id()));
         return;
     }
-    let mut open = app.settings_open;
+    let mut open = app.shell.settings_open;
     let mut close = false;
     let state_id = state_id();
     let (mut query, mut pill): (String, u8) =
@@ -706,10 +706,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             let pages = visible_pages(&query, pill);
             // Keep the selected page while it is visible; otherwise show the
             // first match, so typing in the search box always lands on a page.
-            if !pages.iter().any(|p| p.pane == app.settings_help)
+            if !pages.iter().any(|p| p.pane == app.shell.settings_help)
                 && let Some(first) = pages.first()
             {
-                app.settings_help = first.pane;
+                app.shell.settings_help = first.pane;
             }
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
@@ -731,10 +731,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         ui.horizontal(|ui| {
                             ui.add_space(12.0);
                             if ui
-                                .selectable_label(app.settings_help == p.pane, p.label)
+                                .selectable_label(app.shell.settings_help == p.pane, p.label)
                                 .clicked()
                             {
-                                app.settings_help = p.pane;
+                                app.shell.settings_help = p.pane;
                             }
                         });
                     }
@@ -752,7 +752,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 });
                 ui.separator();
                 ui.vertical(|ui| {
-                    if let Some(def) = pages.iter().find(|p| p.pane == app.settings_help) {
+                    if let Some(def) = pages.iter().find(|p| p.pane == app.shell.settings_help) {
                         ui.label(
                             RichText::new(match def.kind {
                                 Kind::User => "User setting",
@@ -775,7 +775,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         });
     ctx.data_mut(|d| d.insert_temp(state_id, (query, pill)));
     if !open || close {
-        app.settings_open = false;
+        app.shell.settings_open = false;
     }
 }
 

@@ -75,21 +75,21 @@ fn discover_body(app: &mut App, ui: &mut Ui) {
             "https://portswigger.net/burp/documentation/desktop",
         )),
         Some(1) => {
-            app.settings_help = crate::ui::SettingsPane::Hotkeys;
-            app.settings_open = true;
+            app.shell.settings_help = crate::ui::SettingsPane::Hotkeys;
+            app.shell.settings_open = true;
         }
         Some(2) => {
-            app.palette.open = true;
-            app.palette.query.clear();
-            app.palette.sel = 0;
+            app.shell.palette.open = true;
+            app.shell.palette.query.clear();
+            app.shell.palette.sel = 0;
         }
         _ => {}
     }
     // The first-run setup checklist lives here, under the learning cards
     // (Burp's Dashboard has none).
     ui.add_space(16.0);
-    if !app.onboarding_hidden && crate::onboarding::panel(app, ui) {
-        app.onboarding_hidden = true;
+    if !app.shell.onboarding_hidden && crate::onboarding::panel(app, ui) {
+        app.shell.onboarding_hidden = true;
     }
 }
 

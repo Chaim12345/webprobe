@@ -703,7 +703,7 @@ mod save_restore_tests {
     #[test]
     fn settings_restore_keeps_traffic_and_writes_nothing() {
         let mut app = crate::App::new(net::Shared::in_memory());
-        app.project_path = "/nonexistent/should-not-be-written.json".into();
+        app.proj.path = "/nonexistent/should-not-be-written.json".into();
         app.shared.scan_cfg.speed.store(2, Ordering::SeqCst);
         let snap = crate::settings_dialog::snapshot(&mut app).unwrap();
         app.shared.push_history(net::HistEntry {
@@ -782,7 +782,7 @@ mod save_restore_tests {
         let p2 = path.clone();
         std::thread::spawn(move || {
             let mut app = crate::App::new(net::Shared::in_memory());
-            app.project_path = p2;
+            app.proj.path = p2;
             webprobe_core::scan_config::shared_config(&app.shared)
                 .lock()
                 .disabled_checks
@@ -793,7 +793,7 @@ mod save_restore_tests {
                 .insert("cookie".into());
             app.collab_state.set_poll_secs(9);
             save_project(&mut app, true).unwrap();
-            let saved = project::load(std::path::Path::new(&app.project_path)).unwrap();
+            let saved = project::load(std::path::Path::new(&app.proj.path)).unwrap();
             assert_eq!(
                 saved.ca_fingerprint.as_deref(),
                 Some(app.shared.mitm.ca_fingerprint().as_str()),
@@ -805,7 +805,7 @@ mod save_restore_tests {
                 "SHA-256 as AA:BB:..."
             );
             let mut fresh = crate::App::new(net::Shared::in_memory());
-            fresh.project_path = app.project_path.clone();
+            fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
             let cfg = webprobe_core::scan_config::shared_config(&fresh.shared)
                 .lock()
@@ -814,7 +814,7 @@ mod save_restore_tests {
                 cfg.disabled_checks.contains("xss"),
                 cfg.disabled_insertion.contains("cookie"),
                 fresh.collab_state.poll_secs(),
-                fresh.project_status.clone(),
+                fresh.proj.status.clone(),
             ));
         });
         let (checks, points, poll, status) = rx
@@ -836,21 +836,21 @@ mod save_restore_tests {
         let p2 = path.clone();
         std::thread::spawn(move || {
             let mut app = crate::App::new(net::Shared::in_memory());
-            app.project_path = p2;
+            app.proj.path = p2;
             webprobe_core::scan_config::shared_config(&app.shared)
                 .lock()
                 .http
                 .http2_enabled = false;
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
-            fresh.project_path = app.project_path.clone();
+            fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
             let _ = tx.send((
                 webprobe_core::scan_config::shared_config(&fresh.shared)
                     .lock()
                     .http
                     .http2_enabled,
-                fresh.project_status.clone(),
+                fresh.proj.status.clone(),
             ));
         });
         let (on, status) = rx
@@ -871,7 +871,7 @@ mod save_restore_tests {
         let p2 = path.clone();
         std::thread::spawn(move || {
             let mut app = crate::App::new(net::Shared::in_memory());
-            app.project_path = p2;
+            app.proj.path = p2;
             let (coll, kept, moved) = {
                 let mut org = app.shared.organizer.lock();
                 let coll = org.add_collection("Auth bugs");
@@ -883,7 +883,7 @@ mod save_restore_tests {
             };
             save_project(&mut app, true).unwrap();
             let mut fresh = crate::App::new(net::Shared::in_memory());
-            fresh.project_path = app.project_path.clone();
+            fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
             let org = fresh.shared.organizer.lock();
             let _ = tx.send((
@@ -923,7 +923,7 @@ mod save_restore_tests {
         let p2 = path.clone();
         std::thread::spawn(move || {
             let mut app = crate::App::new(net::Shared::in_memory());
-            app.project_path = p2;
+            app.proj.path = p2;
             let item_id = {
                 let mut org = app.shared.organizer.lock();
                 let coll = org.add_collection("Auth bugs");
@@ -935,7 +935,7 @@ mod save_restore_tests {
             };
             save_project(&mut app, true).unwrap();
             let mut fresh = crate::App::new(net::Shared::in_memory());
-            fresh.project_path = app.project_path.clone();
+            fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
             let org = fresh.shared.organizer.lock();
             let _ = tx.send(org.get(item_id).map(|i| {

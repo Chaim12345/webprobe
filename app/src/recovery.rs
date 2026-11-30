@@ -156,13 +156,13 @@ pub fn startup(app: &mut crate::App) -> bool {
     let now = crate::util::now_secs();
     let pid = std::process::id();
     if std::env::var("WEBPROBE_TEMP_PROJECT").as_deref() == Ok("1") {
-        app.project_path = temporary_project_path(&std::env::temp_dir(), pid, now)
+        app.proj.path = temporary_project_path(&std::env::temp_dir(), pid, now)
             .display()
             .to_string();
-        app.project_status = "temporary project".into();
+        app.proj.status = "temporary project".into();
         return false;
     }
-    let project = PathBuf::from(&app.project_path);
+    let project = PathBuf::from(&app.proj.path);
     match begin(&project, pid, now, pid_alive) {
         Startup::Normal => {
             app.eng.marker = Some(marker_path(&project));
@@ -173,7 +173,7 @@ pub fn startup(app: &mut crate::App) -> bool {
             app.eng.marker = Some(marker_path(&project));
             app.eng.recovery = Some(Prompt {
                 previous: m,
-                project: app.project_path.clone(),
+                project: app.proj.path.clone(),
             });
             app.eng.suppress_autosave = true;
             false
@@ -232,14 +232,13 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
         2 => {
             app.eng.recovery = None;
             app.eng.suppress_autosave = false;
-            app.project_path =
-                temporary_project_path(&std::env::temp_dir(), std::process::id(), now)
-                    .display()
-                    .to_string();
-            app.project_status = "temporary project".into();
+            app.proj.path = temporary_project_path(&std::env::temp_dir(), std::process::id(), now)
+                .display()
+                .to_string();
+            app.proj.status = "temporary project".into();
             crate::feedback::toast(
                 crate::feedback::Level::Info,
-                format!("Temporary project: {}", app.project_path),
+                format!("Temporary project: {}", app.proj.path),
             );
         }
         3 => {
@@ -253,7 +252,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
                 ),
                 Err(e) => {
                     // Keep the old file safe: fall back to a temporary project.
-                    app.project_path =
+                    app.proj.path =
                         temporary_project_path(&std::env::temp_dir(), std::process::id(), now)
                             .display()
                             .to_string();

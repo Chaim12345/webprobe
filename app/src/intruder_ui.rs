@@ -1157,7 +1157,7 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
     });
     // Escape closes the window, as it closes the command palette, unless the
     // key belongs to something on top of it (#393).
-    let on_top = app.settings_open || app.palette.open || app.search.open;
+    let on_top = app.shell.settings_open || app.shell.palette.open || app.search.open;
     if !on_top && escape_closes_window(ctx) {
         open = false;
     }

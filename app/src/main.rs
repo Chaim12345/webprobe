@@ -7,6 +7,14 @@ use webprobe_core::analysis;
 use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
+mod diag_state;
+use diag_state::DiagState;
+mod project_view;
+use project_view::ProjectView;
+mod detail_view;
+use detail_view::DetailView;
+mod shell_state;
+use shell_state::ShellState;
 mod intercept_view;
 use intercept_view::InterceptView;
 mod search_view;
@@ -121,40 +129,6 @@ pub struct App {
     pub waker_installed: bool,
     /// UI automation hook (no-op unless built with `--features mcp`).
     pub mcp: mcp_hook::Mcp,
-    /// Height of the Proxy message pane, dragged by the splitter (B-05).
-    pub split_detail: f32,
-    /// Project autosave: when it last ran and the (history, issues,
-    /// repeaters) counts it saw, so it only writes after a change.
-    pub autosave_at: std::time::Instant,
-    pub autosave_sig: (usize, usize, usize),
-    /// Transient toasts (M-04).
-    pub toasts: feedback::Toasts,
-    /// User hotkey bindings (M-06). Burp stores these as user settings, so they
-    /// live in `~/.config/webprobe/hotkeys.json`, not the project file.
-    pub shortcuts: shortcuts::Shortcuts,
-    /// Command palette state (Ctrl+K).
-    pub palette: shortcuts::Palette,
-    /// Action index waiting for a key press in the hotkey settings table.
-    pub hotkey_capture: Option<usize>,
-    /// Last hotkey-settings message (conflict, save error).
-    pub hotkey_notice: Option<String>,
-    /// Burp's Settings window (appearance + hotkeys).
-    pub settings_open: bool,
-    pub settings_help: ui::SettingsPane,
-    /// First-run setup panel dismissed for this session (M-07).
-    pub onboarding_hidden: bool,
-    pub detail_sub: usize,
-    /// Burp message panes and Inspector under the Proxy history.
-    pub req_pane: msgpane::PaneState,
-    pub resp_pane: msgpane::PaneState,
-    /// Selected tab of the issue detail view (Advisory, Request, Response, ...)
-    /// and the state of its message pane.
-    pub issue_tab: usize,
-    pub issue_pane: msgpane::PaneState,
-    pub issue_filter: issue_view::IssueFilter,
-    pub insp_state: msgpane::InspectorState,
-    /// Right dock: 0 Inspector, 1 Notes, 2 collapsed.
-    pub dock_sel: usize,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
     /// History context-menu dialogs: browser URL, CSRF PoC, extra history window.
@@ -164,28 +138,14 @@ pub struct App {
     pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
     pub event_log_open: bool,
     pub event_log_table: table::TableState,
-    /// Status-bar memory gauge cache (process MB, machine MB).
-    pub mem: (f64, f64),
-    pub mem_at: Option<std::time::Instant>,
-    pub detail_view: usize,
     pub scope_only: bool,
     pub comparer_state: analysis::ComparerState,
-    pub project_path: String,
-    pub project_status: String,
-    /// The start window / Project menu chooser.
-    pub chooser: project_start::Chooser,
     pub collab_state: collaborator::CollaboratorState,
     pub macro_name: String,
     pub macro_request: String,
     /// Repeater/intercept/WebSockets state (E-02..E-06, P-06, B-09).
     pub rops: repeater_ops::State,
     pub port_txt: String,
-    pub frames: usize,
-    pub saved: bool,
-    pub shot_added: bool,
-    pub selftest_done: bool,
-    pub grab_done: Option<Arc<Mutex<bool>>>,
-    pub screenshot: Option<PathBuf>,
     /// Reporting, engagement tools, content discovery, crash recovery.
     pub eng: engagement::State,
     pub repeater: tool_state::RepeaterState,
@@ -217,6 +177,14 @@ pub struct App {
     pub search: SearchView,
     /// The Proxy intercept tab: held message, its editor and the forward/drop-all switches.
     pub icpt: InterceptView,
+    /// The window's chrome: toasts, shortcuts and the command palette, Settings and onboarding state.
+    pub shell: ShellState,
+    /// The message detail area shared by Proxy, Dashboard and Target: request/response panes, issue panes and filter, inspector and dock.
+    pub detail: DetailView,
+    /// The open project: its path and status, the chooser, and autosave state.
+    pub proj: ProjectView,
+    /// QA and diagnostics state: frame counter, screenshot hooks and the memory readout.
+    pub diag: DiagState,
 }
 
 /// One proxy history row flattened for mirroring: `(id, ts, method, host,
@@ -426,26 +394,28 @@ impl eframe::App for App {
         }
         theme::apply_current(ctx);
         // Autosave once a minute when the project changed.
-        if autosave_enabled() && self.autosave_at.elapsed() >= std::time::Duration::from_secs(60) {
-            self.autosave_at = std::time::Instant::now();
+        if autosave_enabled()
+            && self.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
+        {
+            self.proj.autosave_at = std::time::Instant::now();
             let sig = autosave_signature(self);
-            if sig != self.autosave_sig {
-                self.autosave_sig = sig;
+            if sig != self.proj.autosave_sig {
+                self.proj.autosave_sig = sig;
                 project_io::autosave_project(self);
             }
         }
         project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
-        feedback::drain(&mut self.toasts);
-        self.toasts.tick(std::time::Instant::now());
+        feedback::drain(&mut self.shell.toasts);
+        self.shell.toasts.tick(std::time::Instant::now());
         // Mirror new proxy traffic before drawing, so the Logger view and the
         // history table show the same frame's entries.
         self.sync_logger();
         self.refill_oob_pool();
         self.match_oob();
         ui::show(self, ui);
-        self.toasts.show(ctx);
+        self.shell.toasts.show(ctx);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
         self.mcp.frame(ctx);
@@ -489,8 +459,8 @@ impl eframe::App for App {
 
         // Optional self test: route one request through our own proxy so the
         // passive-audit pipeline can be exercised in screenshot runs.
-        if !self.selftest_done && self.frames >= 5 {
-            self.selftest_done = true;
+        if !self.diag.selftest_done && self.diag.frames >= 5 {
+            self.diag.selftest_done = true;
             if let Ok(url) = std::env::var("WEBPROBE_SELFTEST") {
                 let port = self.shared.listen.proxy_port.load(Ordering::SeqCst);
                 let sh = self.shared.clone();
@@ -542,26 +512,26 @@ impl eframe::App for App {
             }
         }
 
-        if let Some(path) = self.screenshot.clone() {
-            self.frames += 1;
-            if self.frames == 100 && !self.shot_added {
+        if let Some(path) = self.diag.screenshot.clone() {
+            self.diag.frames += 1;
+            if self.diag.frames == 100 && !self.diag.shot_added {
                 // paint callback runs while the frame's own framebuffer still holds the image
                 let rect = ctx.viewport_rect();
                 let done = Arc::new(Mutex::new(false));
-                self.grab_done = Some(done.clone());
+                self.diag.grab_done = Some(done.clone());
                 schedule_grab(ctx, &path, rect, done);
-                self.shot_added = true;
+                self.diag.shot_added = true;
             }
-            if self.shot_added {
+            if self.diag.shot_added {
                 let mut finished = false;
-                if let Some(done) = &self.grab_done {
+                if let Some(done) = &self.diag.grab_done {
                     finished = *done.lock();
                 }
-                if !finished && self.frames > 400 {
+                if !finished && self.diag.frames > 400 {
                     tracing::warn!(target: "webprobe", event_code = "ui.screenshot.timeout", "Screenshot paint callback timed out");
                 }
-                if finished || self.frames > 400 {
-                    self.saved = finished;
+                if finished || self.diag.frames > 400 {
+                    self.proj.saved = finished;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
@@ -669,28 +639,7 @@ impl App {
             // highlight can be inspected without a pointer.
             waker_installed: false,
             mcp: mcp_hook::Mcp::start(),
-            split_detail: 260.0,
             // Proxy history opens newest-first, like Burp's HTTP history.
-            toasts: feedback::Toasts::new(),
-            shortcuts: shortcuts::Shortcuts::load(),
-            palette: shortcuts::Palette {
-                open: false,
-                query: String::new(),
-                sel: 0,
-            },
-            hotkey_capture: None,
-            hotkey_notice: None,
-            settings_open: false,
-            settings_help: ui::SettingsPane::Appearance,
-            onboarding_hidden: false,
-            detail_sub: 0,
-            req_pane: msgpane::PaneState::default(),
-            resp_pane: msgpane::PaneState::default(),
-            issue_tab: 0,
-            issue_pane: msgpane::PaneState::default(),
-            issue_filter: issue_view::IssueFilter::default(),
-            insp_state: msgpane::InspectorState::default(),
-            dock_sel: 0,
             ai: ai::AiChat::default(),
             browser_url: None,
             csrf_poc: None,
@@ -699,29 +648,15 @@ impl App {
             site_tree: Default::default(),
             event_log_open: false,
             event_log_table: table::TableState::default(),
-            mem: (0.0, 0.0),
-            mem_at: None,
-            detail_view: 0,
             // Burp starts with no Intruder request (its "To get started" state).
             scope_only: false,
             comparer_state: analysis::ComparerState::default(),
-            project_path: "webprobe-project.json".to_string(),
-            project_status: String::new(),
-            chooser: project_start::Chooser::default(),
-            autosave_at: std::time::Instant::now(),
-            autosave_sig: (0, 0, 0),
             collab_state: collaborator::CollaboratorState::new(),
             macro_name: "Macro 1".to_string(),
             // Empty: a prefilled example host would get real traffic from Test macro.
             macro_request: String::new(),
             rops: repeater_ops::State::default(),
             port_txt,
-            frames: 0,
-            saved: false,
-            shot_added: false,
-            selftest_done: false,
-            grab_done: None,
-            screenshot: None,
             eng: engagement::State::default(),
             repeater: tool_state::RepeaterState::default(),
             rep_groups: Vec::new(),
@@ -739,6 +674,10 @@ impl App {
             dash: DashView::default(),
             search: SearchView::default(),
             icpt: InterceptView::default(),
+            shell: ShellState::default(),
+            detail: DetailView::default(),
+            proj: ProjectView::default(),
+            diag: DiagState::default(),
         }
     }
 }
@@ -1218,13 +1157,13 @@ fn main() {
     };
     let mut app = App::new(shared);
     app.tab = tab;
-    app.palette = palette;
-    app.settings_open = settings_open;
-    app.settings_help = settings_help;
-    app.project_path = project_path;
+    app.shell.palette = palette;
+    app.shell.settings_open = settings_open;
+    app.shell.settings_help = settings_help;
+    app.proj.path = project_path;
     app.collab_state = collab_state;
     app.port_txt = port_txt;
-    app.screenshot = screenshot;
+    app.diag.screenshot = screenshot;
 
     // Reopen the project as Burp reopens its project file: history, issues,
     // Repeater tabs and rules come back after a restart.
@@ -1239,7 +1178,7 @@ fn main() {
                 .http
                 .http2_enabled = http.http2_enabled;
         }
-        app.autosave_sig = autosave_signature(&app);
+        app.proj.autosave_sig = autosave_signature(&app);
     }
     // Burp opens on its project chooser. Not when a recovery prompt is
     // already up, nor in scripted runs (no autosave, a fixed tab, or
@@ -1250,9 +1189,9 @@ fn main() {
         && std::env::var_os("WEBPROBE_NO_START_SCREEN").is_none()
         && std::env::var_os("WEBPROBE_TEMP_PROJECT").is_none()
     {
-        app.chooser.open = true;
-        app.chooser.at_start = true;
-        project_files::note_used(&app.project_path.clone());
+        app.proj.chooser.open = true;
+        app.proj.chooser.at_start = true;
+        project_files::note_used(&app.proj.path.clone());
     }
 
     // Test hook: WEBPROBE_SEED_REP_GROUP=1 seeds three Repeater tabs with

@@ -53,7 +53,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     let has_pair = req.is_some() && resp.is_some();
     let mut record: Option<crate::manual_issue_ui::Pick> = None;
     let dock_w = 32.0;
-    let side_w = if app.dock_sel < 2 { 330.0 } else { 0.0 };
+    let side_w = if app.detail.dock_sel < 2 { 330.0 } else { 0.0 };
     // egui_extras strips give each region a hard size and clip rect, so a
     // wide message never pushes the Inspector off screen.
     let mut sb =
@@ -84,7 +84,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                 "hist_req",
                                 "Request",
                                 req.as_deref(),
-                                &mut app.req_pane,
+                                &mut app.detail.req_pane,
                                 false,
                                 full,
                                 has_pair.then_some(&mut menu as crate::msgpane::PaneMenu),
@@ -109,7 +109,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                 "hist_resp",
                                 "Response",
                                 resp.as_deref(),
-                                &mut app.resp_pane,
+                                &mut app.detail.resp_pane,
                                 true,
                                 full,
                                 has_pair.then_some(&mut menu as crate::msgpane::PaneMenu),
@@ -126,13 +126,13 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                         r.y_range(),
                         egui::Stroke::new(1.0, theme::line()),
                     );
-                    if app.dock_sel == 0 {
+                    if app.detail.dock_sel == 0 {
                         crate::msgpane::inspector(
                             ui,
                             "hist_insp",
                             req.as_deref(),
                             resp.as_deref(),
-                            &mut app.insp_state,
+                            &mut app.detail.insp,
                         );
                     } else {
                         ui.horizontal(|ui| {
@@ -170,8 +170,8 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                 ui.painter().rect_filled(r, 0.0, theme::chrome());
                 ui.painter()
                     .vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
-                if let Some(i) = crate::msgpane::side_dock(ui, app.dock_sel) {
-                    app.dock_sel = if app.dock_sel == i { 2 } else { i };
+                if let Some(i) = crate::msgpane::side_dock(ui, app.detail.dock_sel) {
+                    app.detail.dock_sel = if app.detail.dock_sel == i { 2 } else { i };
                 }
             });
         });
@@ -340,14 +340,14 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
     });
 
     ui.add_space(4.0);
-    app.issue_filter.bar(ui);
+    app.detail.issue_filter.bar(ui);
     ui.add_space(4.0);
     let issues: Vec<scan::ScanIssue> = app
         .shared
         .issues
         .lock()
         .iter()
-        .filter(|i| app.issue_filter.matches(i))
+        .filter(|i| app.detail.issue_filter.matches(i))
         .cloned()
         .collect();
     // With an issue selected the table keeps the upper part and the advisory
@@ -365,7 +365,7 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
         table::Column::new("Path", 260.0),
     ];
     let mut selected = app.dash.scan_sel;
-    let filter_default = app.issue_filter.is_default();
+    let filter_default = app.detail.issue_filter.is_default();
     let filtered = table::filter_rows(&issues, &app.dash.scan_table, |i| {
         format!("{} {} {} {}", i.sev, i.name, i.host, i.path)
     });
@@ -384,7 +384,7 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
     if report_all {
         report_ids = Some(rows.iter().map(|i| i.id).collect());
     }
-    let grouping = app.issue_filter.grouping;
+    let grouping = app.detail.issue_filter.grouping;
     if grouping != crate::issue_view::Grouping::None {
         egui::ScrollArea::vertical()
             .id_salt("scan_issues_grouped")
