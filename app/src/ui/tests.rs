@@ -1288,3 +1288,64 @@ fn assistant_hotkeys_open_the_tab_with_the_exchange_as_the_prompt() {
         app.ai.input
     );
 }
+
+/// AR-09: "Send group" sends a tab's binary body as its bytes, not as the
+/// lossy text the editor shows.
+#[test]
+fn send_group_items_carry_the_bytes_of_a_binary_body() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let raw = b"POST /ar09-group HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\n\xff\xfe".to_vec();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let tab = {
+        let mut reps = app.shared.repeaters.lock();
+        reps[0].request = text.clone();
+        reps[0].id
+    };
+    webprobe_core::util::remember_binary_body(&raw);
+    app.repeater.capture_body(tab, &text);
+    app.rep_groups.push(webprobe_core::send_group::RepGroup {
+        id: 7,
+        name: "g".into(),
+        colour: 0,
+        tabs: vec![tab],
+    });
+    let items = crate::repeater_groups::group_items(&app, 7);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].request, raw);
+    assert_eq!(items[0].host, "h");
+}
+
+/// Ctrl+O and Ctrl+G act on the selected history item outside Repeater.
+#[test]
+fn organizer_and_assistant_hotkeys_take_the_history_selection() {
+    let idx = |id| crate::shortcuts::index_of(id).unwrap();
+    let mut app = crate::App::new(net::Shared::in_memory());
+    app.shared.history.push(net::HistEntry {
+        id: 41,
+        method: "GET".into(),
+        host: "h".into(),
+        port: 80,
+        path: "/from-history".into(),
+        req_raw: b"GET /from-history HTTP/1.1\r\nHost: h\r\n\r\n"
+            .to_vec()
+            .into(),
+        resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec().into()),
+        ..Default::default()
+    });
+    app.tab = Tab::Proxy;
+    app.hist.sel = Some(41);
+    run_shortcut(&mut app, idx("send_to_organizer"));
+    {
+        let org = app.shared.organizer.lock();
+        let items = org.list();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].request.starts_with("GET /from-history "));
+    }
+    run_shortcut(&mut app, idx("send_to_burp_at"));
+    assert!(app.tab == Tab::BurpAi);
+    assert!(
+        app.ai.input.contains("GET /from-history HTTP/1.1"),
+        "{}",
+        app.ai.input
+    );
+}

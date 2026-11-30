@@ -308,41 +308,43 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
     }
 }
 
+/// The group's items in tab-bar order, targets filled from the Host header
+/// for tabs without one (what a plain Send does).
+pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
+    let reps = app.shared.repeaters.lock();
+    reps.iter()
+        .filter(|r| send_group::group_of(&app.rep_groups, r.id).is_some_and(|g| g.id == group))
+        .map(|r| {
+            let mut host = r.host.clone();
+            let mut port = r.port;
+            if host.trim().is_empty() {
+                let parts = crate::util::parse_http(r.request.as_bytes());
+                let h = crate::util::get_header(&parts.headers, "Host").unwrap_or_default();
+                let (h, p) = net::split_h_p(&h, if r.https { 443 } else { 80 });
+                host = h;
+                port = p;
+            }
+            GroupItem {
+                tab: r.id,
+                host,
+                port,
+                https: r.https,
+                // AR-09: a binary body goes out as its bytes, not as
+                // the editor's lossy text.
+                request: app.repeater.wire(r.id, &r.request),
+                http2: crate::repeater_ops::is_http2(&r.request),
+                websocket: r.ws.is_some(),
+            }
+        })
+        .collect()
+}
+
 /// "Send group": validate the group's items for the mode (burp.Zr4d), then
 /// run the matching sender on a worker thread, updating each tab with its
 /// result as it lands. Problems refuse the send with a toast naming them.
 pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     let keep_alive = app.shared.conn.keep_alive.load(Ordering::SeqCst);
-    // The group's items in tab-bar order, targets filled from the Host
-    // header for tabs without one (what a plain Send does).
-    let items: Vec<GroupItem> = {
-        let reps = app.shared.repeaters.lock();
-        reps.iter()
-            .filter(|r| send_group::group_of(&app.rep_groups, r.id).is_some_and(|g| g.id == group))
-            .map(|r| {
-                let mut host = r.host.clone();
-                let mut port = r.port;
-                if host.trim().is_empty() {
-                    let parts = crate::util::parse_http(r.request.as_bytes());
-                    let h = crate::util::get_header(&parts.headers, "Host").unwrap_or_default();
-                    let (h, p) = net::split_h_p(&h, if r.https { 443 } else { 80 });
-                    host = h;
-                    port = p;
-                }
-                GroupItem {
-                    tab: r.id,
-                    host,
-                    port,
-                    https: r.https,
-                    // AR-09: a binary body goes out as its bytes, not as
-                    // the editor's lossy text.
-                    request: app.repeater.wire(r.id, &r.request),
-                    http2: crate::repeater_ops::is_http2(&r.request),
-                    websocket: r.ws.is_some(),
-                }
-            })
-            .collect()
-    };
+    let items = group_items(app, group);
     let problems = send_group::validate(mode, &items, keep_alive);
     if !problems.is_empty() {
         let mut msg = problems[0].text().to_string();
