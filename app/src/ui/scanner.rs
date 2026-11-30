@@ -384,7 +384,8 @@ pub(crate) fn scanner_of(
         ui.available_height() - 10.0
     };
     let columns = [
-        table::Column::new("Severity", 78.0),
+        // Wide enough for "False positive", the longest value shown here.
+        table::Column::new("Severity", 96.0),
         table::Column::new("Confidence", 78.0),
         table::Column::new("Issue", 280.0),
         table::Column::new("Host", 180.0),
