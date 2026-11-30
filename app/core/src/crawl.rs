@@ -897,17 +897,51 @@ pub fn browser_response(head: &str, body: &[u8]) -> Vec<u8> {
 /// treated as unreachable.
 const CDP_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Why a DevTools (CDP) connection or call failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CdpError {
+    #[error("not a ws:// url")]
+    NotWebSocketUrl,
+    /// The TCP connection to the browser could not be made.
+    #[error("{0}")]
+    Connect(String),
+    /// The WebSocket upgrade failed.
+    #[error("{0}")]
+    Handshake(String),
+    /// The command could not be written.
+    #[error("{0}")]
+    Send(String),
+    /// The browser answered the command with an error object.
+    #[error("{0}")]
+    Protocol(String),
+    /// No answer to the command within the deadline (the method's name).
+    #[error("{0}: timeout")]
+    Timeout(String),
+}
+
+/// The probe and crawl entry points report errors as text; the typed error
+/// becomes that text at their boundary.
+impl From<CdpError> for String {
+    fn from(error: CdpError) -> String {
+        error.to_string()
+    }
+}
+
 impl Cdp {
-    fn connect(ws_url: &str) -> Result<Cdp, String> {
-        let rest = ws_url.strip_prefix("ws://").ok_or("not a ws:// url")?;
+    fn connect(ws_url: &str) -> Result<Cdp, CdpError> {
+        let rest = ws_url
+            .strip_prefix("ws://")
+            .ok_or(CdpError::NotWebSocketUrl)?;
         let authority = rest.split('/').next().unwrap_or("");
-        let tcp = std::net::TcpStream::connect(authority).map_err(|e| e.to_string())?;
+        let tcp = std::net::TcpStream::connect(authority)
+            .map_err(|e| CdpError::Connect(e.to_string()))?;
         // The handshake gets its own generous deadline: with the 200 ms
         // poll timeout already set, a browser that answers the upgrade
         // slowly (a loaded machine) failed the whole probe with
         // "Interrupted handshake (WouldBlock)".
         tcp.set_read_timeout(Some(CDP_HANDSHAKE_TIMEOUT)).ok();
-        let (ws, _) = tungstenite::client(ws_url, tcp).map_err(|e| e.to_string())?;
+        let (ws, _) =
+            tungstenite::client(ws_url, tcp).map_err(|e| CdpError::Handshake(e.to_string()))?;
         // Short poll slices from here on: the event loop checks stop flags
         // and deadlines between reads.
         ws.get_ref()
@@ -1025,26 +1059,26 @@ impl Cdp {
         &mut self,
         method: &str,
         params: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, CdpError> {
         let id = self.next;
         self.next += 1;
         let msg = serde_json::json!({"id": id, "method": method, "params": params}).to_string();
         self.ws
             .send(tungstenite::Message::text(msg))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| CdpError::Send(e.to_string()))?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             if let Some(v) = self.read_one() {
                 if v.get("id").and_then(|x| x.as_u64()) == Some(id) {
                     if let Some(e) = v.get("error") {
-                        return Err(e.to_string());
+                        return Err(CdpError::Protocol(e.to_string()));
                     }
                     return Ok(v.get("result").cloned().unwrap_or_default());
                 }
                 self.handle_event(&v);
             }
         }
-        Err(format!("{method}: timeout"))
+        Err(CdpError::Timeout(method.to_string()))
     }
 
     /// Keep collecting events for `ms` milliseconds (the page settles).
@@ -3551,5 +3585,89 @@ mod dom_route_tests {
         route.sent = DOM_MAX_REQUESTS_PER_PROBE;
         let event = serde_json::json!({"requestId":"budget","request":{"url":"http://127.0.0.1:1/","method":"GET","headers":{}}});
         assert_eq!(route.reply(&event).0, "Fetch.failRequest");
+    }
+}
+
+#[cfg(test)]
+mod cdp_error_tests {
+    use super::*;
+
+    /// A DevTools server that answers the first command with `reply`.
+    fn server(reply: Option<serde_json::Value>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let Ok(mut ws) = tungstenite::accept(stream) else {
+                return;
+            };
+            let Ok(message) = ws.read() else { return };
+            let id = serde_json::from_str::<serde_json::Value>(&message.into_text().unwrap())
+                .map(|v| v["id"].clone())
+                .unwrap_or_default();
+            if let Some(mut reply) = reply {
+                reply["id"] = id;
+                let _ = ws.send(tungstenite::Message::text(reply.to_string()));
+            }
+            // Keep the socket open until the client is done with it.
+            let _ = ws.read();
+        });
+        format!("ws://127.0.0.1:{port}/devtools")
+    }
+
+    /// #34: the DevTools client's failures are typed, and read as the text
+    /// they used to be.
+    #[test]
+    fn devtools_errors_are_typed_and_keep_their_text() {
+        assert_eq!(
+            Cdp::connect("http://127.0.0.1:1/").err(),
+            Some(CdpError::NotWebSocketUrl)
+        );
+        assert_eq!(CdpError::NotWebSocketUrl.to_string(), "not a ws:// url");
+        // Nothing listens: a connection error.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let error = Cdp::connect(&format!("ws://127.0.0.1:{port}/x"))
+            .err()
+            .expect("refused");
+        assert!(matches!(error, CdpError::Connect(_)), "{error:?}");
+        // A server that is not a WebSocket: the handshake fails.
+        let plain = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let plain_port = plain.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            if let Ok((mut s, _)) = plain.accept() {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let error = Cdp::connect(&format!("ws://127.0.0.1:{plain_port}/x"))
+            .err()
+            .expect("not a websocket");
+        assert!(matches!(error, CdpError::Handshake(_)), "{error:?}");
+        // A command the browser answers with an error object.
+        let mut cdp = Cdp::connect(&server(Some(
+            serde_json::json!({"error": {"code": -32601, "message": "no such method"}}),
+        )))
+        .unwrap();
+        let error = cdp.call("Nope.nothing", serde_json::json!({})).unwrap_err();
+        assert!(
+            matches!(&error, CdpError::Protocol(text) if text.contains("no such method")),
+            "{error:?}"
+        );
+        // And an answer is its result.
+        let mut cdp =
+            Cdp::connect(&server(Some(serde_json::json!({"result": {"ok": true}})))).unwrap();
+        assert_eq!(
+            cdp.call("Page.enable", serde_json::json!({})).unwrap(),
+            serde_json::json!({"ok": true})
+        );
+        // The text the entry points show.
+        assert_eq!(
+            String::from(CdpError::Timeout("Page.navigate".into())),
+            "Page.navigate: timeout"
+        );
     }
 }
