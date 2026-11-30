@@ -440,6 +440,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// AR-06: a scan running when the project is switched is told to stop
+    /// and the switch waits for it, so it cannot report into the new one.
+    #[test]
+    fn switching_project_stops_a_running_scan_and_waits_for_it() {
+        use std::sync::atomic::Ordering;
+        let (mut app, dir) = session_with_traffic("switch-scan");
+        let guard = webprobe_core::scan_run::try_claim(&app.shared.scan).expect("scanner free");
+        app.shared.scan.stop.store(false, Ordering::SeqCst);
+        let shared = app.shared.clone();
+        let scan = webprobe_core::util::spawn_named("test-scan", move || {
+            // A scan loop: ends when told to stop.
+            while !shared.scan.stop.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            drop(guard);
+        });
+        new_project(&mut app, None).unwrap();
+        assert!(!app.shared.scan.is_busy(), "the switch waited for the scan");
+        scan.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A path `save` cannot write: its parent is a regular file, so the
     /// temporary file cannot be created.
     fn unsaveable_path(dir: &std::path::Path) -> String {
