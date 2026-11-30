@@ -5263,6 +5263,20 @@ fn url_encoded_echo_of_a_boolean_payload_is_not_xpath_injection() {
             "echo form {echo}"
         );
     }
+    // HTML escapers write a quote in several ways.
+    let quoted = "bob' and true() and 'x'='x";
+    let clean = strip_reflection(&page(""), quoted);
+    for echo in [
+        "bob&#39; and true() and &#39;x&#39;=&#39;x",
+        "bob&#x27; and true() and &#x27;x&#x27;=&#x27;x",
+        "bob&apos; and true() and &apos;x&apos;=&apos;x",
+    ] {
+        assert_eq!(
+            String::from_utf8_lossy(&strip_reflection(&page(echo), quoted)),
+            String::from_utf8_lossy(&clean),
+            "echo form {echo}"
+        );
+    }
     // A server that only echoes the URL-encoded value is not injectable.
     let echo_server = |p: &str| Some(page(&encode_query_payload(p)));
     let found = xpath_boolean_detection(

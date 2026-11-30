@@ -526,6 +526,14 @@ pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
             .filter(|f| f.contains('%'))
             .map(|f| lowercase_escapes(f)),
     );
+    // HTML escapers differ on quotes: &#39; / &#x27; / &apos; and
+    // &quot; / &#34; / &#x22;.
+    let html = util::html_encode(payload);
+    for apos in ["&#39;", "&#x27;", "&apos;"] {
+        for quot in ["&quot;", "&#34;", "&#x22;"] {
+            forms.push(html.replace("&#39;", apos).replace("&quot;", quot));
+        }
+    }
     // Longest first, so a form is not broken up by a shorter one inside it.
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
     forms.dedup();
