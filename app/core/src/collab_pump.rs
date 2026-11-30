@@ -18,7 +18,7 @@ pub enum PumpError {
     Server(#[from] crate::interactsh::RegisterError),
     /// Registration with the server failed.
     #[error("{0}")]
-    Register(String),
+    Register(crate::interactsh::RegisterError),
 }
 
 /// A running worker. Dropping it ends the worker at once; [`Pump::finish`]

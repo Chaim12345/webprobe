@@ -3016,7 +3016,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
                 )
             });
             if let Err(e) = sent {
-                crate::feedback::toast(crate::feedback::Level::Error, e);
+                crate::feedback::toast(crate::feedback::Level::Error, e.to_string());
             }
         }
         let ui = &mut cols[1];
