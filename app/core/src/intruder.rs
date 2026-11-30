@@ -131,6 +131,40 @@ pub enum IntruderError {
     CopyPayloadSamePosition,
     #[error("Cannot copy payload from another dependent position.")]
     CopyPayloadDependent,
+    #[error("no payload positions: mark at least one with §")]
+    NoPositions,
+    #[error("{attack} needs {needed} payload set(s) for {positions} position(s), got {got}")]
+    TooFewSets {
+        attack: &'static str,
+        needed: usize,
+        positions: usize,
+        got: usize,
+    },
+    #[error("payload set {0} is empty")]
+    EmptySet(usize),
+    #[error("the attack is too large to count")]
+    TooLargeToCount,
+    #[error("{attack} would send {total} requests, over the limit of {limit}")]
+    OverLimit {
+        attack: &'static str,
+        total: usize,
+        limit: usize,
+    },
+    #[error(
+        "Only {drawn} of {count} Collaborator payloads were available; is the Collaborator running?"
+    )]
+    CollaboratorShort { drawn: usize, count: usize },
+    /// The Collaborator's own failure while minting payloads (its text).
+    #[error("{0}")]
+    Mint(String),
+    #[error("Collaborator payloads must be minted with expand_runtime before resolving.")]
+    CollaboratorNotMinted,
+    #[error("Only one payload set can use recursive grep.")]
+    MultipleRecursive,
+    #[error("Recursive grep payloads need a Sniper, Battering ram or Pitchfork attack.")]
+    RecursiveNeedsOtherAttack,
+    #[error("recursive grep sets are generated while the attack runs")]
+    RecursiveAtRuntime,
 }
 
 impl From<IntruderError> for String {
@@ -233,30 +267,31 @@ pub fn requests(
     kind: AttackType,
     sets: &[Vec<String>],
     limit: usize,
-) -> Result<Vec<Attack>, String> {
+) -> Result<Vec<Attack>, IntruderError> {
     let n = template.positions();
     if n == 0 {
-        return Err("no payload positions: mark at least one with §".into());
+        return Err(IntruderError::NoPositions);
     }
     let needed = kind.sets_needed(n);
     if sets.len() < needed {
-        return Err(format!(
-            "{} needs {needed} payload set(s) for {n} position(s), got {}",
-            kind.label(),
-            sets.len()
-        ));
+        return Err(IntruderError::TooFewSets {
+            attack: kind.label(),
+            needed,
+            positions: n,
+            got: sets.len(),
+        });
     }
     if let Some(empty) = sets[..needed].iter().position(|s| s.is_empty()) {
-        return Err(format!("payload set {} is empty", empty + 1));
+        return Err(IntruderError::EmptySet(empty + 1));
     }
     let lens: Vec<usize> = sets[..needed].iter().map(Vec::len).collect();
-    let total =
-        count(kind, n, &lens).ok_or_else(|| "the attack is too large to count".to_string())?;
+    let total = count(kind, n, &lens).ok_or(IntruderError::TooLargeToCount)?;
     if total > limit {
-        return Err(format!(
-            "{} would send {total} requests, over the limit of {limit}",
-            kind.label()
-        ));
+        return Err(IntruderError::OverLimit {
+            attack: kind.label(),
+            total,
+            limit,
+        });
     }
 
     let mut out = Vec::with_capacity(total);
@@ -1715,17 +1750,20 @@ pub enum SetSpec {
 pub fn expand_runtime(
     sources: &[PayloadSource],
     mint: &dyn Fn(usize) -> Result<Vec<(String, String)>, String>,
-) -> Result<Vec<PayloadSource>, String> {
+) -> Result<Vec<PayloadSource>, IntruderError> {
     let mut out = Vec::with_capacity(sources.len());
     for source in sources {
         out.push(match source {
-            PayloadSource::CollaboratorPayloads { include_location, count } => {
-                let drawn = mint(*count)?;
+            PayloadSource::CollaboratorPayloads {
+                include_location,
+                count,
+            } => {
+                let drawn = mint(*count).map_err(IntruderError::Mint)?;
                 if drawn.len() < *count {
-                    return Err(format!(
-                        "Only {} of {count} Collaborator payloads were available; is the Collaborator running?",
-                        drawn.len()
-                    ));
+                    return Err(IntruderError::CollaboratorShort {
+                        drawn: drawn.len(),
+                        count: *count,
+                    });
                 }
                 let items = drawn
                     .into_iter()
@@ -1746,7 +1784,7 @@ pub fn resolve_specs(
     template: &Template,
     kind: AttackType,
     sources: &[PayloadSource],
-) -> Result<Vec<SetSpec>, String> {
+) -> Result<Vec<SetSpec>, IntruderError> {
     let n = template.positions();
     let needed = kind.sets_needed(n).min(sources.len());
     let used = &sources[..needed];
@@ -1757,9 +1795,7 @@ pub fn resolve_specs(
         .iter()
         .any(|s| matches!(s, PayloadSource::CollaboratorPayloads { .. }))
     {
-        return Err(
-            "Collaborator payloads must be minted with expand_runtime before resolving.".into(),
-        );
+        return Err(IntruderError::CollaboratorNotMinted);
     }
     let mut out = Vec::with_capacity(needed);
     for (i, source) in used.iter().enumerate() {
@@ -1802,13 +1838,11 @@ pub fn resolve_specs(
         .count()
         > 1
     {
-        return Err("Only one payload set can use recursive grep.".into());
+        return Err(IntruderError::MultipleRecursive);
     }
     if kind == AttackType::ClusterBomb && out.iter().any(|s| matches!(s, SetSpec::Recursive { .. }))
     {
-        return Err(
-            "Recursive grep payloads need a Sniper, Battering ram or Pitchfork attack.".into(),
-        );
+        return Err(IntruderError::RecursiveNeedsOtherAttack);
     }
     Ok(out)
 }
@@ -1870,22 +1904,23 @@ pub fn requests_specs(
     kind: AttackType,
     specs: &[SetSpec],
     limit: usize,
-) -> Result<Vec<Attack>, String> {
+) -> Result<Vec<Attack>, IntruderError> {
     let n = template.positions();
     if n == 0 {
-        return Err("no payload positions: mark at least one with §".into());
+        return Err(IntruderError::NoPositions);
     }
     let needed = kind.sets_needed(n);
     if specs.len() < needed {
-        return Err(format!(
-            "{} needs {needed} payload set(s) for {n} position(s), got {}",
-            kind.label(),
-            specs.len()
-        ));
+        return Err(IntruderError::TooFewSets {
+            attack: kind.label(),
+            needed,
+            positions: n,
+            got: specs.len(),
+        });
     }
     let specs = &specs[..needed];
     if specs.iter().any(|s| matches!(s, SetSpec::Recursive { .. })) {
-        return Err("recursive grep sets are generated while the attack runs".into());
+        return Err(IntruderError::RecursiveAtRuntime);
     }
     for (i, s) in specs.iter().enumerate() {
         let empty = match s {
@@ -1894,16 +1929,16 @@ pub fn requests_specs(
             _ => false,
         };
         if empty {
-            return Err(format!("payload set {} is empty", i + 1));
+            return Err(IntruderError::EmptySet(i + 1));
         }
     }
-    let total = count_specs(kind, n, specs)
-        .ok_or_else(|| "the attack is too large to count".to_string())?;
+    let total = count_specs(kind, n, specs).ok_or(IntruderError::TooLargeToCount)?;
     if total > limit {
-        return Err(format!(
-            "{} would send {total} requests, over the limit of {limit}",
-            kind.label()
-        ));
+        return Err(IntruderError::OverLimit {
+            attack: kind.label(),
+            total,
+            limit,
+        });
     }
     let mut out = Vec::with_capacity(total);
     match kind {
@@ -3343,7 +3378,7 @@ mod tests {
         let copy = [PayloadSource::CopyOtherPayload { from_position: 1 }];
         assert_eq!(
             resolve_specs(&one, AttackType::Sniper, &copy),
-            Err("Cannot copy payload from another position using this attack type.".into())
+            Err(IntruderError::CopyPayloadWrongAttack)
         );
         let two = Template::parse("§a§§b§").unwrap();
         let same = [
@@ -3352,7 +3387,7 @@ mod tests {
         ];
         assert_eq!(
             resolve_specs(&two, AttackType::Pitchfork, &same),
-            Err("Cannot copy payload from same position.".into())
+            Err(IntruderError::CopyPayloadSamePosition)
         );
         let bad = [
             PayloadSource::SimpleList { items: set(&["x"]) },
@@ -3360,7 +3395,7 @@ mod tests {
         ];
         assert_eq!(
             resolve_specs(&two, AttackType::Pitchfork, &bad),
-            Err("Cannot copy payload from invalid position.".into())
+            Err(IntruderError::CopyPayloadInvalidPosition)
         );
         let dep = [
             PayloadSource::CopyOtherPayload { from_position: 2 },
@@ -3368,7 +3403,7 @@ mod tests {
         ];
         assert_eq!(
             resolve_specs(&two, AttackType::Pitchfork, &dep),
-            Err("Cannot copy payload from another dependent position.".into())
+            Err(IntruderError::CopyPayloadDependent)
         );
     }
 
@@ -3683,7 +3718,7 @@ mod tests {
                 count: 3,
             }],
         );
-        assert!(r.unwrap_err().contains("expand_runtime"));
+        assert!(r.unwrap_err().to_string().contains("expand_runtime"));
         // Every other source passes through unchanged.
         let plain = [PayloadSource::SimpleList {
             items: vec!["a".into()],
