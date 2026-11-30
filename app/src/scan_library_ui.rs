@@ -80,7 +80,7 @@ impl LibraryState {
                     self.builtins = rep.configs;
                     self.notes.extend(rep.errors);
                 }
-                Err(e) => self.notes.push(e),
+                Err(e) => self.notes.push(e.to_string()),
             },
             Err(m) => self.notes.push(m.to_string()),
         }

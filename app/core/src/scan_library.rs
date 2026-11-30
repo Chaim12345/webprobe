@@ -291,7 +291,7 @@ pub struct LoadReport {
 }
 
 /// Burp's built-in configurations from `src`, sorted by name.
-pub fn load_builtin(src: &BurpResources) -> Result<LoadReport, String> {
+pub fn load_builtin(src: &BurpResources) -> Result<LoadReport, ResourceError> {
     let files = match src {
         BurpResources::Dir(d) => dir_json_files(d)?,
         BurpResources::Jar(j) => jar_files(j, "resources/BuiltInConfigs/")?,
@@ -400,8 +400,36 @@ fn read_capped_file(p: &Path) -> Result<Vec<u8>, String> {
 
 /// `(name without .json, bytes)` for each `*.json` in `dir`. Files over the
 /// cap are returned truncated past the cap so `parse_config` rejects them.
-fn dir_json_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+/// Why a resource directory or jar could not be listed. The text is what the
+/// library shows.
+#[derive(Debug, thiserror::Error)]
+pub enum ResourceError {
+    #[error("{path}: {source}")]
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("{path}: not a zip file (no end of central directory)")]
+    NotZip { path: String },
+    #[error("{path}: truncated end record")]
+    TruncatedEnd { path: String },
+    #[error("{path}: zip64 archives are not supported")]
+    Zip64 { path: String },
+    #[error("{path}: central directory out of range")]
+    DirectoryOutOfRange { path: String },
+}
+
+impl From<ResourceError> for String {
+    fn from(error: ResourceError) -> String {
+        error.to_string()
+    }
+}
+
+fn dir_json_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, ResourceError> {
+    let rd = std::fs::read_dir(dir).map_err(|source| ResourceError::Io {
+        path: dir.display().to_string(),
+        source,
+    })?;
     let mut out = Vec::new();
     for e in rd.flatten() {
         let p = e.path();
@@ -432,31 +460,35 @@ fn le32(b: &[u8], at: usize) -> Option<u64> {
 /// The `*.json` entries directly under `prefix` in a jar (zip): reads the
 /// central directory and only those entries (stored or deflated). Zip64
 /// archives are not supported (burpsuite.jar is a plain zip).
-fn jar_files(jar: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let err = |what: &str| format!("{}: {what}", jar.display());
-    let mut f = std::fs::File::open(jar).map_err(|e| err(&e.to_string()))?;
-    let len = f.metadata().map_err(|e| err(&e.to_string()))?.len();
+fn jar_files(jar: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, ResourceError> {
+    let path = || jar.display().to_string();
+    let io = |source: std::io::Error| ResourceError::Io {
+        path: path(),
+        source,
+    };
+    let mut f = std::fs::File::open(jar).map_err(io)?;
+    let len = f.metadata().map_err(io)?.len();
     let tail_len = len.min(22 + 65_535);
-    f.seek(SeekFrom::Start(len - tail_len))
-        .map_err(|e| err(&e.to_string()))?;
+    f.seek(SeekFrom::Start(len - tail_len)).map_err(io)?;
     let mut tail = vec![0u8; tail_len as usize];
-    f.read_exact(&mut tail).map_err(|e| err(&e.to_string()))?;
+    f.read_exact(&mut tail).map_err(io)?;
     let eocd = (0..tail.len().saturating_sub(21))
         .rev()
         .find(|&i| tail[i..i + 4] == *b"PK\x05\x06")
-        .ok_or_else(|| err("not a zip file (no end of central directory)"))?;
-    let cd_size = le32(&tail, eocd + 12).ok_or_else(|| err("truncated end record"))?;
-    let cd_off = le32(&tail, eocd + 16).ok_or_else(|| err("truncated end record"))?;
+        .ok_or_else(|| ResourceError::NotZip { path: path() })?;
+    let cd_size =
+        le32(&tail, eocd + 12).ok_or_else(|| ResourceError::TruncatedEnd { path: path() })?;
+    let cd_off =
+        le32(&tail, eocd + 16).ok_or_else(|| ResourceError::TruncatedEnd { path: path() })?;
     if cd_off == 0xFFFF_FFFF || cd_size == 0xFFFF_FFFF {
-        return Err(err("zip64 archives are not supported"));
+        return Err(ResourceError::Zip64 { path: path() });
     }
     if cd_size > 64 << 20 || cd_off + cd_size > len {
-        return Err(err("central directory out of range"));
+        return Err(ResourceError::DirectoryOutOfRange { path: path() });
     }
-    f.seek(SeekFrom::Start(cd_off))
-        .map_err(|e| err(&e.to_string()))?;
+    f.seek(SeekFrom::Start(cd_off)).map_err(io)?;
     let mut cd = vec![0u8; cd_size as usize];
-    f.read_exact(&mut cd).map_err(|e| err(&e.to_string()))?;
+    f.read_exact(&mut cd).map_err(io)?;
     let mut wanted = Vec::new();
     let mut at = 0usize;
     while at + 46 <= cd.len() && cd[at..at + 4] == *b"PK\x01\x02" {
