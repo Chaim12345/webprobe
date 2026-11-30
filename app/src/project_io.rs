@@ -504,14 +504,33 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     result.map_err(|e| e.to_string())
 }
 
+/// End the work the outgoing session started outside the scan queue: the
+/// Intruder attack (its results go with it), Sequencer's live capture and a
+/// content discovery session. Scan tasks are cancelled where the project's
+/// own tasks are restored (AR-06).
+fn stop_session_work(app: &mut App) {
+    crate::intruder_ui::stop(app);
+    app.intr.x.run = None;
+    app.intr.results_open = false;
+    app.intr.row_sel = None;
+    if let Some(stop) = app.sequencer.live_stop.take() {
+        stop.store(true, Ordering::SeqCst);
+    }
+    if let Some(run) = &app.eng.discovery.run {
+        run.stop.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Put loaded project data into the running app. With `content` false
 /// (Settings > Restore defaults, settings import) only settings change:
 /// history, issues, Repeater tabs, scan tasks and editors are left as they
 /// are, so traffic that arrived meanwhile is never rolled back.
 pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) {
-    // Another project's messages must not stay held for this one.
+    // Another project's messages must not stay held for this one, and what
+    // it was running must not keep sending into this one.
     if content {
         net::intercept_release_all(&app.shared, false);
+        stop_session_work(app);
     }
     if content {
         app.shared
