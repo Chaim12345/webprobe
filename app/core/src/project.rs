@@ -1758,12 +1758,13 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .map(ProjectIssue::from_issue)
             .collect(),
         crawl_items: shared
-            .crawl_items
+            .crawl
+            .items
             .snapshot()
             .iter()
             .map(ProjectHistory::from_entry)
             .collect(),
-        site_links: shared.site_links.lock().iter().cloned().collect(),
+        site_links: shared.crawl.links.lock().iter().cloned().collect(),
         websockets: shared
             .ws
             .history
@@ -2703,7 +2704,8 @@ mod tests {
         shared.history.push(entry(1, "/seen"));
         shared.add_crawl_items([entry(2, "/crawled")]);
         shared
-            .site_links
+            .crawl
+            .links
             .lock()
             .insert(("http://h.test".into(), "/linked".into()));
         crate::scan::add_issues(

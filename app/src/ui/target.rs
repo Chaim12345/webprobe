@@ -98,7 +98,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     // paused" banner, a Tasks rail on the left (New scan / New live task,
     // filter + search, one card per task) and the selected task on the right
     // with Summary | Audit items | Issues | Event log | Logger | Audit log.
-    let live_on = app.shared.scan_enabled.load(Ordering::SeqCst);
+    let live_on = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
     if !live_on {
         let r = ui.available_rect_before_wrap();
         let band = egui::Rect::from_min_size(
@@ -116,7 +116,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 );
                 ui.add_space(14.0);
                 if ui.button(RichText::new("Resume").strong()).clicked() {
-                    app.shared.scan_enabled.store(true, Ordering::SeqCst);
+                    app.shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
                 }
             });
         });
@@ -186,7 +186,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         .on_hover_text("Live audit of proxy traffic")
                         .clicked()
                     {
-                        app.shared.scan_enabled.store(true, Ordering::SeqCst);
+                        app.shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
                         app.dash_task = 1;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -221,7 +221,10 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             })
                             .clicked()
                         {
-                            app.shared.scan_enabled.store(!live_on, Ordering::SeqCst);
+                            app.shared
+                                .scan_cfg
+                                .enabled
+                                .store(!live_on, Ordering::SeqCst);
                         }
                     });
                 });
@@ -340,8 +343,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                         };
                                         // Per-task pause and menu (Burp: pause/resume, view details).
                                         let flag = match id {
-                                            0 => Some(&app.shared.crawl_capture),
-                                            1 => Some(&app.shared.scan_enabled),
+                                            0 => Some(&app.shared.crawl.capture),
+                                            1 => Some(&app.shared.scan_cfg.enabled),
                                             _ => None,
                                         };
                                         if let Some(t) = card_task(id) {
@@ -500,17 +503,18 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                     );
                                     ui.add_space(10.0);
                                     if id == 1 {
-                                        let mut on = app.shared.scan_enabled.load(Ordering::SeqCst);
+                                        let mut on =
+                                            app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
                                         if ui.add(crate::history_filter::toggle(&mut on)).changed()
                                         {
-                                            app.shared.scan_enabled.store(on, Ordering::SeqCst);
+                                            app.shared.scan_cfg.enabled.store(on, Ordering::SeqCst);
                                         }
                                     } else {
                                         let mut on =
-                                            app.shared.crawl_capture.load(Ordering::SeqCst);
+                                            app.shared.crawl.capture.load(Ordering::SeqCst);
                                         if ui.add(crate::history_filter::toggle(&mut on)).changed()
                                         {
-                                            app.shared.crawl_capture.store(on, Ordering::SeqCst);
+                                            app.shared.crawl.capture.store(on, Ordering::SeqCst);
                                         }
                                     }
                                 });
@@ -838,7 +842,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                 });
             });
             strip.cell(|ui| {
-                let live = app.shared.scan_enabled.load(Ordering::SeqCst);
+                let live = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
                 card(ui, "Task configuration", theme::icon::GEAR, &mut |ui| {
                     egui::Grid::new("dash_cfg").num_columns(2).spacing([40.0, 8.0]).show(ui, |ui| {
                         for (k, v) in [("Task type:", "Live audit"), ("Scope:", "Proxy (all traffic)"), ("Configuration:", "Audit checks - passive")] {
@@ -849,7 +853,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                         ui.label(RichText::new("Capturing").strong().size(12.5).color(theme::ink()));
                         let mut on = live;
                         if ui.add(crate::history_filter::toggle(&mut on)).changed() {
-                            app.shared.scan_enabled.store(on, Ordering::SeqCst);
+                            app.shared.scan_cfg.enabled.store(on, Ordering::SeqCst);
                         }
                         ui.end_row();
                     });
@@ -1021,7 +1025,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
 
     // The site contents are rebuilt only when the history, the crawl, the
     // scope or the filter changed, not on every frame.
-    let (hist_len, crawl_len) = (app.shared.history.len(), app.shared.crawl_items.len());
+    let (hist_len, crawl_len) = (app.shared.history.len(), app.shared.crawl.items.len());
     let scope_key = app
         .shared
         .scope
@@ -1046,7 +1050,8 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         // Proxy history but in the site map).
         all.extend(
             app.shared
-                .crawl_items
+                .crawl
+                .items
                 .snapshot()
                 .iter()
                 .cloned()
@@ -1066,7 +1071,8 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             Vec::new()
         } else {
             app.shared
-                .site_links
+                .crawl
+                .links
                 .lock()
                 .iter()
                 .filter(|(o, p)| filter.keeps(o, p, || net::in_scope(&shared, &format!("{o}{p}"))))

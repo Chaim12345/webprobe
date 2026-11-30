@@ -45,7 +45,7 @@ fn passive_audit_runs_for_in_scope_traffic() {
     // makes repeat calls no-ops).
     crate::scan::register_scan_hooks();
     let shared = Shared::new();
-    shared.scan_enabled.store(true, Ordering::SeqCst);
+    shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
     shared.scope.lock().push(ScopeRule {
         enabled: true,
         include: true,

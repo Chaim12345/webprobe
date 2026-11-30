@@ -215,7 +215,7 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
     // Scan configuration: audit speed / accuracy (AuditDefaults.json keys
     // scan_speed / scan_accuracy; values from burp.Zsv7 and burp.Zgnf).
     ui.horizontal(|ui| {
-        let mut speed = app.shared.scan_speed.load(Ordering::SeqCst);
+        let mut speed = app.shared.scan_cfg.speed.load(Ordering::SeqCst);
         ui.label(RichText::new("Scan speed").size(12.0).color(theme::ink_dim()));
         egui::ComboBox::from_id_salt("scan_speed")
             .selected_text(["Fast", "Normal", "Thorough"][speed.min(2) as usize])
@@ -224,8 +224,8 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
                     ui.selectable_value(&mut speed, i as u8, *l);
                 }
             });
-        app.shared.scan_speed.store(speed, Ordering::SeqCst);
-        let mut acc = app.shared.scan_accuracy.load(Ordering::SeqCst);
+        app.shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
+        let mut acc = app.shared.scan_cfg.accuracy.load(Ordering::SeqCst);
         ui.label(RichText::new("Scan accuracy").size(12.0).color(theme::ink_dim()));
         let accs = ["Minimize false negatives", "Normal", "Minimize false positives"];
         egui::ComboBox::from_id_salt("scan_accuracy")
@@ -235,15 +235,15 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
                     ui.selectable_value(&mut acc, i as u8, *l);
                 }
             });
-        app.shared.scan_accuracy.store(acc, Ordering::SeqCst);
+        app.shared.scan_cfg.accuracy.store(acc, Ordering::SeqCst);
         ui.add_space(16.0);
-        let mut extra = app.shared.extra_checks.load(Ordering::SeqCst);
+        let mut extra = app.shared.scan_cfg.extra_checks.load(Ordering::SeqCst);
         if ui
             .checkbox(&mut extra, "WebProbe extra checks")
             .on_hover_text("Also run checks Burp does not have: passive (missing CSP, Referrer-Policy, version banners, ...) and active (reflected DOM canary, stored echo, TRACE echo, OPTIONS methods, header reflection). Off: a scan sends and reports what Burp's would.")
             .changed()
         {
-            app.shared.extra_checks.store(extra, Ordering::SeqCst);
+            app.shared.scan_cfg.extra_checks.store(extra, Ordering::SeqCst);
         }
     });
     ui.add_space(2.0);
@@ -308,12 +308,12 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
             feedback::toast(feedback::Level::Warn, "Active scan cancelled");
         }
         ui.separator();
-        let mut on = app.shared.scan_enabled.load(Ordering::SeqCst);
+        let mut on = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
         if ui
             .checkbox(&mut on, "live passive scan of proxied traffic")
             .changed()
         {
-            app.shared.scan_enabled.store(on, Ordering::SeqCst);
+            app.shared.scan_cfg.enabled.store(on, Ordering::SeqCst);
             app.shared.log(if on {
                 "Live passive scan: on"
             } else {

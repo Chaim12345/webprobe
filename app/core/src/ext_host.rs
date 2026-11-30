@@ -2647,7 +2647,7 @@ mod tests {
         );
         assert!(seen("crawl after delete: Deleted"), "{log:#?}");
         assert!(
-            !shared.crawl_items.snapshot().is_empty(),
+            !shared.crawl.items.snapshot().is_empty(),
             "the crawl adds its items to the site map"
         );
         sc.unload();

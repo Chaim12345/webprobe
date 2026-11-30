@@ -406,13 +406,13 @@ pub fn dispatch(
         }
         "sitemap.items" => {
             let mut v: Vec<Value> = shared.history.with_rows(|rows| rows.iter().map(entry_json).collect());
-            v.extend(shared.crawl_items.with_rows(|rows| rows.iter().map(entry_json).collect::<Vec<_>>()));
+            v.extend(shared.crawl.items.with_rows(|rows| rows.iter().map(entry_json).collect::<Vec<_>>()));
             Ok(Value::Array(v))
         }
         "sitemap.add" => {
             let mut e = entry_of(args).ok_or(CallError::NoRequest)?;
             e.id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
-            shared.crawl_items.push(e);
+            shared.crawl.items.push(e);
             shared.wake();
             Ok(Value::Null)
         }

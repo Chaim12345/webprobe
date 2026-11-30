@@ -1258,13 +1258,14 @@ fn main() {
         let applied = webprobe_core::scan_library::apply(
             &refs,
             &base,
-            shared.scan_speed.load(Ordering::SeqCst),
-            shared.scan_accuracy.load(Ordering::SeqCst),
+            shared.scan_cfg.speed.load(Ordering::SeqCst),
+            shared.scan_cfg.accuracy.load(Ordering::SeqCst),
         );
         *slot.lock() = applied.config;
-        shared.scan_speed.store(applied.speed, Ordering::SeqCst);
+        shared.scan_cfg.speed.store(applied.speed, Ordering::SeqCst);
         shared
-            .scan_accuracy
+            .scan_cfg
+            .accuracy
             .store(applied.accuracy, Ordering::SeqCst);
     }
     if api.enabled {

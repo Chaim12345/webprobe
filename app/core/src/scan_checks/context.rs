@@ -189,7 +189,7 @@ impl ScanCtx {
     /// WebProbe's own probes only with "WebProbe extra checks" on, so a
     /// default scan sends only the traffic Burp's scan would.
     pub(crate) fn runs(&self, issue: &str) -> bool {
-        (is_burp_issue(issue) || self.shared.extra_checks.load(Ordering::SeqCst))
+        (is_burp_issue(issue) || self.shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
             && crate::scan_config::shared_config(&self.shared)
                 .lock()
                 .issue_allowed(issue, true)
@@ -200,7 +200,7 @@ impl ScanCtx {
     /// "WebProbe extra checks" is on, the same rule as passive issues, so the
     /// default issue list is the one Burp would produce.
     pub(crate) fn report(&self, mut issues: Vec<ScanIssue>) {
-        if !self.shared.extra_checks.load(Ordering::SeqCst) {
+        if !self.shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
             issues.retain(|i| is_burp_issue(&i.name));
         }
         {
