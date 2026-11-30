@@ -117,12 +117,13 @@ fn proxy() -> Arc<Shared> {
     Arc::get_mut(&mut shared).unwrap().tls_upstream = tls_client(ca, &[]);
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     shared
+        .listen
         .proxy_port
         .store(l.local_addr().unwrap().port(), Ordering::SeqCst);
     drop(l);
     crate::net::start_proxy(shared.clone());
     for _ in 0..500 {
-        if shared.listener_running.load(Ordering::SeqCst) {
+        if shared.listen.running.load(Ordering::SeqCst) {
             return shared;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -237,7 +238,7 @@ fn connect(
 ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     connect_via(
         shared,
-        shared.proxy_port.load(Ordering::SeqCst),
+        shared.listen.proxy_port.load(Ordering::SeqCst),
         up_port,
         alpn,
     )

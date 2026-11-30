@@ -503,7 +503,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
                 let on = app.shared.intercept_on.load(Ordering::SeqCst);
                 let waiting = app.shared.count_waiting();
-                let port = app.shared.proxy_port.load(Ordering::SeqCst);
+                let port = app.shared.listen.proxy_port.load(Ordering::SeqCst);
                 let (busy, done, scan_total) = (
                     app.shared.scan.is_busy(),
                     app.shared.scan.done.load(Ordering::SeqCst),
@@ -560,7 +560,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         );
                         ui.add_space(12.0);
                     }
-                    let listening = app.shared.listener_running.load(Ordering::SeqCst);
+                    let listening = app.shared.listen.running.load(Ordering::SeqCst);
                     ui.label(
                         RichText::new(if listening {
                             format!(

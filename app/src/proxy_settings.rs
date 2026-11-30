@@ -96,7 +96,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                     .rsplit_once(':')
                     .and_then(|(_, p)| p.parse::<u16>().ok());
                 let redirect = listener_port
-                    .and_then(|lp| app.shared.listener_redirects.lock().get(&lp).cloned());
+                    .and_then(|lp| app.shared.listen.redirects.lock().get(&lp).cloned());
                 cell(
                     ui,
                     W[3],
@@ -233,7 +233,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
         {
             match (selected_port, parse_target(&target)) {
                 (Some(lp), Some(t)) => {
-                    app.shared.listener_redirects.lock().insert(lp, t.clone());
+                    app.shared.listen.redirects.lock().insert(lp, t.clone());
                     feedback::toast(
                         Level::Success,
                         format!(
@@ -250,7 +250,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
             .clicked()
             && let Some(lp) = selected_port
         {
-            app.shared.listener_redirects.lock().remove(&lp);
+            app.shared.listen.redirects.lock().remove(&lp);
         }
     });
     ui.data_mut(|d| {

@@ -305,10 +305,10 @@ fn proxy_survives_malformed_connections() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
-    shared.proxy_port.store(port, Ordering::SeqCst);
+    shared.listen.proxy_port.store(port, Ordering::SeqCst);
     crate::net::start_proxy(shared.clone());
     let t0 = std::time::Instant::now();
-    while !shared.listener_running.load(Ordering::SeqCst) {
+    while !shared.listen.running.load(Ordering::SeqCst) {
         assert!(t0.elapsed() < Duration::from_secs(5), "proxy did not start");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -344,11 +344,11 @@ fn proxy_survives_malformed_connections() {
     }
     // Every handler finishes once its client is gone.
     let t0 = std::time::Instant::now();
-    while shared.active_connections.load(Ordering::SeqCst) > 0 {
+    while shared.conn.active.load(Ordering::SeqCst) > 0 {
         assert!(
             t0.elapsed() < Duration::from_secs(30),
             "{} connection(s) still held",
-            shared.active_connections.load(Ordering::SeqCst)
+            shared.conn.active.load(Ordering::SeqCst)
         );
         std::thread::sleep(Duration::from_millis(50));
     }

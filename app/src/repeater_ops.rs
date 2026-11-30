@@ -2171,6 +2171,7 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
     app.rops.paste_url_pending = None;
     let keep_alive = app
         .shared
+        .conn
         .keep_alive
         .load(std::sync::atomic::Ordering::SeqCst);
     match paste_url_as_request(&text, keep_alive) {
@@ -2211,7 +2212,10 @@ pub struct HeldRow {
 /// Rows of the intercepted-messages table, one cell per INTERCEPT_COLUMNS
 /// entry.
 pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
-    let listener = shared.proxy_port.load(std::sync::atomic::Ordering::SeqCst);
+    let listener = shared
+        .listen
+        .proxy_port
+        .load(std::sync::atomic::Ordering::SeqCst);
     shared
         .queue
         .lock()

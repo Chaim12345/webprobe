@@ -329,10 +329,10 @@ fn turning_interception_off_forwards_a_held_http_request_through_the_proxy() {
         .local_addr()
         .unwrap()
         .port();
-    shared.proxy_port.store(proxy_port, Ordering::SeqCst);
+    shared.listen.proxy_port.store(proxy_port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
     let end = Instant::now() + DEADLINE;
-    while !shared.listener_running.load(Ordering::SeqCst) {
+    while !shared.listen.running.load(Ordering::SeqCst) {
         assert!(Instant::now() < end, "proxy did not start");
         std::thread::sleep(Duration::from_millis(10));
     }

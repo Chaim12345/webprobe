@@ -530,8 +530,8 @@ pub fn dispatch(
         // HTTP/2 switch), filtered to the named paths.
         "suite.project-options" => {
             let listener = crate::burp_config::ProxyListener {
-                port: shared.proxy_port.load(Ordering::SeqCst),
-                running: shared.listener_running.load(Ordering::SeqCst),
+                port: shared.listen.proxy_port.load(Ordering::SeqCst),
+                running: shared.listen.running.load(Ordering::SeqCst),
                 ..Default::default()
             };
             let http = crate::burp_config::HttpOptions {
@@ -554,8 +554,8 @@ pub fn dispatch(
             let tree: Value = serde_json::from_str(text)
                 .map_err(|e| CallError::Failed(format!("project options are not valid JSON: {e}")))?;
             let current_listener = crate::burp_config::ProxyListener {
-                port: shared.proxy_port.load(Ordering::SeqCst),
-                running: shared.listener_running.load(Ordering::SeqCst),
+                port: shared.listen.proxy_port.load(Ordering::SeqCst),
+                running: shared.listen.running.load(Ordering::SeqCst),
                 ..Default::default()
             };
             let mut listener = current_listener.clone();
@@ -757,7 +757,7 @@ mod tests {
     #[test]
     fn project_options_export_is_burp_shaped_json_filtered_by_path() {
         let shared = crate::net::Shared::new();
-        shared.proxy_port.store(8089, Ordering::SeqCst);
+        shared.listen.proxy_port.store(8089, Ordering::SeqCst);
         let all = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
         let all: Value = serde_json::from_str(all.as_str().unwrap()).unwrap();
         assert_eq!(all["proxy"]["request_listeners"][0]["listener_port"], 8089);
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn project_options_import_applies_only_what_is_safe() {
         let shared = crate::net::Shared::new();
-        shared.proxy_port.store(8089, Ordering::SeqCst);
+        shared.listen.proxy_port.store(8089, Ordering::SeqCst);
         let http2 = |shared: &Shared| {
             crate::scan_config::shared_config(shared)
                 .lock()
@@ -802,7 +802,7 @@ mod tests {
         assert!(http2(&shared));
         // A listener change is not applied, and the log says so.
         import(r#"{"proxy":{"request_listeners":[{"listener_port":9}]},"made_up":{}}"#).unwrap();
-        assert_eq!(shared.proxy_port.load(Ordering::SeqCst), 8089);
+        assert_eq!(shared.listen.proxy_port.load(Ordering::SeqCst), 8089);
         let log = shared.events.lock().join("\n");
         assert!(
             log.contains("Extension Param imported project options")

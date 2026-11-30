@@ -59,7 +59,7 @@ fn inherited_net_missing_and_wrong_shared_fail_closed_other_tools_unchanged() {
         .resp
         .is_none()
     );
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 0);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 0);
     let c = Coordinator::new(shared.clone(), limits()).unwrap();
     let b = c.open().unwrap();
     let context = b.context();
@@ -117,7 +117,7 @@ fn inherited_net_old_cancel_new_owner_reset_blocks_plain_tls_helpers_and_macro()
         shared.scan.stop.store(false, Ordering::SeqCst);
         resume_tx.send(()).unwrap();
         join(worker);
-        assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 0);
+        assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 0);
         l.set_nonblocking(true).unwrap();
         assert_eq!(
             l.accept().unwrap_err().kind(),
@@ -211,5 +211,5 @@ fn inherited_net_macro_continuation_keeps_cancelled_owner_after_reset() {
         l.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
 }

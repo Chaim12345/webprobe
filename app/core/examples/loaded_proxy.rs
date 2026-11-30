@@ -23,15 +23,15 @@ fn main() {
     shared.set_waker(Arc::new(|| {
         WAKES.fetch_add(1, Ordering::SeqCst);
     }));
-    shared.proxy_port.store(port, Ordering::SeqCst);
+    shared.listen.proxy_port.store(port, Ordering::SeqCst);
     start_proxy(Arc::clone(&shared));
     for _ in 0..500 {
-        if shared.listener_running.load(Ordering::SeqCst) {
+        if shared.listen.running.load(Ordering::SeqCst) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    if !shared.listener_running.load(Ordering::SeqCst) {
+    if !shared.listen.running.load(Ordering::SeqCst) {
         eprintln!("listener failed to start on 127.0.0.1:{port}");
         std::process::exit(1);
     }

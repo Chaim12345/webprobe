@@ -312,7 +312,7 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
 /// run the matching sender on a worker thread, updating each tab with its
 /// result as it lands. Problems refuse the send with a toast naming them.
 pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
-    let keep_alive = app.shared.keep_alive.load(Ordering::SeqCst);
+    let keep_alive = app.shared.conn.keep_alive.load(Ordering::SeqCst);
     // The group's items in tab-bar order, targets filled from the Host
     // header for tabs without one (what a plain Send does).
     let items: Vec<GroupItem> = {

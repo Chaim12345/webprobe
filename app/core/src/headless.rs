@@ -443,7 +443,10 @@ pub fn js_crawl(
         .crawl
         .clone();
     let started = std::time::Instant::now();
-    let proxy_port = shared.proxy_port.load(std::sync::atomic::Ordering::SeqCst);
+    let proxy_port = shared
+        .listen
+        .proxy_port
+        .load(std::sync::atomic::Ordering::SeqCst);
     let ca_file = std::env::temp_dir().join(format!("webprobe-ca-{}.pem", std::process::id()));
     std::fs::write(&ca_file, shared.mitm.ca_pem()).map_err(|e| e.to_string())?;
     let (scheme, rest) = start_url.split_once("://").ok_or("not an absolute URL")?;
@@ -534,9 +537,9 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        shared.proxy_port.store(pport, Ordering::SeqCst);
+        shared.listen.proxy_port.store(pport, Ordering::SeqCst);
         crate::net::start_proxy(shared.clone());
-        while !shared.listener_running.load(Ordering::SeqCst) {
+        while !shared.listen.running.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
         }
         // A static look at the page finds no link.
@@ -635,9 +638,9 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        shared.proxy_port.store(pport, Ordering::SeqCst);
+        shared.listen.proxy_port.store(pport, Ordering::SeqCst);
         crate::net::start_proxy(shared.clone());
-        while !shared.listener_running.load(Ordering::SeqCst) {
+        while !shared.listen.running.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
         }
         let ca_file = std::env::temp_dir().join("webprobe-bench-ca.pem");

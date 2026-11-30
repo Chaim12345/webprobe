@@ -670,7 +670,7 @@ fn proxy_decodes_chunked_gzip_response_for_history() {
 #[test]
 fn pool_retires_connection_close_responses() {
     let shared = Shared::new();
-    shared.keep_alive.store(true, Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -729,7 +729,7 @@ Host: x
     );
     // A self-delimited response that says Connection: close is complete but
     // must NOT be pooled: the second request needs a fresh connection.
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 2);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 2);
 }
 
 // Regression guard for the CTO reuse-correctness ruling.
@@ -737,7 +737,7 @@ Host: x
 fn pool_retires_until_eof_and_leftover_bytes() {
     for with_leftover in [false, true] {
         let shared = Shared::new();
-        shared.keep_alive.store(true, Ordering::SeqCst);
+        shared.conn.keep_alive.store(true, Ordering::SeqCst);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let t = std::thread::spawn(move || {
@@ -801,7 +801,7 @@ Host: x
             two.error
         );
         assert_eq!(
-            shared.conns_opened.load(Ordering::SeqCst),
+            shared.conn.opened.load(Ordering::SeqCst),
             2,
             "with_leftover={with_leftover}"
         );
@@ -813,7 +813,7 @@ Host: x
 #[test]
 fn head_204_304_and_interim_100_keep_the_connection_reusable() {
     let shared = Shared::new();
-    shared.keep_alive.store(true, Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -871,7 +871,7 @@ Host: x
     t.join().unwrap();
     assert!(last.unwrap().ends_with(b"ok"));
     // One connection carried all four exchanges.
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
 }
 
 /// With a streaming sink attached, the 101 head is still delivered to the
@@ -896,7 +896,7 @@ fn switching_protocols_reaches_the_sink() {
         }
     }
     let shared = Shared::new();
-    shared.keep_alive.store(true, Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -966,7 +966,7 @@ Host: x
         "{:?}",
         two.error
     );
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 2);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 2);
 }
 
 /// A streaming sink receives every response head on the wire (stream_body
@@ -1038,7 +1038,7 @@ fn switching_protocols_streams_the_head_to_a_stream_sink() {
 #[test]
 fn switching_protocols_retires_the_connection() {
     let shared = Shared::new();
-    shared.keep_alive.store(true, Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -1100,14 +1100,14 @@ Host: x
         "{:?}",
         two.error
     );
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 2);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 2);
 }
 
 #[test]
 fn declined_h2c_upgrade_is_not_pooled() {
     let shared = Shared::new();
-    shared.keep_alive.store(true, Ordering::SeqCst);
-    shared.h2c_upgrade.store(true, Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    shared.conn.h2c_upgrade.store(true, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1154,7 +1154,7 @@ fn declined_h2c_upgrade_is_not_pooled() {
     assert!(served >= 2, "server saw {served} connections");
     // The declined-upgrade reply is read without the authoritative
     // read_message outcome, so the connection must NOT enter the pool.
-    assert_eq!(shared.pool_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(shared.conn.pool_hits.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -1191,7 +1191,7 @@ ok"
 #[test]
 fn keep_alive_pool_reuses_upstream_socket() {
     let shared = Shared::new();
-    shared.keep_alive.store(true, Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -1235,11 +1235,11 @@ fn keep_alive_pool_reuses_upstream_socket() {
     );
     assert!(two.resp.as_ref().unwrap().ends_with(b"ok1"));
     assert_eq!(
-        shared.conns_opened.load(Ordering::SeqCst),
+        shared.conn.opened.load(Ordering::SeqCst),
         1,
         "one upstream connection for two requests"
     );
-    assert_eq!(shared.pool_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.pool_hits.load(Ordering::SeqCst), 1);
 }
 
 /// A-04: a chunked request body is reassembled for storage.
@@ -1495,7 +1495,7 @@ fn http2c_upgrade_roundtrip() {
         serve_h2(&mut s, true, "/h2c");
     });
     let shared = Shared::new();
-    shared.h2c_upgrade.store(true, Ordering::SeqCst);
+    shared.conn.h2c_upgrade.store(true, Ordering::SeqCst);
     let resp = send_raw(
         &shared,
         "127.0.0.1",
@@ -1520,7 +1520,7 @@ fn http2c_declined_falls_back_to_http1() {
             .unwrap();
     });
     let shared = Shared::new();
-    shared.h2c_upgrade.store(true, Ordering::SeqCst);
+    shared.conn.h2c_upgrade.store(true, Ordering::SeqCst);
     let resp = send_raw(
         &shared,
         "127.0.0.1",
@@ -1645,8 +1645,8 @@ fn pooled_h2_post_on_a_reused_connection_is_never_replayed() {
         );
     });
     Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
-    shared.keep_alive.store(true, Ordering::SeqCst);
-    let before = shared.conns_opened.load(Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    let before = shared.conn.opened.load(Ordering::SeqCst);
     let prime = send_tls_raw(
         &shared,
         "localhost",
@@ -1674,7 +1674,7 @@ data",
     assert!(r.error.is_some());
     assert_eq!(posts.load(Ordering::SeqCst), 1, "origin request count");
     assert_eq!(
-        shared.conns_opened.load(Ordering::SeqCst) - before,
+        shared.conn.opened.load(Ordering::SeqCst) - before,
         1,
         "no fresh connection for a committed POST"
     );
@@ -1787,8 +1787,8 @@ fn goaway_after_a_completed_effect_retires_the_pooled_connection() {
         std::thread::sleep(Duration::from_millis(300));
     });
     Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
-    shared.keep_alive.store(true, Ordering::SeqCst);
-    let before = shared.conns_opened.load(Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    let before = shared.conn.opened.load(Ordering::SeqCst);
     let ra = send_tls_raw(
         &shared,
         "localhost",
@@ -1824,7 +1824,7 @@ ok",
         1,
         "effect ran more than once"
     );
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst) - before, 2);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst) - before, 2);
 }
 
 /// Net-level companion to the concurrent-limit units: a pooled connection
@@ -1889,8 +1889,8 @@ fn peer_zero_concurrent_streams_forces_a_fresh_connection() {
         serve_h2_many(&mut tls, &["/b"]);
     });
     Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
-    shared.keep_alive.store(true, Ordering::SeqCst);
-    let before = shared.conns_opened.load(Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    let before = shared.conn.opened.load(Ordering::SeqCst);
     let ra = send_tls_raw(
         &shared,
         "localhost",
@@ -1920,7 +1920,7 @@ Host: localhost
         "{:?}",
         rb.error
     );
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst) - before, 2);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst) - before, 2);
 }
 
 /// CTO fixture (c): keep-alive off pools nothing — proven by priming the
@@ -1957,8 +1957,8 @@ fn keep_alive_off_pools_no_h2_connection() {
         serve_h2_many(&mut tls, &["/b"]);
     });
     Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
-    shared.keep_alive.store(true, Ordering::SeqCst);
-    let before = shared.conns_opened.load(Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    let before = shared.conn.opened.load(Ordering::SeqCst);
     let ra = send_tls_raw(
         &shared,
         "localhost",
@@ -1971,7 +1971,7 @@ Host: localhost
     assert!(ra.resp.is_some(), "{:?}", ra.error);
     assert_eq!(shared.h2_pool.lock().len(), 1, "pool not primed");
     // With keep-alive now off, /b must not take the pooled connection.
-    shared.keep_alive.store(false, Ordering::SeqCst);
+    shared.conn.keep_alive.store(false, Ordering::SeqCst);
     let rb = send_tls_raw(
         &shared,
         "localhost",
@@ -1983,7 +1983,7 @@ Host: localhost
     );
     t.join().unwrap();
     assert!(rb.resp.is_some(), "{:?}", rb.error);
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst) - before, 2);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst) - before, 2);
 }
 
 /// CTO fixture (c): a forced-HTTP/1.1 request never takes a pooled h2
@@ -2026,8 +2026,8 @@ fn forced_http1_bypasses_the_pooled_h2_connection() {
         }
     });
     Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
-    shared.keep_alive.store(true, Ordering::SeqCst);
-    let before = shared.conns_opened.load(Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    let before = shared.conn.opened.load(Ordering::SeqCst);
     let send = |path: &str, want: Option<bool>| {
         let _scope = crate::net::http2_scope(crate::net::Http2Choice {
             want_h2: want,
@@ -2050,7 +2050,7 @@ fn forced_http1_bypasses_the_pooled_h2_connection() {
         );
     }
     // Two connections total: the pooled h2 one (/a, /c) and the forced-h1 one.
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst) - before, 2);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst) - before, 2);
 }
 
 /// CTO fixture (b): same host and port but a changed TLS policy is a
@@ -2085,8 +2085,8 @@ fn tls_policy_change_uses_a_fresh_h2_connection() {
         }
     });
     Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca.clone());
-    shared.keep_alive.store(true, Ordering::SeqCst);
-    let before = shared.conns_opened.load(Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    let before = shared.conn.opened.load(Ordering::SeqCst);
     let req = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
     let ra = send_tls_raw(&shared, "localhost", port, req("/a").as_bytes());
     // TLS policy change: a fresh client config is a new pool identity.
@@ -2103,7 +2103,7 @@ fn tls_policy_change_uses_a_fresh_h2_connection() {
         );
     }
     // /a on conn 1; the policy change forces conn 2 for /b; /c reuses conn 2.
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst) - before, 2);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst) - before, 2);
 }
 
 /// CTO fixture (b), key level: route, TLS identity and protocol choice all
@@ -2275,7 +2275,7 @@ fn http2c_end_to_end_through_proxy_listener() {
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_port = proxy.local_addr().unwrap().port();
     let shared = Shared::new();
-    shared.h2c_upgrade.store(true, Ordering::SeqCst);
+    shared.conn.h2c_upgrade.store(true, Ordering::SeqCst);
     let proxy_shared = shared.clone();
     let proxy_thread = std::thread::spawn(move || {
         let (stream, _) = proxy.accept().unwrap();
@@ -2436,7 +2436,7 @@ fn connections_beyond_the_limit_get_a_503_and_slots_are_returned() {
     drop(server_side);
     assert!(client.join().unwrap().starts_with("HTTP/1.1 503"));
     assert_eq!(
-        shared.active_connections.load(Ordering::SeqCst),
+        shared.conn.active.load(Ordering::SeqCst),
         0,
         "a refused connection holds no slot"
     );
@@ -2444,18 +2444,16 @@ fn connections_beyond_the_limit_get_a_503_and_slots_are_returned() {
     let mut a = TcpStream::connect(addr).unwrap();
     let (mut b, _) = listener.accept().unwrap();
     assert!(stream_limit_check(&shared, &mut b, 10));
-    assert_eq!(shared.active_connections.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.active.load(Ordering::SeqCst), 1);
     spawn_connection_limited(shared.clone(), true, b);
     let _ = a.write_all(b"\r\n\r\n");
     drop(a);
     let t0 = std::time::Instant::now();
-    while shared.active_connections.load(Ordering::SeqCst) > 0
-        && t0.elapsed() < Duration::from_secs(10)
-    {
+    while shared.conn.active.load(Ordering::SeqCst) > 0 && t0.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(
-        shared.active_connections.load(Ordering::SeqCst),
+        shared.conn.active.load(Ordering::SeqCst),
         0,
         "the handler gave its slot back"
     );
@@ -2488,7 +2486,7 @@ fn listener_redirect_and_non_proxy_style_requests() {
     });
     let spec = ListenerSpec::new("127.0.0.1", free_port());
     let state = Arc::new(ListenerState::new(spec.clone()));
-    let r#gen = shared.listener_generation.load(Ordering::SeqCst);
+    let r#gen = shared.listen.generation.load(Ordering::SeqCst);
     let (sh, st) = (shared.clone(), state.clone());
     let worker = std::thread::spawn(move || listener_worker(sh, st, r#gen));
     let addr = format!("127.0.0.1:{}", spec.port);
@@ -2523,7 +2521,8 @@ fn listener_redirect_and_non_proxy_style_requests() {
     // Redirect: the request names a host that does not exist, yet it is
     // delivered to the redirect target with its Host header unchanged.
     shared
-        .listener_redirects
+        .listen
+        .redirects
         .lock()
         .insert(spec.port, ("127.0.0.1".to_string(), origin_port));
     let redirected = ask("GET http://no-such-host.invalid/y HTTP/1.1\r\nHost: no-such-host.invalid\r\nConnection: close\r\n\r\n".to_string());
@@ -2532,11 +2531,11 @@ fn listener_redirect_and_non_proxy_style_requests() {
         "{redirected}"
     );
     // Without the redirect the same request cannot be delivered.
-    shared.listener_redirects.lock().clear();
+    shared.listen.redirects.lock().clear();
     let failed = ask("GET http://no-such-host.invalid/y HTTP/1.1\r\nHost: no-such-host.invalid\r\nConnection: close\r\n\r\n".to_string());
     assert!(failed.starts_with("HTTP/1.1 502"), "{failed}");
 
-    shared.listener_generation.fetch_add(1, Ordering::SeqCst);
+    shared.listen.generation.fetch_add(1, Ordering::SeqCst);
     worker.join().unwrap();
 }
 
@@ -2555,7 +2554,7 @@ fn extra_listener_serves_traffic() {
     });
     let spec = ListenerSpec::new("127.0.0.1", free_port());
     let state = Arc::new(ListenerState::new(spec.clone()));
-    let r#gen = shared.listener_generation.load(Ordering::SeqCst);
+    let r#gen = shared.listen.generation.load(Ordering::SeqCst);
     let sh = shared.clone();
     let st = state.clone();
     let worker = std::thread::spawn(move || listener_worker(sh, st, r#gen));
@@ -2592,7 +2591,7 @@ fn extra_listener_serves_traffic() {
     );
     ot.join().unwrap();
     // Stop the worker and wait for it to exit.
-    shared.listener_generation.fetch_add(1, Ordering::SeqCst);
+    shared.listen.generation.fetch_add(1, Ordering::SeqCst);
     worker.join().unwrap();
     assert!(!state.running.load(Ordering::SeqCst));
     assert_eq!(shared.history.len(), 1);
@@ -3201,7 +3200,7 @@ fn listener_restart_keeps_history() {
 fn primary_listener_moves_on_restart_without_a_connection() {
     let shared = Shared::new();
     let (a, b) = (free_port(), free_port());
-    shared.proxy_port.store(a, Ordering::SeqCst);
+    shared.listen.proxy_port.store(a, Ordering::SeqCst);
     start_proxy(shared.clone());
     let bound = |p: u16| std::net::TcpStream::connect(("127.0.0.1", p)).is_ok();
     let wait = |cond: &dyn Fn() -> bool| {
@@ -3212,11 +3211,11 @@ fn primary_listener_moves_on_restart_without_a_connection() {
         cond()
     };
     assert!(
-        wait(&|| shared.listener_running.load(Ordering::SeqCst)),
+        wait(&|| shared.listen.running.load(Ordering::SeqCst)),
         "listener up"
     );
-    shared.proxy_port.store(b, Ordering::SeqCst);
-    shared.listener_restart.store(true, Ordering::SeqCst);
+    shared.listen.proxy_port.store(b, Ordering::SeqCst);
+    shared.listen.restart.store(true, Ordering::SeqCst);
     // No connection to the old port in between: the new one must come up.
     assert!(
         wait(&|| std::net::TcpListener::bind(("127.0.0.1", a)).is_ok()),
@@ -3721,8 +3720,8 @@ fn tls_alpn_h2_connections_are_reused_for_the_same_origin() {
         // The client may keep the pooled connection open; do not read on.
     });
     Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
-    shared.keep_alive.store(true, Ordering::SeqCst);
-    let before = shared.conns_opened.load(Ordering::SeqCst);
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    let before = shared.conn.opened.load(Ordering::SeqCst);
     let r1 = send_tls_raw(
         &shared,
         "localhost",
@@ -3752,9 +3751,9 @@ fn tls_alpn_h2_connections_are_reused_for_the_same_origin() {
         "{}",
         String::from_utf8_lossy(&r2)
     );
-    let opened = shared.conns_opened.load(Ordering::SeqCst) - before;
+    let opened = shared.conn.opened.load(Ordering::SeqCst) - before;
     assert_eq!(opened, 1, "two h2 requests must share one connection");
-    assert_eq!(shared.pool_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.pool_hits.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -4479,7 +4478,8 @@ fn connect_tunnel_inner_destination_follows_configured_listener_redirect() {
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_port = proxy.local_addr().unwrap().port();
     shared
-        .listener_redirects
+        .listen
+        .redirects
         .lock()
         .insert(proxy_port, ("127.0.0.1".to_string(), origin_port));
     let sh = shared.clone();
@@ -4642,7 +4642,7 @@ fn inherited_net_refused_h2_retry_retains_old_cancelled_context_after_reset() {
     assert!(
         diagnostic.contains("context"),
         "H2 refusal/reset diagnostic={diagnostic:?}; opened={}; protocol={}",
-        shared.conns_opened.load(Ordering::SeqCst),
+        shared.conn.opened.load(Ordering::SeqCst),
         last_protocol()
     );
     let listener = join(server);
@@ -4651,5 +4651,5 @@ fn inherited_net_refused_h2_retry_retains_old_cancelled_context_after_reset() {
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
 }
