@@ -989,6 +989,21 @@ pub fn curl_command(req: &[u8], url: &str) -> String {
     out
 }
 
+/// "Copy as curl command" for a tab's request text. The editor holds text, so
+/// a binary body is put back from the bytes it was captured as (the same
+/// restore Send uses); otherwise the command would carry U+FFFD for it.
+pub(crate) fn curl_for_tab(req: &str, svc: &Service) -> String {
+    let wire = webprobe_core::util::restore_binary_body(req.as_bytes());
+    curl_command(&wire, &request_url(req, svc))
+}
+
+/// "Copy as Python requests" for a tab's request text, with the same
+/// restore as [`curl_for_tab`].
+pub(crate) fn python_for_tab(req: &str, svc: &Service) -> String {
+    let wire = webprobe_core::util::restore_binary_body(req.as_bytes());
+    python_requests(&wire, &request_url(req, svc))
+}
+
 /// The request sent before the latest one in a tab's send history.
 pub fn previous_request(history: &[(String, Option<Vec<u8>>, String)]) -> Option<String> {
     history.iter().rev().nth(1).map(|(req, _, _)| req.clone())
@@ -2042,12 +2057,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
         RepAction::CopyUrl => ctx.copy_text(request_url(&req, &svc)),
-        RepAction::CopyCurl => {
-            ctx.copy_text(curl_command(req.as_bytes(), &request_url(&req, &svc)))
-        }
-        RepAction::CopyPython => {
-            ctx.copy_text(python_requests(req.as_bytes(), &request_url(&req, &svc)))
-        }
+        RepAction::CopyCurl => ctx.copy_text(curl_for_tab(&req, &svc)),
+        RepAction::CopyPython => ctx.copy_text(python_for_tab(&req, &svc)),
         RepAction::CopyRaw => ctx.copy_text(req.clone()),
         RepAction::BothToComparer => {
             app.comparer
@@ -3801,6 +3812,47 @@ mod tests {
         );
         let raw = curl_command(b"POST / HTTP/1.1\r\nHost: h\r\n\r\n@file\x01", "http://h/");
         assert!(raw.contains("--data-raw $'@file\\x01'"), "{raw}");
+    }
+
+    /// AR-09: "Copy as curl" and "Copy as Python" of a tab holding a binary
+    /// body carry its bytes, not the replacement characters of the editor's
+    /// text.
+    #[test]
+    fn copy_as_curl_and_python_use_the_captured_bytes_of_a_binary_body() {
+        let raw = b"POST /up HTTP/1.1\r\nHost: h.test\r\nContent-Length: 6\r\n\r\n\x01\xff\xfe\x02\xc3\x28";
+        crate::util::remember_binary_body(raw);
+        let text = String::from_utf8_lossy(raw).into_owned();
+        assert!(text.contains('\u{fffd}'), "the editor text is lossy");
+        let service = Service {
+            host: "h.test".into(),
+            port: 80,
+            https: false,
+        };
+        let curl = curl_for_tab(&text, &service);
+        assert!(
+            curl.contains("--data-binary $'\\x01\\xff\\xfe\\x02\\xc3('"),
+            "{curl}"
+        );
+        assert!(
+            !curl.contains("\\xef\\xbf\\xbd"),
+            "no replacement characters: {curl}"
+        );
+        let python = python_for_tab(&text, &service);
+        assert!(python.contains("\\xff\\xfe"), "{python}");
+        assert!(!python.contains("\\xef\\xbf\\xbd"), "{python}");
+        // Editing the head keeps the body's bytes; editing the body text
+        // makes it the text.
+        let head_edit = curl_for_tab(&text.replace("/up", "/other"), &service);
+        assert!(
+            head_edit.contains("\\xff\\xfe") && head_edit.contains("/other"),
+            "{head_edit}"
+        );
+        let edited = format!("{text}x");
+        let curl = curl_for_tab(&edited, &service);
+        assert!(
+            curl.contains("\\xef\\xbf\\xbd"),
+            "an edited body is the text: {curl}"
+        );
     }
 
     fn tabs(n: u64) -> Vec<net::RepTab> {
