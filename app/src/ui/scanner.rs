@@ -201,6 +201,16 @@ pub(crate) fn scan_sev_label(sev: &str) -> &'static str {
 }
 
 pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
+    scanner_of(app, ui, None)
+}
+
+/// The issue view, limited to the issues in `only` when given (a Dashboard
+/// task shows its own findings).
+pub(crate) fn scanner_of(
+    app: &mut App,
+    ui: &mut Ui,
+    only: Option<&std::collections::HashSet<u64>>,
+) {
     ui.label(
         RichText::new("Scanner")
             .color(theme::ink())
@@ -331,7 +341,9 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
             });
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Clear issues").clicked() {
+            // A task's view shows part of the list; clearing is for the
+            // whole list, in the Scanner view.
+            if only.is_none() && ui.button("Clear issues").clicked() {
                 app.shared.issues.lock().clear();
             }
             if ui
@@ -342,9 +354,12 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
                 report_all = true;
             }
             ui.label(
-                RichText::new(format!("{} issues", app.shared.issues.lock().len()))
-                    .size(12.0)
-                    .color(theme::ink_faint()),
+                RichText::new(format!(
+                    "{} issues",
+                    only.map_or_else(|| app.shared.issues.lock().len(), |ids| ids.len())
+                ))
+                .size(12.0)
+                .color(theme::ink_faint()),
             );
         });
     });
@@ -357,6 +372,7 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
         .issues
         .lock()
         .iter()
+        .filter(|i| only.is_none_or(|ids| ids.contains(&i.id)))
         .filter(|i| app.detail.issue_filter.matches(i))
         .cloned()
         .collect();
