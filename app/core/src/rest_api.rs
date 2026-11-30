@@ -202,7 +202,7 @@ pub fn start(
     let api = api.clone();
     let defs = Arc::new(issue_definitions);
     let active_clients = Arc::new(AtomicUsize::new(0));
-    std::thread::spawn(move || {
+    crate::util::spawn_named("rest-api-accept", move || {
         // Keep idle/slow clients from blocking the accept loop, but bound the
         // number of client threads so unauthenticated sockets cannot exhaust it.
         for stream in listener.incoming().flatten() {
@@ -217,7 +217,7 @@ pub fn start(
                 Arc::clone(&defs),
             );
             let slot = Arc::clone(&active_clients);
-            std::thread::spawn(move || {
+            crate::util::spawn_named("rest-api-client", move || {
                 let _slot = ClientSlot(slot);
                 handle(stream, &shared, &state, &api, &defs);
             });
@@ -350,7 +350,7 @@ fn start_scan(
     };
     let shared2 = shared.clone();
     let state2 = state.clone();
-    std::thread::spawn(move || {
+    crate::util::spawn_named("rest-api-scan", move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             scan::crawl_and_audit(&shared2, &urls, true);
             shared2.scan.wait_idle(None);
