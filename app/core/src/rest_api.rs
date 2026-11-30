@@ -719,9 +719,11 @@ mod tests {
     #[test]
     fn rest_api_start_errors_are_typed_and_keep_their_text() {
         let shared = net::Shared::new();
-        let mut api = ApiConfig::default();
-        api.insecure_mode = false;
-        api.keys.clear();
+        let mut api = ApiConfig {
+            insecure_mode: false,
+            keys: Vec::new(),
+            ..Default::default()
+        };
         assert_eq!(start(&shared, &api, test_defs()), Err(ApiError::NoKeys));
         assert!(
             ApiError::NoKeys
