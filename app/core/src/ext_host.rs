@@ -2895,8 +2895,8 @@ mod tests {
                     target: "https://site.test:8443".into(),
                     https: true
                 },
-                ToolSend::Comparer("left".into()),
-                ToolSend::Comparer("right".into()),
+                ToolSend::Comparer(b"left".to_vec()),
+                ToolSend::Comparer(b"right".to_vec()),
                 ToolSend::Decoder("to decode".into()),
             ]
         );

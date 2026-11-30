@@ -473,7 +473,8 @@ pub enum ToolSend {
         target: String,
         https: bool,
     },
-    Comparer(String),
+    /// The item's bytes, exactly as the extension sent them.
+    Comparer(Vec<u8>),
     Decoder(String),
 }
 

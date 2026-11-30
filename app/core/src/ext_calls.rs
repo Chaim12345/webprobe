@@ -458,10 +458,10 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "comparer.send" | "decoder.send" => {
-            let items: Vec<String> = args["items"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter_map(|x| util::b64_decode(x).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).collect()).unwrap_or_default();
+            let items: Vec<Vec<u8>> = args["items"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter_map(|x| util::b64_decode(x).ok()).collect()).unwrap_or_default();
             let mut sends = shared.tool_sends.lock();
             for item in items {
-                sends.push(if op == "decoder.send" { ToolSend::Decoder(item) } else { ToolSend::Comparer(item) });
+                sends.push(if op == "decoder.send" { ToolSend::Decoder(String::from_utf8_lossy(&item).into_owned()) } else { ToolSend::Comparer(item) });
             }
             drop(sends);
             shared.wake();
