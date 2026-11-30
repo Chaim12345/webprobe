@@ -1675,10 +1675,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
             run_save(&path, &data, done);
         }
     };
-    if let Err(_e) = std::thread::Builder::new()
-        .name("project-save".into())
-        .spawn(worker)
-    {
+    if let Err(_e) = crate::util::try_spawn_named("project-save", worker) {
         // No thread: save on this one rather than lose the snapshot.
         tracing::warn!(target: "webprobe", event_code = "project.save.thread_failed", "Project-save worker unavailable; saving inline");
         loop {

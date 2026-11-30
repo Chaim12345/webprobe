@@ -41,10 +41,10 @@ impl EngineRt {
             .build()
             .expect("build the engine runtime");
         let handle = rt.handle().clone();
-        std::thread::Builder::new()
-            .name("engine-rt".into())
-            .spawn(move || rt.block_on(std::future::pending::<()>()))
-            .expect("spawn the engine runtime thread");
+        crate::util::try_spawn_named("engine-rt", move || {
+            rt.block_on(std::future::pending::<()>())
+        })
+        .expect("spawn the engine runtime thread");
         EngineRt { handle }
     }
 
