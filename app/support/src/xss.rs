@@ -335,6 +335,31 @@ fn xss_variants(payload: &str) -> Vec<String> {
 /// payload survives unencoded in the response body (an approximation of
 /// Burp's HTML re-parse, burp.Zi_x/Zw8c). Appended first, then replaced
 /// (burp.Zguu APPEND then REPLACE).
+/// Whether a browser would parse this response as markup, so that markup
+/// echoed in it can run. A response declared as JSON, plain text, script or
+/// a style sheet is shown or used as that: a `<script>` inside a JSON
+/// string is data. No declared type leaves the browser to sniff, so it
+/// counts as markup.
+pub fn renders_as_markup(response: &[u8]) -> bool {
+    let parts = crate::util::parse_http(response);
+    let Some(declared) = crate::util::get_header(&parts.headers, "Content-Type") else {
+        return true;
+    };
+    let kind = declared
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    !(kind == "application/json"
+        || kind.ends_with("+json")
+        || kind == "text/plain"
+        || kind == "text/css"
+        || kind == "text/javascript"
+        || kind == "application/javascript"
+        || kind == "application/x-javascript")
+}
+
 pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
     value: &str,
     mut send: F,
@@ -377,7 +402,7 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
                     variant.clone()
                 };
                 let Some(r) = send(&v) else { continue };
-                if body_of(&r).contains(&expanded) {
+                if renders_as_markup(&r) && body_of(&r).contains(&expanded) {
                     return Some(XssHit {
                         payload: v,
                         context,
@@ -474,6 +499,35 @@ mod tests {
             at("<script>var s='a\\'X';</script>"),
             17,
             "escaped quote stays in the string"
+        );
+    }
+
+    /// A payload echoed inside a JSON response is data, not script: no
+    /// reflected XSS. The same echo in an HTML page is one.
+    #[test]
+    fn markup_echoed_in_a_json_response_is_not_xss() {
+        let reply = |content_type: &str, value: &str| {
+            let body = format!("{{\"name\":\"{value}\"}}");
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+        };
+        for json in [
+            "application/json",
+            "application/problem+json; charset=utf-8",
+            "text/plain",
+        ] {
+            assert!(
+                run_xss_check("bob", |p| Some(reply(json, p))).is_none(),
+                "{json}"
+            );
+        }
+        assert!(run_xss_check("bob", |p| Some(reply("text/html", p))).is_some());
+        assert!(
+            renders_as_markup(b"HTTP/1.1 200 OK\r\n\r\n<p>x</p>"),
+            "no type: sniffed"
         );
     }
 }
