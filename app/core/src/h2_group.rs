@@ -70,7 +70,7 @@ pub fn run_single_connection(
             .err()
             .is_some_and(|e| send_group::unknown_host(e));
         let mut r = send_group::finish_item(shared, item, &req, outcome.map(|r| (r, None)), hook);
-        r.elapsed_ms = t0.elapsed().as_millis();
+        r.elapsed = t0.elapsed();
         on_result(n, r);
         if unknown {
             return SequenceEnd::UnknownHost(n);
