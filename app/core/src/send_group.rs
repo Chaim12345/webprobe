@@ -382,6 +382,36 @@ pub(crate) fn unknown_host(error: &str) -> bool {
     error.starts_with("dns ") && !error.contains("timed out")
 }
 
+/// Why a group item could not get a connection. The text is what the item's
+/// result shows.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ConnectError {
+    /// No TCP connection to the target (or its upstream proxy).
+    #[error(transparent)]
+    Upstream(#[from] crate::upstream::UpstreamError),
+    #[error("invalid upstream TLS name {host}: {reason}")]
+    TlsName { host: String, reason: String },
+    #[error("configure upstream TLS: {0}")]
+    TlsConfig(String),
+    #[error("TLS handshake: {0}")]
+    Handshake(String),
+    #[error("the server did not agree to HTTP/2 (ALPN); switch the request to HTTP/1")]
+    NoHttp2,
+    /// A single-connection group's socket after an exchange error.
+    #[error("the group's connection is unavailable after an exchange error")]
+    Poisoned,
+    /// A single-connection group's socket the server closed.
+    #[error("the server closed the group's connection")]
+    ServerClosed,
+}
+
+/// Callers that carry the item's error as text keep working with `?`.
+impl From<ConnectError> for String {
+    fn from(error: ConnectError) -> String {
+        error.to_string()
+    }
+}
+
 /// Shared HTTP/2 group transport lives in h2_group (split out for the
 /// file-length gate). run_sequence dispatches there for the single-
 /// connection mode; the parallel mode's single-packet h2 burst too.
@@ -393,7 +423,7 @@ pub(crate) fn open_conn(
     port: u16,
     https: bool,
     http2: bool,
-) -> Result<UpstreamConn, String> {
+) -> Result<UpstreamConn, ConnectError> {
     let config = shared.upstream_for(host);
     shared.conns_opened.fetch_add(1, Ordering::SeqCst);
     let tcp = if https {
@@ -413,20 +443,22 @@ pub(crate) fn open_conn(
     } else {
         b"http/1.1".to_vec()
     }];
-    let name = rustls::pki_types::ServerName::try_from(host.to_owned())
-        .map_err(|e| format!("invalid upstream TLS name {host}: {e}"))?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|e| {
+        ConnectError::TlsName {
+            host: host.to_string(),
+            reason: e.to_string(),
+        }
+    })?;
     let conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name)
-        .map_err(|e| format!("configure upstream TLS: {e}"))?;
+        .map_err(|e| ConnectError::TlsConfig(e.to_string()))?;
     let mut tls = rustls::StreamOwned::new(conn, tcp);
     while tls.conn.is_handshaking() {
         tls.conn
             .complete_io(&mut tls.sock)
-            .map_err(|e| format!("TLS handshake: {e}"))?;
+            .map_err(|e| ConnectError::Handshake(e.to_string()))?;
     }
     if http2 && tls.conn.alpn_protocol() != Some(b"h2".as_slice()) {
-        return Err(
-            "the server did not agree to HTTP/2 (ALPN); switch the request to HTTP/1".into(),
-        );
+        return Err(ConnectError::NoHttp2);
     }
     Ok(UpstreamConn::Tls(Box::new(tls)))
 }
@@ -524,27 +556,25 @@ fn h2_exchange(shared: &Shared, item: &GroupItem, req: &[u8]) -> Result<Vec<u8>,
 /// Keep the group's socket poisoned after any exchange error or incomplete framing.
 /// A later item can report unavailability but must not reconnect or write again.
 fn exchange_single(
-    conn: &mut Option<Result<UpstreamConn, String>>,
+    conn: &mut Option<Result<UpstreamConn, ConnectError>>,
     shared: &Shared,
     item: &GroupItem,
     wire: &[u8],
 ) -> Result<Vec<u8>, String> {
     let c = conn.get_or_insert_with(|| open_conn(shared, &item.host, item.port, item.https, false));
-    let c = c.as_mut().map_err(|e| e.clone())?;
+    let c = c.as_mut().map_err(|e| e.to_string())?;
     let (resp, reusable) = match net::exchange(c, wire, None) {
         Ok(response) => response,
         Err(error) => {
             // A partial write or response has an unknown outcome.
             // Drop the socket; neither this item nor later items may
             // be replayed or sent on a potentially desynchronized stream.
-            *conn = Some(Err(
-                "the group's connection is unavailable after an exchange error".into(),
-            ));
+            *conn = Some(Err(ConnectError::Poisoned));
             return Err(error);
         }
     };
     if !reusable || !net::response_headers_allow_reuse(&resp) {
-        *conn = Some(Err("the server closed the group's connection".into()));
+        *conn = Some(Err(ConnectError::ServerClosed));
     }
     Ok(resp)
 }
@@ -562,7 +592,7 @@ pub fn run_sequence(
         return crate::h2_group::run_single_connection(shared, items, cancel, on_item);
     }
     let _tool = net::tool_scope("Repeater");
-    let mut conn: Option<Result<UpstreamConn, String>> = None;
+    let mut conn: Option<Result<UpstreamConn, ConnectError>> = None;
     for (n, item) in items.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             return SequenceEnd::Cancelled(n);
@@ -646,7 +676,7 @@ pub fn run_parallel(
                         Ok(c) => c,
                         Err(e) => {
                             gate.wait();
-                            return Err(e);
+                            return Err(e.to_string());
                         }
                     };
                     if wire.is_empty() {
@@ -1183,6 +1213,60 @@ mod tests {
         );
         let conns: Vec<usize> = log.lock().iter().map(|(c, _)| *c).collect();
         assert_eq!(conns, vec![1, 2, 3], "a new connection per request");
+    }
+
+    /// #34: a group item's connection failures are typed and read as they
+    /// always did; an unknown host is still recognised from the text.
+    #[test]
+    fn group_connect_errors_are_typed_and_keep_their_text() {
+        let texts = [
+            (
+                ConnectError::TlsName {
+                    host: "h".into(),
+                    reason: "bad".into(),
+                },
+                "invalid upstream TLS name h: bad",
+            ),
+            (
+                ConnectError::TlsConfig("x".into()),
+                "configure upstream TLS: x",
+            ),
+            (ConnectError::Handshake("y".into()), "TLS handshake: y"),
+            (
+                ConnectError::NoHttp2,
+                "the server did not agree to HTTP/2 (ALPN); switch the request to HTTP/1",
+            ),
+            (
+                ConnectError::Poisoned,
+                "the group's connection is unavailable after an exchange error",
+            ),
+            (
+                ConnectError::ServerClosed,
+                "the server closed the group's connection",
+            ),
+        ];
+        for (error, text) in texts {
+            assert_eq!(error.to_string(), text);
+            assert_eq!(String::from(error), text);
+        }
+        // Nothing listens: the error is the upstream one, with its text.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let shared = Shared::new();
+        let error = open_conn(&shared, "127.0.0.1", port, false, false)
+            .err()
+            .expect("refused");
+        assert!(matches!(error, ConnectError::Upstream(_)), "{error:?}");
+        assert!(!unknown_host(&error.to_string()));
+        // A name that does not resolve is an unknown host.
+        let error = open_conn(&shared, "no-such-host.invalid", 80, false, false)
+            .err()
+            .expect("unresolvable");
+        assert!(
+            matches!(error, ConnectError::Upstream(_)) && unknown_host(&error.to_string()),
+            "{error:?}"
+        );
     }
 
     #[test]
