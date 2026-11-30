@@ -201,9 +201,6 @@ pub(crate) fn links_in_response(e: &net::HistEntry) -> String {
 /// The request as Burp hands it to Repeater/Intruder: origin form, without
 /// the hop-by-hop Proxy-Connection header the browser sent to the proxy.
 pub(crate) fn request_for_tools(raw: &[u8]) -> String {
-    // The text below cannot carry a non-UTF-8 body; keep the bytes aside so
-    // a send can put them back (AR-09).
-    util::remember_binary_body(raw);
     let req = String::from_utf8_lossy(&util::origin_form(raw)).into_owned();
     let (head, body) = match req.find("\r\n\r\n") {
         Some(i) => (&req[..i], &req[i..]),
@@ -213,7 +210,19 @@ pub(crate) fn request_for_tools(raw: &[u8]) -> String {
         .split("\r\n")
         .filter(|l| !l.to_ascii_lowercase().starts_with("proxy-connection:"))
         .collect();
-    format!("{}{}", kept.join("\r\n"), body)
+    let text = format!("{}{}", kept.join("\r\n"), body);
+    // The text cannot carry a non-UTF-8 body; keep the bytes aside so a send
+    // can put them back (AR-09). They are remembered under the head the tool
+    // will show (origin form, no Proxy-Connection), because that is the head
+    // a later lookup compares with.
+    if let (Some(text_body), Some(raw_body)) = (
+        text.find("\r\n\r\n").map(|i| i + 4),
+        raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4),
+    ) {
+        let shown = [&text.as_bytes()[..text_body], &raw[raw_body..]].concat();
+        util::remember_binary_body(&shown);
+    }
+    text
 }
 
 pub fn send_history_to_repeater(app: &mut App) {
