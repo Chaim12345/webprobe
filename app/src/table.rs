@@ -154,6 +154,21 @@ pub fn filter_rows<R: Clone>(
         .collect()
 }
 
+/// What a column header tells assistive technology: its label, and for the
+/// sorted column the direction as its value.
+fn header_info(label: &str, sorted_ascending: Option<bool>) -> egui::WidgetInfo {
+    egui::WidgetInfo {
+        current_text_value: sorted_ascending.map(|ascending| {
+            if ascending {
+                "sorted ascending".to_string()
+            } else {
+                "sorted descending".to_string()
+            }
+        }),
+        ..egui::WidgetInfo::labeled(egui::accesskit::Role::ColumnHeader, true, label)
+    }
+}
+
 /// Table with a header, a filter box and a virtualized body.
 pub fn data_table<R, F>(
     ui: &mut Ui,
@@ -296,13 +311,11 @@ fn table_body_inner<R, F>(
                     };
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::click());
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::accesskit::Role::ColumnHeader,
-                            true,
-                            &col.label,
-                        )
-                    });
+                    // The arrow is painted; assistive technology gets the same
+                    // fact as the header's value, with the label unchanged so
+                    // automation can still find the header by name (#385).
+                    let sorted = (state.sortable && state.sort_col == i).then_some(state.sort_asc);
+                    resp.widget_info(|| header_info(&col.label, sorted));
                     if resp.hovered() {
                         ui.painter().rect_filled(rect, 0.0, theme::line());
                     }
@@ -580,6 +593,70 @@ impl MultiSelect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #385: the sorted column's header carries its direction for assistive
+    /// technology, the others carry only their label.
+    #[test]
+    fn the_sorted_header_exposes_its_direction_to_accessibility() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [
+            Column::new("Status code", 120.0),
+            Column::new("Host", 200.0),
+        ];
+        let rows: Vec<usize> = (0..3).collect();
+        let headers = |sort_col: usize, asc: bool| -> Vec<(String, Option<String>)> {
+            let mut found = Vec::new();
+            let mut st = TableState::sorted();
+            st.sort_col = sort_col;
+            st.sort_asc = asc;
+            for _ in 0..2 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            table_body(ui, "t", &cols, &rows, &mut st, 19.0, 300.0, &mut |_, _| {});
+                        });
+                    },
+                );
+                found.clear();
+                if let Some(update) = &out.platform_output.accesskit_update {
+                    for (_, node) in &update.nodes {
+                        if node.role() == egui::accesskit::Role::ColumnHeader {
+                            found.push((
+                                node.label().unwrap_or_default().to_string(),
+                                node.value().map(str::to_string),
+                            ));
+                        }
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+            found.sort();
+            found
+        };
+        assert_eq!(
+            headers(0, true),
+            [
+                ("Host".to_string(), None),
+                (
+                    "Status code".to_string(),
+                    Some("sorted ascending".to_string())
+                ),
+            ]
+        );
+        assert_eq!(
+            headers(1, false),
+            [
+                ("Host".to_string(), Some("sorted descending".to_string())),
+                ("Status code".to_string(), None),
+            ]
+        );
+    }
 
     /// Clicks on table rows, with press and release in separate frames (a
     /// person) and in one frame (automation over egui-mcp).
