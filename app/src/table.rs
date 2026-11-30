@@ -290,103 +290,116 @@ fn table_body_inner<R, F>(
     // the sorted column, 1px dividers you can drag, and a right-click menu that
     // switches columns on and off.
     let visible = state.visible_indices(columns);
-    let header = egui::Frame::NONE
-        .fill(theme::header_bg())
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for i in visible {
-                    let col = &columns[i];
-                    let width = state.width_of(columns, i);
-                    let label = if state.sortable && state.sort_col == i {
-                        let arrow = if state.sort_asc {
-                            " \u{2191}"
-                        } else {
-                            " \u{2193}"
-                        };
-                        format!("{}{arrow}", col.label)
+    // The header cells' responses, for the column chooser's right-click menu.
+    // The menu hangs on each cell (and the strip after the last one), not on
+    // the whole header frame: a click response registered over the frame
+    // after its cells would win the pointer and no header would ever sort.
+    let mut header_cells: Vec<egui::Response> = Vec::new();
+    egui::Frame::NONE.fill(theme::header_bg()).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for i in visible {
+                let col = &columns[i];
+                let width = state.width_of(columns, i);
+                let label = if state.sortable && state.sort_col == i {
+                    let arrow = if state.sort_asc {
+                        " \u{2191}"
                     } else {
-                        col.label.to_string()
+                        " \u{2193}"
                     };
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::click());
-                    // The arrow is painted; assistive technology gets the same
-                    // fact as the header's value, with the label unchanged so
-                    // automation can still find the header by name (#385).
-                    let sorted = (state.sortable && state.sort_col == i).then_some(state.sort_asc);
-                    resp.widget_info(|| header_info(&col.label, sorted));
-                    if resp.hovered() {
-                        ui.painter().rect_filled(rect, 0.0, theme::line());
-                    }
-                    ui.painter().with_clip_rect(rect).text(
-                        egui::pos2(rect.left() + 5.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        label,
-                        egui::FontId::proportional(12.5),
-                        theme::ink(),
-                    );
-                    if resp.clicked() && state.sortable {
-                        if state.sort_col == i {
-                            state.sort_asc = !state.sort_asc;
-                        } else {
-                            state.sort_col = i;
-                            state.sort_asc = true;
-                        }
-                    }
-                    // Divider: drag to resize.
-                    let (rect, _) = ui
-                        .allocate_exact_size(egui::vec2(DIVIDER, row_height), egui::Sense::hover());
-                    let drag = ui.interact(
-                        rect.expand2(egui::vec2(2.0, 0.0)),
-                        ui.scope_id().with(("resize", i)),
-                        egui::Sense::drag(),
-                    );
-                    if drag.hovered() || drag.dragged() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-                    }
-                    if drag.dragged() {
-                        let new_width = (width + drag.drag_delta().x).max(28.0);
-                        if state.widths.len() < columns.len() {
-                            state.widths.resize(columns.len(), 0.0);
-                        }
-                        for (j, slot) in state.widths.iter_mut().enumerate() {
-                            if *slot == 0.0 {
-                                *slot = columns[j].width;
-                            }
-                        }
-                        state.widths[i] = new_width;
-                    }
-                    let active = drag.dragged() || drag.hovered();
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_size(
-                            egui::pos2(rect.center().x, rect.top() + 2.0),
-                            egui::vec2(1.0, (row_height - 4.0).max(1.0)),
-                        ),
-                        egui::CornerRadius::ZERO,
-                        if active {
-                            c(theme::ORANGE)
-                        } else {
-                            theme::line_strong()
-                        },
-                    );
+                    format!("{}{arrow}", col.label)
+                } else {
+                    col.label.to_string()
+                };
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::click());
+                header_cells.push(resp.clone());
+                // The arrow is painted; assistive technology gets the same
+                // fact as the header's value, with the label unchanged so
+                // automation can still find the header by name (#385).
+                let sorted = (state.sortable && state.sort_col == i).then_some(state.sort_asc);
+                resp.widget_info(|| header_info(&col.label, sorted));
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 0.0, theme::line());
                 }
-            });
-        })
-        .response;
-    egui::Popup::context_menu(&header.interact(egui::Sense::click()))
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            for (i, col) in columns.iter().enumerate() {
-                let mut on = state.is_visible(i);
-                if ui.checkbox(&mut on, &col.label).changed() {
-                    if state.hidden.len() < columns.len() {
-                        state.hidden.resize(columns.len(), true);
+                ui.painter().with_clip_rect(rect).text(
+                    egui::pos2(rect.left() + 5.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(12.5),
+                    theme::ink(),
+                );
+                if resp.clicked() && state.sortable {
+                    if state.sort_col == i {
+                        state.sort_asc = !state.sort_asc;
+                    } else {
+                        state.sort_col = i;
+                        state.sort_asc = true;
                     }
-                    state.hidden[i] = on;
                 }
+                // Divider: drag to resize.
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(DIVIDER, row_height), egui::Sense::hover());
+                let drag = ui.interact(
+                    rect.expand2(egui::vec2(2.0, 0.0)),
+                    ui.scope_id().with(("resize", i)),
+                    egui::Sense::drag(),
+                );
+                if drag.hovered() || drag.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+                }
+                if drag.dragged() {
+                    let new_width = (width + drag.drag_delta().x).max(28.0);
+                    if state.widths.len() < columns.len() {
+                        state.widths.resize(columns.len(), 0.0);
+                    }
+                    for (j, slot) in state.widths.iter_mut().enumerate() {
+                        if *slot == 0.0 {
+                            *slot = columns[j].width;
+                        }
+                    }
+                    state.widths[i] = new_width;
+                }
+                let active = drag.dragged() || drag.hovered();
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(rect.center().x, rect.top() + 2.0),
+                        egui::vec2(1.0, (row_height - 4.0).max(1.0)),
+                    ),
+                    egui::CornerRadius::ZERO,
+                    if active {
+                        c(theme::ORANGE)
+                    } else {
+                        theme::line_strong()
+                    },
+                );
+            }
+            // The empty strip after the last column: a right-click there
+            // opens the chooser too, as on the rest of the header.
+            let rest = ui.available_width();
+            if rest > 0.0 {
+                let (_, resp) =
+                    ui.allocate_exact_size(egui::vec2(rest, row_height), egui::Sense::click());
+                header_cells.push(resp);
             }
         });
+    });
+    for cell in &header_cells {
+        egui::Popup::context_menu(cell)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                for (i, col) in columns.iter().enumerate() {
+                    let mut on = state.is_visible(i);
+                    if ui.checkbox(&mut on, &col.label).changed() {
+                        if state.hidden.len() < columns.len() {
+                            state.hidden.resize(columns.len(), true);
+                        }
+                        state.hidden[i] = on;
+                    }
+                }
+            });
+    }
 
     // `body_height` is what the caller could spare (it may have reserved room for
     // an action row); the pane's own remainder is the other bound.
@@ -656,6 +669,68 @@ mod tests {
                 ("Status code".to_string(), None),
             ]
         );
+    }
+
+    /// D-02: a click on a column header sorts by that column and a second click
+    /// reverses it, whether press and release arrive in separate frames (a
+    /// person) or in one (automation over egui-mcp). A right-click opens the
+    /// column chooser and does not sort.
+    #[test]
+    fn clicking_a_header_sorts_by_that_column() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [Column::new("Status", 120.0), Column::new("Host", 200.0)];
+        let rows: Vec<usize> = (0..3).collect();
+        let mut st = TableState::sorted();
+        let run = |st: &mut TableState, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        table_body(ui, "t", &cols, &rows, st, 19.0, 300.0, &mut |_, _| {});
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        // The "Host" header: second column, inside the 19 px header row.
+        let host = egui::pos2(8.0 + 120.0 + 40.0, 8.0 + 9.0);
+        let button = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let primary = egui::PointerButton::Primary;
+        run(&mut st, vec![]);
+        run(&mut st, vec![egui::Event::PointerMoved(host)]);
+        run(&mut st, vec![button(host, primary, true)]);
+        run(&mut st, vec![button(host, primary, false)]);
+        assert_eq!((st.sort_col, st.sort_asc), (1, true), "first click");
+        // A one-frame click (move, press and release together) reverses it.
+        run(&mut st, vec![]);
+        run(
+            &mut st,
+            vec![
+                egui::Event::PointerMoved(host),
+                button(host, primary, true),
+                button(host, primary, false),
+            ],
+        );
+        run(&mut st, vec![]);
+        assert_eq!((st.sort_col, st.sort_asc), (1, false), "second click");
+        // A right-click sorts nothing.
+        let secondary = egui::PointerButton::Secondary;
+        run(&mut st, vec![button(host, secondary, true)]);
+        run(&mut st, vec![button(host, secondary, false)]);
+        assert_eq!((st.sort_col, st.sort_asc), (1, false), "right-click");
+        // ...and opens the column chooser instead.
+        run(&mut st, vec![]);
+        assert!(egui::Popup::is_any_open(&ctx), "the column chooser opened");
     }
 
     /// Clicks on table rows, with press and release in separate frames (a
