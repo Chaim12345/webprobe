@@ -114,7 +114,7 @@ fn upstream(shared: &Shared, release: Arc<Mutex<Option<mpsc::Receiver<()>>>>) ->
 fn proxy() -> Arc<Shared> {
     let mut shared = Shared::new();
     let ca = shared.mitm.ca_der();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = tls_client(ca, &[]);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = tls_client(ca, &[]);
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     shared
         .listen
@@ -423,14 +423,18 @@ fn a_large_body_flows_under_flow_control() {
 fn an_h2_response_can_be_intercepted_and_edited() {
     let shared = proxy();
     let port = upstream(&shared, Arc::new(Mutex::new(None)));
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.response_rules.lock().update(|r| r.enabled = true);
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared
+        .intercept
+        .response_rules
+        .lock()
+        .update(|r| r.enabled = true);
     let editor = {
         let shared = shared.clone();
         std::thread::spawn(move || {
             let mut handled = 0;
             for _ in 0..3000 {
-                if let Some(item) = shared.queue.lock().pop() {
+                if let Some(item) = shared.intercept.queue.lock().pop() {
                     let _ = item
                         .tx
                         .send(Some(item.edited.replace("original", "edited!!")));
@@ -456,13 +460,13 @@ fn an_h2_response_can_be_intercepted_and_edited() {
 fn a_held_h2_request_is_released_when_its_stream_is_reset() {
     let shared = proxy();
     let port = upstream(&shared, Arc::new(Mutex::new(None)));
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.intercept_rules.lock().clear();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared.intercept.rules.lock().clear();
     let mut c = Client::new(connect(&shared, port, &[b"h2"]));
     c.request(1, "GET", "/held", &format!("localhost:{port}"), None);
     let wait_for = |want: usize| {
         for _ in 0..500 {
-            if shared.queue.lock().len() == want {
+            if shared.intercept.queue.lock().len() == want {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -826,7 +830,7 @@ fn lab(shared: &Shared, alpn: Vec<Vec<u8>>) -> (u16, std::thread::JoinHandle<Str
 fn repeater_sends_with_the_protocol_the_request_asks_for() {
     let mut shared = Shared::new();
     let ca = shared.mitm.ca_der();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = tls_client(ca, &[b"h2", b"http/1.1"]);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = tls_client(ca, &[b"h2", b"http/1.1"]);
     let both = || vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let send = |port: u16, line: &str, want: Option<bool>| {
         let _h2 = crate::net::http2_scope(crate::net::Http2Choice {

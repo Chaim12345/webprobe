@@ -99,7 +99,7 @@ impl Origin {
                 .with_root_certificates(roots)
                 .with_no_client_auth();
             config.alpn_protocols = vec![b"http/1.1".to_vec()];
-            Arc::get_mut(&mut shared).unwrap().tls_upstream = Arc::new(config);
+            Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = Arc::new(config);
         }
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -170,9 +170,9 @@ impl Origin {
         );
         let key = ("localhost".to_string(), self.port);
         let pool = if self.tls {
-            &self.shared.tls_pool
+            &self.shared.egress.tls_pool
         } else {
-            &self.shared.pool
+            &self.shared.egress.pool
         };
         let mut pool = pool.lock();
         let conn = pool.get_mut(&key).expect("warm response must be pooled");
@@ -345,7 +345,7 @@ fn failed_session_validation_does_not_resend_the_pending_effectful_request() {
     ] {
         let mut origin = Origin::new(tls, reply);
         origin.warm();
-        origin.shared.session_rules.lock().push(SessionRule {
+        origin.shared.session.rules.lock().push(SessionRule {
             name: "validate before send".into(),
             action: "check session".into(),
             tools: vec!["Repeater".into()],

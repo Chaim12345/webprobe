@@ -188,9 +188,14 @@ fn url_prefix_streams_length_and_close_delimited_bodies() {
 #[test]
 fn streaming_passes_intercept_and_match_replace_and_says_so_once() {
     let shared = proxy();
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.response_rules.lock().update(|r| r.enabled = true);
+    shared.intercept.on.store(true, Ordering::SeqCst);
     shared
+        .intercept
+        .response_rules
+        .lock()
+        .update(|r| r.enabled = true);
+    shared
+        .intercept
         .response_rules
         .lock()
         .update(|r| r.content_type_on = false);
@@ -206,7 +211,7 @@ fn streaming_passes_intercept_and_match_replace_and_says_so_once() {
         let shared = shared.clone();
         std::thread::spawn(move || {
             for _ in 0..3000 {
-                if let Some(item) = shared.queue.lock().pop() {
+                if let Some(item) = shared.intercept.queue.lock().pop() {
                     let _ = item.tx.send(Some(item.edited.clone()));
                     return true;
                 }
@@ -226,7 +231,10 @@ fn streaming_passes_intercept_and_match_replace_and_says_so_once() {
     go.send(()).unwrap();
     read_until(&mut c, "data: event 2");
     assert!(done.recv_timeout(Duration::from_secs(30)).unwrap());
-    assert!(shared.queue.lock().is_empty(), "the response was not held");
+    assert!(
+        shared.intercept.queue.lock().is_empty(),
+        "the response was not held"
+    );
     history_entry(&shared, "/held");
     let events = shared.events.lock().clone();
     for reason in ["response interception", "response match and replace rules"] {
@@ -246,14 +254,18 @@ fn other_content_with_intercept_on_stays_buffered_and_editable() {
         Framing::Length,
         vec![b"<p>original</p>".to_vec()],
     );
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.response_rules.lock().update(|r| r.enabled = true);
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared
+        .intercept
+        .response_rules
+        .lock()
+        .update(|r| r.enabled = true);
     let editor = {
         let shared = shared.clone();
         std::thread::spawn(move || {
             let mut handled = 0;
             for _ in 0..3000 {
-                if let Some(item) = shared.queue.lock().pop() {
+                if let Some(item) = shared.intercept.queue.lock().pop() {
                     let text = item.edited.replace("original", "edited!!");
                     let _ = item.tx.send(Some(text));
                     handled += 1;

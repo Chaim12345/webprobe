@@ -79,7 +79,7 @@ pub fn start_proxy(shared: Arc<Shared>) {
                     shared.log(&format!(
                         "Proxy listener started on {addr}, intercept is {}",
                         {
-                            if shared.intercept_on.load(Ordering::SeqCst) {
+                            if shared.intercept.on.load(Ordering::SeqCst) {
                                 "on"
                             } else {
                                 "off"
@@ -599,6 +599,7 @@ pub fn handle_connect_pending(
 ) {
     // SSL pass-through: matching hosts get a byte-relay tunnel, not MITM.
     let bypassed = shared
+        .egress
         .tls_bypass
         .lock()
         .iter()
@@ -952,11 +953,11 @@ impl<W: Write> crate::streaming::ResponseSink for ProxySink<'_, W> {
 /// match-and-replace or extension response handlers did not apply to it.
 pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], st: ReqState) {
     let mut reasons: Vec<&'static str> = Vec::new();
-    if shared.intercept_on.load(Ordering::SeqCst) {
+    if shared.intercept.on.load(Ordering::SeqCst) {
         let p = util::parse_http(head);
         let ct = util::get_header(&p.headers, "Content-Type").unwrap_or_default();
         let status = p.status.split_whitespace().next().unwrap_or("").to_string();
-        let rules = shared.response_rules.lock().clone();
+        let rules = shared.intercept.response_rules.lock().clone();
         if rules.matches(
             &ct,
             &status,

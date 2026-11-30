@@ -1230,7 +1230,7 @@ fn main() {
         shared.listen.proxy_port.store(p, Ordering::SeqCst);
     }
     if std::env::var("WEBPROBE_INTERCEPT").as_deref() == Ok("1") {
-        shared.intercept_on.store(true, Ordering::SeqCst);
+        shared.intercept.on.store(true, Ordering::SeqCst);
     }
     // --config-file's proxy listener wins over WEBPROBE_PORT (the later,
     // explicit source). A disabled listener only notes itself: the desktop
@@ -1297,7 +1297,7 @@ fn main() {
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
     {
-        let base = shared.next_id.load(Ordering::SeqCst);
+        let base = shared.ids.next_id.load(Ordering::SeqCst);
         let mut hist = Vec::with_capacity(n);
         for i in 0..n {
             let id = base + i as u64 + 1;
@@ -1341,7 +1341,10 @@ fn main() {
         shared.history.extend(hist);
         // Seeded ids are base+1..=base+n; the next real exchange must not reuse
         // the last one (two rows with one id select and send as the first).
-        shared.next_id.store(base + n as u64 + 1, Ordering::SeqCst);
+        shared
+            .ids
+            .next_id
+            .store(base + n as u64 + 1, Ordering::SeqCst);
         shared.log(&format!("Seeded {n} history entries"));
     }
 

@@ -32,7 +32,7 @@ fn connect_intercepts_https_with_a_ca_signed_host_certificate() {
     let mut shared = Shared::new();
     // Trust our temporary CA for both sides of this isolated local test.
     let ca = shared.mitm.ca_der();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
 
     let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
     let upstream_port = upstream.local_addr().unwrap().port();
@@ -119,9 +119,9 @@ fn connect_intercepts_https_with_a_ca_signed_host_certificate() {
 fn held_https_request_is_released_when_the_client_closes_tls_cleanly() {
     let mut shared = Shared::new();
     let ca = shared.mitm.ca_der();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.intercept_rules.lock().clear();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared.intercept.rules.lock().clear();
 
     // An upstream that accepts and holds: the request must never be
     // forwarded, so nothing has to answer.
@@ -183,7 +183,7 @@ fn held_https_request_is_released_when_the_client_closes_tls_cleanly() {
     let wait_for = |want: usize| {
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < end {
-            if shared.queue.lock().len() == want {
+            if shared.intercept.queue.lock().len() == want {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -219,10 +219,10 @@ fn held_https_request_is_released_when_the_client_closes_tls_cleanly() {
 fn held_https_response_is_released_when_the_client_closes_tls_cleanly() {
     let mut shared = Shared::new();
     let ca = shared.mitm.ca_der();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.intercept_rules.lock().clear();
-    shared.response_rules.lock().update(|r| {
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared.intercept.rules.lock().clear();
+    shared.intercept.response_rules.lock().update(|r| {
         r.enabled = true;
         r.content_type_on = false;
     });
@@ -291,7 +291,7 @@ fn held_https_response_is_released_when_the_client_closes_tls_cleanly() {
     let held = |kind_is_response: bool| {
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < end {
-            let queue = shared.queue.lock();
+            let queue = shared.intercept.queue.lock();
             if queue.len() == 1
                 && matches!(queue[0].kind, InterceptKind::Response { .. }) == kind_is_response
             {
@@ -317,11 +317,11 @@ fn held_https_response_is_released_when_the_client_closes_tls_cleanly() {
     drop(tls);
 
     let end = std::time::Instant::now() + Duration::from_secs(5);
-    while !shared.queue.lock().is_empty() && std::time::Instant::now() < end {
+    while !shared.intercept.queue.lock().is_empty() && std::time::Instant::now() < end {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(
-        shared.queue.lock().is_empty(),
+        shared.intercept.queue.lock().is_empty(),
         "a held HTTPS response outlived a client that closed TLS cleanly"
     );
     proxy_thread.join().unwrap();
@@ -1551,7 +1551,7 @@ fn tls_alpn_h2_roundtrip() {
         serve_h2(&mut tls, false, "/secure");
     });
     // Trust our CA for the upstream side.
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     let resp = send_tls_raw(
         &shared,
         "localhost",
@@ -1644,7 +1644,7 @@ fn pooled_h2_post_on_a_reused_connection_is_never_replayed() {
             "a replay opened a second origin connection"
         );
     });
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let prime = send_tls_raw(
@@ -1658,7 +1658,7 @@ Host: localhost
     );
     assert!(prime.resp.is_some(), "{:?}", prime.error);
     // The connection is pooled before the effectful POST.
-    assert_eq!(shared.h2_pool.lock().len(), 1, "pool not primed");
+    assert_eq!(shared.egress.h2_pool.lock().len(), 1, "pool not primed");
     let r = send_tls_raw(
         &shared,
         "localhost",
@@ -1786,7 +1786,7 @@ fn goaway_after_a_completed_effect_retires_the_pooled_connection() {
         }
         std::thread::sleep(Duration::from_millis(300));
     });
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let ra = send_tls_raw(
@@ -1799,7 +1799,7 @@ Host: localhost
 ",
     );
     assert!(ra.resp.is_some(), "{:?}", ra.error);
-    assert_eq!(shared.h2_pool.lock().len(), 1, "pool not primed");
+    assert_eq!(shared.egress.h2_pool.lock().len(), 1, "pool not primed");
     let rb = send_tls_raw(
         &shared,
         "localhost",
@@ -1888,7 +1888,7 @@ fn peer_zero_concurrent_streams_forces_a_fresh_connection() {
         let mut tls = StreamOwned::new(conn, stream);
         serve_h2_many(&mut tls, &["/b"]);
     });
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let ra = send_tls_raw(
@@ -1901,7 +1901,7 @@ Host: localhost
 ",
     );
     assert!(ra.resp.is_some(), "{:?}", ra.error);
-    assert_eq!(shared.h2_pool.lock().len(), 1, "pool not primed");
+    assert_eq!(shared.egress.h2_pool.lock().len(), 1, "pool not primed");
     let rb = send_tls_raw(
         &shared,
         "localhost",
@@ -1956,7 +1956,7 @@ fn keep_alive_off_pools_no_h2_connection() {
         let mut tls = StreamOwned::new(conn, stream);
         serve_h2_many(&mut tls, &["/b"]);
     });
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let ra = send_tls_raw(
@@ -1969,7 +1969,7 @@ Host: localhost
 ",
     );
     assert!(ra.resp.is_some(), "{:?}", ra.error);
-    assert_eq!(shared.h2_pool.lock().len(), 1, "pool not primed");
+    assert_eq!(shared.egress.h2_pool.lock().len(), 1, "pool not primed");
     // With keep-alive now off, /b must not take the pooled connection.
     shared.conn.keep_alive.store(false, Ordering::SeqCst);
     let rb = send_tls_raw(
@@ -2025,7 +2025,7 @@ fn forced_http1_bypasses_the_pooled_h2_connection() {
             h.join().unwrap();
         }
     });
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let send = |path: &str, want: Option<bool>| {
@@ -2084,13 +2084,13 @@ fn tls_policy_change_uses_a_fresh_h2_connection() {
             h.join().unwrap();
         }
     });
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca.clone());
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca.clone());
     shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let req = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
     let ra = send_tls_raw(&shared, "localhost", port, req("/a").as_bytes());
     // TLS policy change: a fresh client config is a new pool identity.
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     let rb = send_tls_raw(&shared, "localhost", port, req("/b").as_bytes());
     let rc = send_tls_raw(&shared, "localhost", port, req("/c").as_bytes());
     t.join().unwrap();
@@ -2127,6 +2127,7 @@ fn h2_pool_key_covers_route_tls_and_protocol_choice() {
     // A matching client-cert rule that cannot build (bad PEM) falls back to
     // the shared upstream identity: same effective policy, same key.
     shared
+        .egress
         .client_certs
         .lock()
         .push(crate::net::tls_client::ClientCertRule {
@@ -2138,7 +2139,7 @@ fn h2_pool_key_covers_route_tls_and_protocol_choice() {
     // A valid matching mTLS rule is a different identity than the fallback.
     let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
     {
-        let mut certs = shared.client_certs.lock();
+        let mut certs = shared.egress.client_certs.lock();
         certs.clear();
         certs.push(crate::net::tls_client::ClientCertRule {
             host_pattern: "localhost".into(),
@@ -2150,16 +2151,16 @@ fn h2_pool_key_covers_route_tls_and_protocol_choice() {
     assert_ne!(base, mtls);
     // Changing the rule's key is a different identity.
     let (_cert2, key_pem2) = shared.mitm.client_certificate("client2").unwrap();
-    shared.client_certs.lock()[0].key_pem = key_pem2;
+    shared.egress.client_certs.lock()[0].key_pem = key_pem2;
     assert_ne!(mtls, key(&shared, &config, None));
     // Valid back to invalid: the rule stops building and the shared
     // fallback identity returns, so the key matches the no-rule key again.
-    shared.client_certs.lock()[0].cert_pem = "not a pem".into();
+    shared.egress.client_certs.lock()[0].cert_pem = "not a pem".into();
     assert_eq!(base, key(&shared, &config, None));
-    shared.client_certs.lock().clear();
+    shared.egress.client_certs.lock().clear();
     // A constraints-only root change (same subject and SPKI, name
     // constraints added) is a different TLS policy.
-    let original_roots = shared.tls_roots.lock().clone();
+    let original_roots = shared.egress.tls_roots.lock().clone();
     let mut constrained = rustls::RootCertStore::empty();
     for anchor in original_roots.roots.iter() {
         let mut anchor = anchor.clone();
@@ -2167,16 +2168,16 @@ fn h2_pool_key_covers_route_tls_and_protocol_choice() {
         constrained.roots.push(anchor);
     }
     let before_constraints = key(&shared, &config, None);
-    *shared.tls_roots.lock() = constrained;
+    *shared.egress.tls_roots.lock() = constrained;
     assert_ne!(before_constraints, key(&shared, &config, None));
     // A different root store altogether is a different TLS policy.
-    *shared.tls_roots.lock() = rustls::RootCertStore::empty();
+    *shared.egress.tls_roots.lock() = rustls::RootCertStore::empty();
     assert_ne!(before_constraints, key(&shared, &config, None));
-    *shared.tls_roots.lock() = original_roots;
+    *shared.egress.tls_roots.lock() = original_roots;
     // A different shared upstream config is a different identity.
     let ca = shared.mitm.ca_der();
     let pre_swap = key(&shared, &config, None);
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     assert_ne!(pre_swap, key(&shared, &config, None));
 }
 
@@ -2187,7 +2188,7 @@ fn h2_pool_key_covers_route_tls_and_protocol_choice() {
 fn tls_alpn_h2_end_to_end_through_proxy_listener() {
     let mut shared = Shared::new();
     let ca = shared.mitm.ca_der();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
 
     let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
     let upstream_port = upstream.local_addr().unwrap().port();
@@ -2298,7 +2299,7 @@ fn http2c_end_to_end_through_proxy_listener() {
     upstream_thread.join().unwrap();
     proxy_thread.join().unwrap();
     assert!(
-        shared.pool.lock().is_empty(),
+        shared.egress.pool.lock().is_empty(),
         "h2c connection must not enter the HTTP/1.x pool"
     );
 }
@@ -2307,7 +2308,7 @@ fn http2c_end_to_end_through_proxy_listener() {
 #[test]
 fn tls_bypass_relays_raw_bytes() {
     let shared = Shared::new();
-    shared.tls_bypass.lock().push("localhost".into());
+    shared.egress.tls_bypass.lock().push("localhost".into());
     let echo = TcpListener::bind("127.0.0.1:0").unwrap();
     let echo_port = echo.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -2357,8 +2358,8 @@ fn client_certificate_presented_to_mtls_server() {
     let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(shared.mitm.ca_der()).unwrap();
-    *shared.tls_roots.lock() = roots.clone();
-    shared.client_certs.lock().push(ClientCertRule {
+    *shared.egress.tls_roots.lock() = roots.clone();
+    shared.egress.client_certs.lock().push(ClientCertRule {
         host_pattern: "localhost".into(),
         cert_pem,
         key_pem,
@@ -2811,12 +2812,12 @@ fn ws_intercept_off_relays_raw_bytes_and_control_frames_pass() {
         big
     );
     // Ping frames are control frames: relayed even when intercepting.
-    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept.on.store(true, Ordering::SeqCst);
     let ping = build_ws_frame(0x89, b"keepalive", true);
     let out = intercept_ws_stream(&shared, "example.com", &ping, &mut st, true);
     assert_eq!(out, ping, "control frames are never queued");
     assert!(st.buf.is_empty());
-    assert!(shared.queue.lock().is_empty());
+    assert!(shared.intercept.queue.lock().is_empty());
     let h = shared.ws.history.with_rows(|r| r.to_vec());
     let rows: Vec<(String, String, usize)> = h
         .iter()
@@ -2838,7 +2839,7 @@ fn ws_intercept_off_relays_raw_bytes_and_control_frames_pass() {
 fn ws_hold_follows_intercept_toggle_and_direction_flags() {
     let shared = Shared::new();
     assert!(!ws_should_hold(&shared, true), "Intercept off: never held");
-    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept.on.store(true, Ordering::SeqCst);
     assert!(ws_should_hold(&shared, true) && ws_should_hold(&shared, false));
     shared.ws.intercept_server.store(false, Ordering::SeqCst);
     assert!(ws_should_hold(&shared, true) && !ws_should_hold(&shared, false));
@@ -2849,13 +2850,13 @@ fn ws_hold_follows_intercept_toggle_and_direction_flags() {
 #[test]
 fn ws_intercept_queues_edits_and_drops() {
     let shared = Shared::new();
-    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept.on.store(true, Ordering::SeqCst);
     let q_shared = shared.clone();
     let answerer = std::thread::spawn(move || {
         for verdict in ["HELLO", ""] {
             loop {
                 let item = {
-                    let mut queue = q_shared.queue.lock();
+                    let mut queue = q_shared.intercept.queue.lock();
                     if queue.is_empty() {
                         None
                     } else {
@@ -2902,7 +2903,7 @@ fn ws_intercept_queues_edits_and_drops() {
 #[test]
 fn ws_messages_are_held_edited_and_forwarded_end_to_end() {
     let shared = Shared::new();
-    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept.on.store(true, Ordering::SeqCst);
     // Echo WebSocket server.
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin_port = origin.local_addr().unwrap().port();
@@ -2941,6 +2942,7 @@ fn ws_messages_are_held_edited_and_forwarded_end_to_end() {
         let deadline = Instant::now() + Duration::from_secs(10);
         while seen.len() < 3 && Instant::now() < deadline {
             let head = ui_shared
+                .intercept
                 .queue
                 .lock()
                 .first()
@@ -3030,8 +3032,8 @@ fn ws_messages_are_held_edited_and_forwarded_end_to_end() {
 fn tls_ws_messages_are_held_edited_and_forwarded_end_to_end() {
     let mut shared = Shared::new();
     let ca = shared.mitm.ca_der();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
-    shared.intercept_on.store(true, Ordering::SeqCst);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
+    shared.intercept.on.store(true, Ordering::SeqCst);
     let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
     let upstream_port = upstream.local_addr().unwrap().port();
     let upstream_config = shared.mitm.server_config("localhost").unwrap();
@@ -3074,6 +3076,7 @@ fn tls_ws_messages_are_held_edited_and_forwarded_end_to_end() {
         let deadline = Instant::now() + Duration::from_secs(60);
         while kinds.len() < 3 && Instant::now() < deadline {
             let head = ui_shared
+                .intercept
                 .queue
                 .lock()
                 .first()
@@ -3719,7 +3722,7 @@ fn tls_alpn_h2_connections_are_reused_for_the_same_origin() {
         serve_h2_many(&mut tls, &["/first", "/second"]);
         // The client may keep the pooled connection open; do not read on.
     });
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     shared.conn.keep_alive.store(true, Ordering::SeqCst);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let r1 = send_tls_raw(
@@ -4582,7 +4585,7 @@ fn inherited_net_refused_h2_retry_retains_old_cancelled_context_after_reset() {
         .mitm
         .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
         .unwrap();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = client_config(ca);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
     let c = Coordinator::new(shared.clone(), limits()).unwrap();
     let old = c.open().unwrap();
     let context = old.context();

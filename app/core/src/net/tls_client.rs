@@ -52,19 +52,20 @@ pub fn tls_client_config(shared: &Shared, host: &str) -> std::sync::Arc<rustls::
 
 pub fn tls_client_config_base(shared: &Shared, host: &str) -> std::sync::Arc<rustls::ClientConfig> {
     let rule = shared
+        .egress
         .client_certs
         .lock()
         .iter()
         .find(|r| host_matches(&r.host_pattern, host))
         .cloned();
     if let Some(rule) = rule {
-        let roots = shared.tls_roots.lock().clone();
+        let roots = shared.egress.tls_roots.lock().clone();
         match crate::tls::client_auth_config(&rule.cert_pem, &rule.key_pem, roots) {
             Ok(config) => return config,
             Err(e) => shared.log(&format!("client certificate for {host} ignored: {e}")),
         }
     }
-    shared.tls_upstream.clone()
+    shared.egress.tls_upstream.clone()
 }
 
 /// Which policy won for a host: a matching client-certificate rule that
@@ -97,8 +98,8 @@ pub struct EffectiveTlsPolicy {
 
 impl EffectiveTlsPolicy {
     pub fn capture(shared: &Shared, host: &str) -> Self {
-        let certs = shared.client_certs.lock();
-        let roots_guard = shared.tls_roots.lock();
+        let certs = shared.egress.client_certs.lock();
+        let roots_guard = shared.egress.tls_roots.lock();
         let rule = certs
             .iter()
             .find(|r| host_matches(&r.host_pattern, host))
@@ -108,8 +109,8 @@ impl EffectiveTlsPolicy {
         drop(certs);
         let fallback = || {
             (
-                shared.tls_upstream.clone(),
-                TlsIdentity::Fallback(std::sync::Arc::as_ptr(&shared.tls_upstream) as usize),
+                shared.egress.tls_upstream.clone(),
+                TlsIdentity::Fallback(std::sync::Arc::as_ptr(&shared.egress.tls_upstream) as usize),
             )
         };
         let (config, identity) = match rule {

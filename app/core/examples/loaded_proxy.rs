@@ -44,7 +44,7 @@ fn main() {
                 "STATS messages={} wakes={} coalesced={}",
                 stats.messages.load(Ordering::SeqCst),
                 WAKES.load(Ordering::SeqCst),
-                stats.wakes_coalesced.load(Ordering::SeqCst),
+                stats.wakeup.coalesced.load(Ordering::SeqCst),
             );
         }
     });

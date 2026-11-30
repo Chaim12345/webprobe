@@ -36,7 +36,7 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
             }
         }
         "toggle_proxy_interception" => {
-            let now = !app.shared.intercept_on.load(Ordering::SeqCst);
+            let now = !app.shared.intercept.on.load(Ordering::SeqCst);
             set_intercept(app, now);
             app.shared.log(if now {
                 "Interception enabled (Ctrl+T)"

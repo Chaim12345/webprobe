@@ -501,7 +501,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if link(ui, "All issues") {
                     app.tab = Tab::Scanner;
                 }
-                let on = app.shared.intercept_on.load(Ordering::SeqCst);
+                let on = app.shared.intercept.on.load(Ordering::SeqCst);
                 let waiting = app.shared.count_waiting();
                 let port = app.shared.listen.proxy_port.load(Ordering::SeqCst);
                 let (busy, done, scan_total) = (

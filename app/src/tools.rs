@@ -113,7 +113,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             .size(14.0)
             .strong(),
     );
-    let mut config = app.shared.upstream.lock().clone();
+    let mut config = app.shared.egress.upstream.lock().clone();
     ui.horizontal(|ui| {
         let kinds = [
             ("direct", UpstreamKind::None),
@@ -173,7 +173,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                 .font(egui::TextStyle::Monospace),
         );
     });
-    *app.shared.upstream.lock() = config;
+    *app.shared.egress.upstream.lock() = config;
     hint(
         ui,
         "HTTP routing uses absolute-form requests and CONNECT for TLS; SOCKS5 supports username/password authentication.",
@@ -187,7 +187,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             .size(13.0)
             .strong(),
     );
-    let mut rules = app.shared.upstream_rules.lock().clone();
+    let mut rules = app.shared.egress.rules.lock().clone();
     let mut remove = None;
     let mut swap = None;
     egui::Grid::new("upstream_rules")
@@ -268,7 +268,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             config: Default::default(),
         });
     }
-    *app.shared.upstream_rules.lock() = rules;
+    *app.shared.egress.rules.lock() = rules;
 }
 
 // ================= Sequencer =================
@@ -948,7 +948,7 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
         ui,
         "WebProbe keeps a cookie jar of the cookies set by the applications you visit. Session handling uses it to keep tool requests in session.",
     );
-    let mut jar = app.shared.cookie_jar.lock().clone();
+    let mut jar = app.shared.session.cookie_jar.lock().clone();
     let before = jar.clone();
     let tool_row = |ui: &mut Ui, label: &str, list: &mut Vec<String>| {
         // Wraps at a narrow width instead of running past the pane (#391).
@@ -1100,11 +1100,12 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
         ui.data_mut(|d| d.insert_temp(id, (host, value)));
     });
     if let Some((host, value)) = added {
-        let ok =
-            app.shared
-                .cookie_jar
-                .lock()
-                .set_cookie(&host, "/", &value, crate::util::now_secs());
+        let ok = app.shared.session.cookie_jar.lock().set_cookie(
+            &host,
+            "/",
+            &value,
+            crate::util::now_secs(),
+        );
         if !ok {
             crate::feedback::toast(
                 crate::feedback::Level::Warn,
@@ -1115,7 +1116,7 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
     if jar != before {
         // Only the user's edits are written back: cookies the proxy stored
         // since this frame began must not be lost.
-        let mut live = app.shared.cookie_jar.lock();
+        let mut live = app.shared.session.cookie_jar.lock();
         live.update_from = jar.update_from;
         live.apply_to = jar.apply_to;
         if jar.cookies.len() != before.cookies.len() {
@@ -1138,9 +1139,10 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         ui,
         "Each rule applies to the ticked tools, on hosts matching its pattern, in order. A macro's cookies go to the cookie jar and from there onto the request. In a header or cookie value, {name} is replaced by that value from the last macro response, e.g. Authorization: Bearer {token}.",
     );
-    let mut rules = app.shared.session_rules.lock().clone();
+    let mut rules = app.shared.session.rules.lock().clone();
     let macro_names: Vec<String> = app
         .shared
+        .session
         .macros
         .lock()
         .iter()
@@ -1291,7 +1293,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     if ui.button("+ session rule").clicked() {
         rules.push(net::SessionRule::new());
     }
-    *app.shared.session_rules.lock() = rules;
+    *app.shared.session.rules.lock() = rules;
 
     ui.add_space(10.0);
     cookie_jar_panel(app, ui);
@@ -1303,7 +1305,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
             .size(14.0)
             .strong(),
     );
-    let macros = app.shared.macros.lock().clone();
+    let macros = app.shared.session.macros.lock().clone();
     egui::Grid::new("macros")
         .striped(true)
         .num_columns(3)
@@ -1329,7 +1331,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     app.macro_request = m.request.clone();
                 }
                 if ui.button("x").clicked() {
-                    app.shared.macros.lock().remove(i);
+                    app.shared.session.macros.lock().remove(i);
                 }
                 ui.end_row();
             }
@@ -1341,7 +1343,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                 .font(egui::TextStyle::Monospace),
         );
         if ui.button("Save macro").clicked() && !app.macro_name.trim().is_empty() {
-            let mut macros = app.shared.macros.lock();
+            let mut macros = app.shared.session.macros.lock();
             if let Some(existing) = macros.iter_mut().find(|m| m.name == app.macro_name) {
                 existing.request = app.macro_request.clone();
             } else {
@@ -2948,12 +2950,13 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         })
         .collect();
     let locked_cookie_jar = Some(project::ProjectCookieJar::from_jar(
-        &app.shared.cookie_jar.lock(),
+        &app.shared.session.cookie_jar.lock(),
     ));
-    let locked_intercept_rules = Some(app.shared.intercept_rules.lock().rules().to_vec());
+    let locked_intercept_rules = Some(app.shared.intercept.rules.lock().rules().to_vec());
     let locked_session_rules = app
         .shared
-        .session_rules
+        .session
+        .rules
         .lock()
         .iter()
         .map(|s| project::ProjectSessionRule {
@@ -2969,6 +2972,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         .collect();
     let locked_macros = app
         .shared
+        .session
         .macros
         .lock()
         .iter()
@@ -3015,8 +3019,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .map(project::ProjectWebsocket::from_entry)
             .collect()
     });
-    let locked_upstream = app.shared.upstream.lock().clone();
-    let locked_upstream_rules = app.shared.upstream_rules.lock().clone();
+    let locked_upstream = app.shared.egress.upstream.lock().clone();
+    let locked_upstream_rules = app.shared.egress.rules.lock().clone();
     let locked_site_links = app.shared.site_links.lock().iter().cloned().collect();
     let scan_cfg = webprobe_core::scan_config::shared_config(&app.shared)
         .lock()
@@ -3053,8 +3057,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             v.sort();
             v
         },
-        response_rules: Some(app.shared.response_rules.lock().rules().clone()),
-        tls_pass_through: app.shared.tls_bypass.lock().clone(),
+        response_rules: Some(app.shared.intercept.response_rules.lock().rules().clone()),
+        tls_pass_through: app.shared.egress.tls_bypass.lock().clone(),
         streaming_responses: app.shared.streaming.lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
         http2_enabled: webprobe_core::scan_config::shared_config(&app.shared)
@@ -3285,17 +3289,17 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         })
         .collect::<Vec<_>>()
         .into();
-    *app.shared.cookie_jar.lock() = data
+    *app.shared.session.cookie_jar.lock() = data
         .cookie_jar
         .as_ref()
         .map(|j| j.to_jar())
         .unwrap_or_default();
-    *app.shared.intercept_rules.lock() = crate::intercept_rules::CompiledInterceptRules::new(
+    *app.shared.intercept.rules.lock() = crate::intercept_rules::CompiledInterceptRules::new(
         data.intercept_rules
             .clone()
             .unwrap_or_else(crate::intercept_rules::defaults),
     );
-    *app.shared.session_rules.lock() = data
+    *app.shared.session.rules.lock() = data
         .session_rules
         .iter()
         .map(|s| net::SessionRule {
@@ -3309,7 +3313,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             check_invalid_on_match: s.check_invalid_on_match,
         })
         .collect();
-    *app.shared.macros.lock() = data
+    *app.shared.session.macros.lock() = data
         .macros
         .iter()
         .map(|m| net::Macro {
@@ -3364,8 +3368,8 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                 .collect(),
         );
     }
-    *app.shared.upstream.lock() = data.upstream.clone();
-    *app.shared.upstream_rules.lock() = data.upstream_rules.clone();
+    *app.shared.egress.upstream.lock() = data.upstream.clone();
+    *app.shared.egress.rules.lock() = data.upstream_rules.clone();
     // An explicit WEBPROBE_PORT (QA runs, a second instance) wins
     // over the port saved in the project.
     if std::env::var_os("WEBPROBE_PORT").is_none()
@@ -3410,6 +3414,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .with_rows(|h| h.iter().map(|e| e.id).max())
             .unwrap_or(0);
         app.shared
+            .ids
             .next_id
             .fetch_max(history_max + 1, Ordering::SeqCst);
         let crawl_max = app
@@ -3418,7 +3423,8 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .with_rows(|h| h.iter().map(|e| e.id).max())
             .unwrap_or(0);
         app.shared
-            .next_crawl_id
+            .ids
+            .next_crawl
             .fetch_max(crawl_max + 1, Ordering::SeqCst);
         let issue_max = app
             .shared
@@ -3429,7 +3435,8 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .max()
             .unwrap_or(0);
         app.shared
-            .next_issue_id
+            .ids
+            .next_issue
             .fetch_max(issue_max + 1, Ordering::SeqCst);
         let ws_max = app
             .shared
@@ -3529,10 +3536,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .ws
         .intercept_server
         .store(data.proxy.ws_intercept_server, Ordering::SeqCst);
-    *app.shared.response_rules.lock() = crate::net::CompiledResponseInterceptRules::new(
+    *app.shared.intercept.response_rules.lock() = crate::net::CompiledResponseInterceptRules::new(
         data.proxy.response_rules.clone().unwrap_or_default(),
     );
-    *app.shared.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
+    *app.shared.egress.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
     *app.shared.listen.redirects.lock() = data
         .proxy
         .redirects
@@ -4154,9 +4161,13 @@ mod save_restore_tests {
 
         let mut app = crate::App::new(net::Shared::in_memory());
         apply_project(&mut app, &data, true);
-        assert_eq!(app.shared.next_id.load(Ordering::SeqCst), 7, "history");
-        assert_eq!(app.shared.next_crawl_id.load(Ordering::SeqCst), 8, "crawl");
-        assert_eq!(app.shared.next_issue_id.load(Ordering::SeqCst), 9, "issues");
+        assert_eq!(app.shared.ids.next_id.load(Ordering::SeqCst), 7, "history");
+        assert_eq!(app.shared.ids.next_crawl.load(Ordering::SeqCst), 8, "crawl");
+        assert_eq!(
+            app.shared.ids.next_issue.load(Ordering::SeqCst),
+            9,
+            "issues"
+        );
         let ids: Vec<u64> = app.shared.history.snapshot().iter().map(|e| e.id).collect();
         assert_eq!(ids, vec![5, 6]);
         assert_eq!(app.shared.crawl_items.snapshot()[0].id, 7);

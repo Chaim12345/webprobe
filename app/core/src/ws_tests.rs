@@ -271,14 +271,14 @@ fn match_and_replace_changes_text_and_binary_messages() {
 #[test]
 fn interception_edits_and_drops_in_both_directions() {
     let shared = Shared::new();
-    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept.on.store(true, Ordering::SeqCst);
     for to_server in [true, false] {
         let mut st = WsStream::new(&None, 1, None);
         let answer = |reply: Option<String>| {
             let shared = shared.clone();
             std::thread::spawn(move || {
                 loop {
-                    if let Some(item) = shared.queue.lock().pop() {
+                    if let Some(item) = shared.intercept.queue.lock().pop() {
                         let _ = item.tx.send(reply);
                         return;
                     }

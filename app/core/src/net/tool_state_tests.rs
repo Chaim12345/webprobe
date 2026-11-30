@@ -193,7 +193,7 @@ fn jar_and_session_hooks_pass_through_without_a_tool() {
         &up(Some(b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\n\r\n")),
     );
     assert!(
-        shared.cookie_jar.lock().cookies.is_empty(),
+        shared.session.cookie_jar.lock().cookies.is_empty(),
         "no tool: nothing stored"
     );
     // With a tool but an empty jar the request is also untouched.

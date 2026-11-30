@@ -230,14 +230,14 @@ fn rules_require_enabled_matching_tool_and_matching_host() {
     other_tool.tools = vec!["Scanner".into()];
     let mut other_host = rule("set header", "X-Host: no");
     other_host.host_match = "different.test".into();
-    *shared.session_rules.lock() = vec![disabled, other_tool, other_host];
+    *shared.session.rules.lock() = vec![disabled, other_tool, other_host];
     assert_eq!(apply(&shared), REQUEST);
 }
 
 #[test]
 fn later_cookie_rule_overrides_earlier_rule_for_the_same_name() {
     let shared = shared();
-    *shared.session_rules.lock() = vec![
+    *shared.session.rules.lock() = vec![
         rule("set cookie", "sid=first"),
         rule("set cookie", "sid=second"),
     ];
@@ -252,7 +252,8 @@ fn set_header_expands_placeholders_and_preserves_colons_in_value() {
         .get_or_insert::<webprobe_core::net::MacroLastResponse>()
         .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
     shared
-        .session_rules
+        .session
+        .rules
         .lock()
         .push(rule("set header", " Authorization : Bearer {token}:tail "));
     let result = util::parse_http(&apply(&shared));
@@ -270,7 +271,8 @@ fn set_cookie_expands_and_trims_while_preserving_equals_in_value() {
         .get_or_insert::<webprobe_core::net::MacroLastResponse>()
         .lock() = b"HTTP/1.1 200 OK\r\nSet-Cookie: token=abc==\r\n\r\n".to_vec();
     shared
-        .session_rules
+        .session
+        .rules
         .lock()
         .push(rule("set cookie", " sid = {token} "));
     assert_eq!(cookie(&apply(&shared)), "sid=abc==");
@@ -279,7 +281,7 @@ fn set_cookie_expands_and_trims_while_preserving_equals_in_value() {
 #[test]
 fn malformed_and_unknown_actions_leave_request_untouched() {
     let shared = shared();
-    *shared.session_rules.lock() = vec![
+    *shared.session.rules.lock() = vec![
         rule("set header", "no colon"),
         rule("set cookie", "no equals"),
         rule("unknown", "ignored"),
@@ -291,7 +293,8 @@ fn malformed_and_unknown_actions_leave_request_untouched() {
 fn nested_session_suspension_restores_outer_guard_and_then_normal_rules() {
     let shared = shared();
     shared
-        .session_rules
+        .session
+        .rules
         .lock()
         .push(rule("set cookie", "sid=active"));
     let result = in_session(|| {
@@ -307,7 +310,8 @@ fn nested_session_suspension_restores_outer_guard_and_then_normal_rules() {
 fn session_suspension_is_restored_when_the_closure_panics() {
     let shared = shared();
     shared
-        .session_rules
+        .session
+        .rules
         .lock()
         .push(rule("set cookie", "sid=active"));
     let panic = std::panic::catch_unwind(|| in_session(|| panic!("intentional guard-unwind test")));
@@ -319,7 +323,8 @@ fn session_suspension_is_restored_when_the_closure_panics() {
 fn session_suspension_does_not_leak_to_another_thread() {
     let shared = shared();
     shared
-        .session_rules
+        .session
+        .rules
         .lock()
         .push(rule("set cookie", "sid=active"));
     in_session(|| {

@@ -26,7 +26,7 @@ pub fn intercept_request(
     default_port: u16,
     alive: &dyn Fn() -> bool,
 ) -> (Option<Vec<u8>>, ReqState) {
-    if !shared.intercept_on.load(Ordering::SeqCst) {
+    if !shared.intercept.on.load(Ordering::SeqCst) {
         return (Some(req), ReqState::default());
     }
     let parts = util::parse_http(&req);
@@ -49,14 +49,14 @@ pub fn intercept_request(
             has_parameters: parts.path.contains('?') || req.len() > head,
             url,
         };
-        if !shared.intercept_rules.lock().should_intercept(&facts) {
+        if !shared.intercept.rules.lock().should_intercept(&facts) {
             return (Some(req), ReqState::default());
         }
     }
     let (tx, rx) = mpsc::channel::<Option<String>>();
     let id = shared.next_queue_item_id();
     let shown = String::from_utf8_lossy(&req).into_owned();
-    shared.queue.lock().push(InterceptItem::new(
+    shared.intercept.queue.lock().push(InterceptItem::new(
         id,
         &host,
         port,
@@ -108,13 +108,13 @@ pub fn intercept_response(
     st: ReqState,
     alive: &dyn Fn() -> bool,
 ) -> Option<Vec<u8>> {
-    if !shared.intercept_on.load(Ordering::SeqCst) {
+    if !shared.intercept.on.load(Ordering::SeqCst) {
         return Some(resp);
     }
     let p = util::parse_http(&resp);
     let ct = util::get_header(&p.headers, "Content-Type").unwrap_or_default();
     let status = p.status.split_whitespace().next().unwrap_or("").to_string();
-    let rules = shared.response_rules.lock().clone();
+    let rules = shared.intercept.response_rules.lock().clone();
     if !rules.matches(
         &ct,
         &status,
@@ -126,7 +126,7 @@ pub fn intercept_response(
     let (tx, rx) = mpsc::channel::<Option<String>>();
     let id = shared.next_queue_item_id();
     let shown = String::from_utf8_lossy(&resp).into_owned();
-    shared.queue.lock().push(InterceptItem::new(
+    shared.intercept.queue.lock().push(InterceptItem::new(
         id,
         host,
         port,
@@ -148,7 +148,7 @@ pub fn intercept_response(
 /// (forwarded with its current content), as Burp does when the toggle goes
 /// off. The one place the toggle changes (UI, extensions).
 pub fn set_intercept(shared: &Shared, on: bool) -> usize {
-    shared.intercept_on.store(on, Ordering::SeqCst);
+    shared.intercept.on.store(on, Ordering::SeqCst);
     if on {
         return 0;
     }
@@ -177,7 +177,7 @@ pub(crate) fn intercept_wait(
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if !alive() {
-                    shared.queue.lock().retain(|i| i.id != id);
+                    shared.intercept.queue.lock().retain(|i| i.id != id);
                     shared.wake();
                     return None;
                 }
@@ -189,7 +189,7 @@ pub(crate) fn intercept_wait(
 /// Burp's "Forward all" / "Drop all" (burp.Zub8 / Zubj): release every held
 /// message at once, each with its current (possibly edited) content.
 pub fn intercept_release_all(shared: &Shared, drop: bool) -> usize {
-    let items: Vec<_> = shared.queue.lock().drain(..).collect();
+    let items: Vec<_> = shared.intercept.queue.lock().drain(..).collect();
     let n = items.len();
     for item in items {
         let payload = if drop {
@@ -204,7 +204,7 @@ pub fn intercept_release_all(shared: &Shared, drop: bool) -> usize {
 
 /// Forward (drop=false) or drop (drop=true) the first held intercepted request.
 pub fn intercept_forward(shared: &Arc<Shared>, drop: bool) {
-    let mut q = shared.queue.lock();
+    let mut q = shared.intercept.queue.lock();
     if q.is_empty() {
         return;
     }
@@ -222,7 +222,7 @@ pub fn intercept_forward(shared: &Arc<Shared>, drop: bool) {
 /// False when the message is no longer held.
 pub fn intercept_release(shared: &Shared, id: u64, drop: bool, edited: Option<String>) -> bool {
     let item = {
-        let mut q = shared.queue.lock();
+        let mut q = shared.intercept.queue.lock();
         match q.iter().position(|i| i.id == id) {
             Some(pos) => q.remove(pos),
             None => return false,

@@ -391,7 +391,7 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
 /// switchable) and "TLS pass through" host list.
 pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
     heading(ui, "Response interception rules");
-    let mut r = app.shared.response_rules.lock().rules().clone();
+    let mut r = app.shared.intercept.response_rules.lock().rules().clone();
     let before = r.clone();
     ui.checkbox(
         &mut r.enabled,
@@ -436,12 +436,13 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         }
     });
     if r != before {
-        *app.shared.response_rules.lock() = crate::net::CompiledResponseInterceptRules::new(r);
+        *app.shared.intercept.response_rules.lock() =
+            crate::net::CompiledResponseInterceptRules::new(r);
     }
     ui.add_space(8.0);
     heading(ui, "TLS pass through");
     ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).").size(12.5).color(theme::ink_dim()));
-    let mut text = app.shared.tls_bypass.lock().join("\n");
+    let mut text = app.shared.egress.tls_bypass.lock().join("\n");
     if ui
         .add(
             egui::TextEdit::multiline(&mut text)
@@ -451,7 +452,7 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         )
         .changed()
     {
-        *app.shared.tls_bypass.lock() = text
+        *app.shared.egress.tls_bypass.lock() = text
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
@@ -466,7 +467,7 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new("Use these settings to control which requests are stalled for viewing and editing in the Intercept tab.").size(12.5).color(theme::ink_dim()));
     let sel_id = egui::Id::unique("intercept_rule_selected");
     let mut selected: Option<usize> = ui.data_mut(|d| d.get_temp(sel_id)).unwrap_or(None);
-    let mut rules = app.shared.intercept_rules.lock().rules().to_vec();
+    let mut rules = app.shared.intercept.rules.lock().rules().to_vec();
     let before = rules.clone();
     egui::Grid::new("intercept_rules")
         .striped(true)
@@ -578,7 +579,7 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
         }
     });
     if rules != before {
-        *app.shared.intercept_rules.lock() =
+        *app.shared.intercept.rules.lock() =
             crate::intercept_rules::CompiledInterceptRules::new(rules);
     }
     ui.data_mut(|d| d.insert_temp(sel_id, selected));

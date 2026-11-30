@@ -103,7 +103,8 @@ pub fn checks(app: &App) -> Vec<Check> {
             label: "Intercept holds messages".into(),
             detail: if app
                 .shared
-                .intercept_on
+                .intercept
+                .on
                 .load(std::sync::atomic::Ordering::SeqCst)
             {
                 format!("on; {waiting} held")
@@ -112,7 +113,8 @@ pub fn checks(app: &App) -> Vec<Check> {
             },
             done: app
                 .shared
-                .intercept_on
+                .intercept
+                .on
                 .load(std::sync::atomic::Ordering::SeqCst),
         },
     ]

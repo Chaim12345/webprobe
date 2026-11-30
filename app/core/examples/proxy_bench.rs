@@ -6,7 +6,7 @@ use std::{
 use webprobe_core::net;
 fn main() {
     let shared = net::Shared::new();
-    shared.intercept_on.store(false, Ordering::SeqCst);
+    shared.intercept.on.store(false, Ordering::SeqCst);
     let port = if std::env::args().any(|arg| arg == "--main") {
         let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = reservation.local_addr().unwrap().port();

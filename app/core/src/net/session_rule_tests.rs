@@ -74,8 +74,8 @@ fn browser_recovery_waits_for_the_login_and_uses_the_new_cookie() {
     let mut r = rule("check session", BROWSER_RECOVERY, &["Scanner"]);
     r.check = "please login".into();
     r.check_invalid_on_match = true;
-    shared.session_rules.lock().push(r);
-    shared.cookie_jar.lock().apply_to = vec!["Scanner".into()];
+    shared.session.rules.lock().push(r);
+    shared.session.cookie_jar.lock().apply_to = vec!["Scanner".into()];
     let req = format!("GET /account HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes();
     let sh = shared.clone();
     let worker =
@@ -83,7 +83,7 @@ fn browser_recovery_waits_for_the_login_and_uses_the_new_cookie() {
     // The prompt appears; the user logs in (the proxy feeds the jar) and confirms.
     let t0 = std::time::Instant::now();
     let p = loop {
-        if let Some(p) = shared.browser_recovery.pending() {
+        if let Some(p) = shared.session.browser_recovery.pending() {
             break p;
         }
         assert!(t0.elapsed() < Duration::from_secs(20), "no prompt");
@@ -93,30 +93,30 @@ fn browser_recovery_waits_for_the_login_and_uses_the_new_cookie() {
     let login = "HTTP/1.1 302 Found\r\nSet-Cookie: session=fresh; Path=/\r\n\r\n"
         .to_string()
         .into_bytes();
-    shared.cookie_jar.lock().update_from_response(
+    shared.session.cookie_jar.lock().update_from_response(
         "127.0.0.1",
         "/login",
         &login,
         crate::util::now_secs(),
     );
-    shared.browser_recovery.answer(true);
+    shared.session.browser_recovery.answer(true);
     let out = String::from_utf8(worker.join().unwrap().unwrap()).unwrap();
     assert!(out.contains("session=fresh"), "{out}");
-    assert!(shared.browser_recovery.pending().is_none());
+    assert!(shared.session.browser_recovery.pending().is_none());
 }
 
 #[test]
 fn check_session_logs_in_once_and_only_for_tools_in_scope() {
     let shared = Shared::new();
     let (port, logins) = app();
-    shared.macros.lock().push(Macro {
+    shared.session.macros.lock().push(Macro {
         name: "login".into(),
         request: format!("GET /login HTTP/1.1\nHost: 127.0.0.1:{port}"),
     });
     let mut check = rule("check session", "login", &["Scanner"]);
     check.check = "please LOG in".into(); // case-insensitive
     check.check_invalid_on_match = true;
-    shared.session_rules.lock().push(check);
+    shared.session.rules.lock().push(check);
     let req =
         format!("GET /protected HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
 
@@ -149,6 +149,7 @@ fn check_session_logs_in_once_and_only_for_tools_in_scope() {
     assert_eq!(logins.load(Ordering::SeqCst), 1);
     assert!(
         shared
+            .session
             .cookie_jar
             .lock()
             .cookies
@@ -161,12 +162,12 @@ fn check_session_logs_in_once_and_only_for_tools_in_scope() {
 fn header_cookie_and_post_request_actions_apply_in_order() {
     let shared = Shared::new();
     let (port, logins) = app();
-    shared.macros.lock().push(Macro {
+    shared.session.macros.lock().push(Macro {
         name: "ping".into(),
         request: format!("GET /login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
     });
     {
-        let mut rules = shared.session_rules.lock();
+        let mut rules = shared.session.rules.lock();
         rules.push(rule("set header", "X-Session: abc", &["Intruder"]));
         rules.push(rule("set cookie", "role=admin", &["Intruder"]));
         rules.push(rule("post-request macro", "ping", &["Intruder"]));
@@ -248,13 +249,13 @@ fn multi_step_macro_derives_a_token_and_carries_cookies() {
         "{sent}"
     );
     // Both steps' cookies are now in the jar for later tool requests.
-    let jar = shared.cookie_jar.lock();
+    let jar = shared.session.cookie_jar.lock();
     let mut names: Vec<&str> = jar.cookies.iter().map(|c| c.name.as_str()).collect();
     names.sort();
     assert_eq!(names, ["flow", "sid"]);
     drop(jar);
     // By name, the stored macro returns its last response.
-    shared.macros.lock().push(Macro {
+    shared.session.macros.lock().push(Macro {
         name: "flow".into(),
         request: text,
     });
@@ -286,12 +287,12 @@ fn recorded_login_supplies_a_bearer_token_to_later_requests() {
         }
     });
     let shared = Shared::new();
-    shared.macros.lock().push(Macro {
+    shared.session.macros.lock().push(Macro {
             name: "login".into(),
             request: format!("POST /login HTTP/1.1\nHost: 127.0.0.1:{port}\nContent-Type: application/json\nContent-Length: 2\n\n{{}}"),
         });
     {
-        let mut rules = shared.session_rules.lock();
+        let mut rules = shared.session.rules.lock();
         let mut check = rule("check session", "login", &["Repeater"]);
         check.check = "401 unauthorised".into();
         rules.push(check);
@@ -323,7 +324,7 @@ fn recorded_login_supplies_a_bearer_token_to_later_requests() {
 fn proxy_rules_need_proxy_in_their_tool_scope() {
     let shared = Shared::new();
     {
-        let mut rules = shared.session_rules.lock();
+        let mut rules = shared.session.rules.lock();
         rules.push(rule("set header", "X-Tools: 1", &["Scanner", "Repeater"]));
         rules.push(rule("set header", "X-Proxy: 1", &["Proxy"]));
     }
@@ -374,14 +375,15 @@ fn post_request_macros_do_not_change_the_outer_reusable_outcome() {
         (port, "/ka", true),
     ] {
         let shared = Shared::new();
-        shared.macros.lock().push(Macro {
+        shared.session.macros.lock().push(Macro {
             name: "login".into(),
             request: format!(
                 "POST /login HTTP/1.1\nHost: 127.0.0.1:{macro_port}\nContent-Length: 2\n\n{{}}"
             ),
         });
         shared
-            .session_rules
+            .session
+            .rules
             .lock()
             .push(rule("post-request macro", "login", &["Repeater"]));
         let _t = tool_scope("Repeater");

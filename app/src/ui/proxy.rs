@@ -264,14 +264,14 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
     // Held items stay queued (the proxy keeps waiting) until Forward or Drop.
     // P-06/B-09: the table lists HTTP requests and WebSocket messages; the
     // Options button (Burp's Zube) picks its columns.
-    let on = app.shared.intercept_on.load(Ordering::SeqCst);
+    let on = app.shared.intercept.on.load(Ordering::SeqCst);
     let rows = crate::repeater_ops::held_rows(&app.shared);
     // Keep the selected row while it is held; otherwise the oldest.
     if !rows.iter().any(|r| Some(r.id) == app.rops.intercept_sel) {
         app.rops.intercept_sel = rows.first().map(|r| r.id);
     }
     let head = {
-        let q = app.shared.queue.lock();
+        let q = app.shared.intercept.queue.lock();
         app.rops
             .intercept_sel
             .and_then(|id| q.iter().find(|i| i.id == id))
@@ -461,7 +461,13 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
     if app.intercept_cur != Some(id) {
         // Switching rows keeps the edit made to the previous message.
         if let Some(prev) = app.intercept_cur
-            && let Some(item) = app.shared.queue.lock().iter_mut().find(|i| i.id == prev)
+            && let Some(item) = app
+                .shared
+                .intercept
+                .queue
+                .lock()
+                .iter_mut()
+                .find(|i| i.id == prev)
         {
             item.edited = app.intercept_text.clone();
         }
@@ -518,7 +524,14 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
             app.intercept_fwd_all
         };
         if all {
-            if let Some(item) = app.shared.queue.lock().iter_mut().find(|i| i.id == id) {
+            if let Some(item) = app
+                .shared
+                .intercept
+                .queue
+                .lock()
+                .iter_mut()
+                .find(|i| i.id == id)
+            {
                 item.edited = app.intercept_text.clone();
             }
             let n = net::intercept_release_all(&app.shared, drop);
@@ -548,7 +561,13 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
 pub(crate) fn set_intercept(app: &mut App, on: bool) {
     if !on
         && let Some(id) = app.intercept_cur.take()
-        && let Some(item) = app.shared.queue.lock().iter_mut().find(|i| i.id == id)
+        && let Some(item) = app
+            .shared
+            .intercept
+            .queue
+            .lock()
+            .iter_mut()
+            .find(|i| i.id == id)
     {
         item.edited = app.intercept_text.clone();
     }

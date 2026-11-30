@@ -38,7 +38,7 @@ fn trusted() -> Arc<Shared> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = Arc::new(config);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = Arc::new(config);
     shared
 }
 
@@ -59,7 +59,7 @@ fn source_http_proxy_uses_absolute_form_without_connect_for_both_h1_modes() {
             req
         });
         let shared = Shared::new();
-        *shared.upstream.lock() = crate::upstream::UpstreamConfig {
+        *shared.egress.upstream.lock() = crate::upstream::UpstreamConfig {
             kind: crate::upstream::UpstreamKind::Http,
             host: "127.0.0.1".into(),
             port: port.to_string(),
@@ -285,11 +285,11 @@ fn source_error_path_runs_post_request_macro_once_and_logs_error() {
             .unwrap();
     });
     let shared = Shared::new();
-    shared.macros.lock().push(net::Macro {
+    shared.session.macros.lock().push(net::Macro {
         name: "after".into(),
         request: format!("GET /after HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
     });
-    shared.session_rules.lock().push(net::SessionRule {
+    shared.session.rules.lock().push(net::SessionRule {
         action: "post-request macro".into(),
         value: "after".into(),
         tools: vec!["Repeater".into()],
@@ -324,7 +324,7 @@ fn source_session_failure_is_not_silently_replaced_by_original_request() {
         read_head(&mut s);
     });
     let shared = Shared::new();
-    shared.session_rules.lock().push(net::SessionRule {
+    shared.session.rules.lock().push(net::SessionRule {
         action: "check session".into(),
         tools: vec!["Repeater".into()],
         ..net::SessionRule::new()

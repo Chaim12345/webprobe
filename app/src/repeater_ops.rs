@@ -2217,6 +2217,7 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
         .proxy_port
         .load(std::sync::atomic::Ordering::SeqCst);
     shared
+        .intercept
         .queue
         .lock()
         .iter()

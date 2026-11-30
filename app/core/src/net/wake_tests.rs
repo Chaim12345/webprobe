@@ -14,7 +14,7 @@ fn counted() -> (Arc<Shared>, Arc<AtomicUsize>) {
 }
 
 fn coalesced(shared: &Shared) -> u64 {
-    shared.wakes_coalesced.load(Ordering::SeqCst)
+    shared.wakeup.coalesced.load(Ordering::SeqCst)
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn wake_without_a_waker_is_a_no_op() {
     shared.wake_at(500);
     assert_eq!(coalesced(&shared), 0);
     assert_eq!(
-        *shared.last_wake_ms.lock(),
+        *shared.wakeup.last_ms.lock(),
         None,
         "no waker: window unclaimed"
     );

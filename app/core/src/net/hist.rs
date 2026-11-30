@@ -162,12 +162,12 @@ pub fn record_entry_verbatim(
     let (host, port) = host_of(&parts, default_port);
     // Proxied responses feed the session-handling cookie jar (Burp's default).
     if let Some(r) = &resp {
-        let mut jar = shared.cookie_jar.lock();
+        let mut jar = shared.session.cookie_jar.lock();
         if jar.updates_from("Proxy") {
             jar.update_from_response(&host, &path_of(&parts), r, util::now_secs());
         }
     }
-    let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
+    let id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
     let status = resp
         .as_ref()
         .map(|r| {

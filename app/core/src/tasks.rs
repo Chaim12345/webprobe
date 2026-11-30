@@ -77,7 +77,7 @@ fn wait_for_change(shared: &Shared, at_most: Duration) {
 
 /// Add a scan to the queue and make sure the runner is going. Returns its id.
 pub fn enqueue(shared: &Arc<Shared>, name: impl Into<String>, kind: TaskKind) -> u64 {
-    let id = shared.next_task_id.fetch_add(1, Ordering::SeqCst);
+    let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
     let total = match &kind {
         TaskKind::Audit(e) => Some(e.len()),
         TaskKind::Single { .. } => Some(1),

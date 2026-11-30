@@ -344,7 +344,7 @@ impl Drop for WsWatch {
 /// Burp holds a WebSocket message when Intercept is on and the direction is
 /// enabled in Proxy settings > WebSocket interception rules.
 pub fn ws_should_hold(shared: &Shared, client_to_server: bool) -> bool {
-    shared.intercept_on.load(Ordering::SeqCst)
+    shared.intercept.on.load(Ordering::SeqCst)
         && if client_to_server {
             shared.ws.intercept_client.load(Ordering::SeqCst)
         } else {
@@ -594,7 +594,7 @@ pub fn ws_message(
     if hold {
         let id = shared.next_queue_item_id();
         let (tx, rx) = mpsc::channel::<Option<String>>();
-        shared.queue.lock().push(InterceptItem::new(
+        shared.intercept.queue.lock().push(InterceptItem::new(
             id,
             host,
             0,
@@ -975,7 +975,8 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let conn = match rustls::ClientConnection::new(shared.tls_upstream.clone(), server_name) {
+    let conn = match rustls::ClientConnection::new(shared.egress.tls_upstream.clone(), server_name)
+    {
         Ok(conn) => conn,
         Err(e) => {
             shared.log(&format!("TLS WebSocket client setup failed: {e}"));

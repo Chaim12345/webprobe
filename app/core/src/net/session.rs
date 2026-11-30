@@ -174,10 +174,12 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
         let p = util::parse_http(&request);
         let (host, port) = host_of(&p, if step.https { 443 } else { 80 });
         let https = step.https || port == 443;
-        let request = shared
-            .cookie_jar
-            .lock()
-            .apply(&request, &host, https, util::now_secs());
+        let request =
+            shared
+                .session
+                .cookie_jar
+                .lock()
+                .apply(&request, &host, https, util::now_secs());
         let up = in_session(|| {
             if https {
                 send_tls_raw(shared, &host, port, &request)
@@ -186,10 +188,12 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
             }
         });
         if let Some(resp) = &up.resp {
-            shared
-                .cookie_jar
-                .lock()
-                .update_from_response(&host, &p.path, resp, util::now_secs());
+            shared.session.cookie_jar.lock().update_from_response(
+                &host,
+                &p.path,
+                resp,
+                util::now_secs(),
+            );
         }
         let failed = up.resp.is_none();
         results.push(MacroStepResult {
@@ -252,6 +256,7 @@ pub fn expand_placeholders(shared: &Shared, value: &str) -> String {
 /// when the macro is unknown, empty, or a step got no response.
 pub fn run_macro(shared: &Shared, name: &str) -> Option<Vec<u8>> {
     let text = shared
+        .session
         .macros
         .lock()
         .iter()
@@ -291,7 +296,7 @@ pub fn apply_session_rules_for(
     if IN_SESSION.with(|s| s.get()) {
         return Ok(req.to_vec());
     }
-    let rules = shared.session_rules.lock().clone();
+    let rules = shared.session.rules.lock().clone();
     if rules.is_empty() {
         return Ok(req.to_vec());
     }
@@ -300,6 +305,7 @@ pub fn apply_session_rules_for(
     let mut out = req.to_vec();
     let from_jar = |out: &[u8]| {
         shared
+            .session
             .cookie_jar
             .lock()
             .apply(out, &host, https, util::now_secs())
@@ -416,7 +422,7 @@ pub fn apply_session_rules_for(
                 let invalid = found == rule.check_invalid_on_match;
                 if invalid && rule.value == BROWSER_RECOVERY {
                     shared.log(&format!("Session rule '{}': session invalid, waiting for an in-browser login to {host}", rule.name));
-                    let ok = shared.browser_recovery.ask(
+                    let ok = shared.session.browser_recovery.ask(
                         &host,
                         &rule.name,
                         BROWSER_RECOVERY_WAIT,
@@ -450,7 +456,7 @@ pub fn run_post_request_rules(shared: &Shared, tool: &str, host: &str) {
     if IN_SESSION.with(|s| s.get()) {
         return;
     }
-    let rules = shared.session_rules.lock().clone();
+    let rules = shared.session.rules.lock().clone();
     for rule in rules {
         if rule.enabled
             && rule.action == "post-request macro"
