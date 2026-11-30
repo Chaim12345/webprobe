@@ -25,7 +25,7 @@ pub fn send_raw_with(
     if let Err(error) = scanner_send_admission(shared) {
         return Upstream {
             resp: None,
-            error: Some(error),
+            error: Some(error.to_string()),
         };
     }
     #[cfg(test)]
@@ -34,7 +34,7 @@ pub fn send_raw_with(
             permit.mark_incomplete();
             return Upstream {
                 resp: None,
-                error: Some(error),
+                error: Some(error.to_string()),
             };
         }
         let outcome = scanner_io::send_budgeted(shared, &permit, false, host, port, request);
@@ -50,7 +50,7 @@ pub fn send_raw_with(
         Err(error) => {
             return Upstream {
                 resp: None,
-                error: Some(error),
+                error: Some(error.to_string()),
             };
         }
     };

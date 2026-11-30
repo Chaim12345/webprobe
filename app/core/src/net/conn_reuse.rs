@@ -282,7 +282,7 @@ pub fn send_tls_raw_with(
     if let Err(error) = scanner_send_admission(shared) {
         return Upstream {
             resp: None,
-            error: Some(error),
+            error: Some(error.to_string()),
         };
     }
     #[cfg(test)]
