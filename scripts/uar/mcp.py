@@ -17,6 +17,7 @@ The server binary is $EGUI_MCP_SERVER or target/release/egui-mcp-server.
 import base64
 import json
 import os
+import select
 import subprocess
 import sys
 import time
@@ -49,12 +50,29 @@ class Client:
     def _notify(self, method):
         self._send({"jsonrpc": "2.0", "method": method})
 
+    def _readline(self, timeout=60.0):
+        """One line from the server, or a timeout instead of a hung suite.
+
+        A live server that stops replying never closes stdout, so a plain
+        readline() would block for ever and the run would never report.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise RuntimeError("mcp server did not answer within %.0fs" % timeout)
+            ready, _, _ = select.select([self.p.stdout], [], [], left)
+            if ready:
+                return self.p.stdout.readline()
+            if self.p.poll() is not None:
+                return ""
+
     def _request(self, method, params):
         self.id += 1
         rid = self.id
         self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         while True:
-            line = self.p.stdout.readline()
+            line = self._readline()
             if not line:
                 raise RuntimeError("server closed stdout")
             try:
