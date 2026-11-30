@@ -1047,6 +1047,45 @@ impl Cdp {
         Err(format!("{method}: timeout"))
     }
 
+    /// Navigate and wait until the new document is parsed and complete.
+    ///
+    /// `pump` alone is not enough: on a loaded machine the script that follows
+    /// a navigation then runs against a blank document, so a form submit or a
+    /// click finds nothing. A global set before the navigation is gone in the
+    /// new document, which is how the wait tells the two apart when the URL is
+    /// unchanged.
+    fn navigate_settled(&mut self, url: &str, budget: u64) -> bool {
+        let _ = self.call(
+            "Runtime.evaluate",
+            serde_json::json!({"expression": "window.__webprobe_nav = 1"}),
+        );
+        if self
+            .call("Page.navigate", serde_json::json!({"url": url}))
+            .is_err()
+        {
+            return false;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget);
+        while std::time::Instant::now() < deadline {
+            let ready = self
+                .call(
+                    "Runtime.evaluate",
+                    serde_json::json!({
+                        "expression": "document.readyState === 'complete' && window.__webprobe_nav === undefined",
+                        "returnByValue": true
+                    }),
+                )
+                .ok()
+                .and_then(|v| v.pointer("/result/value").and_then(|x| x.as_bool()))
+                .unwrap_or(false);
+            if ready {
+                return true;
+            }
+            self.pump(100);
+        }
+        false
+    }
+
     /// Keep collecting events for `ms` milliseconds (the page settles).
     fn pump(&mut self, ms: u64) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
@@ -1381,10 +1420,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
             {
                 break;
             }
-            if cdp
-                .call("Page.navigate", serde_json::json!({"url": url}))
-                .is_err()
-            {
+            if !cdp.navigate_settled(&url, 5000) {
                 continue;
             }
             cdp.pump(2500);
@@ -1447,10 +1483,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
                 // Burp's crawler fills and submits in the browser, twice
                 // (filled, then as-is), each on a fresh load of the page.
                 for filled in [true, false] {
-                    if cdp
-                        .call("Page.navigate", serde_json::json!({"url": url}))
-                        .is_err()
-                    {
+                    if !cdp.navigate_settled(&url, 5000) {
                         continue;
                     }
                     cdp.pump(1500);
@@ -1487,10 +1520,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
                     continue;
                 }
                 done += 1;
-                if cdp
-                    .call("Page.navigate", serde_json::json!({"url": url}))
-                    .is_err()
-                {
+                if !cdp.navigate_settled(&url, 5000) {
                     continue;
                 }
                 cdp.pump(1500);
@@ -3301,12 +3331,20 @@ mod dom_route_tests {
         std::thread::spawn(move || {
             for stream in l.incoming() {
                 let Ok(mut s) = stream else { continue };
-                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-                let mut raw = Vec::new();
+                // Chromium preconnects: a socket can be opened and left empty.
+                // Answering it puts a response on a connection the browser
+                // never asked on, and the next navigation that reuses it lands
+                // on chrome-error://chromewebdata/. Wait briefly for a request
+                // and drop the socket if none comes.
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(300)));
                 let mut buf = [0u8; 4096];
+                let first = s.read(&mut buf).unwrap_or(0);
+                if first == 0 {
+                    continue;
+                }
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = buf[..first].to_vec();
                 loop {
-                    let n = s.read(&mut buf).unwrap_or(0);
-                    raw.extend_from_slice(&buf[..n]);
                     let text = String::from_utf8_lossy(&raw);
                     let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
                         let length = head
@@ -3319,9 +3357,14 @@ mod dom_route_tests {
                             .unwrap_or(0);
                         body.len() >= length
                     });
-                    if n == 0 || done {
+                    if done {
                         break;
                     }
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
                 }
                 let head = String::from_utf8_lossy(&raw).into_owned();
                 let page = if head.starts_with("POST /comment") {
@@ -3353,14 +3396,17 @@ mod dom_route_tests {
             seen.iter()
                 .any(|r| r.method == method && r.url.ends_with(path))
         };
-        assert!(has("POST", "/comment"), "the form was submitted");
-        assert!(
-            has("GET", "/after"),
-            "seen: {:?}",
+        let log = || {
             seen.iter()
                 .map(|r| format!("{} {}", r.method, r.url))
                 .collect::<Vec<_>>()
+        };
+        assert!(
+            has("POST", "/comment"),
+            "the form was submitted: {:?}",
+            log()
         );
+        assert!(has("GET", "/after"), "seen: {:?}", log());
     }
 
     #[test]
