@@ -584,7 +584,7 @@ pub(crate) fn repeater_send(app: &mut App) {
         // Burp Community 2026.11.2, measured 2026-11-22: even after
         // following redirects, Send leaves the editor byte-identical.
         // Keep handler edits and redirect targets local to the send worker.
-        let ms = t0.elapsed().as_millis();
+        let ms = webprobe_core::util::millis_text(t0.elapsed());
         // Cancelled (or superseded) while in flight: nothing is written. The
         // check and the tab write happen under one lock (finish_with), so a
         // Cancel cannot slip in between.

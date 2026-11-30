@@ -360,8 +360,8 @@ pub struct GroupResult {
     pub sent: Vec<u8>,
     /// "HTTP/2" or "HTTP/1.1", for the result line.
     pub protocol: &'static str,
-    /// Send-to-response time; 0 where the burst makes it meaningless.
-    pub elapsed_ms: u128,
+    /// Send-to-response time; zero where the burst makes it meaningless.
+    pub elapsed: std::time::Duration,
 }
 
 /// How a sequence ended.
@@ -462,7 +462,7 @@ pub(crate) fn finish_item(
                 arrival,
                 sent: shown,
                 protocol,
-                elapsed_ms: 0,
+                elapsed: std::time::Duration::ZERO,
             }
         }
         Err(e) => {
@@ -479,7 +479,7 @@ pub(crate) fn finish_item(
                 arrival: None,
                 sent: shown,
                 protocol,
-                elapsed_ms: 0,
+                elapsed: std::time::Duration::ZERO,
             }
         }
     }
@@ -586,7 +586,7 @@ pub fn run_sequence(
         });
         let unknown = outcome.as_ref().err().is_some_and(|e| unknown_host(e));
         let mut r = finish_item(shared, item, &req, outcome.map(|r| (r, None)), hook);
-        r.elapsed_ms = t0.elapsed().as_millis();
+        r.elapsed = t0.elapsed();
         on_item(n, r);
         if unknown {
             return SequenceEnd::UnknownHost(n);
@@ -680,7 +680,7 @@ pub fn run_parallel(
                 };
                 let mut r = finish_item(shared, item, &req, outcome.map(|resp| (resp, None)), hook);
                 r.arrival = Some((at, n_items));
-                r.elapsed_ms = t0.elapsed().as_millis();
+                r.elapsed = t0.elapsed();
                 on_item.lock()(n, r);
             });
         }

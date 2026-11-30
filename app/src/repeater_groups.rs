@@ -387,7 +387,7 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
                             format!(
                                 "Done\t{} bytes | {} millis | {}{arrival}",
                                 r.response.as_ref().map_or(0, Vec::len),
-                                r.elapsed_ms,
+                                webprobe_core::util::millis_text(r.elapsed),
                                 r.protocol
                             )
                         }

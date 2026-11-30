@@ -427,6 +427,18 @@ mod tests {
         let direct = b"POST /submit HTTP/1.1\r\nHost: x\r\n\r\nbody";
         assert_eq!(origin_form(direct).as_slice(), &direct[..]);
     }
+
+    #[test]
+    fn millis_text_is_whole_above_a_millisecond_and_decimal_below() {
+        use std::time::Duration;
+        assert_eq!(millis_text(Duration::from_millis(21)), "21");
+        assert_eq!(millis_text(Duration::from_micros(1_999)), "1");
+        assert_eq!(millis_text(Duration::from_millis(1)), "1");
+        assert_eq!(millis_text(Duration::from_micros(400)), "0.4");
+        assert_eq!(millis_text(Duration::from_micros(960)), "1.0");
+        assert_eq!(millis_text(Duration::from_micros(30)), "0.1");
+        assert_eq!(millis_text(Duration::ZERO), "0.1");
+    }
 }
 
 /// Start a child in its own process group, so it and everything it forks
@@ -765,6 +777,19 @@ pub fn remove_header(raw: &[u8], name: &str) -> Vec<u8> {
 
 /// A random id in the a-z0-9 alphabet (the id Burp's Zie.ZS hands out when
 /// no Collaborator rewrites it). Moved from core active_checks (L8, #38).
+/// An elapsed time as Repeater's result line prints it before "millis":
+/// whole milliseconds, and one decimal below a millisecond (`0.4`, never
+/// `0.0`), so a request that finished in microseconds does not read as a
+/// missing measurement (#384).
+pub fn millis_text(elapsed: std::time::Duration) -> String {
+    let ms = elapsed.as_secs_f64() * 1000.0;
+    if ms >= 1.0 {
+        elapsed.as_millis().to_string()
+    } else {
+        format!("{:.1}", ms.max(0.1))
+    }
+}
+
 pub fn rnd_id(n: usize) -> String {
     use rand::Rng;
     const ALNUM36: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
