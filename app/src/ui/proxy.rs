@@ -116,34 +116,36 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
     );
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let mut client_flag = app.shared.ws_intercept_client.load(Ordering::SeqCst);
+        let mut client_flag = app.shared.ws.intercept_client.load(Ordering::SeqCst);
         if ui
             .checkbox(&mut client_flag, "Intercept client-to-server messages")
             .changed()
         {
             app.shared
-                .ws_intercept_client
+                .ws
+                .intercept_client
                 .store(client_flag, Ordering::SeqCst);
         }
-        let mut server_flag = app.shared.ws_intercept_server.load(Ordering::SeqCst);
+        let mut server_flag = app.shared.ws.intercept_server.load(Ordering::SeqCst);
         if ui
             .checkbox(&mut server_flag, "Intercept server-to-client messages")
             .changed()
         {
             app.shared
-                .ws_intercept_server
+                .ws
+                .intercept_server
                 .store(server_flag, Ordering::SeqCst);
         }
     });
     ui.horizontal(|ui| {
-        let mut f = app.shared.ws_intercept_in_scope.load(Ordering::SeqCst);
+        let mut f = app.shared.ws.intercept_in_scope.load(Ordering::SeqCst);
         if ui
             .checkbox(&mut f, "Only intercept in-scope messages")
             .changed()
         {
-            app.shared.ws_intercept_in_scope.store(f, Ordering::SeqCst);
+            app.shared.ws.intercept_in_scope.store(f, Ordering::SeqCst);
         }
-        let mut f = app.shared.ws_strip_extensions.load(Ordering::SeqCst);
+        let mut f = app.shared.ws.strip_extensions.load(Ordering::SeqCst);
         if ui
             .checkbox(
                 &mut f,
@@ -151,7 +153,7 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
             )
             .changed()
         {
-            app.shared.ws_strip_extensions.store(f, Ordering::SeqCst);
+            app.shared.ws.strip_extensions.store(f, Ordering::SeqCst);
         }
     });
     ui.add_space(10.0);

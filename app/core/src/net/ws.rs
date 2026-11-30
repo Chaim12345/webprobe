@@ -302,7 +302,7 @@ impl WsWatch {
         if exts.is_empty() {
             return None;
         }
-        let socket = shared.next_ws_id.fetch_add(1, Ordering::SeqCst);
+        let socket = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
         let svc = webprobe_support::ext::HttpService::new(host, port, secure);
         let hooks: Vec<_> = exts
             .into_iter()
@@ -346,9 +346,9 @@ impl Drop for WsWatch {
 pub fn ws_should_hold(shared: &Shared, client_to_server: bool) -> bool {
     shared.intercept_on.load(Ordering::SeqCst)
         && if client_to_server {
-            shared.ws_intercept_client.load(Ordering::SeqCst)
+            shared.ws.intercept_client.load(Ordering::SeqCst)
         } else {
-            shared.ws_intercept_server.load(Ordering::SeqCst)
+            shared.ws.intercept_server.load(Ordering::SeqCst)
         }
 }
 
@@ -557,7 +557,7 @@ pub fn ws_message(
         changed = true;
     }
     let mut hold = ws_should_hold(shared, client_to_server)
-        && (!shared.ws_intercept_in_scope.load(Ordering::SeqCst) || ws_in_scope(shared, host));
+        && (!shared.ws.intercept_in_scope.load(Ordering::SeqCst) || ws_in_scope(shared, host));
     let watch = st.watch.clone();
     if let Some(w) = &watch {
         let before = payload.clone();
@@ -581,9 +581,10 @@ pub fn ws_message(
     }
     // WebSocket match and replace (Proxy settings), before interception as
     // for HTTP messages.
-    if (!shared.ws_rules_in_scope_only.load(Ordering::SeqCst) || ws_in_scope(shared, host))
+    if (!shared.ws.rules_in_scope_only.load(Ordering::SeqCst) || ws_in_scope(shared, host))
         && let Some(new) = shared
-            .ws_rules
+            .ws
+            .rules
             .lock()
             .apply(client_to_server, binary, &payload)
     {
@@ -646,7 +647,7 @@ pub fn ws_message(
     if !changed {
         return Ok(msg.raw);
     }
-    shared.ws_edited.lock().insert(hid);
+    shared.ws.edited.lock().insert(hid);
     // One final frame, RSV bits clear, masked when it goes to the server.
     Ok(build_ws_frame(0x80 | opcode, &payload, client_to_server))
 }
@@ -700,7 +701,7 @@ pub fn ws_setup(
     response: &[u8],
 ) -> WsSetup {
     let (tx, rx) = mpsc::channel();
-    shared.ws_live.lock().insert(
+    shared.ws.live.lock().insert(
         socket,
         LiveWs {
             host: host.to_string(),
@@ -732,7 +733,7 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
     };
     let req_rules = shared.mr_request.lock().clone();
     let mut req_out = req_rules.apply(&req_session);
-    if shared.ws_strip_extensions.load(Ordering::SeqCst) {
+    if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
     if !shared.ext_handle_request(
@@ -775,7 +776,7 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
     if client.write_all(&response).is_err() {
         return;
     }
-    let socket = shared.next_ws_id.fetch_add(1, Ordering::SeqCst);
+    let socket = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
     push_ws_in(&shared, socket, &host, "handshake", "request", &req_out);
     push_ws_in(&shared, socket, &host, "handshake", "response", &response);
     record(
@@ -922,7 +923,7 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
             std::thread::sleep(Duration::from_millis(2));
         }
     }
-    shared.ws_live.lock().remove(&socket);
+    shared.ws.live.lock().remove(&socket);
 }
 
 /// The client stream is borrowed: the caller keeps the concrete TLS
@@ -945,7 +946,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     };
     let req_rules = shared.mr_request.lock().clone();
     let mut req_out = req_rules.apply(&req_session);
-    if shared.ws_strip_extensions.load(Ordering::SeqCst) {
+    if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
     if !shared.ext_handle_request(
@@ -996,7 +997,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     if client.write_all(&response).is_err() {
         return;
     }
-    let socket = shared.next_ws_id.fetch_add(1, Ordering::SeqCst);
+    let socket = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
     push_ws_in(shared, socket, &host, "handshake", "request", &req_out);
     push_ws_in(shared, socket, &host, "handshake", "response", &response);
     record(

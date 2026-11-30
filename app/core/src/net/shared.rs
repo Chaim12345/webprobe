@@ -36,8 +36,6 @@ pub struct Shared {
     /// Crawler / site-map-only items: they are not Proxy history rows, so they
     /// number on their own. The Target site map keys rows by (kind, id).
     pub next_crawl_id: AtomicU64,
-    /// WebSocket sockets and messages: the WebSockets history has its own #.
-    pub next_ws_id: AtomicU64,
     pub proxy_port: std::sync::atomic::AtomicU16,
     /// The private listener of the embedded browser (0 until first opened).
     /// Browsers opened from WebProbe (main pid, profile dir), closed on exit.
@@ -102,23 +100,13 @@ pub struct Shared {
     /// In-browser session recovery prompt ("check session" rules).
     pub browser_recovery: BrowserRecovery,
     pub macros: Mutex<Vec<Macro>>,
-    /// Captured WebSocket handshakes and frames.
-    pub ws_history: crate::ws_history::WsHistory,
-    /// WebSocket match and replace rules (Proxy settings) and their "Only
-    /// apply to in-scope items" (proxy.ws_match_replace_disable_out_of_scope).
-    pub ws_rules: Mutex<crate::ws_rules::CompiledWsRules>,
-    pub ws_rules_in_scope_only: AtomicBool,
-    /// proxy.intercept_web_sockets_messages.intercept_in_scope_only (off).
-    pub ws_intercept_in_scope: AtomicBool,
-    /// proxy.miscellaneous.strip_sec_websocket_extensions_headers_in_incoming_requests (on).
-    pub ws_strip_extensions: AtomicBool,
-    /// Live proxied WebSockets by connection id (WebSocket Repeater attaches).
-    pub ws_live: Mutex<HashMap<u64, LiveWs>>,
     /// WebSocket Repeater connections.
     /// State of tools net does not know (WebSocket Repeater sessions, ...):
     /// each tool stores its own state type here (keeps `Shared` free of
     /// tool-module types).
     pub tool_state: ToolState,
+    /// WebSocket history, rules, interception switches and live sockets.
+    pub ws: WsState,
     /// Diff-count state for the history table ("Diff count", burp.Zxwu.java:56).
     pub diff_tracker: Mutex<DiffTracker>,
     /// Extension host (Montoya-shaped, Path A): hooks run in the proxy pipeline.
@@ -126,14 +114,6 @@ pub struct Shared {
     /// extension call installs it). Trait object so net never names the
     /// host type.
     pub ext_hooks: Mutex<Box<dyn ExtHookSource>>,
-    /// WebSocket message interception per direction. Burp's
-    /// proxy.intercept_web_sockets_messages defaults both to true; messages
-    /// are only held while Intercept is on (ProjectDefaults.json).
-    pub ws_intercept_client: AtomicBool,
-    pub ws_intercept_server: AtomicBool,
-    /// WebSockets history ids whose payload was edited before forwarding
-    /// (Burp's "Edited" column).
-    pub ws_edited: Mutex<std::collections::HashSet<u64>>,
     /// Host -> IP cache for the history "IP" column.
     pub ip_cache: Mutex<std::collections::HashMap<String, String>>,
     /// Exchanges sent by the tools (Repeater, Intruder, Scanner, ...), waiting
@@ -272,7 +252,6 @@ impl Shared {
             next_issue_id: AtomicU64::new(1),
             next_queue_id: AtomicU64::new(1),
             next_crawl_id: AtomicU64::new(1),
-            next_ws_id: AtomicU64::new(1),
             proxy_port: std::sync::atomic::AtomicU16::new(8080),
             browsers: Mutex::new(Vec::new()),
             issues: Mutex::new(Vec::new()),
@@ -304,18 +283,10 @@ impl Shared {
             session_rules: Mutex::new(Vec::new()),
             browser_recovery: BrowserRecovery::default(),
             macros: Mutex::new(Vec::new()),
-            ws_history: crate::ws_history::WsHistory::new(),
-            ws_rules: Mutex::new(crate::ws_rules::CompiledWsRules::default()),
-            ws_rules_in_scope_only: AtomicBool::new(false),
-            ws_intercept_in_scope: AtomicBool::new(false),
-            ws_strip_extensions: AtomicBool::new(true),
-            ws_live: Mutex::new(HashMap::new()),
+            ws: WsState::default(),
             tool_state: ToolState::new(),
             diff_tracker: Mutex::new(DiffTracker::default()),
             ext_hooks: Mutex::new(Box::new(NoExtHooks)),
-            ws_intercept_client: AtomicBool::new(true),
-            ws_intercept_server: AtomicBool::new(true),
-            ws_edited: Mutex::new(std::collections::HashSet::new()),
             ip_cache: Mutex::new(std::collections::HashMap::new()),
             tool_log: Mutex::new(Vec::new()),
             cookie_jar: Mutex::new(crate::cookie_jar::CookieJar::default()),

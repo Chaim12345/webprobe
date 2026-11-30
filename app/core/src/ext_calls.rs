@@ -387,7 +387,7 @@ pub fn dispatch(
     match op {
         "proxy.history" => Ok(Value::Array(shared.history.with_rows(|rows| rows.iter().map(entry_json).collect()))),
         "proxy.ws-history" => Ok(Value::Array(
-            shared.ws_history.with_rows(|rows| rows.iter().map(|w| json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode, "payload": w.text(), "bytes": util::b64_encode(&w.payload)})).collect()),
+            shared.ws.history.with_rows(|rows| rows.iter().map(|w| json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode, "payload": w.text(), "bytes": util::b64_encode(&w.payload)})).collect()),
         )),
         "proxy.intercept" => {
             crate::net::set_intercept(shared, args["on"].as_bool().unwrap_or(false));
@@ -579,7 +579,7 @@ pub fn dispatch(
             let to_server = args["toServer"].as_bool().unwrap_or(true);
             let binary = args["binary"].as_bool().unwrap_or(false);
             let payload = b64(args, "payload").ok_or(CallError::NoPayload)?;
-            let live = shared.ws_live.lock().get(&socket).cloned().ok_or(CallError::WsClosed)?;
+            let live = shared.ws.live.lock().get(&socket).cloned().ok_or(CallError::WsClosed)?;
             let frame = crate::net::ws_frame(if binary { 0x82 } else { 0x81 }, &payload, to_server);
             live.inject.send((to_server, frame)).map_err(|_| CallError::WsClosed)?;
             // Listed in WebSockets history like any other message of this
@@ -598,7 +598,7 @@ pub fn dispatch(
         "ws.close" => {
             let socket = args["socket"].as_u64().ok_or(CallError::NoSocket)?;
             // Already gone is not an error: close is idempotent.
-            if let Some(live) = shared.ws_live.lock().get(&socket).cloned() {
+            if let Some(live) = shared.ws.live.lock().get(&socket).cloned() {
                 let _ = live.inject.send((true, crate::net::ws_close_frame(1000, "", true)));
                 let _ = live.inject.send((false, crate::net::ws_close_frame(1000, "", false)));
             }
@@ -678,7 +678,7 @@ mod tests {
     fn websocket_send_and_close_are_injected_into_the_live_connection() {
         let shared = crate::net::Shared::new();
         let (tx, rx) = std::sync::mpsc::channel();
-        shared.ws_live.lock().insert(
+        shared.ws.live.lock().insert(
             7,
             crate::net::LiveWs {
                 host: "h.test".into(),
@@ -721,7 +721,7 @@ mod tests {
         assert_eq!(closes.len(), 2);
         assert!(closes.iter().all(|(_, f)| f[0] & 0x0f == 8));
         // Both sent messages are in WebSockets history, in order.
-        let rows = shared.ws_history.with_rows(|rows| {
+        let rows = shared.ws.history.with_rows(|rows| {
             rows.iter()
                 .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
                 .collect::<Vec<_>>()

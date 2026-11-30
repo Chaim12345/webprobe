@@ -2451,7 +2451,7 @@ fn ws_sort_key(e: &net::WsEntry, col: usize, edited: bool) -> WsSortKey {
 /// Edited, Length, Opcode, Time) and the selected message below.
 pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     let shared = app.shared.clone();
-    let history = &shared.ws_history;
+    let history = &shared.ws.history;
     app.bambdas.ensure_loaded();
     let scope = |host: &str| {
         burp_in_scope(&shared, &format!("http://{host}/"))
@@ -2558,9 +2558,10 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         // filters, so sorting never copies a payload.
         let mut keys: Vec<WsSortKey> = Vec::new();
         // Copied first: the history lock is never held with this one.
-        let edited_ids = shared.ws_edited.lock().clone();
+        let edited_ids = shared.ws.edited.lock().clone();
         let tls_of: std::collections::HashMap<u64, bool> = shared
-            .ws_live
+            .ws
+            .live
             .lock()
             .iter()
             .map(|(socket, live)| (*socket, live.tls))
@@ -2687,7 +2688,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         .show_rows(ui, 20.0, total, |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let window = history.rows_at(&st.ws_rows.2[range.clone()]);
-            let edited = shared.ws_edited.lock();
+            let edited = shared.ws.edited.lock();
             for (k, e) in range.zip(window.iter()) {
                 let sel = st.ws_sel == Some(e.id);
                 let mut cells = vec![
@@ -2815,7 +2816,8 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
 /// tab for the message's connection, with the message in its editor.
 pub fn send_ws_to_repeater(shared: &std::sync::Arc<net::Shared>, e: &net::WsEntry) {
     let tls = shared
-        .ws_live
+        .ws
+        .live
         .lock()
         .get(&e.socket)
         .map(|l| l.tls)
