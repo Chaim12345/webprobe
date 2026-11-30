@@ -8,6 +8,25 @@ use std::sync::{Arc, Weak};
 
 const MAX_KEYS: usize = 4096;
 
+/// The scan's host admission state, kept in the tool-state slot for this
+/// type (not a `Shared` field).
+#[derive(Clone, Default)]
+pub struct HostAdmissionSlot {
+    inner: Arc<HostAdmission>,
+}
+
+impl std::ops::Deref for HostAdmissionSlot {
+    type Target = HostAdmission;
+    fn deref(&self) -> &HostAdmission {
+        &self.inner
+    }
+}
+
+/// `shared`'s host admission state.
+pub(crate) fn host_admission(shared: &Shared) -> HostAdmissionSlot {
+    shared.tool_state.get_or_insert()
+}
+
 #[derive(Default)]
 pub struct HostAdmission(
     pub(crate) Mutex<Admission>,
@@ -132,7 +151,8 @@ pub(crate) struct AuditOwner {
 }
 /// Admission and the scope/dedup pair are captured before the baseline.
 pub(crate) fn admit(shared: &Arc<Shared>) -> Option<(AuditOwner, Arc<AttemptScope>)> {
-    let mut admission = shared.host_admission.0.lock();
+    let slot = host_admission(shared);
+    let mut admission = slot.0.lock();
     let guard = crate::scan_run::try_claim(&shared.scan)?;
     let scope = admission.batch.clone().unwrap_or_else(|| {
         AttemptScope::new(
@@ -154,7 +174,8 @@ pub(crate) struct BatchOwner {
     closed: std::sync::atomic::AtomicBool,
 }
 pub(crate) fn open_batch(shared: &Arc<Shared>, fresh_crawl: bool) -> BatchOwner {
-    let mut admission = shared.host_admission.0.lock();
+    let slot = host_admission(shared);
+    let mut admission = slot.0.lock();
     if let Some(scope) = admission.batch.clone() {
         shared.log("Host probes incomplete/deferred: nested or overlapping batch shares the active attempt scope");
         if admission.batch_leases == usize::MAX {
@@ -195,7 +216,8 @@ pub(crate) fn close_batch(shared: &Shared, owner: &BatchOwner) {
     if owner.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    let mut admission = shared.host_admission.0.lock();
+    let slot = host_admission(shared);
+    let mut admission = slot.0.lock();
     if admission
         .batch
         .as_ref()
@@ -345,11 +367,12 @@ mod more_tests {
     fn lease_overflow_pins_scope_instead_of_reopening() {
         let shared = Shared::new();
         let first = open_batch(&shared, false);
-        shared.host_admission.0.lock().batch_leases = usize::MAX;
+        host_admission(&shared).0.lock().batch_leases = usize::MAX;
         let overflow = open_batch(&shared, false);
         close_batch(&shared, &overflow);
         close_batch(&shared, &first);
-        let state = shared.host_admission.0.lock();
+        let slot = host_admission(&shared);
+        let state = slot.0.lock();
         assert!(state.lease_overflow);
         assert!(
             state
@@ -405,6 +428,7 @@ mod cancellation_identity_tests {
 
 #[cfg(test)]
 pub(crate) fn experimental_scope(shared: &Arc<Shared>) -> Arc<AttemptScope> {
-    let state = shared.host_admission.0.lock();
+    let slot = host_admission(shared);
+    let state = slot.0.lock();
     AttemptScope::new(crate::scan::scan_dedup_of(shared), state.session.clone())
 }

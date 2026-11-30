@@ -26,7 +26,7 @@ fn configured_defs(shared: &Shared) -> Arc<Vec<Definition>> {
         .lock()
         .bchecks
         .clone();
-    if let Some((srcs, defs)) = &*shared.bcheck_defs.lock()
+    if let Some((srcs, defs)) = &*defs_cache(shared).0.lock()
         && *srcs == sources
     {
         return defs.clone();
@@ -48,7 +48,7 @@ fn configured_defs(shared: &Shared) -> Arc<Vec<Definition>> {
         }
     }
     let defs = Arc::new(defs);
-    *shared.bcheck_defs.lock() = Some((sources, defs.clone()));
+    *defs_cache(shared).0.lock() = Some((sources, defs.clone()));
     defs
 }
 
@@ -539,15 +539,22 @@ pub(crate) fn bcheck_passive_issues(shared: &Shared, e: &HistEntry) -> Vec<ScanI
     out
 }
 
-/// Parsed-definition cache slot on `Shared` (clippy type_complexity).
-pub type BcheckDefsCache =
-    crate::sync::Mutex<Option<(Vec<String>, std::sync::Arc<Vec<crate::bcheck::Definition>>)>>;
+/// Parsed definitions cached against the sources they came from.
+type DefsCache = Option<(Vec<String>, std::sync::Arc<Vec<crate::bcheck::Definition>>)>;
+
+/// The parsed-definition cache, kept in the tool-state slot for this type.
+#[derive(Clone, Default)]
+struct BcheckDefsCache(std::sync::Arc<crate::sync::Mutex<DefsCache>>);
+
+fn defs_cache(shared: &Shared) -> BcheckDefsCache {
+    shared.tool_state.get_or_insert()
+}
 
 /// Reset the per-scan host/path claim set (called when a scan claims the
 /// scanner).
 pub(crate) fn reset_scan_state(shared: &Shared) {
     shared.bcheck_ran.lock().clear();
-    *shared.bcheck_defs.lock() = None;
+    *defs_cache(shared).0.lock() = None;
 }
 
 #[cfg(test)]

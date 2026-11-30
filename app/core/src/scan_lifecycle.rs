@@ -199,7 +199,8 @@ pub(crate) enum Handoff {
 impl Coordinator {
     pub fn new(shared: Arc<Shared>, limits: Limits) -> Result<Arc<Self>, AdmissionError> {
         Ledger::new(limits).map_err(|_| AdmissionError::InvalidLimits)?;
-        let mut published = shared.host_admission.1.lock();
+        let slot = crate::host_probe_state::host_admission(&shared);
+        let mut published = slot.1.lock();
         if let Some(existing) = published.upgrade() {
             if existing.limits != limits {
                 return Err(AdmissionError::ConfigurationMismatch);
