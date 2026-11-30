@@ -137,12 +137,35 @@ def crate_refs(text):
     return out
 
 
+def cfg_test_mounted(root):
+    """Path prefixes of files mounted by `#[cfg(test)] mod name;`: they are
+    test code even though their own file name does not say so (net/mod.rs
+    mounts scanner_io only under cfg(test))."""
+    gated = set()
+    decl = re.compile(
+        r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_0-9]+)\s*;")
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            if not f.endswith(".rs"):
+                continue
+            with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
+                text = fh.read()
+            base = dirpath if f == "mod.rs" else os.path.join(dirpath, f[:-3])
+            for name in decl.findall(text):
+                gated.add(os.path.join(base, name + ".rs"))
+                gated.add(os.path.join(base, name) + os.sep)
+    return gated
+
+
 def analyze(root):
     """Returns (module count, list of cycles, each a sorted list of names)."""
     files_of = {}
+    gated = cfg_test_mounted(root)
     for dirpath, _, files in os.walk(root):
         for f in files:
             if not f.endswith(".rs") or is_test_file(f):
+                continue
+            if any(os.path.join(dirpath, f).startswith(g) for g in gated):
                 continue
             rel = os.path.relpath(os.path.join(dirpath, f), root).split(os.sep)
             top = rel[0][:-3] if rel[0].endswith(".rs") else rel[0]
