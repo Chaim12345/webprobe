@@ -227,7 +227,7 @@ pub fn check_note(id: &str) -> Option<String> {
         return None;
     }
     match retirejs::repository() {
-        Err(e) => Some(e),
+        Err(e) => Some(e.to_string()),
         Ok(r) if !r.skipped.is_empty() => Some(format!(
             "{} retire.js extractor(s) use regex features WebProbe does not support (look-around, back-references) and are skipped: {}",
             r.skipped.len(),
