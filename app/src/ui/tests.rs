@@ -1230,3 +1230,30 @@ mod logger_menu_tests {
         assert_eq!(app.log.sel, Some(1), "right-click selects the row");
     }
 }
+
+/// Ctrl+O is what the context menus print beside "Send to Organizer"; the
+/// hotkey files the Repeater tab's exchange, or the selected history item.
+#[test]
+fn send_to_organizer_hotkey_files_the_repeater_tab_or_the_history_selection() {
+    let idx = crate::shortcuts::index_of("send_to_organizer").unwrap();
+    let mut app = crate::App::new(net::Shared::in_memory());
+    {
+        let mut reps = app.shared.repeaters.lock();
+        reps[0].request = "GET /from-repeater HTTP/1.1\r\nHost: h\r\n\r\n".into();
+        reps[0].response = Some(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec());
+    }
+    app.tab = Tab::Repeater;
+    run_shortcut(&mut app, idx);
+    {
+        let org = app.shared.organizer.lock();
+        let items = org.list();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].request.starts_with("GET /from-repeater "));
+        assert!(items[0].response.starts_with("HTTP/1.1 204"));
+    }
+    // Elsewhere, with nothing selected, nothing is filed.
+    app.tab = Tab::Proxy;
+    app.hist.sel = None;
+    run_shortcut(&mut app, idx);
+    assert_eq!(app.shared.organizer.lock().len(), 1);
+}

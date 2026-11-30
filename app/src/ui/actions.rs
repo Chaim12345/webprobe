@@ -26,6 +26,23 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
             }
             send_history_to_intruder(app);
         }
+        // Ctrl+O, as the context menus show it: the Repeater tab's request
+        // and response, or the selected history item.
+        "send_to_organizer" if app.tab == Tab::Repeater => {
+            let item = current_repeater_exchange(app);
+            if let Some((req, resp)) = item {
+                let first = req.lines().next().unwrap_or("").to_string();
+                app.shared
+                    .organizer
+                    .lock()
+                    .add(&first, "", &req, &resp, util::now_secs());
+                feedback::toast(feedback::Level::Success, "Sent to Organizer");
+            }
+        }
+        "send_to_organizer" => match app.hist.sel.and_then(|id| app.shared.history.get(id)) {
+            Some(e) => bulk_history_command(app, &[e], "organizer"),
+            None => feedback::toast(feedback::Level::Warn, "Select a history entry first"),
+        },
         "forward_intercepted_proxy_message" => {
             // The message on screen, with its edits (Burp forwards the selection).
             let done = app.icpt.cur.take().is_some_and(|id| {
@@ -265,6 +282,18 @@ pub(crate) fn current_repeater(app: &App) -> Option<(String, bool, String, u16)>
     let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
     Some((r.request.clone(), r.https, r.host.clone(), r.port))
+}
+
+/// The selected Repeater tab's request and response text ("" before Send).
+fn current_repeater_exchange(app: &App) -> Option<(String, String)> {
+    let reps = app.shared.repeaters.lock();
+    let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
+    let resp = r
+        .response
+        .as_ref()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .unwrap_or_default();
+    Some((r.request.clone(), resp))
 }
 
 pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
