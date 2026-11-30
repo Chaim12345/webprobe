@@ -76,20 +76,53 @@ fn reserve_task(state: &mut ApiState) -> Result<usize, TaskAdmissionError> {
     Ok(id)
 }
 
-fn listen_address(api: &ApiConfig) -> Result<SocketAddr, String> {
+/// Why the REST API did not start. The text is what the user sees.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ApiError {
+    #[error("user_options.misc.api listen_mode `{0}` is not supported")]
+    UnsupportedListenMode(String),
+    #[error("REST API cannot resolve {host}: {reason}")]
+    CannotResolve { host: String, reason: String },
+    #[error("REST API loopback_only address {0} does not resolve to a loopback IP")]
+    NotLoopback(String),
+    #[error("REST API address {0} did not resolve")]
+    Unresolved(String),
+    #[error(
+        "user_options.misc.api is enabled with no keys and insecure_mode false; refusing to start without an API key"
+    )]
+    NoKeys,
+    #[error("REST API keys must be nonempty, printable URL path segments")]
+    InvalidKeys,
+    #[error("REST API cannot listen on {address}: {reason}")]
+    Listen { address: SocketAddr, reason: String },
+    #[error("{0}")]
+    LocalAddress(String),
+    #[error(
+        "REST API refused: {0} is not a loopback address and requests would not be authenticated (insecure_mode is on or no API key is configured); turn insecure_mode off and add a key, or listen on loopback"
+    )]
+    Unauthenticated(SocketAddr),
+}
+
+/// Callers that report text keep working with `?`.
+impl From<ApiError> for String {
+    fn from(error: ApiError) -> String {
+        error.to_string()
+    }
+}
+
+fn listen_address(api: &ApiConfig) -> Result<SocketAddr, ApiError> {
     let (mode, default_host) = match api.listen_mode.as_str() {
         "loopback_only" => ("loopback_only", "127.0.0.1"),
         "all_interfaces" => ("all_interfaces", "0.0.0.0"),
-        other => {
-            return Err(format!(
-                "user_options.misc.api listen_mode `{other}` is not supported"
-            ));
-        }
+        other => return Err(ApiError::UnsupportedListenMode(other.to_string())),
     };
     let host = api.address.as_deref().unwrap_or(default_host);
     let addresses = (host, api.port)
         .to_socket_addrs()
-        .map_err(|e| format!("REST API cannot resolve {host}: {e}"))?;
+        .map_err(|e| ApiError::CannotResolve {
+            host: host.to_string(),
+            reason: e.to_string(),
+        })?;
     let address = if mode == "loopback_only" {
         addresses.into_iter().find(|addr| addr.ip().is_loopback())
     } else {
@@ -97,9 +130,9 @@ fn listen_address(api: &ApiConfig) -> Result<SocketAddr, String> {
     };
     address.ok_or_else(|| {
         if mode == "loopback_only" {
-            format!("REST API loopback_only address {host} does not resolve to a loopback IP")
+            ApiError::NotLoopback(host.to_string())
         } else {
-            format!("REST API address {host} did not resolve")
+            ApiError::Unresolved(host.to_string())
         }
     })
 }
@@ -135,12 +168,9 @@ pub fn start(
     shared: &Arc<net::Shared>,
     api: &ApiConfig,
     issue_definitions: Vec<IssueDefinition>,
-) -> Result<SocketAddr, String> {
+) -> Result<SocketAddr, ApiError> {
     if !api.insecure_mode && api.keys.is_empty() {
-        return Err(
-            "user_options.misc.api is enabled with no keys and insecure_mode false; refusing to start without an API key"
-                .to_string(),
-        );
+        return Err(ApiError::NoKeys);
     }
     // A blank key would authenticate a `//v0.1/...` path; CR/LF or a slash
     // has no place in a path segment.
@@ -149,21 +179,23 @@ pub fn start(
         .iter()
         .any(|key| !crate::burp_config::valid_api_key(key))
     {
-        return Err("REST API keys must be nonempty, printable URL path segments".into());
+        return Err(ApiError::InvalidKeys);
     }
     let address = listen_address(api)?;
-    let listener = TcpListener::bind(address)
-        .map_err(|e| format!("REST API cannot listen on {address}: {e}"))?;
-    let bound = listener.local_addr().map_err(|e| e.to_string())?;
+    let listener = TcpListener::bind(address).map_err(|e| ApiError::Listen {
+        address,
+        reason: e.to_string(),
+    })?;
+    let bound = listener
+        .local_addr()
+        .map_err(|e| ApiError::LocalAddress(e.to_string()))?;
     // Decided on the actual socket, including an address override. An
     // options file (imported in the UI or given at startup) must not be able
     // to open a scan-control endpoint to the network with no credential.
     // insecure_mode skips the key check on every request, so it is refused
     // too, even when keys are configured.
     if (api.insecure_mode || api.keys.is_empty()) && !bound.ip().is_loopback() {
-        return Err(format!(
-            "REST API refused: {bound} is not a loopback address and requests would not be authenticated (insecure_mode is on or no API key is configured); turn insecure_mode off and add a key, or listen on loopback"
-        ));
+        return Err(ApiError::Unauthenticated(bound));
     }
     let state = Arc::new(Mutex::new(ApiState { tasks: Vec::new() }));
     let shared = shared.clone();
@@ -675,10 +707,53 @@ mod tests {
         );
         let err = start(&net::Shared::new(), &api, test_defs())
             .expect_err("an unauthenticated non-loopback API must be refused");
+        assert!(matches!(err, ApiError::Unauthenticated(_)), "{err:?}");
+        let text = err.to_string();
         assert!(
-            err.contains("refused") && err.contains("loopback"),
-            "refusal must name the reason: {err}"
+            text.contains("refused") && text.contains("loopback"),
+            "refusal must name the reason: {text}"
         );
+    }
+
+    /// #34: the REST API's start failures are typed, with their old text.
+    #[test]
+    fn rest_api_start_errors_are_typed_and_keep_their_text() {
+        let shared = net::Shared::new();
+        let mut api = ApiConfig::default();
+        api.insecure_mode = false;
+        api.keys.clear();
+        assert_eq!(start(&shared, &api, test_defs()), Err(ApiError::NoKeys));
+        assert!(
+            ApiError::NoKeys
+                .to_string()
+                .starts_with("user_options.misc.api is enabled with no keys")
+        );
+        api.keys = vec!["bad/key".into()];
+        assert_eq!(
+            start(&shared, &api, test_defs()),
+            Err(ApiError::InvalidKeys)
+        );
+        api.keys = vec!["good".into()];
+        api.listen_mode = "somewhere".into();
+        let error = start(&shared, &api, test_defs()).unwrap_err();
+        assert_eq!(error, ApiError::UnsupportedListenMode("somewhere".into()));
+        assert_eq!(
+            error.to_string(),
+            "user_options.misc.api listen_mode `somewhere` is not supported"
+        );
+        // A port already in use.
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        api.listen_mode = "loopback_only".into();
+        api.address = Some("127.0.0.1".into());
+        api.port = taken.local_addr().unwrap().port();
+        let error = start(&shared, &api, test_defs()).unwrap_err();
+        assert!(matches!(error, ApiError::Listen { .. }), "{error:?}");
+        assert!(
+            error
+                .to_string()
+                .starts_with("REST API cannot listen on 127.0.0.1:")
+        );
+        assert!(String::from(error).contains("REST API cannot listen on"));
     }
 
     /// The knowledge base lists issue definitions, sorted by name.
