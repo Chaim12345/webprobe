@@ -87,6 +87,38 @@ const TABS: [(&str, Tab); 13] = [
     ("Discover", Tab::Discover),
 ];
 
+/// Width the right-hand utilities of the tool bar take (the AI pill, four
+/// icon buttons, their gaps and margins), reserved before tabs are laid out.
+const UTILITIES_WIDTH: f32 = 290.0;
+/// Width of the "»" button that holds the tabs that did not fit.
+const OVERFLOW_WIDTH: f32 = 34.0;
+
+/// How many of the tabs, with these widths, fit in `room`. When not all do,
+/// the "»" button's width comes out of the room first.
+fn tabs_that_fit(widths: &[f32], room: f32) -> usize {
+    let all: f32 = widths.iter().sum();
+    if all <= room {
+        return widths.len();
+    }
+    let mut used = OVERFLOW_WIDTH;
+    let mut shown = 0;
+    for w in widths {
+        if used + w > room {
+            break;
+        }
+        used += w;
+        shown += 1;
+    }
+    shown
+}
+
+/// Whether a title `width` wide, centred in `bar`, clears the menus that
+/// end at `menus_right` (with a gap) and the bar's own edges.
+fn title_fits(bar: egui::Rect, menus_right: f32, width: f32) -> bool {
+    let left = bar.center().x - width / 2.0;
+    left >= menus_right + 16.0 && left + width <= bar.right() - 16.0
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = &ui.ctx().clone();
     // M-06: key capture for the hotkey settings table comes first, so the
@@ -272,18 +304,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         .unwrap_or_default()
                 );
                 let full = ui.max_rect();
-                ui.painter().text(
-                    full.center(),
-                    egui::Align2::CENTER_CENTER,
-                    title,
-                    egui::FontId::proportional(12.5),
-                    theme::ink_dim(),
-                );
-                ui.menu_button("Help", |ui| {
+                let help = ui.menu_button("Help", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
                     crate::menus::help_menu(app, ui);
                 });
+                // The project title sits in the middle of the bar, and is
+                // only painted when it clears the menus on its left (#379).
+                let galley = ui.painter().layout_no_wrap(
+                    title,
+                    egui::FontId::proportional(12.5),
+                    theme::ink_dim(),
+                );
+                if title_fits(full, help.response.rect.right(), galley.size().x) {
+                    let at = egui::pos2(
+                        full.center().x - galley.size().x / 2.0,
+                        full.center().y - galley.size().y / 2.0,
+                    );
+                    ui.painter().galley(at, galley, theme::ink_dim());
+                }
             });
         });
 
@@ -299,17 +338,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // Burp's tool tabs: plain labels, orange[1] underline on the
                 // active one, no branding in the row.
-                for (name, tab) in &TABS {
+                // Tabs that do not fit beside the utilities go to a "»"
+                // menu (#379): measured first, so the utilities never
+                // overlap them.
+                let galleys: Vec<_> = TABS
+                    .iter()
+                    .map(|(name, _)| {
+                        ui.painter().layout_no_wrap(
+                            name.to_string(),
+                            egui::FontId::proportional(12.5),
+                            theme::ink(),
+                        )
+                    })
+                    .collect();
+                let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 22.0).collect();
+                let shown = tabs_that_fit(&widths, ui.available_width() - UTILITIES_WIDTH);
+                for (index, (name, tab)) in TABS.iter().enumerate().take(shown) {
                     let sel = app.tab == *tab;
-                    let galley = ui.painter().layout_no_wrap(
-                        name.to_string(),
-                        egui::FontId::proportional(12.5),
-                        theme::ink(),
-                    );
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(galley.size().x + 22.0, 38.0),
-                        egui::Sense::click(),
-                    );
+                    let galley = galleys[index].clone();
+                    let (rect, resp) = ui
+                        .allocate_exact_size(egui::vec2(widths[index], 38.0), egui::Sense::click());
                     // Painted by hand, so name it for accessibility / UI automation.
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, sel, *name)
@@ -333,6 +381,36 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                     if resp.clicked() {
                         app.tab = *tab;
+                    }
+                }
+                if shown < TABS.len() {
+                    let hidden_selected = TABS[shown..].iter().any(|(_, t)| app.tab == *t);
+                    let more = ui
+                        .menu_button(
+                            RichText::new("\u{bb}")
+                                .size(15.0)
+                                .strong()
+                                .color(theme::ink()),
+                            |ui| {
+                                for (name, tab) in &TABS[shown..] {
+                                    if ui.selectable_label(app.tab == *tab, *name).clicked() {
+                                        app.tab = *tab;
+                                        ui.close();
+                                    }
+                                }
+                            },
+                        )
+                        .response
+                        .on_hover_text("More tools");
+                    if hidden_selected {
+                        let rect = more.rect;
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(rect.left(), rect.bottom() - 1.5),
+                                egui::pos2(rect.right(), rect.bottom() - 1.5),
+                            ],
+                            egui::Stroke::new(3.0, c(theme::ORANGE_1)),
+                        );
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
