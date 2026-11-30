@@ -12,6 +12,9 @@ clicks at element bounds, keyboard input, real X11 clicks through `xdotool`
 where the injected click was not enough. Traffic came from
 `scripts/uar/seed.py` (paths on `127.0.0.1:8008` through the proxy on
 `127.0.0.1:6566`), so every list, tree and pane below held real data.
+`scripts/uar/backend.py` is the origin behind those paths: a small HTTP/1.0
+server started by `up.sh`, returning a fixed 200/302/403/404/500 mix and
+writing the two pages the Comparer check loads.
 
 | Area | Checks | Result |
 |---|---|---|
@@ -189,7 +192,7 @@ app without the `mcp` feature.
 
 ```sh
 cd /workspace/project/webprobe
-scripts/uar/up.sh                      # Xvfb :99, app with --features mcp
+scripts/uar/up.sh                      # Xvfb :99, lab backend :8008, app
 python3 scripts/uar/seed.py            # deterministic traffic
 source /tmp/uar/env
 python3 scripts/uar/suite.py           # all checks, writes shots/ and a log

@@ -25,6 +25,9 @@ Baseline: branch `parity/2026-11-17`, `tasks.json` says 130/142 done.
 * `scripts/uar/up.sh` starts Xvfb + a private D-Bus session + AT-SPI + the app
   with scripted-run switches (`WEBPROBE_NO_AUTOSAVE`, `WEBPROBE_TEMP_PROJECT`,
   `WEBPROBE_NO_START_SCREEN`, fixed ports 6566/6567).
+* `scripts/uar/backend.py` is the origin server on `127.0.0.1:8008` (fixed
+  status mix, plus the two pages the Comparer loads); `up.sh` starts it and
+  `down.sh` stops it, so the suite needs no hand-made fixture.
 * `scripts/uar/mcp.py` is a stdio MCP client: `list`, `tree`, `find`, `shot`,
   `click`, `dclick`, `rclick`, `drag`, `key`, `type`, `scroll`, `call`.
 
@@ -88,7 +91,7 @@ defects) and `UX-FINDINGS.md` (heuristic review with severity).
 
 | Phase | Deliverable | State |
 |---|---|---|
-| P0 harness | `scripts/uar/{up,down}.sh`, `mcp.py`, `driver.py`, `seed.py`, `suite.py` | Done |
+| P0 harness | `scripts/uar/{up,down}.sh`, `mcp.py`, `driver.py`, `seed.py`, `backend.py`, `suite.py` | Done |
 | P1 inventory | UI-tree dumps + `storybook/shots/tab-*.png`, `settings-*.png`, `state-*.png` | Done |
 | P2 stories | `USER-STORIES.md` (42 stories) | Done |
 | P3 storybook | `storybook/README.md` + 12 pages | Done |

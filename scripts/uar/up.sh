@@ -43,6 +43,16 @@ if ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; the
   sleep 0.7
 fi
 
+# Deterministic origin server the seeded traffic and later Repeater sends hit.
+if ! curl -s -o /dev/null --max-time 2 http://127.0.0.1:8008/; then
+  nohup python3 "$ROOT/scripts/uar/backend.py" 8008 >"$STATE/backend.log" 2>&1 &
+  echo $! >"$STATE/backend.pid"
+  for _ in $(seq 1 40); do
+    curl -s -o /dev/null --max-time 1 http://127.0.0.1:8008/ && break
+    sleep 0.25
+  done
+fi
+
 BIN="${UAR_BIN:-$ROOT/app/target/debug/webprobe}"
 [ -x "$BIN" ] || { echo "missing $BIN (cargo build --features mcp)" >&2; exit 1; }
 
