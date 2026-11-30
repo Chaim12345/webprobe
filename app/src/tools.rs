@@ -2749,7 +2749,7 @@ pub fn drain_tool_sends(app: &mut App) {
                     "An extension sent a request to Intruder",
                 );
             }
-            webprobe_core::ext_calls::ToolSend::Comparer(item) => app.comparer.items.push(item),
+            webprobe_core::ext_calls::ToolSend::Comparer(item) => app.comparer.push_bytes(&item),
             webprobe_core::ext_calls::ToolSend::Decoder(data) => app.decoder.input = data,
         }
     }
@@ -2929,6 +2929,29 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AR-09: an item an extension sends to Comparer keeps its bytes, so the
+    /// comparison and the length use the real data, not the lossy text.
+    #[test]
+    fn extension_comparer_sends_keep_their_bytes() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let raw = vec![0xff, 0x00, b'a', 0xfe];
+        app.shared
+            .tool_sends
+            .lock()
+            .push(webprobe_core::ext_calls::ToolSend::Comparer(raw.clone()));
+        app.shared
+            .tool_sends
+            .lock()
+            .push(webprobe_core::ext_calls::ToolSend::Comparer(
+                b"plain".to_vec(),
+            ));
+        drain_tool_sends(&mut app);
+        assert_eq!(app.comparer.items.len(), 2);
+        assert_eq!(app.comparer.bytes_of(0), raw);
+        assert_eq!(app.comparer.len_of(0), 4);
+        assert_eq!(app.comparer.bytes_of(1), b"plain");
+    }
 
     #[test]
     fn bcheck_ui_cache_summarizes_valid_and_invalid_sources() {
