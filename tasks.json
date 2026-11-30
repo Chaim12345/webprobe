@@ -8,9 +8,9 @@
     "p1": 44,
     "p2": 29,
     "by_status": {
-      "done": 130,
+      "done": 131,
       "rejected": 2,
-      "todo": 10
+      "todo": 9
     }
   },
   "tasks": [
@@ -1421,8 +1421,8 @@
       "title": "Decompose App / Shared and split ui.rs",
       "acceptance": "App (197 fields) and Shared (62) are grouped into owned subsystem types like N-07 did for history/scan/oob/repeater; ui.rs (4,606 lines) is split by tool; no behaviour change, suite green.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "src/ui.rs: 4,606 lines, 10 tests; proxy_history alone 410 lines. Order 2026-11-18 (architecture review): do after AR-02 and AR-03 so fewer fields move; the UI split of App/ui.rs is the second half."
+      "status": "done",
+      "evidence": "src/ui.rs: 4,606 lines, 10 tests; proxy_history alone 410 lines. Order 2026-11-18 (architecture review): do after AR-02 and AR-03 so fewer fields move; the UI split of App/ui.rs is the second half. 2026-11-30 (#429-#439): Shared 91 -> 35 fields (ws, listen, conn, intercept, egress, session, ids, wakeup, crawl, scan_cfg as owned values; single-owner state in tool-state slots) and App 168 -> 69 (log, org, intr, ext, target, hist, dash, search, icpt views); ui/ is already split by tool (src/ui/*.rs). Left for later, not part of this item: tools.rs (4,700 lines) and the remaining 69 App fields."
     },
     {
       "id": "R-19",
