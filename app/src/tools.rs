@@ -3843,7 +3843,7 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
     });
     ui.horizontal(|ui| {
         if ui.button("Save user options").clicked() {
-            let api = app.shared.api_config.lock().clone();
+            let api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
             let json = webprobe_core::burp_config::export_user_options(&api);
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
@@ -3867,13 +3867,13 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 });
             match loaded {
                 Ok(json) => {
-                    let mut api = app.shared.api_config.lock().clone();
+                    let mut api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
                     let mut notes = Vec::new();
                     webprobe_core::burp_config::apply_user_options(&json, &mut api, &mut notes);
-                    *app.shared.api_config.lock() = api.clone();
+                    *webprobe_core::burp_config::api_state(&app.shared).config.lock() = api.clone();
                     // Apply a freshly enabled API at once; the server has no
                     // shutdown, so disabling takes effect on the next start.
-                    if api.enabled && !app.shared.api_started.swap(true, Ordering::SeqCst) {
+                    if api.enabled && !webprobe_core::burp_config::api_state(&app.shared).started.swap(true, Ordering::SeqCst) {
                         let defs = webprobe_report::report::KnowledgeBase::discover()
                             .rest_api_definitions();
                         match webprobe_core::rest_api::start(&app.shared, &api, defs) {
@@ -3882,7 +3882,7 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
                                 format!("REST API listening on {}:{p}", api.address.as_deref().unwrap_or(if api.listen_mode == "all_interfaces" { "0.0.0.0" } else { "127.0.0.1" })),
                             ),
                             Err(e) => {
-                                app.shared.api_started.store(false, Ordering::SeqCst);
+                                webprobe_core::burp_config::api_state(&app.shared).started.store(false, Ordering::SeqCst);
                                 toast(Level::Error, format!("REST API did not start: {e}"));
                             }
                         }

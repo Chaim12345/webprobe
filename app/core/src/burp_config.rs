@@ -11,7 +11,10 @@
 //! support are ignored on import with a note, the same way Burp ignores
 //! keys it does not know.
 
+use crate::net::Shared;
+use crate::sync::Mutex;
 use serde_json::{Map, Value, json};
+use std::sync::atomic::AtomicBool;
 
 fn obj(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(
@@ -49,6 +52,24 @@ impl Default for ProxyListener {
             listen_mode: "loopback_only".to_string(),
         }
     }
+}
+
+/// The REST API's settings (user_options.misc.api, R-15) and whether its
+/// server was started.
+#[derive(Default)]
+pub struct ApiState {
+    pub config: Mutex<ApiConfig>,
+    pub started: AtomicBool,
+}
+
+crate::net::tool_slot!(
+    /// [`ApiState`] as a tool-state slot of `Shared`.
+    pub ApiSlot(ApiState)
+);
+
+/// The REST API state of `shared`.
+pub fn api_state(shared: &Shared) -> ApiSlot {
+    shared.tool_state.get_or_insert()
 }
 
 /// REST API settings: Burp's `user_options.misc.api` (UserDefaults.json).

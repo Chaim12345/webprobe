@@ -1269,7 +1269,9 @@ fn main() {
         match rest_api::start(&shared, &api, defs) {
             Ok(api_address) => {
                 eprintln!("REST API listening on {api_address}");
-                shared.api_started.store(true, Ordering::SeqCst);
+                webprobe_core::burp_config::api_state(&shared)
+                    .started
+                    .store(true, Ordering::SeqCst);
             }
             Err(e) => {
                 eprintln!("{e}");
@@ -1277,7 +1279,7 @@ fn main() {
             }
         }
     }
-    *shared.api_config.lock() = api;
+    *webprobe_core::burp_config::api_state(&shared).config.lock() = api;
     let mut collab_state = collaborator::CollaboratorState::new();
     if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")
         .ok()
