@@ -729,6 +729,49 @@ mod logger_menu_tests {
         }
     }
 
+    /// #391: at a narrow Settings pane the session rule row and the cookie
+    /// jar's tool rows wrap instead of running past the edge, so "Remove"
+    /// and every tool checkbox stay inside the pane.
+    #[test]
+    fn session_rules_and_the_cookie_jar_wrap_in_a_narrow_pane() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared
+            .session_rules
+            .lock()
+            .push(net::SessionRule::new());
+        let ctx = egui::Context::default();
+        let width = 700.0_f32;
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 900.0));
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| crate::tools::sessions(&mut app, ui));
+            });
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        let within = |name: &str| {
+            let hits: Vec<_> = texts.iter().filter(|(t, _)| t == name).collect();
+            assert!(!hits.is_empty(), "{name} is painted");
+            for (_, r) in hits {
+                assert!(r.max.x <= width, "{name} runs past the pane: {r:?}");
+            }
+        };
+        within("Remove");
+        for tool in crate::cookie_jar::TOOLS {
+            within(tool);
+        }
+    }
+
     /// A project with no Repeater tab (a fresh temporary one, or after the
     /// last tab is closed) shows an empty state; the view used to index the
     /// empty list and panic. Send and the editor shortcuts are safe too.
