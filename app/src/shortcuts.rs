@@ -145,14 +145,14 @@ pub const ACTIONS: &[ActionDef] = &[
         "Go to Logger",
         "Switch tab",
         "Ctrl+Shift+L",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "switch_to_organizer",
         "Go to Organizer",
         "Switch tab",
         "Ctrl+Shift+O",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "go_to_previous_tab",
@@ -1317,7 +1317,7 @@ mod tests {
         let mut s = Shortcuts::with_defaults();
         let all = s.palette_rows("");
         assert!(all.iter().all(|&i| ACTIONS[i].support == Support::Wired));
-        assert!(!all.contains(&index_of("switch_to_logger").unwrap()));
+        assert!(!all.contains(&index_of("explain_this").unwrap()));
 
         let filtered = s.palette_rows("repeater");
         assert!(

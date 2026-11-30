@@ -1257,3 +1257,16 @@ fn send_to_organizer_hotkey_files_the_repeater_tab_or_the_history_selection() {
     run_shortcut(&mut app, idx);
     assert_eq!(app.shared.organizer.lock().len(), 1);
 }
+
+/// Burp's Ctrl+Shift+L and Ctrl+Shift+O open the Logger and Organizer tabs.
+#[test]
+fn logger_and_organizer_tab_hotkeys_switch_tabs() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    for (id, tab) in [
+        ("switch_to_logger", Tab::Logger),
+        ("switch_to_organizer", Tab::Organizer),
+    ] {
+        run_shortcut(&mut app, crate::shortcuts::index_of(id).unwrap());
+        assert!(app.tab == tab, "{id}");
+    }
+}
