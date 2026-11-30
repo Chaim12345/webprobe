@@ -19,6 +19,7 @@ flows:
       - id: logger.table
         status: partially_exercised
         evidence:
+          - qa/mcp-uat-shots/132-logger-tab.png
           - qa/mcp-uat-shots/67-logger-seeded-rows.png
           - qa/mcp-uat-shots/68-logger-filter-echo.png
         actions:
@@ -83,7 +84,9 @@ flows:
       - Logger or Proxy history has at least two captured messages to move.
     cases:
       - id: organizer.collections
-        status: not_run
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/133-organizer-tab.png
         actions:
           - control: Collections rail (Inbox and collections)
             do: Select Inbox, create a collection, select it, then return to Inbox.

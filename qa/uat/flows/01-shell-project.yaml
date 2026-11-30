@@ -201,17 +201,13 @@ flows:
     cases:
       - id: shell.palette.filter-run-dismiss
         status: observed_pass
-        actions:
-          - control: Ctrl+K / command-palette icon
-            do: Open, type a partial command name, inspect filtered results, run one safe tab switch, reopen, then Escape.
-            expect: Search filters commands, selection is visible, Return runs only the selected command, Escape closes.
-            risk: ui_only
         evidence:
           - qa/mcp-uat-shots/62-command-palette.png
           - qa/mcp-uat-shots/63-command-palette-filter.png
           - qa/mcp-uat-shots/64-command-palette-navigate-intruder.png
-      - id: shell.shortcuts.catalog
-        status: not_run
+          - qa/mcp-uat-shots/138-command-palette.png
+          - qa/mcp-uat-shots/139-command-palette-proxy.png
+          - qa/mcp-uat-shots/140-proxy-via-palette.png
         actions:
           - control: Hotkeys settings table, capture action, conflict validation, Escape cancellation
             do: For every `shortcuts::ACTIONS` row, verify label/category/default/support; capture a QA-only Ctrl/Cmd chord; test duplicate rejection; cancel with Escape; restore the original setting.

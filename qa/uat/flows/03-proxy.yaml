@@ -19,7 +19,14 @@ flows:
       - Traffic-producing controls require an explicit local fixture request.
     cases:
       - id: proxy.intercept.toggle-and-single
-        status: not_run
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/120-proxy-intercept-off.png
+          - qa/mcp-uat-shots/121-proxy-intercept-held.png
+          - qa/mcp-uat-shots/123-proxy-intercept-forward.png
+          - qa/mcp-uat-shots/124-proxy-intercept-drop.png
+          - qa/mcp-uat-shots/125-proxy-intercept-forward-all.png
+          - qa/mcp-uat-shots/126-proxy-intercept-drop-all.png
         actions:
           - control: Intercept on/off
             do: Toggle interception on, send one fixture request, then toggle off.

@@ -17,7 +17,9 @@ flows:
       - Live capture repeats the selected request; use a fixture or an approved test host, never a production login.
     cases:
       - id: sequencer.live-capture
-        status: not_run
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/129-sequencer-tab.png
         actions:
           - control: sub-tabs Live capture / Manual load / Sequencer settings
             do: Switch between all three and return to Live capture.
@@ -138,6 +140,7 @@ flows:
       - id: decoder.stages
         status: partially_exercised
         evidence:
+          - qa/mcp-uat-shots/130-decoder-tab.png
           - qa/mcp-uat-shots/116-decoder.png
           - qa/mcp-uat-shots/117-decoder-menu.png
           - qa/mcp-uat-shots/118-decoder-base64.png
@@ -183,6 +186,7 @@ flows:
       - id: search.query-and-results
         status: observed_pass
         evidence:
+          - qa/mcp-uat-shots/146-search-header.png
           - qa/mcp-uat-shots/83-search-results-seed.png
         actions:
           - control: query field

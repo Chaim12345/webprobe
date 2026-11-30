@@ -16,6 +16,7 @@ flows:
       - id: settings.navigation
         status: observed_pass
         evidence:
+          - qa/mcp-uat-shots/137-settings-window.png
           - qa/mcp-uat-shots/70-settings-search-session.png
         actions:
           - control: Settings window open/close
@@ -132,7 +133,14 @@ flows:
     entry: Help menu
     cases:
       - id: help.menu
-        status: not_run
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/149-help-menu.png
+          - qa/mcp-uat-shots/150-getting-started.png
+          - qa/mcp-uat-shots/151-keyboard-shortcuts.png
+          - qa/mcp-uat-shots/152-diagnostics.png
+          - qa/mcp-uat-shots/153-license.png
+          - qa/mcp-uat-shots/154-health-check.png
         actions:
           - control: Getting started
             do: Open and read; follow one internal navigation action if offered.
@@ -155,7 +163,12 @@ flows:
             expect: Licence text is readable, scrollable, and closable.
             risk: ui_only
       - id: status-bar
-        status: not_run
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/141-event-log.png
+          - qa/mcp-uat-shots/142-all-issues.png
+          - qa/mcp-uat-shots/143-proxy-status.png
+          - qa/mcp-uat-shots/147-collab-status.png
         actions:
           - control: Event log window
             do: Open from the status bar, trigger an action that logs (send a request, apply a rule), and scroll.

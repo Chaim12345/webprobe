@@ -16,7 +16,9 @@ flows:
       - A disposable data directory is recommended because loading changes the install list.
     cases:
       - id: extensions.installed
-        status: not_run
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/134-extensions-tab.png
         actions:
           - control: system impact bar (Total estimated system impact)
             do: Read with no extensions and after loading one.

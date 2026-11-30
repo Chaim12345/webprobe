@@ -15,7 +15,9 @@ flows:
       - Active scan, JavaScript crawling, and any non-loopback destination require explicit approval.
     cases:
       - id: scanner.settings
-        status: not_run
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/128-scanner-tab.png
         actions:
           - control: Scan speed
             do: Select Fast, Normal, Thorough, then restore the original.

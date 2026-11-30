@@ -19,6 +19,11 @@ flows:
     cases:
       - id: intruder.request-and-positions
         status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/127-intruder-tab.png
+          - qa/mcp-uat-shots/105-intruder-loaded.png
+          - qa/mcp-uat-shots/106-intruder-position.png
+          - qa/mcp-uat-shots/107-intruder-payloads.png
         actions:
           - control: request editor and target field
             do: Load a local history request; edit target to 127.0.0.1:17666; inspect Host update behavior.

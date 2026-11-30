@@ -157,6 +157,8 @@ flows:
     cases:
       - id: discover.cards-and-checklist
         status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/136-discover-tab.png
         actions:
           - control: Documentation / Keyboard shortcuts / Command palette cards
             do: Verify the displayed destinations and use only in-app Help or local repository docs.

@@ -16,7 +16,9 @@ flows:
       - The loopback HTTP/DNS listeners see this machine only.
     cases:
       - id: collaborator.onboarding
-        status: not_run
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/135-collaborator-tab.png
         actions:
           - control: onboarding panel (Get started / Learn more)
             do: Open the tab before first use; read the onboarding text; press Get started.
