@@ -170,12 +170,36 @@ pub fn clone_session(shared: &Shared, s: &WsSession) -> Arc<WsSession> {
     new_session(shared, &s.host, s.port, s.tls, &hs, None)
 }
 
+/// Why a WebSocket Repeater action failed. The text is what the toast shows.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WsRepError {
+    #[error("This session uses a proxied connection; clone it to open a new one")]
+    ProxiedSession,
+    /// The connection or handshake failed (the transport's own words).
+    #[error("{0}")]
+    Connect(String),
+    #[error("{0}")]
+    NonBlocking(String),
+    #[error("The proxied connection has closed")]
+    ProxiedClosed,
+    #[error("A connection opened from Repeater can only send to the server")]
+    ServerOnly,
+    #[error("Not connected")]
+    NotConnected,
+    #[error("not hex")]
+    NotHex,
+    #[error("odd number of hex digits")]
+    OddHexDigits,
+    #[error("not hex: {0}")]
+    BadHexPair(String),
+}
+
 /// Open (or reopen: Burp's "Reconnect") the session's own connection with
 /// its current upgrade request; a reader thread records what arrives.
 /// Blocks for the connect and handshake: call it off the UI thread.
-pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), String> {
+pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), WsRepError> {
     if s.attached.is_some() {
-        return Err("This session uses a proxied connection; clone it to open a new one".into());
+        return Err(WsRepError::ProxiedSession);
     }
     close(s);
     let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -195,10 +219,11 @@ pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), String> {
             Ok(c) => c,
             Err(e) => {
                 s.set_state(WsRepState::Closed(e.clone()));
-                return Err(e);
+                return Err(WsRepError::Connect(e));
             }
         };
-    conn.set_nonblocking(true).map_err(|e| e.to_string())?;
+    conn.set_nonblocking(true)
+        .map_err(|e| WsRepError::NonBlocking(e.to_string()))?;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let stop = Arc::new(AtomicBool::new(false));
     *s.out.lock() = Some(tx);
@@ -323,7 +348,7 @@ pub fn send(
     to_server: bool,
     binary: bool,
     payload: &[u8],
-) -> Result<(), String> {
+) -> Result<(), WsRepError> {
     let frame = net::ws_frame(if binary { 0x82 } else { 0x81 }, payload, to_server);
     match s.attached {
         Some(socket) => {
@@ -332,20 +357,20 @@ pub fn send(
                 .lock()
                 .get(&socket)
                 .cloned()
-                .ok_or("The proxied connection has closed")?;
+                .ok_or(WsRepError::ProxiedClosed)?;
             live.inject
                 .send((to_server, frame))
-                .map_err(|_| "The proxied connection has closed".to_string())?;
+                .map_err(|_| WsRepError::ProxiedClosed)?;
         }
         None => {
             if !to_server {
-                return Err("A connection opened from Repeater can only send to the server".into());
+                return Err(WsRepError::ServerOnly);
             }
-            let out = s.out.lock().clone().ok_or("Not connected")?;
+            let out = s.out.lock().clone().ok_or(WsRepError::NotConnected)?;
             if s.state() != WsRepState::Connected {
-                return Err("Not connected".into());
+                return Err(WsRepError::NotConnected);
             }
-            out.send(frame).map_err(|_| "Not connected".to_string())?;
+            out.send(frame).map_err(|_| WsRepError::NotConnected)?;
         }
     }
     s.push(WsRepMessage {
@@ -367,19 +392,19 @@ pub fn close(s: &WsSession) {
 }
 
 /// Parse "41 42 ff" / "4142ff" hex into bytes (the binary editor).
-pub fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
+pub fn parse_hex(text: &str) -> Result<Vec<u8>, WsRepError> {
     let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("not hex".into());
+        return Err(WsRepError::NotHex);
     }
     if !digits.len().is_multiple_of(2) {
-        return Err("odd number of hex digits".into());
+        return Err(WsRepError::OddHexDigits);
     }
     (0..digits.len())
         .step_by(2)
         .map(|i| {
             u8::from_str_radix(&digits[i..i + 2], 16)
-                .map_err(|_| format!("not hex: {}", &digits[i..i + 2]))
+                .map_err(|_| WsRepError::BadHexPair(digits[i..i + 2].to_string()))
         })
         .collect()
 }

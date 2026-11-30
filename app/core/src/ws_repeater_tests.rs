@@ -220,7 +220,8 @@ fn connect_requires_101() {
     let shared = Shared::new();
     let s = session(&shared, &srv);
     let err = rep::connect(&shared, &s).expect_err("a 200 answer is not an upgrade");
-    assert!(err.contains("200"), "{err}");
+    assert!(matches!(err, rep::WsRepError::Connect(_)), "{err:?}");
+    assert!(err.to_string().contains("200"), "{err}");
     assert!(
         matches!(s.state(), WsRepState::Closed(_)),
         "{:?}",
@@ -517,7 +518,8 @@ fn send_toward_the_client_on_an_own_connection_is_an_error() {
     assert!(!s.can_send_to_client());
     let err =
         rep::send(&shared, &s, false, false, b"x").expect_err("no client on an own connection");
-    assert!(err.contains("only send to the server"), "{err}");
+    assert_eq!(err, rep::WsRepError::ServerOnly);
+    assert!(err.to_string().contains("only send to the server"), "{err}");
     assert!(s.messages().is_empty(), "nothing listed");
 }
 
@@ -528,7 +530,7 @@ fn send_without_a_connection_is_an_error() {
     let s = session(&shared, &srv);
     assert_eq!(
         rep::send(&shared, &s, true, false, b"x"),
-        Err("Not connected".to_string())
+        Err(rep::WsRepError::NotConnected)
     );
     assert!(s.messages().is_empty());
 }
@@ -615,7 +617,7 @@ fn clone_copies_the_handshake_and_target_but_not_the_connection() {
     assert!(c.messages().is_empty(), "the message list is not copied");
     assert_eq!(
         rep::send(&shared, &c, true, false, b"x"),
-        Err("Not connected".to_string())
+        Err(rep::WsRepError::NotConnected)
     );
     // Editing the clone's handshake leaves the original alone.
     *c.handshake.lock() = "GET /other HTTP/1.1\r\n\r\n".into();
@@ -824,4 +826,32 @@ fn from_history_attaches_to_a_live_connection_without_deadlocking() {
         .recv_timeout(DEADLINE)
         .expect("from_history did not return: deadlock on Shared::ws_live");
     assert_eq!(got, (Some(5), WsRepState::Connected));
+}
+
+/// #34: the WebSocket Repeater's failures are typed and read as they did.
+#[test]
+fn websocket_repeater_errors_are_typed_and_keep_their_text() {
+    let texts = [
+        (
+            rep::WsRepError::ProxiedSession,
+            "This session uses a proxied connection; clone it to open a new one",
+        ),
+        (
+            rep::WsRepError::ProxiedClosed,
+            "The proxied connection has closed",
+        ),
+        (
+            rep::WsRepError::ServerOnly,
+            "A connection opened from Repeater can only send to the server",
+        ),
+        (rep::WsRepError::NotConnected, "Not connected"),
+        (rep::WsRepError::NotHex, "not hex"),
+        (rep::WsRepError::OddHexDigits, "odd number of hex digits"),
+        (rep::WsRepError::BadHexPair("zz".into()), "not hex: zz"),
+    ];
+    for (error, text) in texts {
+        assert_eq!(error.to_string(), text);
+    }
+    assert_eq!(rep::parse_hex("4g"), Err(rep::WsRepError::NotHex));
+    assert_eq!(rep::parse_hex("414"), Err(rep::WsRepError::OddHexDigits));
 }

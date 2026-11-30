@@ -704,7 +704,7 @@ impl CollaboratorState {
         &mut self,
         server: &str,
         route: &crate::upstream::UpstreamConfig,
-    ) -> Result<String, String> {
+    ) -> Result<String, crate::interactsh::RegisterError> {
         self.stop_remote();
         let token = self.remote_token.clone();
         let session = crate::interactsh::Session::register_with(server, Some(&token), route)?;
@@ -1152,26 +1152,44 @@ fn decode_chunked_body(data: &[u8]) -> Result<Vec<u8>, HttpParseError> {
     }
 }
 
+/// Why the local Collaborator's HTTP listener did not get a request. The
+/// text goes to the capture's error line and into the 400 reply.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum HttpReadError {
+    #[error("connection closed before the request completed")]
+    Closed,
+    #[error("HTTP request exceeds {0} bytes")]
+    TooLarge(usize),
+    #[error("malformed HTTP request: {0}")]
+    Malformed(String),
+    #[error("listener stopped while reading the request")]
+    ListenerStopped,
+    #[error("timed out waiting for the HTTP request")]
+    Timeout,
+    #[error("HTTP read failed: {0}")]
+    Read(String),
+}
+
 fn read_http_request(
     stream: &mut TcpStream,
     shared: &CaptureShared,
-) -> Result<ParsedHttpRequest, String> {
+) -> Result<ParsedHttpRequest, HttpReadError> {
     let deadline = Instant::now() + HTTP_REQUEST_DEADLINE;
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 8192];
     loop {
         match stream.read(&mut chunk) {
-            Ok(0) => return Err("connection closed before the request completed".to_string()),
+            Ok(0) => return Err(HttpReadError::Closed),
             Ok(read) => {
                 buf.extend_from_slice(&chunk[..read]);
                 if buf.len() > MAX_HTTP_REQUEST {
-                    return Err(format!("HTTP request exceeds {MAX_HTTP_REQUEST} bytes"));
+                    return Err(HttpReadError::TooLarge(MAX_HTTP_REQUEST));
                 }
                 match parse_http_request(&buf) {
                     Ok(request) => return Ok(request),
                     Err(HttpParseError::Incomplete(_)) => {}
                     Err(HttpParseError::Malformed(message)) => {
-                        return Err(format!("malformed HTTP request: {message}"));
+                        return Err(HttpReadError::Malformed(message));
                     }
                 }
             }
@@ -1180,14 +1198,14 @@ fn read_http_request(
                     || error.kind() == io::ErrorKind::TimedOut =>
             {
                 if !shared.running.load(Ordering::Relaxed) {
-                    return Err("listener stopped while reading the request".to_string());
+                    return Err(HttpReadError::ListenerStopped);
                 }
                 if Instant::now() >= deadline {
-                    return Err("timed out waiting for the HTTP request".to_string());
+                    return Err(HttpReadError::Timeout);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(format!("HTTP read failed: {error}")),
+            Err(error) => return Err(HttpReadError::Read(error.to_string())),
         }
     }
 }
@@ -1668,6 +1686,57 @@ pub fn describe(i: &Interaction) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #34: the HTTP listener's read failures are typed and read as they
+    /// always did.
+    #[test]
+    fn http_read_errors_are_typed_and_keep_their_text() {
+        use std::io::Write;
+        let texts = [
+            (
+                HttpReadError::Closed,
+                "connection closed before the request completed",
+            ),
+            (HttpReadError::TooLarge(10), "HTTP request exceeds 10 bytes"),
+            (
+                HttpReadError::Malformed("bad".into()),
+                "malformed HTTP request: bad",
+            ),
+            (
+                HttpReadError::ListenerStopped,
+                "listener stopped while reading the request",
+            ),
+            (
+                HttpReadError::Timeout,
+                "timed out waiting for the HTTP request",
+            ),
+            (HttpReadError::Read("x".into()), "HTTP read failed: x"),
+        ];
+        for (error, text) in texts {
+            assert_eq!(error.to_string(), text);
+        }
+        // Over a socket: the peer closes, or sends something that is not HTTP.
+        let capture = CaptureShared::new(Arc::new(InteractionLog::new()));
+        let read = |bytes: &'static [u8]| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let peer = std::thread::spawn(move || {
+                let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let _ = client.write_all(bytes);
+            });
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let result = read_http_request(&mut stream, &capture);
+            peer.join().unwrap();
+            result
+        };
+        assert_eq!(read(b"").err(), Some(HttpReadError::Closed));
+        assert!(matches!(
+            read(b"\x00\x01 not http\r\n\r\n").err(),
+            Some(HttpReadError::Malformed(_))
+        ));
+        assert!(read(b"GET /x HTTP/1.1\r\nHost: h\r\n\r\n").is_ok());
+    }
 
     /// A hostile DNS client must not be able to panic the listener.
     #[test]
