@@ -13,7 +13,7 @@ so WebProbe does not ship it.
 |---|---|---|
 | ai | partial | `isEnabled` returns false; `prompt` unsupported |
 | bambda | unsupported | |
-| burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener and the HTTP/2 switch (other paths come back empty); import of project options, user options and `shutdown` are unsupported; setting the task engine state is recorded only |
+| burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener and the HTTP/2 switch (other paths come back empty); `importProjectOptionsFromJson` applies the HTTP/2 switch only: a proxy listener change (an extension would rebind the proxy) and every other setting are reported in the event log and left alone, and text that is not JSON throws; import of user options and `shutdown` are unsupported; setting the task engine state is recorded only |
 | collaborator | full | custom-data payloads |
 | comparer | full | |
 | decoder | full | |
@@ -63,7 +63,7 @@ works. Loading them unmodified is still to do.
 | Reshaper (28) | comparer decoder extension http intruder logging organizer persistence proxy repeater scope siteMap userInterface utilities websockets | WebSocket `sendTextMessage` / `sendBinaryMessage` (proxy and created sockets) |
 | Hackvertor (68) | ai burpSuite http intruder logging persistence repeater userInterface utilities websockets | `ai` (reports itself switched off); hotkey registration (fires in the Repeater request editor and the Proxy history only) |
 | InQL (27) | burpSuite extension http intruder logging persistence proxy repeater scanner userInterface | `burpSuite().exportProjectOptionsAsJson` |
-| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson`, `websockets().createWebSocket`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson` (HTTP/2 switch only), `websockets().createWebSocket`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
 | Turbo Intruder (69) | collaborator http organizer userInterface utilities | `utilities().rankingUtils`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
 | HTTP Request Smuggler (52) | burpSuite http organizer scanner scope siteMap userInterface utilities websockets | `websockets().createWebSocket` |
 | Stepper (10) | burpSuite extension http intruder logging persistence project repeater userInterface | none known (`project()` now answers) |

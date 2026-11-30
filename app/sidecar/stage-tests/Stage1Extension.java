@@ -28,7 +28,7 @@ public class Stage1Extension implements BurpExtension {
             }
         }
         try {
-            api.burpSuite().importProjectOptionsFromJson("{}");
+            api.burpSuite().importUserOptionsFromJson("{}");
         } catch (UnsupportedOperationException e) {
             api.logging().logToOutput("caught: " + e.getMessage());
         }
