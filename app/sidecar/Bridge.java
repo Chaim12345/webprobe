@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 final class Bridge {
+    static final String PROJECT_ID = java.util.UUID.randomUUID().toString();
     private Bridge() {}
 
     static volatile String name = "";
@@ -89,6 +90,9 @@ final class Bridge {
                 .on("ai", a -> Api.obj().on("isEnabled", x -> false).as(burp.api.montoya.ai.Ai.class))
                 .on("scanner", a -> { Api.Obj o = Api.obj(); Engine.scannerApi(o); return o.as(burp.api.montoya.scanner.Scanner.class); })
                 .on("utilities", a -> Utils.utilities())
+                // WebProbe does not tell the sidecar which project is open:
+                // the name is fixed and the id is new for each session.
+                .on("project", a -> Api.obj().on("name", x -> "WebProbe project").on("id", x -> PROJECT_ID).text("WebProbe project").as(burp.api.montoya.project.Project.class))
                 .text("WebProbe MontoyaApi")
                 .as(MontoyaApi.class);
     }
@@ -136,6 +140,14 @@ final class Bridge {
         return Api.obj()
                 .on("version", a -> version)
                 .on("commandLineArguments", a -> List.of())
+                // Only what WebProbe models in Burp's shape: the proxy
+                // listener and the HTTP/2 switch. Other paths come back empty.
+                .on("exportProjectOptionsAsJson", a -> {
+                    StringBuilder paths = new StringBuilder("{\"paths\":[");
+                    Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
+                    for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
+                    return String.valueOf(Wire.call("suite.project-options", paths.append("]}").toString()));
+                })
                 .on("taskExecutionEngine", a -> engine)
                 .as(BurpSuite.class);
     }

@@ -44,6 +44,9 @@ pub struct OobState {
     wanted: AtomicBool,
     /// A front end with a Collaborator keeps the pool stocked.
     supplier: AtomicBool,
+    /// AR-06: signalled when the pool is stocked or the supplier or the
+    /// request for payloads goes away, so `take` waits without polling.
+    changed: (std::sync::Mutex<()>, std::sync::Condvar),
     /// Ids a waiting `take` needs: `refill` stocks at least this many.
     demand: std::sync::atomic::AtomicUsize,
     /// Interactions seen by `match_new` (last 2000), for extensions'
@@ -68,7 +71,7 @@ impl OobState {
         issue: ScanIssue,
         delivery: String,
     ) {
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.lock();
         pending.push(Pending {
             id,
             kind,
@@ -84,7 +87,6 @@ impl OobState {
         if let Some(p) = self
             .pending
             .lock()
-            .unwrap()
             .iter_mut()
             .find(|p| p.id == id && p.kind.is_none())
         {
@@ -96,24 +98,37 @@ impl OobState {
     pub fn pending(&self) -> Vec<(String, Option<&'static str>, ScanIssue)> {
         self.pending
             .lock()
-            .unwrap()
             .iter()
             .map(|p| (p.id.clone(), p.kind, p.issue.clone()))
             .collect()
     }
 
     pub fn is_pending_empty(&self) -> bool {
-        self.pending.lock().unwrap().is_empty()
+        self.pending.lock().is_empty()
     }
 
     /// This process has a front end that stocks the pool.
     pub fn set_supplier(&self, on: bool) {
         self.supplier.store(on, Ordering::SeqCst);
+        self.signal();
+    }
+
+    /// Wake a `take` that is waiting for the pool.
+    fn signal(&self) {
+        // Taking the lock orders this after a waiter's check of the pool.
+        drop(
+            self.changed
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        self.changed.1.notify_all();
     }
 
     /// Ask (or stop asking) the supplier for payloads.
     pub fn want(&self, on: bool) {
         self.wanted.store(on, Ordering::SeqCst);
+        self.signal();
     }
 
     pub fn is_wanted(&self) -> bool {
@@ -125,22 +140,25 @@ impl OobState {
     /// stocked up to the larger of `high` and that need.
     pub fn refill(&self, low: usize, high: usize, mut mint: impl FnMut() -> (String, String)) {
         let need = self.demand.load(Ordering::SeqCst);
-        let mut pool = self.pool.lock().unwrap();
+        let mut pool = self.pool.lock();
         if pool.len() < low || pool.len() < need {
             let target = high.max(need);
             while pool.len() < target {
                 pool.push(mint());
             }
+            drop(pool);
+            self.signal();
         }
     }
 
     /// Put payloads into the pool directly (tests, headless suppliers).
     pub fn stock(&self, items: impl IntoIterator<Item = (String, String)>) {
-        self.pool.lock().unwrap().extend(items);
+        self.pool.lock().extend(items);
+        self.signal();
     }
 
     pub fn pool_len(&self) -> usize {
-        self.pool.lock().unwrap().len()
+        self.pool.lock().len()
     }
 
     /// Take `n` payloads, waiting up to `wait` for a supplier that was asked
@@ -153,15 +171,28 @@ impl OobState {
             // alone would never stock a request needing more than that.
             self.demand.fetch_max(n, Ordering::SeqCst);
         }
-        while self.supplier.load(Ordering::SeqCst)
-            && self.is_wanted()
-            && self.pool_len() < n
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(25));
+        let mut waiting = self
+            .changed
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while self.supplier.load(Ordering::SeqCst) && self.is_wanted() && self.pool_len() < n {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            // Woken by a refill, a direct stock, or the supplier or the
+            // request going away; the deadline bounds the wait.
+            waiting = self
+                .changed
+                .1
+                .wait_timeout(waiting, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
         }
+        drop(waiting);
         self.demand.store(0, Ordering::SeqCst);
-        let mut pool = self.pool.lock().unwrap();
+        let mut pool = self.pool.lock();
         let k = n.min(pool.len());
         let at = pool.len() - k;
         pool.split_off(at).into_iter().rev().collect()
@@ -181,7 +212,7 @@ impl OobState {
 
     /// Keep interactions for extensions' Collaborator clients.
     pub fn observe(&self, fresh: &[Interaction]) {
-        let mut o = self.observed.lock().unwrap();
+        let mut o = self.observed.lock();
         o.extend(fresh.iter().cloned());
         let excess = o.len().saturating_sub(2000);
         o.drain(..excess);
@@ -191,7 +222,6 @@ impl OobState {
     pub fn observed_for(&self, ids: &[String]) -> Vec<Interaction> {
         self.observed
             .lock()
-            .unwrap()
             .iter()
             .filter(|i| i.token.as_ref().is_some_and(|t| ids.contains(t)))
             .cloned()
@@ -206,11 +236,11 @@ impl OobState {
     /// certain), so its id stays pending until both have been seen.
     pub fn match_interactions(&self, interactions: &[Interaction]) -> Vec<ScanIssue> {
         let mut issues = Vec::new();
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.lock();
         if pending.is_empty() {
             return issues;
         }
-        let mut reported = self.reported.lock().unwrap();
+        let mut reported = self.reported.lock();
         for it in interactions {
             let Some(token) = &it.token else { continue };
             let kind = it.kind().label();

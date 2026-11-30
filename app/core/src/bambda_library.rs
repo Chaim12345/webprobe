@@ -9,18 +9,46 @@ pub enum Function {
     ViewFilter,
     #[serde(rename = "CUSTOM_COLUMN")]
     CustomColumn,
+    /// S-03: a passive scan check, run once per audited exchange.
+    #[serde(rename = "SCAN_CHECK_PASSIVE_PER_REQUEST")]
+    ScanCheckPassive,
+    /// S-03: an active scan check, run once per insertion point.
+    #[serde(rename = "SCAN_CHECK_ACTIVE_PER_INSERTION_POINT")]
+    ScanCheckActive,
+    /// S-03: an active scan check, run once per audited request.
+    #[serde(rename = "SCAN_CHECK_ACTIVE_PER_REQUEST")]
+    ScanCheckActivePerRequest,
 }
 impl Function {
     pub fn kind(self) -> crate::bambda::Kind {
         match self {
             Self::ViewFilter => crate::bambda::Kind::Filter,
             Self::CustomColumn => crate::bambda::Kind::Column,
+            // An active check is not run by the one-shot runner (see
+            // `bambda_active`); callers ask `is_active` first.
+            Self::ScanCheckPassive | Self::ScanCheckActive | Self::ScanCheckActivePerRequest => {
+                crate::bambda::Kind::PassiveCheck
+            }
         }
+    }
+    /// A scan check that sends requests during a scan.
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::ScanCheckActive | Self::ScanCheckActivePerRequest
+        )
+    }
+    /// Any kind of scan check.
+    pub fn is_scan_check(self) -> bool {
+        self == Self::ScanCheckPassive || self.is_active()
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::ViewFilter => "View filter",
             Self::CustomColumn => "Custom column",
+            Self::ScanCheckPassive => "Passive scan check",
+            Self::ScanCheckActive => "Active scan check (per insertion point)",
+            Self::ScanCheckActivePerRequest => "Active scan check (per request)",
         }
     }
 }
@@ -28,6 +56,18 @@ impl Function {
 pub enum Location {
     #[serde(rename = "PROXY_HTTP_HISTORY")]
     ProxyHttpHistory,
+    /// Where Burp files scan-check Bambdas.
+    #[serde(rename = "SCANNER")]
+    Scanner,
+}
+
+impl Location {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ProxyHttpHistory => "HTTP history",
+            Self::Scanner => "Scanner",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +239,84 @@ impl Store {
         Ok(())
     }
 }
+/// A script's source as a fixed-length fingerprint (SHA-256, hex). Trust
+/// in a scan check is recorded against it, so an edit withdraws the trust.
+pub fn fingerprint(source: &str) -> String {
+    use sha2::Digest;
+    crate::util::hex_encode(&sha2::Sha256::digest(source.as_bytes()))
+}
+
+/// S-03: which saved scan checks run automatically after a scan.
+///
+/// Running a check runs its Java with the user's file and network access,
+/// so it only happens for a script the user enabled, and only while its
+/// source is the one they enabled: `enabled-checks.json` in the library
+/// directory maps a script id to the fingerprint of that source.
+impl Store {
+    /// The library in WebProbe's data directory, which every entry point
+    /// shares.
+    pub fn default_store() -> Self {
+        Self::new(
+            crate::paths::Lookup::process()
+                .data_dir()
+                .join("bambda-library"),
+        )
+    }
+
+    fn trust_path(&self) -> std::path::PathBuf {
+        self.dir.join("enabled-checks.json")
+    }
+
+    fn trust(&self) -> std::collections::BTreeMap<String, String> {
+        crate::util::read_text_file_capped(&self.trust_path(), MAX_FILE_BYTES)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Whether `script` is enabled as written now.
+    pub fn is_enabled(&self, script: &Script) -> bool {
+        self.trust().get(&script.id) == Some(&fingerprint(&script.source))
+    }
+
+    /// Enable `script` as written now, or disable it.
+    pub fn set_enabled(&self, script: &Script, on: bool) -> Result<(), Error> {
+        script.validate()?;
+        let mut trust = self.trust();
+        if on {
+            trust.insert(script.id.clone(), fingerprint(&script.source));
+        } else {
+            trust.remove(&script.id);
+        }
+        let json = serde_json::to_vec_pretty(&trust).map_err(std::io::Error::other)?;
+        std::fs::create_dir_all(&self.dir)?;
+        atomic_write(&self.trust_path(), &json, true)
+    }
+
+    /// The saved passive scan checks that are enabled as saved.
+    pub fn enabled_passive_checks(&self) -> Vec<Script> {
+        self.enabled_checks(|f| f == Function::ScanCheckPassive)
+    }
+
+    /// The saved active scan checks that are enabled as saved.
+    pub fn enabled_active_checks(&self) -> Vec<Script> {
+        self.enabled_checks(Function::is_active)
+    }
+
+    fn enabled_checks(&self, wanted: impl Fn(Function) -> bool) -> Vec<Script> {
+        let trust = self.trust();
+        if trust.is_empty() {
+            return Vec::new();
+        }
+        self.load()
+            .map(|report| report.scripts)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| wanted(s.function) && trust.get(&s.id) == Some(&fingerprint(&s.source)))
+            .collect()
+    }
+}
+
 impl Script {
     pub fn load(path: &std::path::Path) -> Result<Self, Error> {
         regular_if_exists(path)?;

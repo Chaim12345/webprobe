@@ -201,6 +201,9 @@ pub(crate) fn links_in_response(e: &net::HistEntry) -> String {
 /// The request as Burp hands it to Repeater/Intruder: origin form, without
 /// the hop-by-hop Proxy-Connection header the browser sent to the proxy.
 pub(crate) fn request_for_tools(raw: &[u8]) -> String {
+    // The text below cannot carry a non-UTF-8 body; keep the bytes aside so
+    // a send can put them back (AR-09).
+    util::remember_binary_body(raw);
     let req = String::from_utf8_lossy(&util::origin_form(raw)).into_owned();
     let (head, body) = match req.find("\r\n\r\n") {
         Some(i) => (&req[..i], &req[i..]),
@@ -223,7 +226,7 @@ pub fn send_history_to_repeater(app: &mut App) {
 
 /// Open a new Repeater tab holding `e`'s request (history and Logger menus).
 pub(crate) fn send_entry_to_repeater(app: &mut App, e: &net::HistEntry) {
-    let mut reps = app.shared.repeaters.lock().unwrap();
+    let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
     reps.push(net::RepTab {
         id,
@@ -246,7 +249,7 @@ pub(crate) fn send_entry_to_repeater(app: &mut App, e: &net::HistEntry) {
 
 /// The selected Repeater tab's (request, https, host, port).
 pub(crate) fn current_repeater(app: &App) -> Option<(String, bool, String, u16)> {
-    let reps = app.shared.repeaters.lock().unwrap();
+    let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
     Some((r.request.clone(), r.https, r.host.clone(), r.port))
 }
@@ -268,7 +271,7 @@ pub(crate) fn repeater_tab_to_new_tab(app: &mut App) {
     let Some((request, https, host, port)) = current_repeater(app) else {
         return;
     };
-    let mut reps = app.shared.repeaters.lock().unwrap();
+    let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
     reps.push(net::RepTab {
         id,
@@ -309,7 +312,7 @@ pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry) {
         .as_ref()
         .map(|r| String::from_utf8_lossy(r).into_owned())
         .unwrap_or_default();
-    app.shared.organizer.lock().unwrap().add(
+    app.shared.organizer.lock().add(
         &format!("{} {}", e.method, e.path),
         "",
         &req_text,
@@ -358,7 +361,6 @@ pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
             app.shared
                 .scope
                 .lock()
-                .unwrap()
                 .push(net::ScopeRule::include(rule, false));
             app.shared.log(&format!("Added {} to target scope", e.host));
         }
@@ -382,16 +384,16 @@ pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
             app.tab = Tab::Sequencer;
         }
         "cmp_req" => {
-            app.comparer.items.push(request_for_tools(&e.req_raw));
+            {
+                let text = request_for_tools(&e.req_raw);
+                app.comparer
+                    .push_bytes(&util::restore_binary_body(text.as_bytes()));
+            }
             app.tab = Tab::Comparer;
         }
         "cmp_resp" => {
-            app.comparer.items.push(
-                e.resp_raw
-                    .as_ref()
-                    .map(|r| String::from_utf8_lossy(r).into_owned())
-                    .unwrap_or_default(),
-            );
+            app.comparer
+                .push_bytes(e.resp_raw.as_deref().unwrap_or_default());
             app.tab = Tab::Comparer;
         }
         _ => {}

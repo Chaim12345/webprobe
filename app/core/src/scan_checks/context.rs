@@ -55,6 +55,8 @@ pub(crate) struct ScanCtx {
     pub item: usize,
     /// "Input returned in response (stored)" is reported (scan config).
     pub stored_report: bool,
+    /// Project option `http.http2.enable_http2`, read once for this request.
+    pub http2_enabled: bool,
     pub(crate) host_scope: Arc<crate::host_probe_state::AttemptScope>,
 }
 
@@ -79,9 +81,12 @@ impl ScanCtx {
     ) -> ScanCtx {
         let stored_report = crate::scan_config::shared_config(&shared)
             .lock()
-            .unwrap()
             .check_enabled(STORED_INPUT_ID);
         let host_hdr = util::get_header(&parts.headers, "Host").unwrap_or_default();
+        let http2_enabled = crate::scan_config::shared_config(&shared)
+            .lock()
+            .http
+            .http2_enabled;
         let mut cx = ScanCtx {
             shared,
             entry,
@@ -100,6 +105,7 @@ impl ScanCtx {
             smtp,
             item,
             stored_report,
+            http2_enabled,
             host_scope,
         };
         // The baseline request runs here, not on the caller's (UI) thread: a
@@ -187,7 +193,6 @@ impl ScanCtx {
         (is_burp_issue(issue) || self.shared.extra_checks.load(Ordering::SeqCst))
             && crate::scan_config::shared_config(&self.shared)
                 .lock()
-                .unwrap()
                 .issue_allowed(issue, true)
     }
 
@@ -201,9 +206,10 @@ impl ScanCtx {
         }
         {
             let cfg_slot = crate::scan_config::shared_config(&self.shared);
-            let config = cfg_slot.lock().unwrap();
+            let config = cfg_slot.lock();
             issues.retain(|i| config.issue_allowed(&i.name, true));
         }
+        self.shared.scan.collect(&issues);
         add_issues(&self.shared, issues);
     }
 

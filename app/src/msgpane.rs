@@ -61,6 +61,9 @@ pub struct PaneState {
     /// Pasted line breaks follow the HTTP message's CRLF (UAT-06); off for
     /// non-HTTP payloads such as WebSocket messages.
     pub crlf_paste: bool,
+    /// The text of an editable pane had the keyboard focus on the last
+    /// frame (extension hotkeys of the message editor fire only then).
+    pub focused: bool,
     /// The lines last shown, keyed by message fingerprint and view: a large
     /// JSON/XML body used to be pretty-printed again on every frame.
     pub(crate) lines_cache: Option<LinesCache>,
@@ -79,6 +82,7 @@ impl Default for PaneState {
             sel: None,
             live_url_encode: false,
             crlf_paste: true,
+            focused: false,
             lines_cache: None,
         }
     }
@@ -333,7 +337,9 @@ fn cached_lines(
 
 /// Lines of a message for the text views, each tagged with its syntax role.
 pub fn message_lines(bytes: &[u8], pretty: bool) -> Vec<(LineKind, String)> {
-    let text = String::from_utf8_lossy(bytes);
+    // In the message's own charset: a Shift_JIS or windows-1251 page reads
+    // as text, not as replacement characters.
+    let text = webprobe_core::charset::message_text(bytes);
     let (head, body, has_body) = if let Some(i) = text.find("\r\n\r\n") {
         (&text[..i], &text[i + 4..], true)
     } else if let Some(i) = text.find("\n\n") {
@@ -624,7 +630,11 @@ pub fn message_pane_ex(
             ui.add_space(3.0);
 
             let search_h = 30.0;
-            let body_h = (ui.available_height() - search_h).max(40.0);
+            // A horizontal scroll bar is drawn below the scrolled area: keep
+            // room for it, so it does not push the search row out of the pane.
+            let body_bottom = ui.cursor().top() + (ui.available_height() - search_h).max(40.0);
+            let body_h = (ui.available_height() - search_h - ui.spacing().scroll.allocated_width())
+                .max(40.0);
             let font = FontId::monospace(theme::FONT_MONO);
             let mut highlights = 0usize;
             let Some(full_bytes) = bytes else {
@@ -657,10 +667,15 @@ pub fn message_pane_ex(
                     2 => {
                         let hex = util::hex_view(bytes, 65536);
                         highlights = match_ranges_cs(&hex, &st.search, st.case_sensitive).len();
-                        ui.label(
-                            RichText::new(hex)
-                                .font(font.clone())
-                                .color(theme::editor_colours().text),
+                        // A hex dump never wraps: a wrapped row drops its
+                        // ASCII column onto a line of its own.
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(hex)
+                                    .font(font.clone())
+                                    .color(theme::editor_colours().text),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
                         );
                     }
                     3 if clipped => {
@@ -730,7 +745,7 @@ pub fn message_pane_ex(
                         }
                     }
                     3 => {
-                        let text = String::from_utf8_lossy(bytes);
+                        let text = webprobe_core::charset::message_text(bytes);
                         let body = text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
                         let shown = render_text(body);
                         highlights = match_ranges_cs(&shown, &st.search, st.case_sensitive).len();
@@ -832,6 +847,7 @@ pub fn message_pane_ex(
                 )
                 .context_menu(|ui| menu(ui, None));
             }
+            ui.add_space((body_bottom - ui.cursor().top()).max(0.0));
             search_row(ui, id, st, highlights);
         },
     );
@@ -929,6 +945,8 @@ pub fn editable_pane_ex(
 ) -> bool {
     let width = ui.available_width();
     let mut changed = false;
+    // Set again below when the text view is showing and has the keyboard.
+    st.focused = false;
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
         egui::Layout::top_down(egui::Align::Min),
@@ -964,7 +982,11 @@ pub fn editable_pane_ex(
             }
             ui.add_space(3.0);
             let search_h = 30.0;
-            let body_h = (ui.available_height() - search_h).max(40.0);
+            // A horizontal scroll bar is drawn below the scrolled area: keep
+            // room for it, so it does not push the search row out of the pane.
+            let body_bottom = ui.cursor().top() + (ui.available_height() - search_h).max(40.0);
+            let body_h = (ui.available_height() - search_h - ui.spacing().scroll.allocated_width())
+                .max(40.0);
             let font = FontId::monospace(theme::FONT_MONO);
             let highlights = match_ranges_cs(text, &st.search, st.case_sensitive).len();
             egui::ScrollArea::both()
@@ -1034,6 +1056,7 @@ pub fn editable_pane_ex(
                         // cursor survive; needed up front for paste handling.
                         let edit_id = ui.make_persistent_id(egui::Id::unique((id, "text")));
                         let focused = ui.memory(|m| m.has_focus(edit_id));
+                        st.focused = focused;
                         if focused && take_paste(ui, edit_id, text, st.crlf_paste) {
                             changed = true;
                         }
@@ -1105,7 +1128,10 @@ pub fn editable_pane_ex(
                             });
                             out.response.context_menu(|ui| menu(ui, sel));
                         }
-                        if out.response.has_focus()
+                        // `focused` is the memory's view of the keyboard focus;
+                        // `Response::has_focus` also needs the OS window to
+                        // have it, which a scripted run may never give.
+                        if (out.response.has_focus() || focused)
                             && !secondary
                             && let Some(cr) = out.cursor_range
                         {
@@ -1136,31 +1162,44 @@ pub fn editable_pane_ex(
                         );
                     });
                 });
+            ui.add_space((body_bottom - ui.cursor().top()).max(0.0));
             search_row(ui, id, st, highlights);
         },
     );
     changed
 }
 
-/// Set byte `i` of `text` from a two-digit hex cell; false when the cell is
-/// not valid hex. Bytes that no longer form UTF-8 are kept lossily (the
-/// editors hold text).
+/// The bytes the Hex tab shows for editor `text`: the text's own bytes, or,
+/// when its body is the lossy view of a remembered binary body (AR-09),
+/// the message with that body's real bytes.
+pub fn hex_bytes(text: &str) -> Vec<u8> {
+    util::restore_binary_body(text.as_bytes())
+}
+
+/// Set byte `i` of the message behind `text` from a two-digit hex cell;
+/// false when the cell is not valid hex or `i` is past the end. The edit
+/// is made on the real bytes ([`hex_bytes`]). When the result is not
+/// UTF-8 the editor keeps a lossy text view and the bytes of the body are
+/// remembered, so the message is still sent as edited (AR-09). Bytes in
+/// the request line or headers that are not UTF-8 are not kept.
 pub fn set_hex_byte(text: &mut String, i: usize, cell: &str) -> bool {
     let Ok(b) = u8::from_str_radix(cell.trim(), 16) else {
         return false;
     };
-    let mut bytes = std::mem::take(text).into_bytes();
+    let mut bytes = hex_bytes(text);
     if i < bytes.len() {
         bytes[i] = b;
     } else if i == bytes.len() {
         bytes.push(b);
     } else {
-        *text = String::from_utf8_lossy(&bytes).into_owned();
         return false;
     }
     *text = match String::from_utf8(bytes) {
         Ok(s) => s,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        Err(e) => {
+            util::remember_binary_body(e.as_bytes());
+            String::from_utf8_lossy(e.as_bytes()).into_owned()
+        }
     };
     true
 }
@@ -1172,7 +1211,9 @@ pub fn set_hex_byte(text: &mut String, i: usize, cell: &str) -> bool {
 fn hex_editor(ui: &mut Ui, id: &str, text: &mut String) -> bool {
     let font = FontId::monospace(theme::FONT_MONO);
     let ec = theme::editor_colours();
-    let len = text.len();
+    // The real bytes, not the lossy text of a binary body (AR-09).
+    let raw = hex_bytes(text);
+    let len = raw.len();
     let rows = len / 16 + 1;
     let row_h = 20.0;
     let mut changed = false;
@@ -1180,7 +1221,9 @@ fn hex_editor(ui: &mut Ui, id: &str, text: &mut String) -> bool {
     let buf_id = ui.make_persistent_id((id, "hex-cell"));
     let mut editing: Option<(usize, String)> = ui.data(|d| d.get_temp(buf_id));
     let mut commits: Vec<(usize, String)> = Vec::new();
-    egui::ScrollArea::vertical()
+    // Both axes: in a narrow pane the ASCII column is reached by scrolling
+    // sideways instead of being cut off.
+    egui::ScrollArea::both()
         .id_salt((id, "hex"))
         .auto_shrink([false, false])
         .show_rows(ui, row_h, rows, |ui, range| {
@@ -1192,7 +1235,7 @@ fn hex_editor(ui: &mut Ui, id: &str, text: &mut String) -> bool {
                             .font(font.clone())
                             .color(ec.line_numbers),
                     );
-                    let bytes = text.as_bytes();
+                    let bytes = raw.as_slice();
                     let mut ascii = String::with_capacity(16);
                     for c in 0..16 {
                         let i = r * 16 + c;
@@ -1239,8 +1282,7 @@ fn hex_editor(ui: &mut Ui, id: &str, text: &mut String) -> bool {
             }
         });
     for (i, v) in commits {
-        let current = text
-            .as_bytes()
+        let current = hex_bytes(text)
             .get(i)
             .map(|b| format!("{b:02x}"))
             .unwrap_or_default();
@@ -1575,6 +1617,32 @@ mod tests {
         assert!(!set_hex_byte(&mut t, 1, "zz"));
         assert!(!set_hex_byte(&mut t, 9, "41"), "no gaps");
         assert_eq!(t, "PET /A");
+    }
+
+    /// AR-09: a byte that is not UTF-8, typed into the body in the Hex tab,
+    /// is what the tab shows afterwards and what gets sent, although the
+    /// editor text can only hold a lossy view of it.
+    #[test]
+    fn hex_edit_of_a_body_keeps_bytes_that_are_not_utf8() {
+        let mut t = String::from("POST /hexedit HTTP/1.1\r\nHost: h\r\n\r\nAB");
+        let body_at = t.len() - 2;
+        assert!(set_hex_byte(&mut t, body_at, "ff"));
+        assert!(t.ends_with("\u{fffd}B"), "the text is a lossy view: {t:?}");
+        let raw = hex_bytes(&t);
+        assert_eq!(&raw[body_at..], &[0xff, b'B']);
+        assert_eq!(
+            util::restore_binary_body(t.as_bytes()),
+            raw,
+            "sent as edited"
+        );
+        // A second edit works on the real bytes, not on the lossy text.
+        assert!(set_hex_byte(&mut t, body_at + 1, "00"));
+        assert_eq!(&hex_bytes(&t)[body_at..], &[0xff, 0x00]);
+        // Back to text: the bytes are the text's again.
+        assert!(set_hex_byte(&mut t, body_at, "41"));
+        assert!(set_hex_byte(&mut t, body_at + 1, "42"));
+        assert!(t.ends_with("\r\n\r\nAB"));
+        assert_eq!(hex_bytes(&t), t.as_bytes());
     }
 
     #[test]

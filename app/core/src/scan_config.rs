@@ -19,6 +19,12 @@ pub struct ProjectScanner {
     /// Check ids switched off in the scan configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_checks: Vec<String>,
+    /// S-04: "Use static JavaScript analysis" (off unless turned on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub static_js_analysis: bool,
+    /// S-04: seconds of static analysis per item (absent: Burp's 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_js_seconds: Option<u64>,
     /// Insertion point types switched off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_insertion_points: Vec<String>,
@@ -72,6 +78,8 @@ impl Default for ProjectScanner {
             accuracy: 1,
             extra_checks: false,
             disabled_checks: Vec::new(),
+            static_js_analysis: false,
+            static_js_seconds: None,
             disabled_insertion_points: Vec::new(),
             crawl_max_depth: None,
             crawl_max_locations: None,
@@ -100,22 +108,12 @@ pub fn shared_config(
 
 use std::collections::BTreeSet;
 
-/// Burp's insertion point types, as (key, label): AuditDefaults.json
-/// scanner.insertion_point_types (insert_url_params, insert_body_params,
-/// insert_cookies, insert_param_name, insert_http_headers,
-/// insert_entire_body, insert_url_path_folders, insert_url_path_filename).
-/// A key is stored only when switched off, so a configuration saved before
-/// a type existed loads with that type on, as in Burp's defaults.
-pub const INSERTION_TYPES: [(&str, &str); 8] = [
-    ("url", "URL parameter values"),
-    ("body", "Body parameter values"),
-    ("cookie", "Cookie parameter values"),
-    ("param_name", "Parameter name"),
-    ("header", "HTTP headers"),
-    ("entire_body", "Entire body"),
-    ("folder", "URL path folders"),
-    ("filename", "URL path filename"),
-];
+/// Burp's insertion point types, one table with the Settings label and the
+/// project key (defined next to the kind vocabulary in
+/// `webprobe_support::insertion`). A key is stored only when switched off,
+/// so a configuration saved before a type existed loads with that type on,
+/// as in Burp's defaults.
+pub use webprobe_support::insertion::INSERTION_TYPES;
 
 /// "Use nested insertion points" (AuditDefaults.json
 /// scanner.misc_insertion_point_options.use_nested_insertion_points, on by
@@ -123,10 +121,17 @@ pub const INSERTION_TYPES: [(&str, &str); 8] = [
 pub const NESTED_KEY: &str = "nested";
 pub const NESTED_LABEL: &str = "Use nested insertion points";
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScanConfig {
     /// Check ids (see `scan::check_catalogue`) that do not run.
     pub disabled_checks: BTreeSet<String>,
+    /// S-04: "Use static JavaScript analysis". Off unless the user turns
+    /// it on (Burp's `use_static_analysis`); it gates every check whose id
+    /// starts with [`crate::js_static::report::ID_PREFIX`].
+    pub static_js: bool,
+    /// Seconds the static analysis may spend on one item (Burp's
+    /// `max_static_time_per_item`, default 30); 0 runs none.
+    pub static_js_seconds: u64,
     /// Insertion point type keys (see [`INSERTION_TYPES`]) not attacked.
     pub disabled_insertion: BTreeSet<String>,
     /// Crawl limits for "Crawl and audit" scans.
@@ -134,6 +139,9 @@ pub struct ScanConfig {
     /// "Issues reported" from the scan configuration library (R-11); None
     /// runs every check, as before the library existed.
     pub issues: Option<webprobe_support::scan_filter::IssueFilter>,
+    /// Burp's project HTTP options (`http.http2.enable_http2`), kept in
+    /// this slot so `net::Shared` does not grow a field (ADR 0002 rule 2).
+    pub http: crate::burp_config::HttpOptions,
     /// BCheck definition sources loaded in the Extensions tab (R-14);
     /// parsed and validated when a scan starts. Every request a loaded
     /// check sends is scope-gated to the audited origin, but a check's
@@ -187,9 +195,34 @@ impl CrawlLimits {
     }
 }
 
+impl Default for ScanConfig {
+    fn default() -> Self {
+        ScanConfig {
+            disabled_checks: BTreeSet::new(),
+            static_js: false,
+            static_js_seconds: crate::js_static::report::DEFAULT_SECONDS,
+            disabled_insertion: BTreeSet::new(),
+            crawl: CrawlLimits::default(),
+            issues: None,
+            http: crate::burp_config::HttpOptions::default(),
+            bchecks: Vec::new(),
+        }
+    }
+}
+
 impl ScanConfig {
     pub fn check_enabled(&self, id: &str) -> bool {
+        if id.starts_with(crate::js_static::report::ID_PREFIX)
+            && !(self.static_js && self.static_js_seconds > 0)
+        {
+            return false;
+        }
         !self.disabled_checks.contains(id)
+    }
+
+    /// The time the static JavaScript analysis may spend on one item.
+    pub fn static_js_budget(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.static_js_seconds)
     }
 
     /// Whether checks for issue `name` run and report (see
@@ -215,6 +248,11 @@ impl ScanConfig {
         let d = CrawlLimits::default();
         ScanConfig {
             disabled_checks: s.disabled_checks.iter().cloned().collect(),
+            static_js: s.static_js_analysis,
+            static_js_seconds: s
+                .static_js_seconds
+                .unwrap_or(crate::js_static::report::DEFAULT_SECONDS)
+                .min(MAX_STATIC_JS_SECONDS),
             disabled_insertion: s.disabled_insertion_points.iter().cloned().collect(),
             crawl: CrawlLimits {
                 max_depth: s.crawl_max_depth.unwrap_or(d.max_depth).clamp(1, 50),
@@ -233,6 +271,7 @@ impl ScanConfig {
                     &serde_json::json!({"scanner": {"issues_reported": ir}}),
                 )
             }),
+            http: crate::burp_config::HttpOptions::default(),
             bchecks: s.bchecks.clone(),
         }
     }
@@ -240,6 +279,9 @@ impl ScanConfig {
     /// Write this configuration into a project's scanner section.
     pub fn save_into(&self, s: &mut ProjectScanner) {
         s.disabled_checks = self.disabled_checks.iter().cloned().collect();
+        s.static_js_analysis = self.static_js;
+        s.static_js_seconds = Some(self.static_js_seconds)
+            .filter(|n| *n != crate::js_static::report::DEFAULT_SECONDS);
         s.disabled_insertion_points = self.disabled_insertion.iter().cloned().collect();
         s.crawl_max_depth = Some(self.crawl.max_depth);
         s.crawl_max_locations = Some(self.crawl.max_locations);
@@ -259,18 +301,9 @@ impl ScanConfig {
     }
 }
 
-/// Burp's insertion point switches and WebProbe's keys for them
-/// ([`INSERTION_TYPES`]).
-pub(crate) const INSERTION_KEYS: [(&str, &str); 8] = [
-    ("insert_url_params", "url"),
-    ("insert_body_params", "body"),
-    ("insert_cookies", "cookie"),
-    ("insert_param_name", "param_name"),
-    ("insert_http_headers", "header"),
-    ("insert_entire_body", "entire_body"),
-    ("insert_url_path_folders", "folder"),
-    ("insert_url_path_filename", "filename"),
-];
+/// The longest static analysis time per item a setting may ask for: an
+/// hour (Burp's largest built-in value is 600).
+pub const MAX_STATIC_JS_SECONDS: u64 = 3600;
 
 pub(crate) const SPEEDS: [&str; 3] = ["fast", "normal", "thorough"];
 pub(crate) const ACCURACIES: [&str; 3] = [
@@ -293,10 +326,10 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
             selected: None,
         });
     let mut ipt = serde_json::Map::new();
-    for (burp, key) in INSERTION_KEYS {
+    for t in &INSERTION_TYPES {
         ipt.insert(
-            burp.into(),
-            serde_json::Value::Bool(c.insertion_enabled(key)),
+            t.burp.into(),
+            serde_json::Value::Bool(c.insertion_enabled(t.key)),
         );
     }
     let selected: Vec<serde_json::Value> = f
@@ -329,6 +362,10 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "select_individual_issues": f.selected.is_some(),
                 "selected_issues": selected,
             },
+            "javascript_analysis": {
+                "use_static_analysis": c.static_js,
+                "max_static_time_per_item": c.static_js_seconds,
+            },
             "insertion_point_types": serde_json::Value::Object(ipt),
             "misc_insertion_point_options": {"use_nested_insertion_points": c.insertion_enabled(NESTED_KEY)},
         },
@@ -339,6 +376,15 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
 mod tests {
     use super::*;
     use ProjectScanner;
+
+    #[test]
+    fn http2_is_on_until_the_project_turns_it_off() {
+        let shared = crate::net::Shared::new();
+        let http2 = |shared: &crate::net::Shared| shared_config(shared).lock().http.http2_enabled;
+        assert!(http2(&shared), "Burp's default is on");
+        shared_config(&shared).lock().http.http2_enabled = false;
+        assert!(!http2(&shared));
+    }
 
     #[test]
     fn round_trips_through_a_project_file() {
@@ -377,7 +423,7 @@ mod tests {
             "checks added later load on"
         );
         assert!(
-            INSERTION_TYPES.iter().all(|(k, _)| c.insertion_enabled(k))
+            INSERTION_TYPES.iter().all(|t| c.insertion_enabled(t.key))
                 && c.insertion_enabled(NESTED_KEY)
         );
         let odd = ProjectScanner {

@@ -15,7 +15,6 @@ pub fn passive_check(e: &HistEntry) -> Vec<ScanIssue> {
 pub fn passive_check_for(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
     let filter = crate::scan_config::shared_config(shared)
         .lock()
-        .unwrap()
         .issues
         .clone();
     passive_check_filtered(shared, e, filter.as_ref())
@@ -25,7 +24,7 @@ pub fn passive_check_for(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
 /// apply, but the issue selection is live passive's own
 /// (`Shared::live_passive_issues`), not the scan configuration's.
 pub fn passive_check_live(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
-    let filter = shared.live_passive_issues.lock().unwrap().clone();
+    let filter = shared.live_passive_issues.lock().clone();
     passive_check_filtered(shared, e, filter.as_ref())
 }
 
@@ -34,11 +33,13 @@ pub fn passive_check_filtered(
     e: &HistEntry,
     issues: Option<&webprobe_support::scan_filter::IssueFilter>,
 ) -> Vec<ScanIssue> {
-    let config = crate::scan_config::shared_config(shared)
-        .lock()
-        .unwrap()
-        .clone();
-    let mut v = passive_check_with(e, &|id| config.check_enabled(id), Some(&shared.passive));
+    let config = crate::scan_config::shared_config(shared).lock().clone();
+    let mut v = passive_check_budgeted(
+        e,
+        &|id| config.check_enabled(id),
+        Some(&shared.passive),
+        config.static_js_budget(),
+    );
     // R-11: "Issues reported" (passive scan type, individual selection).
     if let Some(f) = issues {
         v.retain(|i| webprobe_support::scan_filter::filter_allows(f, &i.name, false));
@@ -67,7 +68,19 @@ pub fn passive_check_with(
     enabled: &dyn Fn(&str) -> bool,
     state: Option<&crate::passive_state::PassiveState>,
 ) -> Vec<ScanIssue> {
-    let mut v = passive_checks::run_passive_in(e, enabled, state);
+    let default = std::time::Duration::from_secs(crate::js_static::report::DEFAULT_SECONDS);
+    passive_check_budgeted(e, enabled, state, default)
+}
+
+/// [`passive_check_with`] with the scan configuration's static JavaScript
+/// analysis time per item.
+pub fn passive_check_budgeted(
+    e: &HistEntry,
+    enabled: &dyn Fn(&str) -> bool,
+    state: Option<&crate::passive_state::PassiveState>,
+    static_js_budget: std::time::Duration,
+) -> Vec<ScanIssue> {
+    let mut v = passive_checks::run_passive_budgeted(e, enabled, state, static_js_budget);
     if !v.is_empty() {
         let ev = ScanEvidence::new(&e.req_raw, e.resp_raw.as_deref());
         for i in v.iter_mut().filter(|i| i.evidence.is_empty()) {

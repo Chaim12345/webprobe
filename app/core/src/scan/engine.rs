@@ -55,10 +55,7 @@ pub fn start_active_scan(
         return;
     }
     let (host, port) = net::split_h_p(&host_header, entry.port);
-    let config = crate::scan_config::shared_config(&shared)
-        .lock()
-        .unwrap()
-        .clone();
+    let config = crate::scan_config::shared_config(&shared).lock().clone();
     let points: Vec<InsertionPoint> = audit_points(&req, &config);
     if points.is_empty() {
         // Burp still runs its per-request and per-host checks (CORS,
@@ -177,7 +174,7 @@ pub fn start_active_scan(
                 "Scanner: active scan finished",
                 &[],
             );
-            let found = shared.issues.lock().map(|i| i.len()).unwrap_or(0);
+            let found = shared.issues.lock().len();
             crate::notice::toast(
                 crate::notice::Level::Success,
                 format!("Active scan finished. The report now holds {found} issue(s) in total"),
@@ -386,10 +383,7 @@ impl ExperimentalEngine {
         };
         let _tool = net::tool_scope("Scanner");
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let config = crate::scan_config::shared_config(shared)
-                .lock()
-                .unwrap()
-                .clone();
+            let config = crate::scan_config::shared_config(shared).lock().clone();
             let points = audit_points(&req, &config);
             let settings = checks::Settings {
                 speed: ScanSpeed::from_u8(shared.scan_speed.load(Ordering::SeqCst)),
@@ -521,19 +515,22 @@ pub fn pooled_oob(shared: &Shared, req_raw: &[u8]) -> Vec<(String, String, Strin
 /// work as in any scan) and run the stored checks over the batch's pairs.
 pub fn run_stored_stage_claimed(shared: &Arc<Shared>) {
     shared.scan.wait_idle(None);
-    if shared.stored.pairs().is_empty() {
+    // Nothing was submitted for storing: nothing can come back.
+    if !shared.stored.has_tokens() {
         return;
     }
     let Some(guard) = crate::scan_run::try_claim(&shared.scan) else {
         return;
     };
     shared.scan.done.store(0, Ordering::SeqCst);
-    shared
-        .scan
-        .total
-        .store(shared.stored.pairs().len() * 30, Ordering::SeqCst);
+    shared.scan.total.store(
+        shared.stored.pairs().len() * 30 + shared.stored.items().len(),
+        Ordering::SeqCst,
+    );
     let _tool = crate::net::tool_scope("Scanner");
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Pages audited before the item that stored into them.
+        checks::sweep_retrievals(shared);
         checks::run_stored_stage(shared)
     }));
     if run.is_err() {
@@ -986,6 +983,61 @@ impl Drop for StoredBatch {
     }
 }
 
+/// Most scripts fetched for one page.
+const MAX_MISSING_SCRIPTS: usize = 20;
+
+/// S-04: the same-origin external scripts of page `e` that are not among
+/// the scanned items yet, fetched now. Empty unless static JavaScript
+/// analysis is on. `seen` holds what is known or was already fetched.
+fn missing_scripts(
+    shared: &Arc<Shared>,
+    e: &HistEntry,
+    seen: &mut std::collections::HashSet<(String, u16, String)>,
+) -> Vec<HistEntry> {
+    if !crate::scan_config::shared_config(shared).lock().static_js {
+        return Vec::new();
+    }
+    let Some(response) = e.resp_raw.as_ref() else {
+        return Vec::new();
+    };
+    let request = String::from_utf8_lossy(&e.req_raw).into_owned();
+    let parts = util::parse_http(&e.req_raw);
+    let host_header = util::get_header(&parts.headers, "Host").unwrap_or_else(|| e.host.clone());
+    let mut out = Vec::new();
+    for src in crate::js_static::script_sources(response) {
+        if out.len() >= MAX_MISSING_SCRIPTS || shared.scan.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let Some(path) = same_origin_path(&src, e.https, &host_header, &e.path) else {
+            continue;
+        };
+        if !seen.insert((e.host.clone(), e.port, path.clone())) {
+            continue;
+        }
+        let raw = get_request_like(&request, &path).into_bytes();
+        let up = if e.https {
+            net::send_tls_raw(shared, &e.host, e.port, &raw)
+        } else {
+            net::send_raw(shared, &e.host, e.port, &raw)
+        };
+        let Some(resp) = up.resp else { continue };
+        let status = util::parse_http(&resp).status;
+        out.push(HistEntry {
+            id: 0,
+            method: "GET".into(),
+            host: e.host.clone(),
+            port: e.port,
+            https: e.https,
+            path,
+            status,
+            req_raw: raw.into(),
+            resp_raw: Some(resp.into()),
+            ..Default::default()
+        });
+    }
+    out
+}
+
 pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool) {
     let _stored = StoredBatch::open_with(shared, true);
     let _tool = crate::net::tool_scope("Scanner");
@@ -1011,7 +1063,6 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
         // same-origin request is re-issued as a crawl item.
         let engine = crate::scan_config::shared_config(shared)
             .lock()
-            .unwrap()
             .crawl
             .engine
             .clone();
@@ -1112,14 +1163,40 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
             &[Field::Count("items", items.len() as u64)],
         );
         shared.add_crawl_items(items.iter().cloned());
+        if let Some(step) = post_scan() {
+            step(shared, &items);
+        }
         let static_refs = crate::crawl::static_reference_corpus(&items);
+        // S-04: with static JavaScript analysis on, the same-origin scripts
+        // of the scanned pages that the crawl did not bring are fetched and
+        // analysed too (Burp's "request missing dependencies").
+        let known: std::collections::HashSet<(String, u16, String)> = items
+            .iter()
+            .map(|e| (e.host.clone(), e.port, e.path.clone()))
+            .collect();
+        let mut fetched = known.clone();
         for e in items.into_iter().filter(|e| {
             crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs)
         }) {
             if shared.scan.stop.load(Ordering::SeqCst) {
                 return;
             }
-            add_passive_issues(shared, passive_check_for(shared, &e));
+            // S-04: the page's external scripts first, so the page is
+            // analysed with them.
+            let mut passive = Vec::new();
+            for script in missing_scripts(shared, &e, &mut fetched) {
+                passive.extend(passive_check_for(shared, &script));
+                shared.add_crawl_items(std::iter::once(script));
+            }
+            passive.extend(passive_check_for(shared, &e));
+            // The same visibility rule add_passive_issues applies.
+            if !shared.extra_checks.load(Ordering::SeqCst) {
+                passive.retain(|i| {
+                    is_burp_issue(&i.name) || i.detail.contains("<p>Reported by the extension ")
+                });
+            }
+            shared.scan.collect(&passive);
+            add_passive_issues(shared, passive);
             let oob = pooled_oob(shared, &e.req_raw);
             start_active_scan(shared.clone(), e, &oob, &[]);
             // start_active_scan claims the scanner before it returns.

@@ -68,6 +68,16 @@ pub struct ApiConfig {
     pub keys: Vec<String>,
 }
 
+/// Keys must be a nonempty, printable single URL path segment. In particular,
+/// a blank key would authenticate a double-slash path, and CR/LF or a slash
+/// must never be interpolated into a Location response header.
+pub fn valid_api_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && !matches!(b, b'/' | b'?' | b'#' | b'\\'))
+}
+
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
@@ -81,38 +91,117 @@ impl Default for ApiConfig {
     }
 }
 
-/// Project options JSON, Burp's `proxy.request_listeners` shape. WebProbe
-/// has one listener, so it is the single array entry.
-pub fn export_project_options(listener: &ProxyListener) -> Value {
-    obj(vec![(
-        "proxy",
-        obj(vec![(
-            "request_listeners",
-            json!([{
-                "certificate_mode": "per_host",
-                "listen_mode": listener.listen_mode,
-                "listener_port": listener.port,
-                "running": listener.running,
-            }]),
-        )]),
-    )])
+/// Burp's project options `http` section. Only the fields WebProbe acts on
+/// are modelled; unknown keys are left alone on import.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpOptions {
+    /// `http.http2.enable_http2` (Burp's default: on). With it off the
+    /// Hidden HTTP/2 check does not run.
+    pub http2_enabled: bool,
 }
 
-/// Read a project options JSON into `listener`. Unknown sections and keys
-/// are ignored with a note in `notes` (like Burp's "not all settings could
-/// be restored" note). Scan-configuration sections (`scanner`, `crawler`)
-/// are skipped silently here: R-11's scan configuration model owns them,
-/// and the binaries route each --config-file through `scan_library` for
-/// those keys.
-pub fn apply_project_options(json: &Value, listener: &mut ProxyListener, notes: &mut Vec<String>) {
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self {
+            http2_enabled: true,
+        }
+    }
+}
+
+/// Project options JSON, Burp's `proxy.request_listeners` and
+/// `http.http2.enable_http2` shapes. WebProbe has one listener, so it is
+/// the single array entry.
+pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> Value {
+    obj(vec![
+        (
+            "proxy",
+            obj(vec![(
+                "request_listeners",
+                json!([{
+                    "certificate_mode": "per_host",
+                    "listen_mode": listener.listen_mode,
+                    "listener_port": listener.port,
+                    "running": listener.running,
+                }]),
+            )]),
+        ),
+        (
+            "http",
+            obj(vec![(
+                "http2",
+                obj(vec![("enable_http2", Value::Bool(http.http2_enabled))]),
+            )]),
+        ),
+    ])
+}
+
+/// The sub-trees of `options` named by dotted `paths` (Burp's
+/// `exportProjectOptionsAsJson("proxy.request_listeners")`), nested as in
+/// the source. No paths means everything; a path that names nothing is
+/// left out.
+pub fn select_paths(options: &Value, paths: &[String]) -> Value {
+    if paths.is_empty() {
+        return options.clone();
+    }
+    let mut out = Value::Object(serde_json::Map::new());
+    for path in paths {
+        let keys: Vec<&str> = path.split('.').filter(|k| !k.is_empty()).collect();
+        let mut found = options;
+        if keys.is_empty()
+            || !keys
+                .iter()
+                .all(|k| found.get(k).map(|v| found = v).is_some())
+        {
+            continue;
+        }
+        let mut slot = &mut out;
+        for (i, key) in keys.iter().enumerate() {
+            let map = slot.as_object_mut().expect("built as objects");
+            if i + 1 == keys.len() {
+                map.insert((*key).to_string(), found.clone());
+                break;
+            }
+            slot = map
+                .entry((*key).to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !slot.is_object() {
+                // A longer path under a value already copied whole.
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Read a project options JSON into `listener` and `http`. Unknown sections
+/// and keys are ignored with a note in `notes` (like Burp's "not all
+/// settings could be restored" note). Scan-configuration sections
+/// (`scanner`, `crawler`) are skipped silently here: R-11's scan
+/// configuration model owns them, and the binaries route each
+/// --config-file through `scan_library` for those keys.
+pub fn apply_project_options(
+    json: &Value,
+    listener: &mut ProxyListener,
+    http: &mut HttpOptions,
+    notes: &mut Vec<String>,
+) {
     let Some(root) = json.as_object() else {
         notes.push("config file is not a JSON object; ignored".to_string());
         return;
     };
     for section in root.keys() {
-        if section != "proxy" && section != "scanner" && section != "crawler" {
+        if !matches!(section.as_str(), "proxy" | "scanner" | "crawler" | "http") {
             notes.push(format!("unsupported section `{section}` ignored"));
         }
+    }
+    if let Some(enable) = root
+        .get("http")
+        .and_then(Value::as_object)
+        .and_then(|h| h.get("http2"))
+        .and_then(Value::as_object)
+        .and_then(|h2| get_bool(h2, "enable_http2"))
+    {
+        http.http2_enabled = enable;
     }
     let Some(proxy) = root.get("proxy").and_then(Value::as_object) else {
         return;
@@ -221,14 +310,37 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
         api.keys = keys
             .iter()
             .filter_map(Value::as_str)
+            .filter(|key| valid_api_key(key))
             .map(str::to_string)
             .collect();
+        if api.keys.len() != keys.len() {
+            notes.push("invalid API keys ignored (keys must be nonempty URL path segments)".into());
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_paths_keeps_named_sub_trees_nested() {
+        let all = export_project_options(&ProxyListener::default(), &HttpOptions::default());
+        assert_eq!(select_paths(&all, &[]), all);
+        let one = select_paths(&all, &["http.http2.enable_http2".to_string()]);
+        assert_eq!(one, json!({"http": {"http2": {"enable_http2": true}}}));
+        let two = select_paths(
+            &all,
+            &[
+                "proxy".to_string(),
+                "http.http2".to_string(),
+                "no.such".to_string(),
+            ],
+        );
+        assert_eq!(two["proxy"], all["proxy"]);
+        assert_eq!(two["http"]["http2"], all["http"]["http2"]);
+        assert!(two.get("no").is_none());
+    }
 
     /// The API defaults are Burp's: loopback only, port 1337, API key
     /// required (insecure_mode false).
@@ -250,8 +362,8 @@ mod tests {
         assert_eq!(l.listen_mode, "loopback_only");
     }
 
-    /// The project options JSON has Burp's proxy.request_listeners shape
-    /// and round-trips.
+    /// The project options JSON has Burp's proxy.request_listeners and
+    /// http.http2 shapes and round-trips.
     #[test]
     fn project_options_round_trip() {
         let listener = ProxyListener {
@@ -259,7 +371,10 @@ mod tests {
             running: false,
             listen_mode: "all_interfaces".to_string(),
         };
-        let json = export_project_options(&listener);
+        let http = HttpOptions {
+            http2_enabled: false,
+        };
+        let json = export_project_options(&listener, &http);
         assert_eq!(
             json["proxy"]["request_listeners"][0]["listener_port"],
             json!(8081)
@@ -268,11 +383,37 @@ mod tests {
             json["proxy"]["request_listeners"][0]["running"],
             Value::Bool(false)
         );
+        assert_eq!(json["http"]["http2"]["enable_http2"], Value::Bool(false));
         let mut back = ProxyListener::default();
+        let mut back_http = HttpOptions::default();
         let mut notes = Vec::new();
-        apply_project_options(&json, &mut back, &mut notes);
+        apply_project_options(&json, &mut back, &mut back_http, &mut notes);
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(back, listener);
+        assert_eq!(back_http, http);
+    }
+
+    /// Burp's project option `http.http2.enable_http2` is read from the
+    /// project options JSON (S-05).
+    #[test]
+    fn http2_enable_setting_is_read_from_project_options() {
+        let json = json!({"http": {"http2": {"enable_http2": false}}});
+        let mut listener = ProxyListener::default();
+        let mut http = HttpOptions::default();
+        let mut notes = Vec::new();
+        apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        assert!(!http.http2_enabled, "off is applied");
+        assert!(notes.is_empty(), "http is a supported section: {notes:?}");
+
+        // A file without the key leaves the default (on) alone.
+        let mut http = HttpOptions::default();
+        apply_project_options(
+            &json!({"http": {"http1": {"enable_keep_alive": false}}}),
+            &mut listener,
+            &mut http,
+            &mut notes,
+        );
+        assert!(http.http2_enabled);
     }
 
     /// Unknown sections are noted; scan-configuration sections are skipped
@@ -286,8 +427,9 @@ mod tests {
             "proxy": {"request_listeners": [{"listener_port": 9090}]},
         });
         let mut listener = ProxyListener::default();
+        let mut http = HttpOptions::default();
         let mut notes = Vec::new();
-        apply_project_options(&json, &mut listener, &mut notes);
+        apply_project_options(&json, &mut listener, &mut http, &mut notes);
         assert_eq!(listener.port, 9090);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("target"));
@@ -299,8 +441,9 @@ mod tests {
     fn last_listener_wins() {
         let json = json!({"proxy": {"request_listeners": [{"listener_port": 8081}, {"listener_port": 8082, "running": false}]}});
         let mut listener = ProxyListener::default();
+        let mut http = HttpOptions::default();
         let mut notes = Vec::new();
-        apply_project_options(&json, &mut listener, &mut notes);
+        apply_project_options(&json, &mut listener, &mut http, &mut notes);
         assert_eq!(listener.port, 8082);
         assert!(!listener.running);
     }
@@ -340,6 +483,19 @@ mod tests {
         apply_user_options(&json, &mut api, &mut notes);
         assert_eq!(api.listen_mode, "loopback_only");
         assert_eq!(notes.len(), 2, "{notes:?}");
+    }
+
+    #[test]
+    fn import_rejects_blank_and_invalid_api_keys_without_echoing_them() {
+        let input = json!({"user_options": {"misc": {"api": {
+            "keys": ["", "   ", "has/slash", "good-key"]
+        }}}});
+        let mut api = ApiConfig::default();
+        let mut notes = Vec::new();
+        apply_user_options(&input, &mut api, &mut notes);
+        assert_eq!(api.keys, vec!["good-key"]);
+        assert!(!notes.is_empty());
+        assert!(!notes.join(" ").contains("good-key"));
     }
 
     /// API keys import and export, but are never logged: the notes carry

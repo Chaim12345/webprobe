@@ -15,7 +15,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     // A WebSocket Repeater tab has its own view.
     let ws_session = {
-        let reps = app.shared.repeaters.lock().unwrap();
+        let reps = app.shared.repeaters.lock();
         reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))
             .and_then(|r| r.ws)
     };
@@ -26,7 +26,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
 
     let busy = app.shared.rep.is_busy();
     let (target, result_line, https) = {
-        let reps = app.shared.repeaters.lock().unwrap();
+        let reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
         let r = &reps[i];
         let host = util::get_header(&util::parse_http(r.request.as_bytes()).headers, "Host")
@@ -99,7 +99,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         }
         // Burp's per-tab request history.
         let (pos, len) = {
-            let reps = app.shared.repeaters.lock().unwrap();
+            let reps = app.shared.repeaters.lock();
             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
             (reps[i].hist_pos, reps[i].history.len())
         };
@@ -110,7 +110,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             .add_enabled(!busy && pos + 1 < len, egui::Button::new(">"))
             .on_hover_text("Next request");
         if back.clicked() || fwd.clicked() {
-            let mut reps = app.shared.repeaters.lock().unwrap();
+            let mut reps = app.shared.repeaters.lock();
             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
             let r = &mut reps[i];
             r.hist_pos = if back.clicked() {
@@ -158,8 +158,8 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                 let i = app
                     .repeater
                     .sel
-                    .min(app.shared.repeaters.lock().unwrap().len().saturating_sub(1));
-                let mut reps = app.shared.repeaters.lock().unwrap();
+                    .min(app.shared.repeaters.lock().len().saturating_sub(1));
+                let mut reps = app.shared.repeaters.lock();
                 let r = &mut reps[i];
                 egui::Grid::new("rep_target").num_columns(2).show(ui, |ui| {
                     ui.label("Host:");
@@ -197,7 +197,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     );
 
     let resp = {
-        let reps = app.shared.repeaters.lock().unwrap();
+        let reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
         reps[i].response.clone()
     };
@@ -227,9 +227,9 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     let i = app
                         .repeater
                         .sel
-                        .min(app.shared.repeaters.lock().unwrap().len().saturating_sub(1));
+                        .min(app.shared.repeaters.lock().len().saturating_sub(1));
                     let (mut text, has_resp) = {
-                        let reps = app.shared.repeaters.lock().unwrap();
+                        let reps = app.shared.repeaters.lock();
                         (reps[i].request.clone(), reps[i].response.is_some())
                     };
                     app.repeater.req_pane.live_url_encode = app.rops.url_encode_live;
@@ -237,7 +237,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     let rops = &mut app.rops;
                     let ext_shared = app.shared.clone();
                     let (rep_service, rep_text) = {
-                        let reps = app.shared.repeaters.lock().unwrap();
+                        let reps = app.shared.repeaters.lock();
                         (
                             webprobe_core::ext_host::HttpService::new(
                                 &reps[i].host,
@@ -249,9 +249,45 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     };
                     // Requests extension actions/editors gave back for this tab
                     // (they run off the UI thread and arrive on a later frame).
-                    let ext_target =
-                        format!("Repeater:{}", app.shared.repeaters.lock().unwrap()[i].id);
+                    let ext_target = format!("Repeater:{}", app.shared.repeaters.lock()[i].id);
                     let ext_edit = crate::ext_menu::take_edit(&ext_target);
+                    // Extension hotkeys of the message editor, while its text
+                    // has the keyboard (as of the last frame). Asked before
+                    // the editor is drawn, so a hotkey is not also typed
+                    // into it (Ctrl+U deletes to the start of the line).
+                    // The selection is located as for the menu: by its
+                    // first occurrence in the request.
+                    if app.repeater.req_pane.focused {
+                        let current = text.clone();
+                        let sel = app.repeater.req_pane.sel.and_then(|(a, b)| {
+                            (a < b).then(|| current.chars().skip(a).take(b - a).collect::<String>())
+                        });
+                        crate::ext_menu::hotkeys(
+                            ui,
+                            &ext_shared,
+                            "HTTP_MESSAGE_EDITOR",
+                            Some(&ext_target),
+                            || {
+                                let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+                                let raw = crlf(&current);
+                                let (start, end) = sel
+                                    .as_deref()
+                                    .map(crlf)
+                                    .and_then(|s| raw.find(&s).map(|a| (a, a + s.len())))
+                                    .unwrap_or((0, 0));
+                                Some(webprobe_core::ext_host::MenuContext {
+                                    tool: "Repeater".into(),
+                                    invocation: "MESSAGE_EDITOR_REQUEST".into(),
+                                    messages: vec![webprobe_core::ext_host::MenuMessage {
+                                        request: raw.into_bytes(),
+                                        response: None,
+                                        service: rep_service.clone(),
+                                    }],
+                                    editor: Some(("REQUEST".into(), start, end, start)),
+                                })
+                            },
+                        );
+                    }
                     let mut menu = |ui: &mut Ui, sel: Option<String>| {
                         if let Some(a) = crate::repeater_ops::request_menu(
                             ui,
@@ -302,11 +338,11 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         body_h,
                         Some(&mut menu),
                     ) {
-                        app.shared.repeaters.lock().unwrap()[i].request = text;
+                        app.shared.repeaters.lock()[i].request = text;
                     }
                     // An extension action that set the editor's request.
                     if let Some(raw) = ext_edit {
-                        app.shared.repeaters.lock().unwrap()[i].request =
+                        app.shared.repeaters.lock()[i].request =
                             String::from_utf8_lossy(&raw).into_owned();
                     }
                 });
@@ -337,7 +373,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             egui::Stroke::new(1.0, theme::line()),
                         );
                         let req = {
-                            let reps = app.shared.repeaters.lock().unwrap();
+                            let reps = app.shared.repeaters.lock();
                             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
                             reps[i].request.clone()
                         };
@@ -350,7 +386,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             &mut app.insp_state,
                             true,
                         ) {
-                            let mut reps = app.shared.repeaters.lock().unwrap();
+                            let mut reps = app.shared.repeaters.lock();
                             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
                             reps[i].request = String::from_utf8_lossy(&new).into_owned();
                         }
@@ -419,24 +455,36 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
 }
 
 /// Burp's "Update Content-Length" (the engine's `util::update_content_length`).
+///
+/// The length is that of the bytes that will be sent: a binary body shows
+/// in the editor as lossy text, which is longer than the body (AR-09).
 pub(crate) fn update_content_length(req: &str) -> String {
-    String::from_utf8_lossy(&util::update_content_length(req.as_bytes())).into_owned()
+    let wire = util::update_content_length(&util::restore_binary_body(req.as_bytes()));
+    let (Some(head), Some(body)) = (
+        wire.windows(4).position(|w| w == b"\r\n\r\n"),
+        req.find("\r\n\r\n"),
+    ) else {
+        return String::from_utf8_lossy(&wire).into_owned();
+    };
+    // The new head with the editor's own body text, so the remembered
+    // bytes of that text are still found when the request is sent.
+    format!("{}{}", String::from_utf8_lossy(&wire[..head]), &req[body..])
 }
 
 pub(crate) fn repeater_send(app: &mut App) {
     if app.repeater.update_cl {
-        let mut reps = app.shared.repeaters.lock().unwrap();
+        let mut reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
         let fixed = update_content_length(&reps[i].request);
         reps[i].request = fixed;
     }
-    let reps_len = app.shared.repeaters.lock().unwrap().len();
+    let reps_len = app.shared.repeaters.lock().len();
     let i = app.repeater.sel.min(reps_len.saturating_sub(1));
     // Burp sends to the tab's Target; the Host header is just a header (so
     // Host header attacks reach the real server). Only a tab without a
     // target falls back to the Host header, which then becomes its target.
     let (tab_id, request, h, p, https) = {
-        let mut reps = app.shared.repeaters.lock().unwrap();
+        let mut reps = app.shared.repeaters.lock();
         let r = &mut reps[i];
         if r.host.trim().is_empty() {
             let parts = util::parse_http(r.request.as_bytes());
@@ -481,13 +529,7 @@ pub(crate) fn repeater_send(app: &mut App) {
         // A streaming response shows in the tab as it arrives.
         let progress = |bytes: &[u8], restart: bool| {
             sh.rep.finish_partial(r#gen, || {
-                if let Some(r) = sh
-                    .repeaters
-                    .lock()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|r| r.id == tab_id)
-                {
+                if let Some(r) = sh.repeaters.lock().iter_mut().find(|r| r.id == tab_id) {
                     let shown = r.response.get_or_insert_with(Vec::new);
                     if restart {
                         shown.clear();
@@ -524,7 +566,7 @@ pub(crate) fn repeater_send(app: &mut App) {
         // Cancel cannot slip in between.
         let mut line = String::new();
         let finished = sh.rep.finish_with(r#gen, || {
-            let mut reps = sh.repeaters.lock().unwrap();
+            let mut reps = sh.repeaters.lock();
             let target = reps.iter_mut().find(|r| r.id == tab_id);
             if let Some(r) = target {
                 r.response = up.resp.clone();
@@ -571,13 +613,7 @@ pub(crate) fn repeater_send(app: &mut App) {
 pub(crate) fn cancel_repeater_send(shared: &net::Shared) {
     if let Some(tab) = shared.rep.cancel() {
         // The status line the user sees is the tab's.
-        if let Some(r) = shared
-            .repeaters
-            .lock()
-            .unwrap()
-            .iter_mut()
-            .find(|r| r.id == tab)
-        {
+        if let Some(r) = shared.repeaters.lock().iter_mut().find(|r| r.id == tab) {
             r.result_line = "Request cancelled".into();
         }
     }

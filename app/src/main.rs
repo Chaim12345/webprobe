@@ -7,6 +7,7 @@ use webprobe_core::analysis;
 use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
+mod bambda_tables;
 mod bambda_ui;
 use webprobe_core::collaborator;
 use webprobe_core::compare;
@@ -426,7 +427,7 @@ impl App {
             ));
         }
         mirror_history(&mut self.logger, &mut self.log_seen, &rows);
-        let sent = std::mem::take(&mut *self.shared.tool_log.lock().unwrap());
+        let sent = std::mem::take(&mut *self.shared.tool_log.lock());
         mirror_tool_log(&mut self.logger, sent);
     }
 }
@@ -509,11 +510,10 @@ fn autosave_enabled() -> bool {
 fn autosave_signature(app: &App) -> (usize, usize, usize) {
     (
         app.shared.history.len(),
-        app.shared.issues.lock().unwrap().len(),
+        app.shared.issues.lock().len(),
         app.shared
             .repeaters
             .lock()
-            .unwrap()
             .iter()
             .map(|r| r.history.len() + r.request.len())
             .sum(),
@@ -531,7 +531,7 @@ impl eframe::App for App {
         webprobe_core::net::intercept_release_all(&self.shared, false);
         tools::close_launched_browsers(&self.shared);
         if autosave_enabled() && autosave_signature(self) != (0, 0, 0) {
-            tools::save_project(self, true);
+            let _ = tools::save_project(self, true);
         }
         recovery::shutdown(self);
     }
@@ -629,7 +629,7 @@ impl eframe::App for App {
                             out.len()
                         ));
                         // verify a request rule was applied if one was preloaded
-                        if !sh.mr_request.lock().unwrap().is_empty() {
+                        if !sh.mr_request.lock().is_empty() {
                             std::thread::sleep(std::time::Duration::from_millis(500));
                             let hit = sh
                                 .history
@@ -675,7 +675,7 @@ impl eframe::App for App {
             if self.shot_added {
                 let mut finished = false;
                 if let Some(done) = &self.grab_done {
-                    finished = *done.lock().unwrap();
+                    finished = *done.lock();
                 }
                 if !finished && self.frames > 400 {
                     tracing::warn!(target: "webprobe", event_code = "ui.screenshot.timeout", "Screenshot paint callback timed out");
@@ -759,7 +759,7 @@ fn schedule_grab(
                 _ => false,
             }
         };
-        *done.lock().unwrap() = ok;
+        *done.lock() = ok;
     });
     painter.add(egui::PaintCallback {
         rect,
@@ -814,6 +814,7 @@ impl App {
             hist_table: table::TableState {
                 sort_col: 0,
                 sort_asc: false,
+                sortable: true,
                 ..Default::default()
             },
             hist_filter: history_filter::HistoryFilter::default(),
@@ -821,9 +822,9 @@ impl App {
             hist_cache_len: 0,
             hist_cache_key: String::new(),
             hist_cache_truncated: false,
-            scan_table: table::TableState::new(),
-            intr_table: table::TableState::new(),
-            target_table: table::TableState::new(),
+            scan_table: table::TableState::sorted(),
+            intr_table: table::TableState::sorted(),
+            target_table: table::TableState::sorted(),
             toasts: feedback::Toasts::new(),
             shortcuts: shortcuts::Shortcuts::load(),
             palette: shortcuts::Palette {
@@ -851,9 +852,15 @@ impl App {
             hist_window_open: false,
             hist_window_filter: String::new(),
             hist_window_table: table::TableState::default(),
-            ext_sub: 0,
+            // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
+            // start (scripted runs and screenshots, like WEBPROBE_TAB).
+            ext_sub: std::env::var("WEBPROBE_EXT_PAGE")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n < 6)
+                .unwrap_or(0),
             ext_sel: None,
-            ext_table: table::TableState::default(),
+            ext_table: table::TableState::sorted(),
             ext_detail: 0,
             ext_add_open: false,
             ext_add_path: String::new(),
@@ -871,11 +878,11 @@ impl App {
                 ..Default::default()
             },
             log_on: true,
-            log_table: table::TableState::default(),
+            log_table: table::TableState::sorted(),
             log_req_pane: msgpane::PaneState::default(),
             log_resp_pane: msgpane::PaneState::default(),
             org_search: String::new(),
-            org_table: table::TableState::default(),
+            org_table: table::TableState::sorted(),
             org_req_pane: msgpane::PaneState::default(),
             org_resp_pane: msgpane::PaneState::default(),
             org_tab: 0,
@@ -918,7 +925,7 @@ impl App {
             dash_task: 1,
             dash_sub: 0,
             dash_search: String::new(),
-            dash_items_table: table::TableState::default(),
+            dash_items_table: table::TableState::sorted(),
             new_scan_open: false,
             new_scan_urls: String::new(),
             new_scan_type: 0,
@@ -1026,6 +1033,8 @@ fn load_startup_extensions(
     // WEBPROBE_NO_EXTENSIONS=1 (QA runs).
     if env("WEBPROBE_NO_EXTENSIONS").is_none() {
         webprobe_core::ext_store::load_all(shared);
+        // S-03: the enabled active Bambda scan checks run as extensions.
+        webprobe_core::bambda_active::load_enabled_in_background(shared);
     }
 }
 
@@ -1163,6 +1172,7 @@ fn main() {
     // API keys are never logged). Scan-configuration keys go through R-11's
     // model: each --config-file is one library entry, overlaid in order.
     let mut listener = burp_config::ProxyListener::default();
+    let mut http = burp_config::HttpOptions::default();
     let mut api = burp_config::ApiConfig::default();
     let mut scan_configs: Vec<webprobe_core::scan_library::LibraryConfig> = Vec::new();
     let read_config = |path: &str| -> String {
@@ -1171,14 +1181,18 @@ fn main() {
             std::process::exit(1);
         })
     };
+    // Whether a --config-file named http.http2.enable_http2: only then does
+    // it override the value a restored project saved.
+    let mut http_explicit = false;
     for f in &config_files {
         let text = read_config(f);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
             eprintln!("{f}: not a JSON object: {e}");
             std::process::exit(1);
         });
+        http_explicit |= json.pointer("/http/http2/enable_http2").is_some();
         let mut notes = Vec::new();
-        burp_config::apply_project_options(&json, &mut listener, &mut notes);
+        burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
         for n in notes {
             eprintln!("{f}: {n}");
         }
@@ -1204,12 +1218,10 @@ fn main() {
         }
     }
 
-    // The scanner registers its hooks so net's live crawl / passive audit
-    // work without net naming scan (issue #38).
-    webprobe_core::scan::register_scan_hooks();
-    webprobe_core::scan::register_task_ops();
-    webprobe_core::scan::register_type_checks();
-    webprobe_core::headless::register_browser_crawl();
+    // One registration call for every seam between the engine and this
+    // front end (AR-10): scanner hooks, task operations, check catalogue and
+    // the browser crawl driver.
+    webprobe_core::register_runtime();
     let shared = net::Shared::new();
     if let Some(p) = std::env::var("WEBPROBE_PORT")
         .ok()
@@ -1225,6 +1237,10 @@ fn main() {
     // listener toggle is the UI for it.
     if !config_files.is_empty() {
         shared.proxy_port.store(listener.port, Ordering::SeqCst);
+        webprobe_core::scan_config::shared_config(&shared)
+            .lock()
+            .http
+            .http2_enabled = http.http2_enabled;
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
         }
@@ -1235,14 +1251,14 @@ fn main() {
             eprintln!("not applied by WebProbe: {line}");
         }
         let slot = scan_config::shared_config(&shared);
-        let base = slot.lock().unwrap().clone();
+        let base = slot.lock().clone();
         let applied = webprobe_core::scan_library::apply(
             &refs,
             &base,
             shared.scan_speed.load(Ordering::SeqCst),
             shared.scan_accuracy.load(Ordering::SeqCst),
         );
-        *slot.lock().unwrap() = applied.config;
+        *slot.lock() = applied.config;
         shared.scan_speed.store(applied.speed, Ordering::SeqCst);
         shared
             .scan_accuracy
@@ -1261,7 +1277,7 @@ fn main() {
             }
         }
     }
-    *shared.api_config.lock().unwrap() = api;
+    *shared.api_config.lock() = api;
     let mut collab_state = collaborator::CollaboratorState::new();
     if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")
         .ok()
@@ -1330,7 +1346,8 @@ fn main() {
         let m = parts.next().unwrap_or_default().to_string();
         let r = parts.next().unwrap_or_default().to_string();
         if !m.is_empty() {
-            shared.mr_request.lock().unwrap().push(rules::MrRule {
+            let mut list = shared.mr_request.lock().rules().to_vec();
+            list.push(rules::MrRule {
                 enabled: true,
                 match_: m,
                 replacement: r,
@@ -1338,6 +1355,8 @@ fn main() {
                 is_regex: false,
                 scope: rules::MrScope::RequestHeader,
             });
+            *shared.mr_request.lock() =
+                std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(list));
         }
     }
     load_startup_extensions(&shared, disable_extensions, |k| std::env::var(k).ok());
@@ -1439,6 +1458,14 @@ fn main() {
     // J-02: an unclean previous exit asks first (recovery::startup).
     if autosave_enabled() && recovery::startup(&mut app) {
         tools::restore_project(&mut app, true);
+        // The command line is the later, explicit source: it wins over the
+        // setting the project was saved with.
+        if http_explicit {
+            webprobe_core::scan_config::shared_config(&app.shared)
+                .lock()
+                .http
+                .http2_enabled = http.http2_enabled;
+        }
         app.autosave_sig = autosave_signature(&app);
     }
     // Burp opens on its project chooser. Not when a recovery prompt is
@@ -1460,7 +1487,7 @@ fn main() {
     // the R-12 group UI screenshot check.
     if std::env::var("WEBPROBE_SEED_REP_GROUP").is_ok() {
         {
-            let mut reps = app.shared.repeaters.lock().unwrap();
+            let mut reps = app.shared.repeaters.lock();
             reps.clear();
             for (n, path) in [(1, "/login"), (2, "/login/step2"), (3, "/account")] {
                 let id = app.shared.rep.new_tab_id();
@@ -1477,14 +1504,7 @@ fn main() {
                 reps.push(tab);
             }
         }
-        let mut order: Vec<u64> = app
-            .shared
-            .repeaters
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.id)
-            .collect();
+        let mut order: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
         let gid = app.shared.rep.new_tab_id();
         let members = order[..2].to_vec();
         webprobe_core::send_group::create_group(
@@ -1554,24 +1574,17 @@ mod tests {
 
     #[test]
     fn disable_extensions_blocks_all_startup_sources() {
-        let shared = net::Shared::new();
+        let shared = net::Shared::in_memory();
         load_startup_extensions(&shared, true, |key| {
             panic!("disabled extensions must not inspect startup source {key}")
         });
         ext_host::with_host(&shared, |host| assert!(host.extensions.is_empty()));
-        assert!(
-            !shared
-                .events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| e.contains("extension"))
-        );
+        assert!(!shared.events.lock().iter().any(|e| e.contains("extension")));
     }
 
     #[test]
     fn enabled_startup_can_load_example_hook() {
-        let shared = net::Shared::new();
+        let shared = net::Shared::in_memory();
         load_startup_extensions(&shared, false, |key| match key {
             "WEBPROBE_EXT_TEST" | "WEBPROBE_NO_EXTENSIONS" => Some("1".into()),
             _ => None,

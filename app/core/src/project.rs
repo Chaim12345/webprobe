@@ -373,9 +373,42 @@ pub struct ProjectRepeater {
     /// text view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_b64: Option<String>,
+    /// The exact request body bytes (base64) when `request` holds only a
+    /// lossy text view of a captured binary body (AR-09). Restored on load,
+    /// so the tab still sends the captured bytes after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_b64: Option<String>,
 }
 
 impl ProjectRepeater {
+    /// `request_body_b64` for a tab's editor text: the captured body bytes
+    /// when the text is their lossy view, else `None`.
+    pub fn encode_request_body(request: &str) -> Option<String> {
+        crate::util::binary_body_of(request.as_bytes()).map(|b| crate::util::b64_encode(&b))
+    }
+
+    /// Make a loaded tab send its captured binary body again: the saved
+    /// bytes are registered for the tab's text. Nothing happens when the
+    /// tab has none, or when the bytes no longer match the text (the file
+    /// was edited by hand).
+    pub fn restore_request_body(&self) {
+        let Some(body) = self
+            .request_body_b64
+            .as_deref()
+            .and_then(|b| crate::util::b64_decode(b).ok())
+        else {
+            return;
+        };
+        let Some(head_end) = self.request.find("\r\n\r\n") else {
+            return;
+        };
+        if String::from_utf8_lossy(&body) != self.request[head_end + 4..] {
+            return;
+        }
+        let raw = [&self.request.as_bytes()[..head_end + 4], body.as_slice()].concat();
+        crate::util::remember_binary_body(&raw);
+    }
+
     /// `response` and `response_b64` for raw response bytes.
     pub fn encode_response(bytes: Option<&[u8]>) -> (Option<String>, Option<String>) {
         match bytes.map(encode_message) {
@@ -544,6 +577,9 @@ pub struct ProjectLoggerEntry {
     pub request: String,
     pub response: Option<String>,
     pub note: Option<String>,
+    /// Row highlight, an index into Burp's nine highlight colours.
+    #[serde(default)]
+    pub highlight: Option<u8>,
     #[serde(default)]
     pub req_len: usize,
     #[serde(default)]
@@ -567,6 +603,12 @@ pub struct ProjectOrganizerItem {
     /// Owning collection id; 0 (default) is the Inbox.
     #[serde(default)]
     pub collection: u64,
+    /// NEW, IN_PROGRESS, POSTPONED, DONE or IGNORED; empty reads as NEW.
+    #[serde(default)]
+    pub status: String,
+    /// Row highlight, an index into Burp's nine highlight colours.
+    #[serde(default)]
+    pub highlight: Option<u8>,
 }
 
 /// A named Organizer collection.
@@ -777,6 +819,10 @@ pub struct ProjectProxy {
     /// their own in `listeners`.
     #[serde(default = "yes", rename = "enable_http2")]
     pub listener_http2: bool,
+    /// Upstream HTTP/2 (Burp's project_options.http.http2.enable_http2,
+    /// default on). With it off the Hidden HTTP/2 check does not run.
+    #[serde(default = "yes")]
+    pub http2_enabled: bool,
     /// WebSocket match and replace (Burp's proxy.ws_match_replace_rules).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ws_match_replace_rules: Vec<crate::ws_rules::WsRule>,
@@ -801,6 +847,7 @@ impl Default for ProjectProxy {
             tls_pass_through: Vec::new(),
             streaming_responses: crate::streaming::StreamSettings::default(),
             listener_http2: true,
+            http2_enabled: true,
             ws_match_replace_rules: Vec::new(),
             ws_match_replace_disable_out_of_scope: false,
             ws_intercept_in_scope_only: false,
@@ -1426,6 +1473,17 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
 /// and then renamed into place, so a failed write leaves the previous project
 /// intact.
 pub fn save(path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
+    save_impl(path, data, false)
+}
+
+/// Atomically install a new project without replacing an existing path. This
+/// is suitable for headless output, which does not restore the other project
+/// sections. Even a file created after an initial existence check is safe.
+pub fn save_new(path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
+    save_impl(path, data, true)
+}
+
+fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
     let temporary = temporary_path(path)?;
     // First run: the default project lives in the per-user data directory,
     // which does not exist yet. Create it so autosave works instead of
@@ -1500,12 +1558,23 @@ pub fn save(path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
         });
     }
 
-    if let Err(source) = std::fs::rename(&temporary, path) {
+    // A hard link atomically creates the destination only if it does not
+    // exist, including a dangling symlink. The temporary file is on the same
+    // filesystem as the destination. Ordinary saves still replace by rename.
+    let installed = if new_only {
+        std::fs::hard_link(&temporary, path)
+    } else {
+        std::fs::rename(&temporary, path)
+    };
+    if let Err(source) = installed {
         let _ = std::fs::remove_file(&temporary);
         return Err(ProjectError::Replace {
             path: path.to_path_buf(),
             source,
         });
+    }
+    if new_only {
+        let _ = std::fs::remove_file(&temporary);
     }
 
     // Persist the directory entry too; best effort, the file data is already
@@ -1558,7 +1627,7 @@ fn run_save(path: &std::path::Path, data: &ProjectData, done: SaveDone) {
 /// `done` is dropped).
 pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: SaveDone) {
     let (lock, cv) = saver();
-    let mut s = lock.lock().unwrap();
+    let mut s = lock.lock();
     if let Some(slot) = s.pending.iter_mut().find(|(p, _, _)| *p == path) {
         *slot = (path, data, done);
     } else {
@@ -1578,7 +1647,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
             fn drop(&mut self) {
                 if std::thread::panicking() {
                     let (lock, cv) = saver();
-                    let mut s = lock.lock().unwrap();
+                    let mut s = lock.lock();
                     s.busy = false;
                     cv.notify_all();
                 }
@@ -1587,7 +1656,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
         let _guard = OnPanic;
         loop {
             let job = {
-                let mut s = lock.lock().unwrap();
+                let mut s = lock.lock();
                 match s.pending.pop_front() {
                     Some(job) => job,
                     None => {
@@ -1608,13 +1677,13 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
         // No thread: save on this one rather than lose the snapshot.
         tracing::warn!(target: "webprobe", event_code = "project.save.thread_failed", "Project-save worker unavailable; saving inline");
         loop {
-            let job = lock.lock().unwrap().pending.pop_front();
+            let job = lock.lock().pending.pop_front();
             match job {
                 Some((path, data, done)) => run_save(&path, &data, done),
                 None => break,
             }
         }
-        let mut s = lock.lock().unwrap();
+        let mut s = lock.lock();
         s.busy = false;
         cv.notify_all();
     }
@@ -1623,7 +1692,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
 /// Block until no save is queued or running.
 pub fn wait_for_saves() {
     let (lock, cv) = saver();
-    let mut s = lock.lock().unwrap();
+    let mut s = lock.lock();
     while s.busy {
         s = cv.wait(s).unwrap_or_else(|p| p.into_inner());
     }
@@ -1665,6 +1734,39 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
 
 /// Render a project document as a string (header plus JSON), for tests and
 /// clipboard export.
+/// AR-02: what the engine itself holds, as project data: proxy history,
+/// scanner issues, the crawled site map and its links, WebSocket history
+/// and the cookie jar. The desktop adds its own state (tabs, settings,
+/// layout) on top; a headless run has nothing more to add.
+pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
+    ProjectData {
+        history: shared
+            .history
+            .snapshot()
+            .iter()
+            .map(ProjectHistory::from_entry)
+            .collect(),
+        issues: shared
+            .issues
+            .lock()
+            .iter()
+            .map(ProjectIssue::from_issue)
+            .collect(),
+        crawl_items: shared
+            .crawl_items
+            .snapshot()
+            .iter()
+            .map(ProjectHistory::from_entry)
+            .collect(),
+        site_links: shared.site_links.lock().iter().cloned().collect(),
+        websockets: shared
+            .ws_history
+            .with_rows(|rows| rows.iter().map(ProjectWebsocket::from_entry).collect()),
+        cookie_jar: Some(ProjectCookieJar::from_jar(&shared.cookie_jar.lock())),
+        ..Default::default()
+    }
+}
+
 pub fn export_json(data: &ProjectData) -> Result<String, ProjectError> {
     let bytes = document_bytes(data)?;
     String::from_utf8(bytes).map_err(|source| ProjectError::DocumentNotUtf8 { source })
@@ -1932,6 +2034,7 @@ mod tests {
                 response: Some("HTTP/1.1 200 OK\r\n\r\n".into()),
                 result_line: "200 OK".into(),
                 response_b64: None,
+                request_body_b64: None,
             }],
             repeater_groups: Vec::new(),
             issues: vec![ProjectIssue {
@@ -1985,6 +2088,7 @@ mod tests {
                 request: "POST /v1/items HTTP/1.1\r\n\r\n{\"a\":1}".into(),
                 response: Some("HTTP/1.1 201 Created\r\n\r\n{}".into()),
                 note: Some("logger note".into()),
+                highlight: Some(3),
                 req_len: 30,
                 resp_len: 27,
                 mime: "JSON".into(),
@@ -1999,6 +2103,8 @@ mod tests {
                 response: Some("HTTP/1.1 403 Forbidden\r\n\r\n".into()),
                 comment: "check auth bypass".into(),
                 collection: 0,
+                status: "DONE".into(),
+                highlight: Some(1),
             }],
             organizer_collections: Vec::new(),
             intruder: ProjectIntruder {
@@ -2107,6 +2213,7 @@ mod tests {
                     strip_chunked: true,
                 },
                 listener_http2: false,
+                http2_enabled: false,
                 ws_match_replace_rules: vec![crate::ws_rules::WsRule::new(true, "a", "b")],
                 ws_match_replace_disable_out_of_scope: true,
                 ws_intercept_in_scope_only: true,
@@ -2226,6 +2333,38 @@ mod tests {
             back.editors.comparer_items,
             vec!["a".to_string(), "b".to_string()]
         );
+    }
+
+    #[test]
+    fn save_new_never_replaces_an_existing_project() {
+        let path = temporary_project("exclusive");
+        let _ = std::fs::remove_file(&path);
+        let original = sample();
+        save_new(&path, &original).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(save_new(&path, &ProjectData::default()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.repeaters.len(), original.repeaters.len());
+        assert_eq!(restored.scope.len(), original.scope.len());
+        assert_eq!(restored.layout.tab, original.layout.tab);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_new_refuses_a_dangling_symlink() {
+        let path = temporary_project("exclusive-link");
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(path.with_extension("absent"), &path).unwrap();
+        assert!(save_new(&path, &ProjectData::default()).is_err());
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -2471,6 +2610,102 @@ mod tests {
     }
 
     /// Review finding 16: a binary Repeater response survives save and load.
+    /// AR-09: a tab whose request body is binary keeps the bytes in the
+    /// project file, and a load makes the send path find them again.
+    #[test]
+    fn binary_repeater_request_body_survives_a_save_and_load() {
+        let body = [0x00, 0xff, 0xfe, 0x00, 0xc3, 0x28, 0x41, 0x52, 0x30, 0x39];
+        let head = "POST /ar09-save HTTP/1.1\r\nHost: h\r\nContent-Length: 10\r\n\r\n";
+        let raw = [head.as_bytes(), &body].concat();
+        crate::util::remember_binary_body(&raw);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let tab = ProjectRepeater {
+            name: "1".into(),
+            host: "h".into(),
+            port: 80,
+            https: false,
+            request: text.clone(),
+            response: None,
+            result_line: String::new(),
+            response_b64: None,
+            request_body_b64: ProjectRepeater::encode_request_body(&text),
+        };
+        assert!(tab.request_body_b64.is_some());
+        let json = serde_json::to_string(&tab).unwrap();
+        // A second body with the same lossy text takes the registry slot, as
+        // a restart would have emptied it.
+        let other = [
+            head.as_bytes(),
+            &[0x00, 0xfd, 0xfc, 0x00, 0xc3, 0x28, 0x41, 0x52, 0x30, 0x39],
+        ]
+        .concat();
+        assert_eq!(String::from_utf8_lossy(&other), text);
+        crate::util::remember_binary_body(&other);
+        assert_eq!(crate::util::restore_binary_body(text.as_bytes()), other);
+        let back: ProjectRepeater = serde_json::from_str(&json).unwrap();
+        back.restore_request_body();
+        assert_eq!(crate::util::restore_binary_body(text.as_bytes()), raw);
+        // A text body stores nothing, and an older file without the field loads.
+        assert!(ProjectRepeater::encode_request_body("POST / HTTP/1.1\r\n\r\nplain").is_none());
+        let old: ProjectRepeater = serde_json::from_str(
+            r#"{"name":"1","host":"h","port":80,"request":"GET / HTTP/1.1\r\n\r\n","response":null,"result_line":""}"#,
+        )
+        .unwrap();
+        assert!(old.request_body_b64.is_none());
+        old.restore_request_body();
+    }
+
+    /// AR-02: a headless save holds everything the engine recorded, and the
+    /// file loads back.
+    #[test]
+    fn capture_engine_keeps_history_issues_site_map_links_and_websockets() {
+        let shared = crate::net::Shared::new();
+        let entry = |id: u64, path: &str| crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "h.test".into(),
+            port: 80,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: h.test\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        shared.history.push(entry(1, "/seen"));
+        shared.add_crawl_items([entry(2, "/crawled")]);
+        shared
+            .site_links
+            .lock()
+            .insert(("http://h.test".into(), "/linked".into()));
+        crate::scan::add_issues(
+            &shared,
+            vec![crate::scan::mk("low", "Found", &entry(1, "/seen"), "d")],
+        );
+        shared.ws_history.push(crate::ws_history::WsEntry {
+            id: 0,
+            ts: 1,
+            host: "h.test".into(),
+            direction: "client -> server".into(),
+            opcode: "text".into(),
+            payload: b"hi".to_vec().into(),
+            socket: 1,
+        });
+        let data = capture_engine(&shared);
+        assert_eq!(data.history.len(), 1);
+        assert_eq!(data.crawl_items.len(), 1);
+        assert_eq!(
+            data.site_links,
+            [("http://h.test".to_string(), "/linked".to_string())]
+        );
+        assert_eq!(data.issues.len(), 1);
+        assert_eq!(data.websockets.len(), 1);
+        assert!(data.cookie_jar.is_some());
+        let back = import_json(&export_json(&data).unwrap()).unwrap();
+        assert_eq!(back.crawl_items.len(), 1);
+        assert_eq!(back.websockets.len(), 1);
+    }
+
     #[test]
     fn binary_repeater_response_round_trips() {
         let bytes = vec![b'H', 0xff, 0x00, 0xfe];
@@ -2484,6 +2719,7 @@ mod tests {
             response,
             result_line: String::new(),
             response_b64,
+            request_body_b64: None,
         };
         let back: ProjectRepeater =
             serde_json::from_str(&serde_json::to_string(&tab).unwrap()).unwrap();
@@ -2504,6 +2740,26 @@ mod tests {
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #247: a project that does not exist yet is private from its first
+    /// save. The project holds captured traffic, cookies and findings.
+    #[cfg(unix)]
+    #[test]
+    fn first_save_creates_a_private_project_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wp-perm-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("new.json");
+        assert!(!path.exists());
+        save(&path, &ProjectData::default()).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the first save must not inherit the process umask"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

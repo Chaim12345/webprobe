@@ -67,6 +67,10 @@ pub(crate) fn stored_input_issue(
 pub(crate) trait StoredCheck: Sync {
     fn id(&self) -> &'static str;
     fn issue(&self) -> &'static str;
+    /// The registration record every check kind exposes (AR-10 / F14).
+    fn meta(&self) -> CheckMeta {
+        CheckMeta::identified(self.id(), self.issue())
+    }
     fn applies_to(&self, ip: &InsertionPoint) -> bool;
     fn server_side(&self) -> bool;
     fn run(&self, cx: &PairCtx);
@@ -333,6 +337,93 @@ impl StoredCheck for SuspiciousInputTransformationStored {
     }
 }
 
+/// S-04: the stored variant of the static JavaScript analysis (research
+/// §3, burp "buildReconfirmStoredDomReflectionsStage"). A unique value is
+/// submitted at the pair's insertion point and the retrieval request is
+/// replayed; when the value is in that response's JavaScript as a string,
+/// its scripts are analysed with that string as the only source. A flow
+/// from it to a sink is the family's "(stored DOM-based)" issue. Nothing
+/// is executed. Runs only with "Use static JavaScript analysis" on, and,
+/// as the other stored checks, only when the retrieval is a GET or HEAD.
+pub(crate) struct StaticJsStored;
+
+impl StoredCheck for StaticJsStored {
+    fn id(&self) -> &'static str {
+        "active.static-js-stored"
+    }
+    fn issue(&self) -> &'static str {
+        "Cross-site scripting (stored DOM-based)"
+    }
+    fn applies_to(&self, _ip: &InsertionPoint) -> bool {
+        true
+    }
+    fn server_side(&self) -> bool {
+        false
+    }
+    fn run(&self, cx: &PairCtx) {
+        let (on, budget) = {
+            let slot = crate::scan_config::shared_config(&cx.shared);
+            let config = slot.lock();
+            (config.static_js, config.static_js_budget())
+        };
+        if !on || budget.is_zero() || cx.stopped() || !cx.retrieval_is_safe() {
+            return;
+        }
+        let pair = &cx.pair;
+        let ip = &pair.point;
+        // Letters and digits only: unchanged by every encoding, and the
+        // same text as a JavaScript string body.
+        let payload = format!("wp{}", util::rnd_id(12));
+        let mut ev: Vec<ScanEvidence> = Vec::new();
+        let mut record = |exchange: Option<(String, Option<Vec<u8>>)>| -> Option<Vec<u8>> {
+            let (req, resp) = exchange?;
+            ev.push(cx.record_exchange(req.as_bytes(), resp.as_deref())?);
+            resp
+        };
+        let injected = inject_payload(&pair.item.req, ip, &payload);
+        if record(cx.send_following(&pair.item, &injected).into_iter().last()).is_none()
+            || cx.stopped()
+        {
+            return;
+        }
+        let chain = cx.send_following(&pair.retrieval, &pair.retrieval.req);
+        let Some(response) = record(chain.into_iter().next()) else {
+            return;
+        };
+        cx.progress();
+        if util::find_sub(&response, payload.as_bytes()).is_none() {
+            return;
+        }
+        let page_url = crate::passive_state::url_of(&pair.retrieval.entry).unwrap_or_default();
+        let found = crate::js_static::report::analyse_stored_page(
+            &response,
+            &payload,
+            &mut cx.shared.passive.scripts_of(&page_url),
+            budget,
+        );
+        let issues: Vec<ScanIssue> = found
+            .into_iter()
+            .map(|f| {
+                let detail = format!(
+                    "<p>The value {payload:?}, submitted in the {} in a previous request, was stored and returned in the JavaScript of the response to the later request {:?} ({}).</p>{}",
+                    ip.describe_short(false),
+                    pair.retrieval.req.lines().next().unwrap_or(""),
+                    util::html_encode(&pair.retrieval.url()),
+                    f.detail
+                );
+                let mut issue =
+                    mk_point(&f.name, f.sev, f.confidence, &pair.item.entry, ip, detail)
+                        .with_evidence(ev.clone());
+                issue.ident = f.ident;
+                issue
+            })
+            .collect();
+        if !issues.is_empty() {
+            cx.report(issues);
+        }
+    }
+}
+
 /// Stage A4 checks, in run order.
 pub(crate) static STORED_CHECKS: &[&dyn StoredCheck] = &[
     &StoredXss,
@@ -343,6 +434,7 @@ pub(crate) static STORED_CHECKS: &[&dyn StoredCheck] = &[
     &OpenRedirectionStored,
     &SqlInjectionSecondOrder,
     &SuspiciousInputTransformationStored,
+    &StaticJsStored,
 ];
 
 /// One pair being audited in stage A4.
@@ -524,9 +616,10 @@ impl PairCtx {
         }
         {
             let cfg_slot = crate::scan_config::shared_config(&self.shared);
-            let config = cfg_slot.lock().unwrap();
+            let config = cfg_slot.lock();
             issues.retain(|i| config.issue_allowed(&i.name, true));
         }
+        self.shared.scan.collect(&issues);
         #[cfg(test)]
         if self.partial.get() {
             for issue in &mut issues {
@@ -574,6 +667,42 @@ impl PairCtx {
     }
 }
 
+/// Before stage A4 of a batch: every GET or HEAD item is requested once
+/// more and searched for the tokens of the other items' points. Tokens are
+/// placed item by item as the audit goes, so without this a pair forms
+/// only when the retrieving item happens to be audited after the storing
+/// one; a page audited first is never asked again.
+pub(crate) fn sweep_retrievals(shared: &Arc<Shared>) {
+    let report = {
+        let slot = crate::scan_config::shared_config(shared);
+        let config = slot.lock();
+        config.check_enabled(STORED_INPUT_ID)
+            && (is_burp_issue(STORED_INPUT_ISSUE) || shared.extra_checks.load(Ordering::SeqCst))
+            && config.issue_allowed(STORED_INPUT_ISSUE, true)
+    };
+    for (index, item) in shared.stored.items().into_iter().enumerate() {
+        if shared.scan.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let method = item.req.split_whitespace().next().unwrap_or("");
+        if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+            continue;
+        }
+        let request = item.req.as_bytes();
+        let response = send_one(shared, item.https, &item.host, item.port, request);
+        bump_progress(shared);
+        let Some(response) = response else {
+            continue;
+        };
+        for pair in shared.stored.observe(index, request, &response) {
+            if report {
+                let issue = stored_input_issue(&pair, request, &response);
+                PairCtx::new(shared.clone(), pair).report(vec![issue]);
+            }
+        }
+    }
+}
+
 /// Stage A4 (burp.Zwp6 / Zh7d): every stored check on every recorded pair,
 /// in the order the pairs were found. Stops at the next pair (and inside a
 /// check, at the next send) once the scan is stopped.
@@ -582,10 +711,7 @@ pub(crate) fn run_stored_stage(shared: &Arc<Shared>) {
     if pairs.is_empty() {
         return;
     }
-    let config = crate::scan_config::shared_config(shared)
-        .lock()
-        .unwrap()
-        .clone();
+    let config = crate::scan_config::shared_config(shared).lock().clone();
     shared.event(
         crate::diagnostics::Level::Info,
         "scan.stored.started",
@@ -646,7 +772,7 @@ pub(crate) fn run_stored_stage_budgeted(
     // Do not clone arbitrary project sets/strings into the bounded stage.
     let enabled: [bool; 5] = {
         let config_slot = crate::scan_config::shared_config(shared);
-        let config = config_slot.lock().unwrap();
+        let config = config_slot.lock();
         std::array::from_fn(|i| {
             config.issue_allowed(STORED_CHECKS[i].issue(), true)
                 && config.check_enabled(STORED_CHECKS[i].id())

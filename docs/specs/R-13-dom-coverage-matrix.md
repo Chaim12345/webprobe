@@ -27,13 +27,16 @@ not reported.
 | both tokens in one value | **covered** | Tentative (mixed provenance) |
 | token present but part not attributable (single-token probe) | reported as source `unknown` | Tentative (inconclusive, never guessed) |
 | stored token (submitted in an earlier request, re-embedded by the application) | **not enabled in production** - no stored-token submission is sent; fixture-only classification remains | - |
-| `document.URL`, `document.referrer`, `window.name` reads, `localStorage`/`sessionStorage` reads | not covered - no instrumentation emits them as sources | - |
+| `window.name` | covered - a run-owned token is written to `window.name` before page scripts run; a sink value carrying it is attributed to `window.name` | `window_name_and_referrer_are_attributed_sources_against_live_browser` |
+| `document.referrer` | covered - the probe navigates with a same-origin Referer carrying its own token | same test |
+| `document.URL` | covered as `location.hash` / `location.search`: it carries the same tokens, and attribution is by token, not by the property read | - |
+| `localStorage`/`sessionStorage` reads | not planned (decided 2026-11-28) - the probe starts with empty storage and cannot know which keys a page reads, so there is nothing honest to seed. A page that writes a URL value to storage and reads it back into a sink is still reported, attributed to the URL source | - |
 
 ## Families and sinks (burp.Zcwh dynamic decoder, docs/specs/R-13 section 6)
 
 | Family (issue) | KB | Severity | Confidence | Wrapped sinks (covered) | Known uncovered sinks |
 | --- | --- | --- | --- | --- | --- |
-| Cross-site scripting (DOM-based) | 00200310 | High | Firm | `document.write`, `document.writeln`, `element.innerHTML`, `element.outerHTML`, `element.insertAdjacentHTML`, `element.setAttribute.onclick`, `jQuery.html`, `jQuery.append`, `jQuery.prepend`, `jQuery.before`, `jQuery.after`, `jQuery.wrap`, `jQuery.replaceWith`, `jQuery.parseHTML` | other jQuery groups, `iframe.srcdoc`, custom setters |
+| Cross-site scripting (DOM-based) | 00200310 | High | Firm | `document.write`, `document.writeln`, `element.innerHTML`, `element.outerHTML`, `element.insertAdjacentHTML`, `element.setAttribute.onclick`, `element.setAttribute.srcdoc`, `iframe.srcdoc`, `jQuery.html`, `jQuery.append`, `jQuery.prepend`, `jQuery.before`, `jQuery.after`, `jQuery.wrap`, `jQuery.wrapAll`, `jQuery.wrapInner`, `jQuery.replaceWith`, `jQuery.parseHTML`, `jQuery.init` (a string given to `$()`, which covers markup that is the receiver of `appendTo`, `prependTo`, `insertBefore`, `insertAfter`, `replaceAll`) | custom setters |
 | JavaScript injection (DOM-based) | 00200320 | High | Firm | `eval`, `Function`, string handlers of `setTimeout`/`setInterval`, `jQuery.globalEval` | `execScript` (gone from Chromium), `javascript:` URLs (not wrappable) |
 | Open redirection (DOM-based) | 00500110 | Low | Tentative | `window.open` | `location.href/assign/replace/host/hostname/protocol` - LegacyUnforgeable in Chromium, cannot be wrapped |
 | DOM data manipulation (DOM-based) | 00501200 | Information | Firm | `element.textContent`, `element.innerText`, `input.value`, `document.title`, `window.name`, `history.pushState`, `history.replaceState`, `script.text`, `anchor.target`, `element.setAttribute.action/src/data/formaction` | - |
@@ -44,6 +47,7 @@ not reported.
 | Cookie manipulation (DOM-based) | 00500b00 | Low | Firm | `document.cookie` setter | - |
 | HTML5 storage manipulation (DOM-based) | 00500f00 | Information | Firm | `localStorage.setItem` name and value, `sessionStorage.setItem` name and value | - |
 | Client-side JSON injection (DOM-based) | 00200370 | Low | Firm; `jQuery.parseJSON` always Tentative | `JSON.parse`, `jQuery.parseJSON` (a `JSON.parse` call nested in it adds no second finding) | - |
+| Local file path manipulation (DOM-based) | 00200350 | High | Firm | `FileSystemDirectoryEntry.getFile`, `FileSystemDirectoryEntry.getDirectory` (reached through `webkitRequestFileSystem`), `FileSystemDirectoryHandle.getFileHandle`, `FileSystemDirectoryHandle.getDirectoryHandle` | the `FileReader.read*` sinks (they take a file object, not a path); Burp reports this type from static analysis only, WebProbe observes the call at run time |
 | Client-side XPath injection (DOM-based) | 00200360 | Low | Firm; `jQuery.parseXML` always Tentative | `document.evaluate`, `jQuery.parseXML` | - |
 | Document domain manipulation (DOM-based) | 00501100 | Medium | Firm | `document.domain` setter | - |
 | HTML5 web message manipulation (DOM-based) | 00500e00 | Information | Firm | `postMessage` (the message argument) | - |
@@ -155,6 +159,45 @@ production fourteen-family probe. Prototype pollution uses only the base
 issue name and dedicated URL-part token evidence on new own keys. It does not
 use a stored token. This is addition-only coverage, not an overwrite detector
 or stored-pollution detector. Those remain follow-ups.
+
+## Decisions (2026-11-28)
+
+The owner delegated these; they close the open questions on the R-13
+follow-up issue.
+
+- **Stored DOM variants stay off.** Detecting them means submitting a token
+  to the target in one request so a later page can re-embed it. That writes
+  to the application under test, which a DOM probe otherwise never does, so
+  it is not sent and no setting turns it on. The stored issue names stay
+  reportable from the reporting code and its fixture tests; the two live
+  tests that need the submission stay `#[ignore]`d with that reason. To
+  revisit, it needs an explicit opt-in setting that works from the desktop,
+  `webprobe-headless proxy` and `webprobe-headless scan`.
+- **`jQuery.parseXML` stays under Client-side XPath injection**, as in the
+  reference mapping this table follows. A reviewer is right that parsing XML
+  does not evaluate an XPath expression; the finding is therefore always
+  Tentative and its detail names `jQuery.parseXML` as the sink, so a reader
+  can judge it. Moving it would make WebProbe differ from Burp on the same
+  page.
+- **Storage reads as sources are not planned** (see the sources table).
+
+- **Custom setters are not planned.** A page can define its own property
+  setter that ends in a dangerous call; the probe cannot know which
+  page-defined setters matter. The built-in sink the setter finally reaches
+  is wrapped, and that is where such a flow is reported.
+- **Prototype-pollution overwrites are not planned.** The probe sends
+  `__proto__[token]=token`, which can only add a property named after the
+  token. Detecting an overwrite would mean sending a payload that replaces a
+  real property such as `toString`, which breaks the page being tested.
+- **Additions missed between polls stay a known limit.** `Object.prototype`
+  is read every 25 ms; a property added and deleted inside one interval is
+  not seen. There is no hook for property definition on a plain object.
+
+jQuery `fn` methods attached after the library is published are wrapped when
+they are assigned, so a call in the same task is seen.
+
+With these, every row of the two tables above has a wrapped source or sink
+with a live-lab test, or says why it is not covered.
 
 ## Current inconsistency (2026-11-24)
 

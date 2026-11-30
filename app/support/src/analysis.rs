@@ -584,7 +584,7 @@ impl ComparerState {
 pub fn diff_line_rows(left: &str, right: &str) -> Vec<CompareRow> {
     let left_lines: Vec<&str> = left.lines().collect();
     let right_lines: Vec<&str> = right.lines().collect();
-    let matches = lcs_hirschberg(&left_lines, &right_lines);
+    let matches = matching_lines(&left_lines, &right_lines);
 
     let mut rows = Vec::with_capacity(left_lines.len() + right_lines.len());
     let mut left_index = 0usize;
@@ -643,109 +643,22 @@ fn added_row(lines: &[&str], index: usize) -> CompareRow {
     }
 }
 
-/// Exact LCS as an ordered list of matching index pairs, with common
-/// prefix/suffix trimming for the common fast paths.
-fn lcs_hirschberg(left: &[&str], right: &[&str]) -> Vec<(usize, usize)> {
-    let mut prefix = 0usize;
-    while prefix < left.len() && prefix < right.len() && left[prefix] == right[prefix] {
-        prefix += 1;
-    }
-    let mut suffix = 0usize;
-    while suffix < left.len() - prefix
-        && suffix < right.len() - prefix
-        && left[left.len() - 1 - suffix] == right[right.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-
-    let mut matches = Vec::new();
-    for index in 0..prefix {
-        matches.push((index, index));
-    }
-    let middle_left = &left[prefix..left.len() - suffix];
-    let middle_right = &right[prefix..right.len() - suffix];
-    hirschberg_recursion(middle_left, middle_right, prefix, prefix, &mut matches);
-    for index in 0..suffix {
-        matches.push((left.len() - suffix + index, right.len() - suffix + index));
-    }
-    matches
+/// The lines the two sides share, as ordered (left, right) index pairs:
+/// the `Equal` runs of the `similar` crate's Myers diff.
+fn matching_lines(left: &[&str], right: &[&str]) -> Vec<(usize, usize)> {
+    similar::capture_diff_slices(similar::Algorithm::Myers, left, right)
+        .into_iter()
+        .filter_map(|op| match op {
+            similar::DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => Some((0..len).map(move |k| (old_index + k, new_index + k))),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
-
-fn hirschberg_recursion(
-    left: &[&str],
-    right: &[&str],
-    left_offset: usize,
-    right_offset: usize,
-    out: &mut Vec<(usize, usize)>,
-) {
-    if left.is_empty() || right.is_empty() {
-        return;
-    }
-    if left.len() == 1 {
-        if let Some(index) = right.iter().position(|candidate| *candidate == left[0]) {
-            out.push((left_offset, right_offset + index));
-        }
-        return;
-    }
-    if right.len() == 1 {
-        if let Some(index) = left.iter().position(|candidate| *candidate == right[0]) {
-            out.push((left_offset + index, right_offset));
-        }
-        return;
-    }
-
-    let middle = left.len() / 2;
-    let split_scores = lcs_lengths(&left[..middle], right);
-    let left_tail: Vec<&str> = left[middle..].iter().rev().copied().collect();
-    let right_reversed: Vec<&str> = right.iter().rev().copied().collect();
-    let tail_scores = lcs_lengths(&left_tail, &right_reversed);
-
-    let mut best_split = 0usize;
-    let mut best_score = usize::MIN;
-    for split in 0..=right.len() {
-        let score = split_scores[split] + tail_scores[right.len() - split];
-        if score > best_score {
-            best_score = score;
-            best_split = split;
-        }
-    }
-
-    hirschberg_recursion(
-        &left[..middle],
-        &right[..best_split],
-        left_offset,
-        right_offset,
-        out,
-    );
-    hirschberg_recursion(
-        &left[middle..],
-        &right[best_split..],
-        left_offset + middle,
-        right_offset + best_split,
-        out,
-    );
-}
-
-/// LCS score row: `scores[right_index]` is the LCS length of
-/// `left` with `right[..right_index]`.
-fn lcs_lengths(left: &[&str], right: &[&str]) -> Vec<usize> {
-    let mut previous = vec![0usize; right.len() + 1];
-    let mut current = vec![0usize; right.len() + 1];
-    for left_line in left {
-        current[0] = 0;
-        for (right_index, right_line) in right.iter().enumerate() {
-            current[right_index + 1] = if left_line == right_line {
-                previous[right_index] + 1
-            } else {
-                previous[right_index + 1].max(current[right_index])
-            };
-        }
-        std::mem::swap(&mut previous, &mut current);
-    }
-    previous
-}
-
-// ---------- Tests ----------
 
 #[cfg(test)]
 mod tests {

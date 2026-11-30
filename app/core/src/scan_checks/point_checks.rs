@@ -240,7 +240,6 @@ impl PointCheck for JwtAttacks {
             if !cx.runs(name)
                 || !crate::scan_config::shared_config(&cx.shared)
                     .lock()
-                    .unwrap()
                     .check_enabled(&jwt_issue_id(name))
             {
                 continue;
@@ -267,7 +266,6 @@ impl PointCheck for JwtAttacks {
                 || !cx.runs(name)
                 || !crate::scan_config::shared_config(&cx.shared)
                     .lock()
-                    .unwrap()
                     .check_enabled(&jwt_issue_id(name))
             {
                 continue;
@@ -671,7 +669,6 @@ impl RequestCheck for HttpPutEnabled {
                 .state()
                 .openapi_hosts
                 .lock()
-                .unwrap()
                 .insert(format!("put|{scheme}://{}:{}", cx.host, cx.port))
         {
             return;
@@ -805,7 +802,6 @@ impl RequestCheck for JwkSetDisclosed {
                 .state()
                 .openapi_hosts
                 .lock()
-                .unwrap()
                 .insert(format!("jwks|{scheme}://{}:{}", cx.host, cx.port))
         {
             return;
@@ -855,8 +851,9 @@ impl RequestCheck for JwkSetDisclosed {
 /// burp.Zpf9.Zq). WebProbe keeps no such record: the probe's own handshake
 /// stands in for it, and a host whose ALPN selected `h2` is not reported.
 /// Burp also returns, logging Zm8i.H2_DISABLED, when the project option
-/// project_options.http.http2.enable_http2 is off (Zps6.ZUp); WebProbe's
-/// upstream connections always offer HTTP/2, so that gate never closes.
+/// project_options.http.http2.enable_http2 is off (Zps6.ZUp). WebProbe's
+/// upstream connections always offer HTTP/2, so that option gates only
+/// this check (`scan_config::shared_config().http.http2_enabled`).
 /// After reporting, Zpfw.Zd marks the host in the scan task (Zggr.Z_o),
 /// which only the request smuggling check reads (burp.Zg3d.Zn, to pick its
 /// HTTP/2 techniques); WebProbe has no such check, so nothing is marked.
@@ -875,12 +872,12 @@ impl RequestCheck for HiddenHttp2 {
     fn run(&self, cx: &ScanCtx) {
         if cx.stopped()
             || !cx.runs(self.issue())
+            || !cx.http2_enabled
             || !cx.entry.https
             || !cx
                 .state()
                 .openapi_hosts
                 .lock()
-                .unwrap()
                 .insert(format!("hidden-h2|https://{}:{}", cx.host, cx.port))
         {
             return;
@@ -935,7 +932,6 @@ impl RequestCheck for AspNetTracing {
                 .state()
                 .openapi_hosts
                 .lock()
-                .unwrap()
                 .insert(format!("trace.axd|{scheme}://{}:{}", cx.host, cx.port))
         {
             return;
@@ -1005,7 +1001,6 @@ impl RequestCheck for AspNetDebugging {
                 .state()
                 .openapi_hosts
                 .lock()
-                .unwrap()
                 .insert(format!("aspdebug|{scheme}://{}:{}", cx.host, cx.port))
         {
             return;
@@ -1261,5 +1256,73 @@ impl PointCheck for SuspiciousInputTransformation {
             .collect();
         cx.report(issues);
         cx.progress();
+    }
+}
+
+/// S-04: the reflected variant of the static JavaScript analysis (research
+/// §3, burp "buildConfirmDirectDomReflectionsStage"). A unique value is
+/// submitted at the insertion point; when it comes back inside the page's
+/// JavaScript as a string, the scripts of that response are analysed with
+/// that string as the only source. A flow from it to a sink is the
+/// family's "(reflected DOM-based)" issue. Nothing is executed. Runs only
+/// with "Use static JavaScript analysis" on.
+pub(crate) struct StaticJsReflected;
+
+impl PointCheck for StaticJsReflected {
+    fn id(&self) -> &'static str {
+        "active.static-js-reflected"
+    }
+    fn issue(&self) -> &'static str {
+        "Cross-site scripting (reflected DOM-based)"
+    }
+    fn applies_to(&self, _ip: &InsertionPoint) -> bool {
+        true
+    }
+    fn server_side(&self) -> bool {
+        false
+    }
+    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+        let (on, budget) = {
+            let slot = crate::scan_config::shared_config(&cx.shared);
+            let config = slot.lock();
+            (config.static_js, config.static_js_budget())
+        };
+        if !on || budget.is_zero() || cx.stopped() {
+            return;
+        }
+        let ip = pt.ip;
+        // Letters and digits only: it survives every encoding unchanged and
+        // reads the same as a JavaScript string body.
+        let payload = format!("wp{}", util::rnd_id(12));
+        let rec = Recorder::default();
+        let request = inject_payload(&cx.req, ip, &payload);
+        let Some(response) = rec.send(cx, &payload, request.as_bytes()) else {
+            return;
+        };
+        cx.progress();
+        if util::find_sub(&response, payload.as_bytes()).is_none() {
+            return;
+        }
+        // With the page's external scripts the scan has seen: the value
+        // is often handed to a function of a script file.
+        let page_url = crate::passive_state::url_of(&cx.entry).unwrap_or_default();
+        let found = crate::js_static::report::analyse_reflected_page(
+            &response,
+            &payload,
+            &mut cx.shared.passive.scripts_of(&page_url),
+            budget,
+        );
+        let issues: Vec<ScanIssue> = found
+            .into_iter()
+            .map(|f| {
+                let mut issue = mk_point(&f.name, f.sev, f.confidence, &cx.entry, ip, f.detail)
+                    .with_evidence(evidence([rec.last(&payload)]));
+                issue.ident = f.ident;
+                issue
+            })
+            .collect();
+        if !issues.is_empty() {
+            cx.report(issues);
+        }
     }
 }

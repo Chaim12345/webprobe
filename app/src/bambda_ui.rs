@@ -11,6 +11,8 @@ use webprobe_core::{
 };
 
 const FILTER: &str = "if (!requestResponse.hasResponse()) return false;\nreturn requestResponse.response().statusCode() >= 400;";
+const CHECK: &str = "if (!requestResponse.hasResponse()) return null;\nif (!requestResponse.response().hasHeader(\"X-Debug\")) return null;\nreturn AuditResult.auditResult(AuditIssue.auditIssue(\"Debug header in response\", \"The response carries an X-Debug header.\", null, requestResponse.request().url(), AuditIssueSeverity.LOW, AuditIssueConfidence.CERTAIN, null, null, AuditIssueSeverity.LOW));";
+const ACTIVE_CHECK: &str = "HttpRequest probe = insertionPoint.buildHttpRequestWithPayload(ByteArray.byteArray(\"wp'\\\"<probe>\"));\nHttpRequestResponse got = http.sendRequest(probe);\nif (got.response() == null || !got.response().bodyToString().contains(\"wp'\\\"<probe>\")) return null;\nreturn AuditResult.auditResult(AuditIssue.auditIssue(\"Input reflected unencoded\", \"The \" + insertionPoint.name() + \" insertion point returns quotes and angle brackets unencoded.\", null, requestResponse.request().url(), AuditIssueSeverity.LOW, AuditIssueConfidence.TENTATIVE, null, null, AuditIssueSeverity.LOW, got));";
 const COLUMN: &str = "if (!requestResponse.hasResponse()) return \"\";\nreturn requestResponse.response().headerValue(\"Server\");";
 
 /// The public result-state seam: failed jobs never replace a good snapshot.
@@ -38,7 +40,10 @@ impl Preview {
 #[derive(Default)]
 pub struct State {
     loaded: bool,
-    scripts: Vec<Script>,
+    pub(crate) scripts: Vec<Script>,
+    /// R-16: the filter and custom-column runs of the History, Logger and
+    /// WebSocket tables. They live here so no `App` field is added (ADR 0002).
+    pub tables: crate::bambda_tables::Tables,
     editor: Option<Script>,
     import_path: String,
     export_path: String,
@@ -56,6 +61,10 @@ pub struct State {
 struct Job {
     label: String,
     result: Result<(Vec<RowResult>, usize), String>,
+    /// S-03: issues a reported passive-check run added to the issue list.
+    reported: Option<usize>,
+    /// What to say when the job is done, when it is not a preview.
+    note: Option<String>,
 }
 
 fn store() -> Store {
@@ -66,6 +75,14 @@ fn store() -> Store {
     )
 }
 impl State {
+    /// Load the library once without visiting this page: the tables' Bambda
+    /// pickers list the saved scripts.
+    pub fn ensure_loaded(&mut self) {
+        if !self.loaded {
+            self.reload();
+        }
+    }
+
     fn reload(&mut self) {
         self.loaded = true;
         match store().load() {
@@ -87,6 +104,13 @@ impl State {
         let result = self.pending.as_ref().map(|rx| rx.try_recv());
         match result {
             Some(Ok(job)) => {
+                if let Some(note) = job.note {
+                    self.status = note;
+                } else if let Some(n) = job.reported {
+                    self.status = format!(
+                        "The check raised {n} issue(s) on the previewed exchanges; new ones are in the issue list as \"Bambda generated issue\"."
+                    );
+                }
                 self.preview.complete(job.label, job.result);
                 self.pending = None;
                 if let Some(worker) = self.worker.take() {
@@ -103,7 +127,10 @@ impl State {
             _ => {}
         }
     }
-    fn preview(&mut self, shared: Arc<net::Shared>, ctx: egui::Context) {
+    /// Compile the editor's script and run it over recent HTTP history.
+    /// `report`: for a passive scan check, also add what it raises to the
+    /// issue list (S-03).
+    fn preview(&mut self, shared: Arc<net::Shared>, ctx: egui::Context, report: bool) {
         self.cancelled
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let cancelled = self.cancelled.clone();
@@ -118,6 +145,55 @@ impl State {
                 let result = (|| {
                     let java = webprobe_core::paths::java().map_err(|e| e.to_string())?;
                     let api = webprobe_core::paths::montoya_jar().map_err(|e| e.to_string())?;
+                    if script.function.is_active() {
+                        // An active check sends requests during a scan, so
+                        // there is nothing to preview on history: this
+                        // checks that it compiles.
+                        let dir = std::env::temp_dir().join(format!(
+                            "webprobe-bambda-compile-{}-{}",
+                            std::process::id(),
+                            webprobe_core::util::rnd_id(6)
+                        ));
+                        let built = webprobe_core::bambda_active::build(&java, &api, &script, &dir);
+                        let _ = std::fs::remove_dir_all(&dir);
+                        built.map_err(|e| e.to_string())?;
+                        if !report {
+                            return Ok((
+                                Vec::new(),
+                                0,
+                                None,
+                                Some("The active check compiles.".to_string()),
+                            ));
+                        }
+                        // A test run: once against the newest recorded
+                        // request, sending real requests to its host.
+                        let history = shared.history.snapshot();
+                        let entry = history
+                            .last()
+                            .ok_or("HTTP history is empty: there is no request to test against")?;
+                        let run = webprobe_core::bambda_active::test_run(&shared, &script, entry)
+                            .map_err(|e| e.to_string())?;
+                        let raised = run.issues.len();
+                        webprobe_core::scan::add_issues(&shared, run.issues);
+                        return Ok((
+                            Vec::new(),
+                            0,
+                            Some(raised),
+                            Some(format!(
+                                "Test run against {} {}{}: {} insertion point(s), {} request(s) sent, {raised} issue(s) raised{}",
+                                entry.method,
+                                entry.host,
+                                entry.path,
+                                run.points,
+                                run.requests,
+                                if raised > 0 {
+                                    " (added to the issue list)."
+                                } else {
+                                    "."
+                                }
+                            )),
+                        ));
+                    }
                     let program = Program::compile_cancellable(
                         &java,
                         &api,
@@ -130,7 +206,12 @@ impl State {
                     let history = shared.history.snapshot();
                     let mut rows = Vec::new();
                     let mut skipped = 0;
-                    for entry in history.iter().rev().take(20) {
+                    let cap = if report {
+                        webprobe_core::bambda::MAX_TABLE_ROWS
+                    } else {
+                        20
+                    };
+                    for entry in history.iter().rev().take(cap) {
                         let size = entry
                             .req_raw
                             .len()
@@ -152,11 +233,48 @@ impl State {
                     let results = program
                         .evaluate_chunked(&rows, Duration::from_secs(10))
                         .map_err(|e| e.to_string())?;
-                    Ok((results.rows, skipped + results.skipped_ids.len()))
+                    let skipped = skipped + results.skipped_ids.len();
+                    if !report || script.function != Function::ScanCheckPassive {
+                        return Ok((results.rows, skipped, None, None));
+                    }
+                    // The same results, read as a check's verdicts.
+                    let copy: Vec<RowResult> = results
+                        .rows
+                        .iter()
+                        .map(|r| RowResult {
+                            id: r.id,
+                            value: r.value.clone(),
+                            error: r.error.clone(),
+                        })
+                        .collect();
+                    let outcome = webprobe_core::bambda::Outcome::interpret(
+                        webprobe_core::bambda::Kind::PassiveCheck,
+                        copy,
+                        Vec::new(),
+                    );
+                    let mut issues = Vec::new();
+                    for (id, found) in &outcome.issues {
+                        if let Some(entry) = history.iter().find(|e| e.id == *id) {
+                            issues.extend(
+                                found
+                                    .iter()
+                                    .map(|f| webprobe_core::bambda_scan::issue(entry, f)),
+                            );
+                        }
+                    }
+                    let raised = issues.len();
+                    webprobe_core::scan::add_passive_issues(&shared, issues);
+                    Ok((results.rows, skipped, Some(raised), None))
                 })();
+                let (result, reported, note) = match result {
+                    Ok((rows, skipped, reported, note)) => (Ok((rows, skipped)), reported, note),
+                    Err(e) => (Err(e), None, None),
+                };
                 let _ = tx.send(Job {
                     label: script.name,
                     result,
+                    reported,
+                    note,
                 });
                 ctx.request_repaint();
             },
@@ -187,7 +305,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
     }
     egui::ScrollArea::vertical().id_salt("bambda_library_page").show(ui, |ui| {
         ui.heading("Bambda library");
-        ui.label("Java filters and custom columns for HTTP history. Preview only: scripts are not applied to the history table yet.");
+        ui.label("Java filters, custom columns and scan checks (passive and active). Preview here; apply a saved filter or column to the HTTP history, Logger or WebSockets history table from that table's own Bambda row. A scan check can be run on history here, or enabled to run after every scan.");
         ui.add_space(4.0);
         ui.label(RichText::new("Scripts can access your files and network. Importing or saving never runs code. Only preview code you trust.").color(crate::theme::c(crate::theme::BAD)));
         ui.add_enabled_ui(!busy, |ui| {
@@ -197,6 +315,8 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 if ui.add_enabled(allow_switch, egui::Button::new("New filter")).clicked() { state.select(Script::new("Untitled filter".into(), Function::ViewFilter, FILTER.into())); }
                 if ui.add_enabled(allow_switch, egui::Button::new("New custom column")).clicked() { state.select(Script::new("Untitled column".into(), Function::CustomColumn, COLUMN.into())); }
+                if ui.add_enabled(allow_switch, egui::Button::new("New passive scan check")).clicked() { let mut script = Script::new("Untitled scan check".into(), Function::ScanCheckPassive, CHECK.into()); script.location = webprobe_core::bambda_library::Location::Scanner; state.select(script); }
+                if ui.add_enabled(allow_switch, egui::Button::new("New active scan check")).clicked() { let mut script = Script::new("Untitled active check".into(), Function::ScanCheckActive, ACTIVE_CHECK.into()); script.location = webprobe_core::bambda_library::Location::Scanner; state.select(script); }
                 if ui.button("Reload library").clicked() { state.reload(); }
                 ui.label(format!("{} saved scripts", state.scripts.len()));
             });
@@ -207,7 +327,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                     for script in &state.scripts {
                         let active = state.editor.as_ref().is_some_and(|e| e.id == script.id);
                         if ui.add_enabled_ui(allow_switch, |ui| ui.selectable_label(active, &script.name)).inner.on_hover_text(&script.id).clicked() { selected = Some(script.clone()); }
-                        ui.label(script.function.label()); ui.label("HTTP history"); ui.end_row();
+                        ui.label(script.function.label()); ui.label(script.location.label()); ui.end_row();
                     }
                 });
                 if let Some(script) = selected { state.select(script); }
@@ -229,9 +349,18 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                     egui::ComboBox::from_id_salt("bambda_function").selected_text(script.function.label()).show_ui(ui, |ui| {
                         ui.selectable_value(&mut script.function, Function::ViewFilter, "View filter");
                         ui.selectable_value(&mut script.function, Function::CustomColumn, "Custom column");
+                        ui.selectable_value(&mut script.function, Function::ScanCheckPassive, "Passive scan check");
+                        ui.selectable_value(&mut script.function, Function::ScanCheckActive, "Active scan check (per insertion point)");
+                        ui.selectable_value(&mut script.function, Function::ScanCheckActivePerRequest, "Active scan check (per request)");
+                        // The location follows the function, as in Burp's files.
+                        script.location = if script.function.is_scan_check() {
+                            webprobe_core::bambda_library::Location::Scanner
+                        } else {
+                            webprobe_core::bambda_library::Location::ProxyHttpHistory
+                        };
                     });
                 });
-                ui.label(RichText::new(format!("ID: {}   Location: HTTP history", script.id)).small());
+                ui.label(RichText::new(format!("ID: {}   Location: {}", script.id, script.location.label())).small());
                 egui::ScrollArea::both().id_salt("bambda_source").max_height(230.0).show(ui, |ui| {
                     let changed = ui.add(egui::TextEdit::multiline(&mut script.source).code_editor().desired_rows(9).desired_width(f32::INFINITY)).changed();
                     if changed { state.trusted = false; state.confirm_replace = false; }
@@ -268,7 +397,44 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
             ui.separator();
             if state.editor.is_some() {
                 ui.checkbox(&mut state.trusted, "I trust this Java code to access my files and network");
-                if ui.add_enabled(state.trusted, egui::Button::new("Compile and preview recent HTTP history")).clicked() { state.preview(shared.clone(), ui.ctx().clone()); }
+                let active = state.editor.as_ref().is_some_and(|s| s.function.is_active());
+                let label = if active { "Check that it compiles" } else { "Compile and preview recent HTTP history" };
+                if ui.add_enabled(state.trusted, egui::Button::new(label)).on_hover_text(if active { "An active check sends requests during a scan, so it cannot be previewed on history. This compiles it and shows the compiler's messages." } else { "Compiles the script and runs it on recent HTTP history." }).clicked() { state.preview(shared.clone(), ui.ctx().clone(), false); }
+                if active
+                    && ui.add_enabled(state.trusted, egui::Button::new("Test run against the newest HTTP history request")).on_hover_text("Runs the check once on the newest request in HTTP history. It sends real requests to that request's host (at most 200) and adds what it raises to the issue list.").clicked()
+                { state.preview(shared.clone(), ui.ctx().clone(), true); }
+                if state.editor.as_ref().is_some_and(|s| s.function == Function::ScanCheckPassive)
+                    && ui.add_enabled(state.trusted, egui::Button::new("Run check on HTTP history and report issues")).on_hover_text("Runs the check on the newest 200 exchanges and adds what it raises to the issue list as \"Bambda generated issue\".").clicked()
+                { state.preview(shared.clone(), ui.ctx().clone(), true); }
+                // S-03: run this saved check after every scan. The tick is
+                // stored against the saved source, so an edit withdraws it.
+                if let Some(script) = state.editor.clone().filter(|s| s.function.is_scan_check()) {
+                    let saved = state.scripts.contains(&script);
+                    let key = egui::Id::unique(("bambda_enabled", script.id.clone(), webprobe_core::bambda_library::fingerprint(&script.source)));
+                    let mut on = ui.data_mut(|d| d.get_temp::<bool>(key)).unwrap_or_else(|| {
+                        let on = store().is_enabled(&script);
+                        ui.data_mut(|d| d.insert_temp(key, on));
+                        on
+                    });
+                    let was = on;
+                    let active = script.function.is_active();
+                    ui.add_enabled(saved && (state.trusted || was), egui::Checkbox::new(&mut on, if active { "Run this check in every active scan" } else { "Run this check automatically after every scan" }))
+                        .on_hover_text(if active { "Loads the check as a scan extension: every active scan runs it, from the desktop and from webprobe-headless. Needs the check saved and the trust box ticked. Editing the check turns this off." } else { "Runs on the items of each scan, from the desktop and from webprobe-headless. Needs the check saved and the trust box ticked. Editing the check turns this off." });
+                    if on != was {
+                        match store().set_enabled(&script, on) {
+                            Ok(()) => {
+                                ui.data_mut(|d| d.insert_temp(key, on));
+                                state.status = if on { "This check now runs after every scan.".into() } else { "This check no longer runs automatically.".into() };
+                                if active {
+                                    // Load or unload it now, not at the next start.
+                                    webprobe_core::bambda_active::load_enabled_in_background(&shared);
+                                    state.status = if on { "This check is being loaded; active scans will run it.".into() } else { "This check is being unloaded.".into() };
+                                }
+                            }
+                            Err(e) => state.status = e.to_string(),
+                        }
+                    }
+                }
             }
         });
         if busy { if ui.button("Cancel preview").clicked() { state.cancelled.store(true, std::sync::atomic::Ordering::Relaxed); } ui.horizontal(|ui| { ui.spinner(); ui.label("Compiling/evaluating in a worker. At most 20 recent exchanges, 5 rows / 1 MiB per batch; 15s compile + 10s per batch."); }); }

@@ -5,11 +5,15 @@
 
 pub mod ai;
 pub mod bambda;
+pub mod bambda_active;
 pub mod bambda_library;
+pub mod bambda_rows;
+pub mod bambda_scan;
 pub mod bcheck;
 pub mod burp_checks;
 pub mod burp_config;
 pub mod codec;
+pub mod collab_pump;
 pub mod collaborator;
 pub mod cookie_jar;
 pub mod crawl;
@@ -29,6 +33,7 @@ pub mod interactsh;
 mod intercept_release_tests;
 pub mod intruder;
 pub mod intruder_run;
+pub mod js_static;
 #[cfg(test)]
 mod jwt_tests;
 pub mod strict_chunked;
@@ -36,8 +41,9 @@ pub mod strict_request;
 // Stage A (#37): acyclic leaf modules extracted to the webprobe-support crate.
 // Re-exported so `webprobe_core::<module>` paths are unchanged.
 pub use webprobe_support::{
-    analysis, body, compare, decoder_ops, diagnostics, hash_list, intercept_rules, jwt, logger,
-    mime, notice, organizer, paths, rules, seq_bits, streaming, sync, tls, util, variations, xss,
+    analysis, body, charset, compare, decoder_ops, diagnostics, hash_list, intercept_rules, jwt,
+    logger, mime, notice, organizer, paths, rules, sandbox, seq_bits, streaming, sync, tls, util,
+    variations, xss,
 };
 
 pub(crate) mod h2_group;
@@ -45,6 +51,7 @@ pub(crate) mod h2_group;
 mod intruder_run_edge_tests;
 pub mod macros;
 pub mod net;
+pub mod ntlm;
 pub mod oob;
 pub mod passive_state;
 pub mod project;
@@ -86,6 +93,8 @@ mod fuzz_tests;
 #[cfg(test)]
 mod parser_fuzz_tests;
 #[cfg(test)]
+mod parser_property_tests;
+#[cfg(test)]
 mod strict_chunked_tests;
 #[cfg(test)]
 mod strict_request_tests;
@@ -101,3 +110,17 @@ mod scan_resolver;
 
 #[cfg(test)]
 mod scan_lifecycle;
+
+/// Register every process-wide seam the engine exposes to its front ends:
+/// the scanner hooks `net` calls on proxied exchanges, the task runner's
+/// scan operations, the check-catalogue lookup used by scan configurations,
+/// and the browser crawl driver. The desktop app and the headless runner
+/// call this once at start-up, before the first `net::Shared`; calling it
+/// twice is harmless (each seam keeps its first registration).
+pub fn register_runtime() {
+    scan::register_scan_hooks();
+    scan::register_task_ops();
+    scan::register_type_checks();
+    headless::register_browser_crawl();
+    bambda_scan::register_post_scan();
+}

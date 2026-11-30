@@ -32,6 +32,12 @@ pub(crate) struct PassiveCtx<'a> {
     /// Which checks the scan configuration lets run (checks that report
     /// several issue types, like Burp's password tracking, ask per type).
     pub enabled: &'a dyn Fn(&str) -> bool,
+    /// S-04: the time the static JavaScript analysis may spend on this
+    /// response (the scan configuration's; Burp's default until set).
+    pub static_js_budget: std::time::Duration,
+    /// S-04: the static analysis findings for this response, computed
+    /// once and handed out by the fifteen family units.
+    pub static_js: std::cell::OnceCell<Vec<StaticFound>>,
     /// Issues of the password-tracking analysis (burp.Zcn0), computed once
     /// per response and handed out by the three units that report them.
     pub password: std::cell::OnceCell<Vec<ScanIssue>>,
@@ -71,6 +77,10 @@ impl<'a> PassiveCtx<'a> {
             low,
             state,
             enabled,
+            static_js_budget: std::time::Duration::from_secs(
+                crate::js_static::report::DEFAULT_SECONDS,
+            ),
+            static_js: std::cell::OnceCell::new(),
             password: std::cell::OnceCell::new(),
         }
     }
@@ -78,22 +88,151 @@ impl<'a> PassiveCtx<'a> {
 
 /// A registered passive check.
 pub(crate) struct PassiveCheck {
-    /// Stable id (scan configuration, catalogue, tests).
-    pub id: &'static str,
-    /// The issue it reports (Burp's KnowledgeBase name where it is a Burp
-    /// port; the units that report several names give the family).
-    pub issue: &'static str,
+    /// The registration record: stable id, the issue it reports and its
+    /// fixed severity/confidence (AR-10 / F14).
+    pub def: CheckDef,
     pub run: fn(&PassiveCtx, &mut Vec<ScanIssue>),
+}
+
+impl PassiveCheck {
+    /// Stable id (scan configuration, catalogue, tests).
+    pub fn id(&self) -> &'static str {
+        self.def.id
+    }
+
+    /// The one metadata record every check kind exposes.
+    pub fn meta(&self) -> CheckMeta {
+        self.def.meta()
+    }
 }
 
 macro_rules! unit {
     ($c:expr_2021, $run:expr_2021) => {
+        PassiveCheck { def: $c, run: $run }
+    };
+}
+
+macro_rules! static_js {
+    ($n:literal) => {
         PassiveCheck {
-            id: $c.id,
-            issue: $c.name,
-            run: $run,
+            def: CheckDef {
+                id: crate::js_static::report::CHECKS[$n].id,
+                name: crate::js_static::report::CHECKS[$n].name,
+                sev: crate::js_static::report::CHECKS[$n].sev,
+                confidence: crate::js_static::report::CHECKS[$n].confidence,
+            },
+            run: |cx, v| static_js_issues($n, cx, v),
         }
     };
+}
+
+/// One static-analysis finding: for this response, or for `page`, an
+/// earlier page that was waiting for the script in this response.
+pub(crate) struct StaticFound {
+    issue: crate::js_static::report::StaticIssue,
+    page: Option<HistEntry>,
+}
+
+/// Analyse `response`, the page at `page_url`, with the external scripts
+/// `state` has seen. Returns the issues and the script URLs not seen yet.
+fn static_js_page(
+    state: &crate::passive_state::PassiveState,
+    page_url: &str,
+    response: &[u8],
+    budget: std::time::Duration,
+) -> (Vec<crate::js_static::report::StaticIssue>, Vec<String>) {
+    let mut waiting: Vec<String> = Vec::new();
+    let issues = crate::js_static::report::analyse_page(
+        response,
+        &mut |src| {
+            let url = crate::js_static::resolve(page_url, src)?;
+            match state.script(&url) {
+                Some(text) => Some((url, text.to_string())),
+                None => {
+                    if !waiting.contains(&url) {
+                        waiting.push(url);
+                    }
+                    None
+                }
+            }
+        },
+        budget,
+    );
+    (issues, waiting)
+}
+
+/// S-04: every static-analysis finding this response gives. A page is
+/// analysed with the external scripts seen so far and kept if some are
+/// missing; a script response is analysed on its own, remembered, and the
+/// pages that were waiting for it are analysed again (research §1.2: an
+/// external script is a unit of its page's program).
+fn static_js_found(cx: &PassiveCtx) -> Vec<StaticFound> {
+    use crate::js_static::report;
+    let budget = cx.static_js_budget;
+    let own = |issues: Vec<report::StaticIssue>| {
+        issues
+            .into_iter()
+            .map(|issue| StaticFound { issue, page: None })
+            .collect::<Vec<_>>()
+    };
+    let Some((state, url)) = cx.state.zip(crate::passive_state::url_of(cx.e)) else {
+        return own(report::analyse_within(cx.resp, budget));
+    };
+    if let Some(text) = crate::js_static::script_text(cx.resp) {
+        let mut out = own(report::analyse_within(cx.resp, budget));
+        if !cx.ok_status {
+            return out;
+        }
+        for mut page in state.script_seen(&url, &text) {
+            let (Some(response), Some(page_url)) = (
+                page.entry.resp_raw.as_deref(),
+                crate::passive_state::url_of(&page.entry),
+            ) else {
+                continue;
+            };
+            let (issues, _) = static_js_page(state, &page_url, response, budget);
+            for issue in issues {
+                if page.reported.insert((issue.family, issue.ident.clone())) {
+                    out.push(StaticFound {
+                        issue,
+                        page: Some(page.entry.clone()),
+                    });
+                }
+            }
+            state.page_waits(page);
+        }
+        return out;
+    }
+    let (issues, waiting) = static_js_page(state, &url, cx.resp, budget);
+    if !waiting.is_empty() {
+        state.page_waits(crate::passive_state::WaitingPage {
+            entry: cx.e.clone(),
+            waiting,
+            reported: issues.iter().map(|i| (i.family, i.ident.clone())).collect(),
+        });
+    }
+    own(issues)
+}
+
+/// S-04: the static JavaScript analysis findings of one DOM issue family
+/// for this response, as scanner issues.
+fn static_js_issues(family: usize, cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    let found = cx.static_js.get_or_init(|| static_js_found(cx));
+    for f in found.iter().filter(|f| f.issue.family == family) {
+        let found = &f.issue;
+        let mut issue = mk(
+            found.sev,
+            &found.name,
+            f.page.as_ref().unwrap_or(cx.e),
+            found.detail.clone(),
+        );
+        issue.confidence = found.confidence.into();
+        issue.ident = found.ident.clone();
+        if let Some(page) = &f.page {
+            issue.evidence = vec![ScanEvidence::new(&page.req_raw, page.resp_raw.as_deref())];
+        }
+        v.push(issue);
+    }
 }
 
 /// Every passive check, in run (and report) order.
@@ -144,13 +283,21 @@ pub(crate) static PASSIVE_CHECKS: &[PassiveCheck] = &[
     unit!(CH_REDIRECT_COOKIE, redirect_cookie),
     unit!(CH_CACHE, cacheable_https),
     PassiveCheck {
-        id: "passive.error-signatures",
-        issue: "Error message or stack trace in response (WebProbe)",
+        def: CheckDef {
+            id: "passive.error-signatures",
+            name: "Error message or stack trace in response (WebProbe)",
+            sev: "medium",
+            confidence: "Firm",
+        },
         run: error_signatures,
     },
     PassiveCheck {
-        id: "passive.html-comment-secrets",
-        issue: "Secret reference in HTML comment (WebProbe)",
+        def: CheckDef {
+            id: "passive.html-comment-secrets",
+            name: "Secret reference in HTML comment (WebProbe)",
+            sev: "info",
+            confidence: "Firm",
+        },
         run: comment_secrets,
     },
     unit!(CH_GIT, git_exposed),
@@ -198,6 +345,22 @@ pub(crate) static PASSIVE_CHECKS: &[PassiveCheck] = &[
     unit!(CH_JWT_WEAK_SECRET, jwt_weak_secret),
     unit!(CH_JWT_PRIVATE_KEY, jwt_private_key),
     unit!(CH_SSN, ssn),
+    // S-04: static JavaScript analysis, one unit per DOM issue family.
+    static_js!(0),
+    static_js!(1),
+    static_js!(2),
+    static_js!(3),
+    static_js!(4),
+    static_js!(5),
+    static_js!(6),
+    static_js!(7),
+    static_js!(8),
+    static_js!(9),
+    static_js!(10),
+    static_js!(11),
+    static_js!(12),
+    static_js!(13),
+    static_js!(14),
     unit!(
         crate::scan::retirejs::CH_VULNERABLE_JS,
         crate::scan::retirejs::run
@@ -234,6 +397,16 @@ pub(crate) static PASSIVE_CHECKS: &[PassiveCheck] = &[
     unit!(pack::CH_DB_CONNECTION, pack::db_connection_string),
 ];
 
+/// Every passive check's metadata, derived from [`PASSIVE_CHECKS`] (AR-10 /
+/// F14): the registry is the only list, so a new check cannot be missing
+/// from the catalogue. One record per registered unit, in run order.
+pub fn check_library() -> &'static [CheckDef] {
+    static LIBRARY: std::sync::OnceLock<Vec<CheckDef>> = std::sync::OnceLock::new();
+    LIBRARY
+        .get_or_init(|| PASSIVE_CHECKS.iter().map(|c| c.def).collect())
+        .as_slice()
+}
+
 /// Run every check `enabled` lets through on one exchange.
 #[cfg(test)]
 pub(crate) fn run_passive(e: &HistEntry, enabled: &dyn Fn(&str) -> bool) -> Vec<ScanIssue> {
@@ -241,16 +414,30 @@ pub(crate) fn run_passive(e: &HistEntry, enabled: &dyn Fn(&str) -> bool) -> Vec<
 }
 
 /// [`run_passive`] with the project's cross-response state.
+#[cfg(test)]
 pub(crate) fn run_passive_in(
     e: &HistEntry,
     enabled: &dyn Fn(&str) -> bool,
     state: Option<&crate::passive_state::PassiveState>,
 ) -> Vec<ScanIssue> {
+    let default = std::time::Duration::from_secs(crate::js_static::report::DEFAULT_SECONDS);
+    run_passive_budgeted(e, enabled, state, default)
+}
+
+/// [`run_passive_in`] with the scan configuration's static JavaScript
+/// analysis time per item.
+pub(crate) fn run_passive_budgeted(
+    e: &HistEntry,
+    enabled: &dyn Fn(&str) -> bool,
+    state: Option<&crate::passive_state::PassiveState>,
+    static_js_budget: std::time::Duration,
+) -> Vec<ScanIssue> {
     let mut v: Vec<ScanIssue> = Vec::new();
     let Some(resp) = &e.resp_raw else { return v };
-    let cx = PassiveCtx::new(e, resp, state, enabled);
+    let mut cx = PassiveCtx::new(e, resp, state, enabled);
+    cx.static_js_budget = static_js_budget;
     for c in PASSIVE_CHECKS {
-        if enabled(c.id) {
+        if enabled(c.id()) {
             (c.run)(&cx, &mut v);
         }
     }
@@ -591,7 +778,7 @@ pub(crate) const CH_JWT_PRIVATE_KEY: CheckDef = CheckDef {
 /// one token seen in many requests is brute-forced once.
 fn jwt_tried(raw: &str) -> bool {
     static TRIED: crate::sync::Mutex<Vec<String>> = crate::sync::Mutex::new(Vec::new());
-    let mut t = TRIED.lock().unwrap();
+    let mut t = TRIED.lock();
     if t.iter().any(|x| x == raw) {
         return true;
     }
@@ -1387,7 +1574,12 @@ mod tests {
     fn registry_lists_every_passive_unit_once() {
         let cat = crate::scan::check_catalogue();
         for c in PASSIVE_CHECKS {
-            assert_eq!(cat.iter().filter(|x| x.0 == c.id).count(), 1, "{}", c.id);
+            assert_eq!(
+                cat.iter().filter(|x| x.0 == c.id()).count(),
+                1,
+                "{}",
+                c.id()
+            );
         }
         for id in [
             "passive.csp-untrusted-scripts",
@@ -1672,7 +1864,7 @@ mod tests {
         crate::scan::add_passive_issues(&shared, a);
         crate::scan::add_passive_issues(&shared, b);
         assert_eq!(
-            shared.issues.lock().unwrap().len(),
+            shared.issues.lock().len(),
             2,
             "two numbers; the second path repeats one (SSNs key by origin)"
         );
@@ -1699,7 +1891,6 @@ mod tests {
             shared
                 .issues
                 .lock()
-                .unwrap()
                 .iter()
                 .filter(|i| i.name == "Duplicate cookies set")
                 .count(),
@@ -1707,7 +1898,7 @@ mod tests {
             "path-scoped"
         );
         assert_eq!(
-            crate::scan::passive_merge_key(&shared.issues.lock().unwrap()[0]),
+            crate::scan::passive_merge_key(&shared.issues.lock()[0]),
             "Social security numbers disclosed|example.com||123-45-6789"
         );
     }
@@ -1868,7 +2059,7 @@ mod tests {
             ),
         ];
         for (c, e) in cases {
-            *crate::scan_config::shared_config(&shared).lock().unwrap() = Default::default();
+            *crate::scan_config::shared_config(&shared).lock() = Default::default();
             assert!(
                 crate::scan::passive_check_for(&shared, &e)
                     .iter()
@@ -1878,7 +2069,6 @@ mod tests {
             );
             crate::scan_config::shared_config(&shared)
                 .lock()
-                .unwrap()
                 .disabled_checks
                 .insert(c.id.to_string());
             assert!(
@@ -1958,7 +2148,7 @@ mod tests {
         // Two cookies on one path stay two issues after merging.
         let shared = crate::net::Shared::new();
         crate::scan::add_passive_issues(&shared, ho);
-        assert_eq!(shared.issues.lock().unwrap().len(), 2);
+        assert_eq!(shared.issues.lock().len(), 2);
     }
 
     #[test]
@@ -1978,11 +2168,7 @@ mod tests {
                 ),
             );
         }
-        assert_eq!(
-            shared.issues.lock().unwrap().len(),
-            9,
-            "nine locations stay apart"
-        );
+        assert_eq!(shared.issues.lock().len(), 9, "nine locations stay apart");
         crate::scan::add_passive_issues(
             &shared,
             only(
@@ -1990,7 +2176,7 @@ mod tests {
                 pack::CH_DUPLICATE_COOKIES,
             ),
         );
-        let iss = shared.issues.lock().unwrap().clone();
+        let iss = shared.issues.lock().clone();
         assert_eq!(iss.len(), 1);
         assert_eq!(iss[0].path, "/shop");
         assert!(
@@ -2004,11 +2190,7 @@ mod tests {
             &shared,
             only(&ex("/other", true, &dup, "x"), pack::CH_DUPLICATE_COOKIES),
         );
-        assert_eq!(
-            shared.issues.lock().unwrap().len(),
-            1,
-            "later locations add nothing"
-        );
+        assert_eq!(shared.issues.lock().len(), 1, "later locations add nothing");
         // A different identifier is its own group.
         crate::scan::add_passive_issues(
             &shared,
@@ -2022,7 +2204,7 @@ mod tests {
                 pack::CH_DUPLICATE_COOKIES,
             ),
         );
-        assert_eq!(shared.issues.lock().unwrap().len(), 2);
+        assert_eq!(shared.issues.lock().len(), 2);
     }
 
     // ------------------------------------------------------------ R-04 second pass
@@ -3119,7 +3301,7 @@ mod tests {
             ),
         ];
         let check = |c: CheckDef, e: &HistEntry| {
-            *crate::scan_config::shared_config(&shared).lock().unwrap() = Default::default();
+            *crate::scan_config::shared_config(&shared).lock() = Default::default();
             assert!(
                 crate::scan::passive_check_for(&shared, e)
                     .iter()
@@ -3129,7 +3311,6 @@ mod tests {
             );
             crate::scan_config::shared_config(&shared)
                 .lock()
-                .unwrap()
                 .disabled_checks
                 .insert(c.id.to_string());
             assert!(
@@ -3161,5 +3342,151 @@ mod tests {
             pack::CH_PASSWORD_LATER,
             &ex("/profile", true, HTML, "<input value=S3cretPass>"),
         );
+    }
+}
+
+#[cfg(test)]
+mod static_js_tests {
+    use crate::net::HistEntry;
+
+    /// Through the passive scan entry point: nothing unless the setting
+    /// is on, and each check can still be switched off on its own.
+    #[test]
+    fn the_static_js_checks_run_only_when_the_setting_is_on() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>document.write(location.hash);</script>".to_vec();
+        let entry = crate::net::HistEntry {
+            id: 7,
+            host: "shop.test".into(),
+            path: "/p?x=1".into(),
+            resp_raw: Some(raw.into()),
+            ..Default::default()
+        };
+        let mut config = crate::scan_config::ScanConfig::default();
+        let run = |config: &crate::scan_config::ScanConfig| {
+            crate::scan::passive_check_with(&entry, &|id| config.check_enabled(id), None)
+                .into_iter()
+                .filter(|i| i.name == "Cross-site scripting (DOM-based)")
+                .collect::<Vec<_>>()
+        };
+        assert!(!config.check_enabled("passive.static-js.xss"));
+        assert!(run(&config).is_empty(), "off by default");
+        config.static_js = true;
+        let found = run(&config);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].host.as_str(), found[0].path.as_str()),
+            ("shop.test", "/p")
+        );
+        assert_eq!(found[0].type_id, 0x0020_0310);
+        assert_eq!(
+            (found[0].sev.as_str(), found[0].confidence.as_str()),
+            ("high", "Firm")
+        );
+        assert_eq!(found[0].evidence.len(), 1);
+        config
+            .disabled_checks
+            .insert("passive.static-js.xss".into());
+        assert!(run(&config).is_empty(), "one family switched off");
+        // The setting is saved with the project and read back.
+        let mut saved = crate::scan_config::ProjectScanner::default();
+        config.save_into(&mut saved);
+        assert!(saved.static_js_analysis);
+        assert!(crate::scan_config::ScanConfig::from_saved(&saved).static_js);
+        let old: crate::scan_config::ProjectScanner = serde_json::from_str("{}").unwrap();
+        assert!(
+            !old.static_js_analysis,
+            "an older project loads with it off"
+        );
+        // The time per item: Burp's 30 s unless set, saved only when it
+        // differs, and 0 runs no static analysis at all.
+        let loaded = crate::scan_config::ScanConfig::from_saved(&old);
+        assert_eq!(loaded.static_js_seconds, 30);
+        assert_eq!(saved.static_js_seconds, None);
+        config.disabled_checks.clear();
+        config.static_js_seconds = 600;
+        config.save_into(&mut saved);
+        assert_eq!(saved.static_js_seconds, Some(600));
+        let back = crate::scan_config::ScanConfig::from_saved(&saved);
+        assert_eq!(back.static_js_budget().as_secs(), 600);
+        assert_eq!(run(&back).len(), 1);
+        config.static_js_seconds = 0;
+        assert!(!config.check_enabled("passive.static-js.xss"));
+        assert!(run(&config).is_empty(), "no time, no analysis");
+    }
+
+    fn exchange(path: &str, content_type: &str, body: &str) -> HistEntry {
+        HistEntry {
+            host: "shop.test".into(),
+            port: 80,
+            path: path.into(),
+            method: "GET".into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: shop.test\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(
+                format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\r\n{body}")
+                    .into_bytes()
+                    .into(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_page_and_its_external_script_are_one_program_in_either_order() {
+        let page = exchange(
+            "/shop/p?id=1",
+            "text/html",
+            "<script src=\"../js/util.js\"></script><script>show(location.hash)</script>",
+        );
+        let script = exchange(
+            "/js/util.js",
+            "application/javascript",
+            "function show(v) { document.write(v); }",
+        );
+        let run = |state: &crate::passive_state::PassiveState, e: &HistEntry| {
+            crate::scan::passive_check_budgeted(
+                e,
+                &|id| id.starts_with(crate::js_static::report::ID_PREFIX),
+                Some(state),
+                std::time::Duration::from_secs(60),
+            )
+        };
+        // The script first (a scan fetches it before auditing the page).
+        let state = crate::passive_state::PassiveState::default();
+        assert!(run(&state, &script).is_empty(), "no flow inside the file");
+        let found = run(&state, &page);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Cross-site scripting (DOM-based)");
+        assert_eq!(found[0].path, "/shop/p");
+        assert!(found[0].detail.contains("http://shop.test/js/util.js"));
+
+        // The page first (a browser asks for it before its scripts): the
+        // issue is raised when the script arrives, on the page, with the
+        // page's messages as evidence, and once.
+        let state = crate::passive_state::PassiveState::default();
+        assert!(run(&state, &page).is_empty(), "the file is not known yet");
+        let found = run(&state, &script);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].host.as_str(), found[0].path.as_str()),
+            ("shop.test", "/shop/p")
+        );
+        assert_eq!(found[0].evidence.len(), 1);
+        assert_eq!(&found[0].evidence[0].request[..], &page.req_raw[..]);
+        assert!(run(&state, &script).is_empty(), "the page waits no longer");
+
+        // Without cross-response state each response stands alone.
+        let alone = crate::scan::passive_check_with(
+            &page,
+            &|id| id.starts_with(crate::js_static::report::ID_PREFIX),
+            None,
+        );
+        assert!(alone.is_empty());
+        // Loading a project forgets the scripts.
+        let state = crate::passive_state::PassiveState::default();
+        run(&state, &script);
+        state.clear();
+        assert!(run(&state, &page).is_empty());
     }
 }

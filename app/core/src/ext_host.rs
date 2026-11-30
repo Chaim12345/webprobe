@@ -44,16 +44,21 @@ impl crate::net::ExtHookSource for ExtensionHost {
 }
 
 /// The enabled extensions' hooks on this `Shared`, in host order.
+/// The keys of an extension hotkey as modifiers and a key name.
+pub fn hotkey_chord(keys: &str) -> Option<webprobe_support::hotkey::Chord> {
+    webprobe_support::hotkey::parse(keys)
+}
+
 pub fn active_hooks(
     shared: &crate::net::Shared,
 ) -> Vec<Arc<dyn webprobe_support::ext::ProxyHooks>> {
-    shared.ext_hooks.lock().unwrap().active_hooks()
+    shared.ext_hooks.lock().active_hooks()
 }
 
 /// Run `f` with the extension host a `Shared` carries, installing an empty
 /// host on first use (the host lived on `Shared` itself before L8).
 pub fn with_host<R>(shared: &crate::net::Shared, f: impl FnOnce(&mut ExtensionHost) -> R) -> R {
-    let mut g = shared.ext_hooks.lock().unwrap();
+    let mut g = shared.ext_hooks.lock();
     if g.as_any_mut().downcast_mut::<ExtensionHost>().is_none() {
         *g = Box::new(ExtensionHost::default());
     }
@@ -212,7 +217,7 @@ impl Lane {
             "request" | "response" => Lane::Http,
             "scan-active" => Lane::Active,
             "scan-passive" => Lane::Passive,
-            "menu" | "menu-invoke" | "editors" | "editor-get" => Lane::Ui,
+            "menu" | "menu-invoke" | "hotkey" | "editors" | "editor-get" => Lane::Ui,
             "intruder-generate" | "intruder-process" => Lane::Intruder,
             "ws-open" | "ws-message" | "ws-close" => Lane::Ws,
             "session-action" => Lane::Session,
@@ -278,7 +283,7 @@ pub struct JavaSidecar {
 }
 
 fn push_line(errors: &Mutex<std::collections::VecDeque<String>>, line: String) {
-    let mut e = errors.lock().unwrap();
+    let mut e = errors.lock();
     if e.len() >= 200 {
         e.pop_front();
     }
@@ -319,6 +324,7 @@ impl JavaSidecar {
         }
         let classes = crate::paths::montoya_bridge_classes(&java, &api_jar)?;
         let mut cmd = Command::new(&java);
+        let mut writable = crate::sandbox::default_writable();
         if opts.headless {
             cmd.arg("-Djava.awt.headless=true");
         }
@@ -343,7 +349,17 @@ impl JavaSidecar {
             .clone()
             .or_else(|| crate::paths::config_dir().map(|c| c.join("extension-preferences")))
         {
+            // Created here so the write rule below can name it.
+            let _ = std::fs::create_dir_all(&p);
+            writable.push(p.clone());
             cmd.arg("--prefs").arg(p);
+        }
+        // The extension is third-party code. It may write its preferences,
+        // temporary files and the user's visible folders, but not the rest
+        // of the home directory (shell profiles, SSH keys, WebProbe's CA).
+        // WEBPROBE_EXT_SANDBOX=0 turns this off for an extension it breaks.
+        if std::env::var("WEBPROBE_EXT_SANDBOX").as_deref() != Ok("0") {
+            crate::sandbox::confine_writes(&mut cmd, &writable);
         }
         let mut child = cmd
             .arg(ext_jar)
@@ -418,7 +434,7 @@ impl JavaSidecar {
                                     .unwrap_or_default()
                             };
                             let n = |k: &str| msg[k].as_u64().unwrap_or(0) as usize;
-                            *ui.lock().unwrap() = ExtUi {
+                            *ui.lock() = ExtUi {
                                 tabs: names("tabs"),
                                 headless: msg["headless"].as_bool().unwrap_or(false),
                                 visible: msg["visible"].as_bool().unwrap_or(false),
@@ -431,9 +447,25 @@ impl JavaSidecar {
                                 processors: names("processors"),
                                 ws_handlers: n("wsHandlers"),
                                 session_actions: names("sessionActions"),
+                                hotkeys: msg["hotkeys"]
+                                    .as_array()
+                                    .map(|a| {
+                                        let text = |v: &serde_json::Value, k: &str| -> String {
+                                            v[k].as_str().unwrap_or("").to_string()
+                                        };
+                                        a.iter()
+                                            .map(|h| ExtHotKey {
+                                                id: text(h, "id"),
+                                                context: text(h, "context"),
+                                                name: text(h, "name"),
+                                                keys: text(h, "keys"),
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
                             };
                         }
-                        Some("persist") => *data.lock().unwrap() = Some(msg["data"].clone()),
+                        Some("persist") => *data.lock() = Some(msg["data"].clone()),
                         Some("event") => {
                             let (level, text) = (
                                 msg["level"].as_str().unwrap_or("info"),
@@ -448,7 +480,7 @@ impl JavaSidecar {
                     }
                 }
                 // EOF: waiting callers see the channel close at once.
-                let mut r = router.lock().unwrap();
+                let mut r = router.lock();
                 r.closed = true;
                 r.pending.clear();
             });
@@ -476,7 +508,6 @@ impl JavaSidecar {
                 let tail: Vec<String> = sidecar
                     .errors
                     .lock()
-                    .unwrap()
                     .iter()
                     .rev()
                     .take(5)
@@ -515,7 +546,7 @@ impl JavaSidecar {
     /// Unload the extension: its unloading handlers run, then the JVM
     /// exits (killed after 5 s).
     pub fn unload(&self) {
-        if let Some(tx) = self.to_bridge.lock().unwrap().take() {
+        if let Some(tx) = self.to_bridge.lock().take() {
             let _ = tx.send(r#"{"type":"shutdown"}"#.into());
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -523,7 +554,6 @@ impl JavaSidecar {
             let exited = self
                 .child
                 .lock()
-                .unwrap()
                 .as_mut()
                 .is_none_or(|c| c.try_wait().map(|s| s.is_some()).unwrap_or(true));
             if exited {
@@ -570,7 +600,7 @@ impl JavaSidecar {
         // Registered before the line goes out, so a quick reply finds it.
         let (tx, rx) = std::sync::mpsc::channel();
         let closed = {
-            let mut r = self.router.lock().unwrap();
+            let mut r = self.router.lock();
             if !r.closed {
                 r.pending.insert(id, tx);
             }
@@ -583,11 +613,10 @@ impl JavaSidecar {
         let sent = self
             .to_bridge
             .lock()
-            .unwrap()
             .as_ref()
             .is_some_and(|tx| tx.send(msg.to_string()).is_ok());
         if !sent {
-            self.router.lock().unwrap().pending.remove(&id);
+            self.router.lock().pending.remove(&id);
             self.mark_dead("stdin closed");
             return Err("sidecar stdin closed".into());
         }
@@ -609,7 +638,7 @@ impl JavaSidecar {
         };
         // Gone already when the reply came; a timed-out caller leaves, so a
         // late reply is logged as unmatched (and a late call refused).
-        self.router.lock().unwrap().pending.remove(&id);
+        self.router.lock().pending.remove(&id);
         let strikes = &self.timeouts[lane as usize];
         match outcome {
             Ok(reply) => {
@@ -659,7 +688,7 @@ impl JavaSidecar {
     }
 
     fn kill(&self) {
-        if let Some(mut c) = self.child.lock().unwrap().take() {
+        if let Some(mut c) = self.child.lock().take() {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -720,7 +749,7 @@ impl JavaSidecar {
 impl JavaSidecar {
     /// A line the bridge does not answer.
     fn tell(&self, line: String) {
-        if let Some(tx) = self.to_bridge.lock().unwrap().as_ref() {
+        if let Some(tx) = self.to_bridge.lock().as_ref() {
             let _ = tx.send(line);
         }
     }
@@ -771,10 +800,25 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
     if let Some(r) = v["remediation"].as_str().filter(|r| !r.is_empty()) {
         detail.push_str(&format!("<p><b>Remediation:</b> {r}</p>"));
     }
-    detail.push_str(&format!(
-        "<p>Reported by the extension {}.</p>",
-        crate::util::html_encode(extension)
-    ));
+    // S-03: an active Bambda check runs as an extension; what it raises is
+    // a Bambda issue, with the script's issue name leading the detail.
+    let bambda = extension.starts_with(webprobe_support::issues::BAMBDA_CHECK_EXTENSION_PREFIX);
+    if bambda {
+        // The host's name is "<prefix><script name> (<build directory>)".
+        let script = extension
+            .strip_prefix(webprobe_support::issues::BAMBDA_CHECK_EXTENSION_PREFIX)
+            .unwrap_or(extension);
+        let script = script.rsplit_once(" (").map_or(script, |(name, _)| name);
+        detail.push_str(&format!(
+            "<p>Reported by the Bambda scan check {}.</p>",
+            crate::util::html_encode(script)
+        ));
+    } else {
+        detail.push_str(&format!(
+            "<p>Reported by the extension {}.</p>",
+            crate::util::html_encode(extension)
+        ));
+    }
     let confidence = match v["confidence"].as_str().unwrap_or("FIRM") {
         "CERTAIN" => "Certain",
         "TENTATIVE" => "Tentative",
@@ -793,7 +837,23 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
                 .collect()
         })
         .unwrap_or_default();
+    let raised = v["name"].as_str().unwrap_or_default();
+    let (name, ident, type_name) = if bambda {
+        detail = format!("<p><b>{}</b></p>{detail}", crate::util::html_encode(raised));
+        (
+            webprobe_support::issues::BAMBDA_ISSUE_NAME.to_string(),
+            raised.to_string(),
+            webprobe_support::issues::BAMBDA_ISSUE_NAME,
+        )
+    } else {
+        (
+            raised.to_string(),
+            String::new(),
+            "Extension generated issue",
+        )
+    };
     webprobe_support::issues::ScanIssue {
+        ident,
         sev: match sev {
             "HIGH" => "high",
             "MEDIUM" => "medium",
@@ -801,7 +861,7 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
             _ => "info",
         }
         .into(),
-        name: v["name"].as_str().unwrap_or_default().to_string(),
+        name,
         host: host.to_string(),
         path: path.split('?').next().unwrap_or("/").to_string(),
         detail,
@@ -811,7 +871,7 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
         // Burp files every issue an extension reports under its
         // extension-generated type (burp.Zcot.EXTENSION_GENERATED), whatever
         // the extension calls it.
-        type_id: webprobe_support::issues::issue_type_id("Extension generated issue"),
+        type_id: webprobe_support::issues::issue_type_id(type_name),
         evidence,
         ..Default::default()
     }
@@ -848,7 +908,7 @@ fn route_reply(
     } else {
         msg.get("id").and_then(|v| v.as_u64())
     };
-    let waiter = key.and_then(|k| router.lock().unwrap().pending.remove(&k));
+    let waiter = key.and_then(|k| router.lock().pending.remove(&k));
     if waiter.is_none_or(|tx| tx.send(msg).is_err()) {
         push_line(errors, format!("skipped unmatched reply: {line}"));
     }
@@ -866,7 +926,7 @@ fn route_scan_call(
     let waiter = msg
         .get("scan")
         .and_then(|v| v.as_u64())
-        .and_then(|s| router.lock().unwrap().pending.get(&s).cloned());
+        .and_then(|s| router.lock().pending.get(&s).cloned());
     if waiter.is_none_or(|tx| tx.send(msg).is_err()) {
         let _ = back.send(
             serde_json::json!({"type": "sent", "sid": sid, "error": "no scan is running"})
@@ -955,7 +1015,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn errors(&self) -> Vec<String> {
-        self.errors.lock().unwrap().iter().cloned().collect()
+        self.errors.lock().iter().cloned().collect()
     }
 
     fn healthy(&self) -> bool {
@@ -973,7 +1033,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn ui(&self) -> Option<ExtUi> {
-        Some(self.ui.lock().unwrap().clone())
+        Some(self.ui.lock().clone())
     }
 
     fn show_window(&self) {
@@ -981,7 +1041,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn menu_items(&self, ctx: &MenuContext) -> Vec<MenuItem> {
-        if self.ui.lock().unwrap().menu_providers == 0 {
+        if self.ui.lock().menu_providers == 0 {
             return Vec::new();
         }
         let mut line = serde_json::json!({
@@ -1021,8 +1081,27 @@ impl ProxyHooks for JavaSidecar {
         }
     }
 
+    fn invoke_hotkey(&self, id: &str, ctx: &MenuContext) -> MenuOutcome {
+        let mut line = serde_json::json!({
+            "type": "hotkey", "hotkey": id, "tool": ctx.tool, "invocation": ctx.invocation,
+            "messages": ctx.messages.iter().map(message_json).collect::<Vec<_>>(),
+        });
+        if let Some((context, start, end, caret)) = &ctx.editor {
+            line["editor"] =
+                serde_json::json!({"context": context, "start": start, "end": end, "caret": caret});
+        }
+        let Some(reply) = self.ask(line) else {
+            return MenuOutcome::default();
+        };
+        MenuOutcome {
+            ok: reply["ok"].as_bool().unwrap_or(false),
+            request: b64_field(&reply, "request"),
+            response: b64_field(&reply, "response"),
+        }
+    }
+
     fn open_in_editors(&self, msg: &MenuMessage, tool: &str) -> Vec<EditorTab> {
-        let ui = self.ui.lock().unwrap().clone();
+        let ui = self.ui.lock().clone();
         if ui.request_editors + ui.response_editors == 0 {
             return Vec::new();
         }
@@ -1054,7 +1133,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn extension_data(&self) -> Option<serde_json::Value> {
-        self.data.lock().unwrap().clone()
+        self.data.lock().clone()
     }
 
     fn scan_active(
@@ -1062,7 +1141,7 @@ impl ProxyHooks for JavaSidecar {
         msg: &ScanMessage,
         helper: &dyn ScanHelper,
     ) -> Vec<webprobe_support::issues::ScanIssue> {
-        if self.ui.lock().unwrap().active_checks == 0 || self.dead.load(Ordering::Relaxed) {
+        if self.ui.lock().active_checks == 0 || self.dead.load(Ordering::Relaxed) {
             return Vec::new();
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -1111,7 +1190,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn scan_passive(&self, msg: &ScanMessage) -> Vec<webprobe_support::issues::ScanIssue> {
-        if self.ui.lock().unwrap().passive_checks == 0 {
+        if self.ui.lock().passive_checks == 0 {
             return Vec::new();
         }
         let mut line = message_json(&MenuMessage {
@@ -1172,7 +1251,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn ws_open(&self, socket: u64, svc: &HttpService, upgrade: &[u8]) -> bool {
-        if self.ui.lock().unwrap().ws_handlers == 0 {
+        if self.ui.lock().ws_handlers == 0 {
             return false;
         }
         let mut line = message_json(&MenuMessage {
@@ -1236,7 +1315,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn restore_data(&self, data: &serde_json::Value) {
-        *self.data.lock().unwrap() = Some(data.clone());
+        *self.data.lock() = Some(data.clone());
         self.tell(serde_json::json!({"type": "restore", "data": data}).to_string());
     }
 
@@ -1614,6 +1693,317 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// R-20: burpSuite().exportProjectOptionsAsJson answers from the engine,
+    /// whole and filtered by path.
+    #[test]
+    fn montoya_export_project_options() {
+        let Some(dir) = stage_extension("ProjectOptionsExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("project options extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("project options regression passed")),
+            "project options checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R-20: websockets().createWebSocket connects, sends text and binary
+    /// frames, delivers the replies and the close to the handler, and
+    /// reports a failed connection.
+    #[test]
+    fn montoya_create_websocket() {
+        let Some(dir) = stage_extension("CreateWebSocketExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("websocket extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("createWebSocket regression passed")),
+            "createWebSocket checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R-20: WebProbe is told of each registered hotkey, and firing one
+    /// runs its handler with the message and selection it was pressed on;
+    /// a request the handler sets comes back.
+    #[test]
+    fn montoya_hotkey_fires_its_handler() {
+        let Some(dir) = stage_extension("HotKeyFireExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("hotkey extension loads");
+        let keys = eventually(|| {
+            let keys = sc.ui().map(|u| u.hotkeys).unwrap_or_default();
+            (keys.len() == 4).then_some(keys)
+        });
+        let listed: Vec<(&str, &str, &str)> = keys
+            .iter()
+            .map(|k| (k.context.as_str(), k.name.as_str(), k.keys.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("HTTP_MESSAGE_EDITOR", "Tag request", "Ctrl+Shift+U"),
+                ("PROXY_HTTP_HISTORY", "", "Ctrl+Alt+H"),
+                ("", "Anywhere", "F9"),
+                ("HTTP_MESSAGE_EDITOR", "", "Ctrl+Shift+B"),
+            ],
+            "the deregistered one is not listed"
+        );
+        let msg = MenuMessage {
+            request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
+            response: None,
+            service: HttpService::new("qa.test", 80, false),
+        };
+        let editor = MenuContext {
+            tool: "Repeater".into(),
+            invocation: "MESSAGE_EDITOR_REQUEST".into(),
+            messages: vec![msg.clone()],
+            editor: Some(("REQUEST".into(), 4, 6, 4)),
+        };
+        let out = sc.invoke_hotkey(&keys[0].id, &editor);
+        assert!(out.ok, "{:#?}", sc.errors());
+        let edited = String::from_utf8(out.request.expect("the handler set the request")).unwrap();
+        assert!(
+            edited.contains("\r\nX-Hotkey: Repeater REQUEST 4-6 true true 0\r\n"),
+            "{edited}"
+        );
+        // A table row: the selected message, no editor, nothing set.
+        let row = MenuContext {
+            tool: "Proxy".into(),
+            invocation: "PROXY_HISTORY".into(),
+            messages: vec![msg],
+            editor: None,
+        };
+        let out = sc.invoke_hotkey(&keys[1].id, &row);
+        assert_eq!((out.ok, out.request), (true, None));
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("history hotkey: 1 /x editor=false"))
+                .then_some(())
+        });
+        // A handler that throws, and an id that is not registered.
+        assert!(!sc.invoke_hotkey(&keys[3].id, &editor).ok);
+        assert!(!sc.invoke_hotkey("999", &editor).ok);
+        // The bridge still answers afterwards.
+        assert!(sc.invoke_hotkey(&keys[2].id, &row).ok);
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R-20: an extension that registers hotkeys or asks for the project
+    /// loads.
+    #[test]
+    fn montoya_hotkey_registration_and_project() {
+        let Some(dir) = stage_extension("HotKeyProjectExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("hotkey extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("hotkey and project regression passed")),
+            "hotkey and project checks did not finish: {log:#?}"
+        );
+        assert!(
+            !log.iter().any(|line| line.contains("is not supported")),
+            "{log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R-20, the wider BApp check: load each jar named in
+    /// `WEBPROBE_BAPP_JARS` (paths separated by `:`) unmodified, headless,
+    /// and print what it registered and every unsupported call it made
+    /// while loading. A survey, not an assertion: run it with
+    /// `--ignored --nocapture` and record the lines in
+    /// docs/MONTOYA-COVERAGE.md.
+    #[test]
+    #[ignore = "needs WEBPROBE_BAPP_JARS, a JDK and the Montoya API jar"]
+    fn bapp_compat_survey() {
+        let jars = std::env::var("WEBPROBE_BAPP_JARS").expect("set WEBPROBE_BAPP_JARS");
+        for jar in jars.split(':').filter(|j| !j.is_empty()) {
+            let file = std::path::Path::new(jar)
+                .file_name()
+                .map_or_else(|| jar.to_string(), |n| n.to_string_lossy().into_owned());
+            let shared = crate::net::Shared::new();
+            let opts = SidecarOptions {
+                headless: true,
+                startup: true,
+                data: None,
+                prefs_dir: Some(std::env::temp_dir().join("wp-prefs-bapp-survey")),
+            };
+            let sc = match JavaSidecar::spawn_opts(
+                jar,
+                Some(crate::ext_calls::host_link(&shared)),
+                opts,
+            ) {
+                Ok(sc) => sc,
+                Err(e) => {
+                    println!("BAPP {file} | LOAD FAILED | {}", e.replace('\n', " / "));
+                    continue;
+                }
+            };
+            // Extensions register on their own threads after initialize().
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let ui = sc.ui().unwrap_or_default();
+            let log = sc.errors();
+            let unsupported: std::collections::BTreeSet<String> = log
+                .iter()
+                .filter(|l| l.contains("is not supported by WebProbe"))
+                .map(|l| {
+                    l.split(" is not supported")
+                        .next()
+                        .unwrap_or(l)
+                        .rsplit(' ')
+                        .next()
+                        .unwrap_or(l)
+                        .to_string()
+                })
+                .collect();
+            let other: Vec<&String> = log
+                .iter()
+                .filter(|l| {
+                    !l.contains("is not supported by WebProbe")
+                        && (l.contains("Exception") || l.contains("Error"))
+                })
+                .take(3)
+                .collect();
+            println!(
+                "BAPP {file} | loaded, healthy={} | tabs={:?} menus={} editors={}/{} checks={}/{} generators={} processors={} ws={} session={} | unsupported={:?} | errors={:?}",
+                sc.healthy(),
+                ui.tabs,
+                ui.menu_providers,
+                ui.request_editors,
+                ui.response_editors,
+                ui.active_checks,
+                ui.passive_checks,
+                ui.generators.len(),
+                ui.processors.len(),
+                ui.ws_handlers,
+                ui.session_actions.len(),
+                unsupported,
+                other
+            );
+            sc.unload();
+        }
+    }
+
+    /// R-20: Scanner.generateReport writes the given issues as XML (the
+    /// element names of Burp's issue export) and as HTML; the extension
+    /// parses the XML back and asserts on it.
+    #[test]
+    fn montoya_generate_report() {
+        let Some(dir) = stage_extension("ReportExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("report extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("report regression passed")),
+            "report checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R-20: a registered audit issue handler is told about issues reported
+    /// after it registered, and not about the ones already listed.
+    #[test]
+    fn montoya_audit_issue_handler_sees_new_issues_only() {
+        let Some(dir) = stage_extension("IssueHandlerExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let entry = crate::net::HistEntry {
+            host: "old.test".into(),
+            path: "/".into(),
+            ..Default::default()
+        };
+        crate::scan::add_issues(
+            &shared,
+            vec![crate::scan::mk("low", "Listed before", &entry, "d")],
+        );
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("issue handler extension loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("audit issue handler registered"))
+                .then_some(())
+        });
+        let entry = crate::net::HistEntry {
+            host: "new.test".into(),
+            path: "/x".into(),
+            ..Default::default()
+        };
+        crate::scan::add_issues(
+            &shared,
+            vec![crate::scan::mk("high", "Reported after", &entry, "d")],
+        );
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("audit issue handler saw: Reported after"))
+                .then_some(())
+        });
+        let log = sc.errors();
+        assert!(
+            !log.iter().any(|l| l.contains("saw: Listed before")),
+            "{log:#?}"
+        );
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-20: payload options round-trip through the public Montoya API.
     #[test]
     fn montoya_payload_without_server_location() {
@@ -1663,7 +2053,7 @@ mod tests {
         let seen = Arc::clone(&events);
         let link = Arc::new(HostLink {
             send: Box::new(|_, _| Err("unused".into())),
-            event: Box::new(move |l, m| seen.lock().unwrap().push(format!("{l}: {m}"))),
+            event: Box::new(move |l, m| seen.lock().push(format!("{l}: {m}"))),
             call: Box::new(|_, op, _| Err(format!("{op} unused"))),
         });
         let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("stage 1 loads");
@@ -1678,7 +2068,7 @@ mod tests {
             "[out] version=WebProbe edition=COMMUNITY_EDITION".into(),
             "[out] state=PAUSED args=0".into(),
             "[out] caught: MontoyaApi.bambda is not supported by WebProbe".into(),
-            "[out] caught: BurpSuite.exportProjectOptionsAsJson is not supported by WebProbe"
+            "[out] caught: BurpSuite.importProjectOptionsFromJson is not supported by WebProbe"
                 .into(),
             "[event info] stage1 event".into(),
             "[out] stage1 unloaded".into(),
@@ -1692,12 +2082,7 @@ mod tests {
             1,
             "reported once"
         );
-        assert!(
-            events
-                .lock()
-                .unwrap()
-                .contains(&"info: stage1 event".to_string())
-        );
+        assert!(events.lock().contains(&"info: stage1 event".to_string()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2029,6 +2414,107 @@ mod tests {
         port
     }
 
+    /// R-20: Scanner.startAudit queues an active audit of the exact request
+    /// an extension adds, as a task, and reports when it has finished.
+    #[test]
+    fn montoya_start_audit() {
+        let Some(dir) = stage_extension("StartAuditExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        crate::register_runtime();
+        let shared = crate::net::Shared::new();
+        let port = echo_responder();
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/audit?q=1".into(),
+            status: "200".into(),
+            req_raw: format!("GET /audit?q=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into()),
+            ..Default::default()
+        });
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("start audit extension loads");
+        let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
+        eventually_for(60, || seen("audit after delete:").then_some(()));
+        let log = sc.errors();
+        assert!(
+            seen("audit before: Waiting for requests requests=0"),
+            "{log:#?}"
+        );
+        assert!(
+            log.iter()
+                .any(|l| l.contains("audit status: Audit finished requests=1")),
+            "{log:#?}"
+        );
+        assert!(seen("audit after delete: Waiting for requests"), "{log:#?}");
+        assert!(shared.tasks.lock().is_empty(), "delete removes the task");
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R-20: Scanner.startCrawl crawls the seed in the background, reports
+    /// progress, adds what it finds to the site map, and can be deleted.
+    #[test]
+    fn montoya_start_crawl() {
+        let Some(dir) = stage_extension("StartCrawlExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let port = echo_responder();
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/seed".into(),
+            status: "200".into(),
+            req_raw: format!("GET /seed HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into()),
+            ..Default::default()
+        });
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("start crawl extension loads");
+        let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
+        eventually_for(20, || seen("crawl after delete:").then_some(()));
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l.contains("crawl status: Crawl finished items=")
+                    && !l.contains("items=0 ")),
+            "{log:#?}"
+        );
+        assert!(seen("crawl after delete: Deleted"), "{log:#?}");
+        assert!(
+            !shared.crawl_items.snapshot().is_empty(),
+            "the crawl adds its items to the site map"
+        );
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-03 stages 4-5 in one JVM: the extension's active check runs inside
     /// a WebProbe active scan (payload placed by WebProbe, request through
     /// the scan) and raises an issue; a stopped scan refuses its requests;
@@ -2121,7 +2607,6 @@ mod tests {
             shared
                 .issues
                 .lock()
-                .unwrap()
                 .iter()
                 .find(|i| i.name == "Stage4 reflection")
                 .cloned()
@@ -2252,7 +2737,6 @@ mod tests {
             shared
                 .repeaters
                 .lock()
-                .unwrap()
                 .iter()
                 .any(|t| t.name == "From Stage4" && t.request.starts_with("GET /added HTTP/1.1"))
         );
@@ -2260,13 +2744,12 @@ mod tests {
             shared
                 .issues
                 .lock()
-                .unwrap()
                 .iter()
                 .any(|i| i.name == "Stage4 sitemap issue" && i.sev == "low")
         );
         use webprobe_support::ext::ToolSend;
         assert_eq!(
-            *shared.tool_sends.lock().unwrap(),
+            *shared.tool_sends.lock(),
             vec![
                 ToolSend::Intruder {
                     request: "GET /?a=\u{a7}1\u{a7} HTTP/1.1\r\n\r\n".into(),
@@ -2351,7 +2834,7 @@ mod tests {
             "Stage4 session".into(),
             vec!["Proxy".into()],
         );
-        *shared.session_rules.lock().unwrap() = vec![rule];
+        *shared.session_rules.lock() = vec![rule];
         let out = crate::net::apply_session_rules(
             &shared,
             b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n",
@@ -2363,7 +2846,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out)
         );
-        shared.session_rules.lock().unwrap().clear();
+        shared.session_rules.lock().clear();
         // Proxy WebSocket handlers edit and drop messages; close is heard.
         let watch = crate::net::WsWatch::open(
             &shared,
@@ -2414,7 +2897,7 @@ mod tests {
                     true,
                 )
             });
-            let item = eventually(|| shared.queue.lock().unwrap().pop());
+            let item = eventually(|| shared.queue.lock().pop());
             assert_eq!(item.edited, "hi+ext");
             item.tx.send(Some("user edit".into())).unwrap();
             relay.join().unwrap()
@@ -2453,8 +2936,8 @@ mod tests {
         let (back, from_host) = std::sync::mpsc::channel::<String>();
         let (seven, seven_rx) = std::sync::mpsc::channel();
         let (ping, ping_rx) = std::sync::mpsc::channel();
-        router.lock().unwrap().pending.insert(7, seven);
-        router.lock().unwrap().pending.insert(0, ping);
+        router.lock().pending.insert(7, seven);
+        router.lock().pending.insert(0, ping);
         route_scan_call(
             &router,
             serde_json::json!({"type": "call", "sid": 3, "op": "scan-send", "scan": 7}),
@@ -2475,7 +2958,7 @@ mod tests {
         assert_eq!(seven_rx.recv().unwrap()["sid"], 3, "the call first");
         assert_eq!(seven_rx.recv().unwrap()["id"], 7, "then the reply");
         assert_eq!(ping_rx.recv().unwrap()["name"], "x");
-        assert!(router.lock().unwrap().pending.is_empty());
+        assert!(router.lock().pending.is_empty());
         // Nobody waits for 7 any more: a late call is refused, a late reply
         // logged, a line that is not JSON shown as output.
         route_scan_call(
@@ -2496,7 +2979,7 @@ mod tests {
         );
         route_reply(&router, &errors, serde_json::Value::Null, "hello".into());
         assert_eq!(
-            errors.lock().unwrap().iter().cloned().collect::<Vec<_>>(),
+            errors.lock().iter().cloned().collect::<Vec<_>>(),
             ["skipped unmatched reply: {\"id\":7}", "stdout: hello"]
         );
         assert_eq!(Lane::of("request"), Lane::of("response"));
@@ -2529,13 +3012,12 @@ mod tests {
         }
         impl ScanHelper for Held {
             fn send(&self, _: &[u8]) -> Option<Vec<u8>> {
-                if let Some(tx) = self.entered.lock().unwrap().take() {
+                if let Some(tx) = self.entered.lock().take() {
                     let _ = tx.send(());
                 }
                 let _ = self
                     .release
                     .lock()
-                    .unwrap()
                     .recv_timeout(std::time::Duration::from_secs(120));
                 Some(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nheld".to_vec())
             }

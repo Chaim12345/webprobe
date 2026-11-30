@@ -399,14 +399,11 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
 fn scan_configuration(app: &mut App, ui: &mut Ui) {
     let mut config = webprobe_core::scan_config::shared_config(&app.shared)
         .lock()
-        .unwrap()
         .clone();
     let before = config.clone();
     scan_config_editor(ui, &mut config, "settings");
     if config != before {
-        *webprobe_core::scan_config::shared_config(&app.shared)
-            .lock()
-            .unwrap() = config;
+        *webprobe_core::scan_config::shared_config(&app.shared).lock() = config;
     }
 }
 
@@ -481,9 +478,10 @@ pub(crate) fn scan_config_editor(
             .color(theme::ink()),
     );
     ui.horizontal_wrapped(|ui| {
-        for (key, label) in crate::scan_config::INSERTION_TYPES {
+        for t in &crate::scan_config::INSERTION_TYPES {
+            let key = t.key;
             let mut on = config.insertion_enabled(key);
-            if ui.checkbox(&mut on, label).changed() {
+            if ui.checkbox(&mut on, t.label).changed() {
                 if on {
                     config.disabled_insertion.remove(key);
                 } else {
@@ -503,6 +501,20 @@ pub(crate) fn scan_config_editor(
                 config.disabled_insertion.insert(key.to_string());
             }
         }
+    });
+    ui.add_space(8.0);
+    // S-04: off unless turned on, as Burp's "use static analysis" is.
+    ui.checkbox(&mut config.static_js, "Use static JavaScript analysis")
+        .on_hover_text("Reads the JavaScript of each scanned page for flows from a source such as location.hash to a sink such as innerHTML, without running it, and reports them as the DOM-based issue types. Findings are not confirmed by execution, and the order in which statements run is not checked, so some are false positives.");
+    ui.add_enabled_ui(config.static_js, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Maximum static analysis time per item (seconds)");
+            ui.add(
+                egui::DragValue::new(&mut config.static_js_seconds)
+                    .range(0..=webprobe_core::scan_config::MAX_STATIC_JS_SECONDS),
+            )
+            .on_hover_text("How long the static analysis may work on one response, parsing included. What it found before the time ran out is reported. 0 runs no static analysis. Burp's default is 30.");
+        });
     });
     ui.add_space(8.0);
     ui.horizontal(|ui| {

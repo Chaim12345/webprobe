@@ -2,7 +2,7 @@
 
 ## Status
 
-This file describes the evaluator backend. The next milestone adds a library/editor and explicit preview, documented in [R-16-bambda-library-preview.md](R-16-bambda-library-preview.md). History-table application and automatic execution on new traffic are still not implemented; R-16 remains open.
+This file describes the evaluator backend. The next milestone adds a library/editor and explicit preview, documented in [R-16-bambda-library-preview.md](R-16-bambda-library-preview.md). Table application landed 2026-11-28 (#253): `Program::apply` and `Outcome::interpret` fold one batch into a filter verdict or a custom-column cell per row, and `webprobe_core::bambda_rows` builds the bounded per-table snapshots. Automatic execution on new traffic is still not implemented: a table run is explicit and covers the newest 200 rows.
 
 ## Contract
 
@@ -58,3 +58,43 @@ Official PortSwigger pages, both read November 22, 2026; pages last updated Nove
 - https://portswigger.net/burp/documentation/desktop/tools/proxy/http-history/custom-columns
 
 API method signatures were checked against the Maven Central Montoya API 2026.7 jar and its source archive. No claim of complete Montoya or Bambda API coverage is made.
+
+## S-03: passive scan checks (2026-11-28)
+
+A Bambda with function `SCAN_CHECK_PASSIVE_PER_REQUEST` is a passive scan
+check. Its body sees `requestResponse`, `utilities` and `api` and returns an
+`AuditResult` (or `null` for nothing found). `AuditResult`, `AuditIssue`,
+`AuditIssueSeverity`, `AuditIssueConfidence`, `List` and `ArrayList` are
+imported. Each issue is reported as Burp's type "Bambda generated issue"
+(`0x09008000`) on the exchange it was raised for; the script's own issue name
+heads the detail and keeps two findings on one location apart.
+
+Where it runs:
+
+- Desktop: Bambda library, "New passive scan check", then "Run check on HTTP
+  history and report issues" (newest 200 exchanges).
+- `webprobe-headless proxy --bambda-check FILE`: every recorded exchange.
+- `webprobe-headless scan URL --bambda-check FILE`: every exchange the scan
+  recorded, after the audit ends.
+
+`api` offers `api.utilities()` and `api.logging()` (which discards what it is
+given). The check runs in its own JVM with no engine behind it, so any other
+`api` call throws and counts as that exchange's error.
+
+### Running a saved check automatically
+
+A saved passive check runs after every scan (desktop, `webprobe-headless
+scan`, and scans started over the REST API) once it is enabled in the Bambda
+library: "Run this check automatically after every scan". It runs on the
+items of that scan.
+
+Running a check runs its Java with the user's file and network access, so the
+tick needs the trust box, and it is recorded against the saved source:
+`enabled-checks.json` in the library directory maps the script id to the
+SHA-256 of that source. A check whose saved source differs is not run, so
+editing a check turns it off until it is enabled again. Anyone who can write
+that directory can enable a check; it has the same protection as the scripts
+themselves.
+
+Not done: active (per insertion point) checks, and running enabled checks on
+live proxied traffic (they run per scan, not per proxied response).

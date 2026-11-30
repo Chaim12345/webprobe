@@ -12,12 +12,17 @@ pub(crate) const DOM_XSS_SINKS: &[&str] = &[
     "element.outerHTML",
     "element.insertAdjacentHTML",
     "element.setAttribute.onclick",
+    "element.setAttribute.srcdoc",
+    "iframe.srcdoc",
+    "jQuery.init",
     "jQuery.html",
     "jQuery.append",
     "jQuery.prepend",
     "jQuery.before",
     "jQuery.after",
     "jQuery.wrap",
+    "jQuery.wrapAll",
+    "jQuery.wrapInner",
     "jQuery.replaceWith",
     "jQuery.parseHTML",
 ];
@@ -66,6 +71,12 @@ pub(crate) const DOM_STORAGE_MANIPULATION_SINKS: &[&str] = &[
     "sessionStorage.setItem.value",
 ];
 pub(crate) const DOM_JSON_INJECTION_SINKS: &[&str] = &["JSON.parse", "jQuery.parseJSON"];
+pub(crate) const DOM_LOCAL_FILE_PATH_SINKS: &[&str] = &[
+    "FileSystemDirectoryEntry.getFile",
+    "FileSystemDirectoryEntry.getDirectory",
+    "FileSystemDirectoryHandle.getFileHandle",
+    "FileSystemDirectoryHandle.getDirectoryHandle",
+];
 pub(crate) const DOM_XPATH_INJECTION_SINKS: &[&str] = &["document.evaluate", "jQuery.parseXML"];
 pub(crate) const DOM_DOCUMENT_DOMAIN_SINKS: &[&str] = &["document.domain"];
 pub(crate) const DOM_COOKIE_MANIPULATION_SINKS: &[&str] = &["document.cookie"];
@@ -231,7 +242,6 @@ pub(crate) fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomPro
         return state
             .dom_hits
             .lock()
-            .unwrap()
             .get(&url)
             .and_then(|cell| cell.get())
             .cloned()
@@ -240,7 +250,6 @@ pub(crate) fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomPro
     let cell = state
         .dom_hits
         .lock()
-        .unwrap()
         .entry(url.clone())
         .or_default()
         .clone();
@@ -579,6 +588,18 @@ dom_family_check!(
     "Client-side JSON injection (DOM-based), KB 00200370, Low: JSON.parse and jQuery.parseJSON, burp.Zcwh's client-side JSON injection sinks. Confidence Firm for hash-only non-jQuery sinks (burp.Zwf8.Zd); jQuery.parseJSON is always Tentative (flag 4)."
 );
 dom_family_check!(
+    DomLocalFilePath,
+    "active.dom-local-file-path",
+    "Local file path manipulation (DOM-based)",
+    "Local file path manipulation (reflected DOM-based)",
+    "Local file path manipulation (stored DOM-based)",
+    "high",
+    "Firm",
+    "DOM-based local file path manipulation",
+    DOM_LOCAL_FILE_PATH_SINKS,
+    "Local file path manipulation (DOM-based), KB 00200350, High: the path or name argument of FileSystemDirectoryEntry.getFile / getDirectory (burp.Zeys's root.getFile and root.getDirectory) and of FileSystemDirectoryHandle.getFileHandle / getDirectoryHandle. Burp reports this type from static analysis only; WebProbe observes the call at run time. The FileReader.read* sinks take a file object, not a path, and are not covered."
+);
+dom_family_check!(
     DomXpathInjection,
     "active.dom-xpath-injection",
     "Client-side XPath injection (DOM-based)",
@@ -645,6 +666,7 @@ fn dom_sink_sets_match_the_instrumentation() {
         DOM_AJAX_HEADER_SINKS,
         DOM_STORAGE_MANIPULATION_SINKS,
         DOM_JSON_INJECTION_SINKS,
+        DOM_LOCAL_FILE_PATH_SINKS,
         DOM_XPATH_INJECTION_SINKS,
         DOM_DOCUMENT_DOMAIN_SINKS,
         DOM_COOKIE_MANIPULATION_SINKS,
@@ -720,6 +742,7 @@ fn dom_family_sinks_are_wrapped() {
         ("ajax-header", DOM_AJAX_HEADER_SINKS),
         ("storage", DOM_STORAGE_MANIPULATION_SINKS),
         ("json", DOM_JSON_INJECTION_SINKS),
+        ("local-file-path", DOM_LOCAL_FILE_PATH_SINKS),
         ("xpath", DOM_XPATH_INJECTION_SINKS),
         ("document-domain", DOM_DOCUMENT_DOMAIN_SINKS),
         ("cookie", DOM_COOKIE_MANIPULATION_SINKS),
@@ -810,6 +833,7 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
         smtp: vec![],
         item: 0,
         stored_report: false,
+        http2_enabled: true,
     };
     let url = format!("http://127.0.0.1:{port}/cached");
     let hits = ["document.write", "document.cookie"]
@@ -864,7 +888,6 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
     cx.state()
         .dom_hits
         .lock()
-        .unwrap()
         .insert(url.clone(), std::sync::Arc::new(cell));
     shared.scan.record_dom(crate::scan_run::DomScanRecord {
         url,
@@ -879,10 +902,10 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
             config.disabled_checks.insert(id.into());
         }
     }
-    *crate::scan_config::shared_config(&shared).lock().unwrap() = config;
+    *crate::scan_config::shared_config(&shared).lock() = config;
     shared.scan.stop.store(true, Ordering::SeqCst);
     run_request_checks(&cx);
-    let issues = shared.issues.lock().unwrap();
+    let issues = shared.issues.lock();
     for name in [
         "Cross-site scripting (DOM-based)",
         "Cookie manipulation (DOM-based)",
@@ -894,20 +917,15 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
             "missing {name}"
         );
     }
-    assert_eq!(
-        shared.scan.dom_outcomes.lock().unwrap()[0]
-            .proven_hits
-            .len(),
-        2
-    );
+    assert_eq!(shared.scan.dom_outcomes.lock()[0].proven_hits.len(), 2);
     assert!(
         listener.accept().is_err(),
         "cache-only dispatch must not send"
     );
-    cx.state().dom_hits.lock().unwrap().clear();
+    cx.state().dom_hits.lock().clear();
     assert!(dom_analysis_hits(&cx).hits.is_empty());
     assert!(
-        cx.state().dom_hits.lock().unwrap().is_empty(),
+        cx.state().dom_hits.lock().is_empty(),
         "stopped cache miss must not initialize a cell"
     );
     assert!(listener.accept().is_err());
@@ -951,6 +969,7 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
         smtp: vec![],
         item: 0,
         stored_report: false,
+        http2_enabled: true,
     };
     let url = format!("http://127.0.0.1:{port}/cached");
     let hits = ["document.write", "document.cookie", "Object.prototype"]
@@ -976,7 +995,6 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
     cx.state()
         .dom_hits
         .lock()
-        .unwrap()
         .insert(url.clone(), std::sync::Arc::new(cell));
     shared.scan.record_dom(crate::scan_run::DomScanRecord {
         url,
@@ -997,10 +1015,10 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
             config.disabled_checks.insert(id.into());
         }
     }
-    *crate::scan_config::shared_config(&shared).lock().unwrap() = config;
+    *crate::scan_config::shared_config(&shared).lock() = config;
     shared.scan.stop.store(true, Ordering::SeqCst);
     run_request_checks(&cx);
-    let issues = shared.issues.lock().unwrap();
+    let issues = shared.issues.lock();
     for name in [
         "Cross-site scripting (DOM-based)",
         "Cookie manipulation (DOM-based)",
@@ -1013,20 +1031,15 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
             "missing {name}"
         );
     }
-    assert_eq!(
-        shared.scan.dom_outcomes.lock().unwrap()[0]
-            .proven_hits
-            .len(),
-        3
-    );
+    assert_eq!(shared.scan.dom_outcomes.lock()[0].proven_hits.len(), 3);
     assert!(
         listener.accept().is_err(),
         "cache-only dispatch must not send"
     );
-    cx.state().dom_hits.lock().unwrap().clear();
+    cx.state().dom_hits.lock().clear();
     assert!(dom_analysis_hits(&cx).hits.is_empty());
     assert!(
-        cx.state().dom_hits.lock().unwrap().is_empty(),
+        cx.state().dom_hits.lock().is_empty(),
         "stopped cache miss must not initialize a cell"
     );
     assert!(listener.accept().is_err());

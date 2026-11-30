@@ -171,6 +171,116 @@ fn b64(v: &Value, k: &str) -> Option<Vec<u8>> {
     util::b64_decode(s).ok()
 }
 
+/// Crawls extensions started with `Scanner.startCrawl`: id to (items found
+/// so far, finished). Kept in a tool-state slot (ADR 0002).
+/// One crawl's progress.
+#[derive(Clone, Copy, Default)]
+struct CrawlProgress {
+    items: usize,
+    done: bool,
+}
+
+#[derive(Default)]
+struct CrawlTable {
+    last_id: u64,
+    crawls: std::collections::BTreeMap<u64, CrawlProgress>,
+}
+
+#[derive(Clone, Default)]
+struct ExtensionCrawls(std::sync::Arc<crate::sync::Mutex<CrawlTable>>);
+
+/// Why a request an extension added to an audit was not queued.
+#[derive(Debug, thiserror::Error)]
+enum AuditAddError {
+    #[error("the audit item has no request")]
+    NoRequest,
+    #[error("the request could not be sent to get the response the audit starts from: {0}")]
+    NoBaseline(String),
+}
+
+/// `Audit.addRequest` / `addRequestResponse`: queue an active audit of this
+/// exact exchange as a Dashboard task (it can be paused and cancelled
+/// there). A request with no response is sent once first, because the
+/// audit compares against the response. Returns the task id.
+fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, AuditAddError> {
+    let mut entry = entry_of(args).ok_or(AuditAddError::NoRequest)?;
+    if entry.resp_raw.is_none() {
+        let up = if entry.https {
+            crate::net::send_tls_raw(shared, &entry.host, entry.port, &entry.req_raw)
+        } else {
+            crate::net::send_raw(shared, &entry.host, entry.port, &entry.req_raw)
+        };
+        let resp = up.resp.ok_or_else(|| {
+            AuditAddError::NoBaseline(up.error.unwrap_or_else(|| "no response".into()))
+        })?;
+        entry.status = util::parse_http(&resp).status;
+        entry.resp_len = resp.len();
+        entry.resp_raw = Some(resp.into());
+    }
+    let name = format!(
+        "Extension audit of {}{}",
+        crate::net::history_host(&entry),
+        entry.path
+    );
+    let id = crate::tasks::enqueue(shared, name, crate::tasks::TaskKind::Audit(vec![entry]));
+    Ok(json!(id))
+}
+
+/// Why `Scanner.startCrawl` did not start.
+#[derive(Debug, thiserror::Error)]
+enum StartCrawlError {
+    #[error("startCrawl needs at least one seed URL")]
+    NoSeeds,
+    #[error("startCrawl seed is not an http(s) URL: {0}")]
+    NotHttp(String),
+}
+
+/// `Scanner.startCrawl(seedUrls)`: crawl each seed on a worker thread
+/// (crawl only, nothing is audited) and add what is found to the site map.
+/// Returns the crawl's id for `scanner.crawl-status`.
+fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, StartCrawlError> {
+    let urls: Vec<String> = args["urls"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|u| u.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if urls.is_empty() {
+        return Err(StartCrawlError::NoSeeds);
+    }
+    if let Some(bad) = urls
+        .iter()
+        .find(|u| !u.starts_with("http://") && !u.starts_with("https://"))
+    {
+        return Err(StartCrawlError::NotHttp(bad.clone()));
+    }
+    let crawls: ExtensionCrawls = shared.tool_state.get_or_insert();
+    let id = {
+        let mut state = crawls.0.lock();
+        state.last_id += 1;
+        let id = state.last_id;
+        state.crawls.insert(id, CrawlProgress::default());
+        id
+    };
+    let (shared, crawls) = (shared.clone(), crawls.clone());
+    crate::util::spawn_contained("extension-crawl", move || {
+        for url in &urls {
+            let items = crate::crawl::crawl(&shared, url);
+            if let Some(entry) = crawls.0.lock().crawls.get_mut(&id) {
+                entry.items += items.len();
+            }
+            shared.add_crawl_items(items);
+            shared.wake();
+        }
+        if let Some(entry) = crawls.0.lock().crawls.get_mut(&id) {
+            entry.done = true;
+        }
+    });
+    Ok(json!(id))
+}
+
 /// The host link to a running WebProbe for a sidecar or helper process:
 /// sends with net::send_raw / send_tls_raw, events to the event log, engine
 /// calls to dispatch. Holds the engine weakly (the engine owns its
@@ -199,6 +309,13 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         }),
         call: Box::new(move |ext, op, args| {
             let shared = c.upgrade().ok_or("WebProbe is shutting down")?;
+            // Starting a crawl needs an owned handle for its thread.
+            if op == "scanner.start-crawl" {
+                return start_crawl(&shared, args).map_err(|e| e.to_string());
+            }
+            if op == "scanner.audit-add" {
+                return audit_add(&shared, args).map_err(|e| e.to_string());
+            }
             dispatch(&shared, ext, op, args)
         }),
     })
@@ -224,7 +341,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             let url = args["url"].as_str().unwrap_or_default().to_string();
             let mut rule = crate::net::ScopeRule::include(url, false);
             rule.include = op == "scope.include";
-            shared.scope.lock().unwrap().push(rule);
+            shared.scope.lock().push(rule);
             shared.wake();
             Ok(Value::Null)
         }
@@ -244,7 +361,6 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             shared
                 .issues
                 .lock()
-                .unwrap()
                 .iter()
                 .map(|i| json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": format!("https://{}{}", i.host, i.path)}))
                 .collect(),
@@ -258,7 +374,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             let req = b64(args, "request").ok_or("no request")?;
             let id = shared.rep.new_tab_id();
             let name = args["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| id.to_string());
-            shared.repeaters.lock().unwrap().push(crate::net::RepTab {
+            shared.repeaters.lock().push(crate::net::RepTab {
                 id,
                 name,
                 host: args["host"].as_str().unwrap_or_default().to_string(),
@@ -278,13 +394,13 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
         "intruder.send" => {
             let req = b64(args, "request").ok_or("no request")?;
             let (target, https) = origin(args);
-            shared.tool_sends.lock().unwrap().push(ToolSend::Intruder { request: String::from_utf8_lossy(&req).into_owned(), target, https });
+            shared.tool_sends.lock().push(ToolSend::Intruder { request: String::from_utf8_lossy(&req).into_owned(), target, https });
             shared.wake();
             Ok(Value::Null)
         }
         "comparer.send" | "decoder.send" => {
             let items: Vec<String> = args["items"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter_map(|x| util::b64_decode(x).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).collect()).unwrap_or_default();
-            let mut sends = shared.tool_sends.lock().unwrap();
+            let mut sends = shared.tool_sends.lock();
             for item in items {
                 sends.push(if op == "decoder.send" { ToolSend::Decoder(item) } else { ToolSend::Comparer(item) });
             }
@@ -297,29 +413,117 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             let resp = b64(args, "response").unwrap_or_default();
             let parts = util::parse_http(&req);
             let name = format!("{} {}", parts.method, parts.path);
-            shared.organizer.lock().unwrap().add(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs());
+            shared.organizer.lock().add(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs());
             shared.wake();
             Ok(Value::Null)
         }
         "organizer.items" => Ok(Value::Array(
-            shared.organizer.lock().unwrap().list().into_iter().map(|i| {
+            shared.organizer.lock().list().into_iter().map(|i| {
                 let host = i.request.lines().skip(1).take_while(|l| !l.is_empty()).find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_string())).unwrap_or_default();
                 let (h, port) = match host.rsplit_once(':') {
                     Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.parse::<u16>().unwrap_or(80)),
                     _ => (host.clone(), 80),
                 };
-                let mut v = json!({"id": i.id, "request": util::b64_encode(i.request.as_bytes()), "host": h, "port": port, "secure": port == 443, "notes": i.note});
+                let mut v = json!({"id": i.id, "request": util::b64_encode(i.request.as_bytes()), "host": h, "port": port, "secure": port == 443, "notes": i.note, "status": i.status.name()});
                 if !i.response.is_empty() {
                     v["response"] = util::b64_encode(i.response.as_bytes()).into();
                 }
                 v
             }).collect(),
         )),
+        // Progress of the audit tasks an extension queued, summed.
+        "scanner.audit-status" | "scanner.audit-delete" => {
+            let ids: Vec<u64> = args["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+            if op == "scanner.audit-delete" {
+                for id in &ids {
+                    crate::tasks::cancel(shared, *id);
+                    crate::tasks::remove(shared, *id);
+                }
+                return Ok(Value::Null);
+            }
+            let tasks = shared.tasks.lock();
+            let mine: Vec<_> = tasks.iter().filter(|t| ids.contains(&t.id)).collect();
+            let open = mine.iter().any(|t| t.state.is_open());
+            Ok(json!({
+                "requests": mine.iter().map(|t| t.done).sum::<usize>(),
+                "issues": mine.iter().map(|t| t.issues_found).sum::<usize>(),
+                "open": open,
+                "known": mine.len(),
+            }))
+        }
+        // Progress of a crawl an extension started; `delete` forgets it
+        // (a crawl that is still running finishes on its own).
+        "scanner.crawl-status" | "scanner.crawl-delete" => {
+            let id = args["id"].as_u64().ok_or("no crawl id")?;
+            let crawls: ExtensionCrawls = shared.tool_state.get_or_insert();
+            let mut state = crawls.0.lock();
+            if op == "scanner.crawl-delete" {
+                state.crawls.remove(&id);
+                return Ok(Value::Null);
+            }
+            match state.crawls.get(&id) {
+                Some(p) => Ok(json!({"items": p.items, "done": p.done})),
+                None => Ok(json!({"items": 0, "done": true, "deleted": true})),
+            }
+        }
+        // burpSuite().exportProjectOptionsAsJson(paths...): the options
+        // WebProbe models in Burp's shape (the proxy listener and the
+        // HTTP/2 switch), filtered to the named paths.
+        "suite.project-options" => {
+            let listener = crate::burp_config::ProxyListener {
+                port: shared.proxy_port.load(Ordering::SeqCst),
+                running: shared.listener_running.load(Ordering::SeqCst),
+                ..Default::default()
+            };
+            let http = crate::burp_config::HttpOptions {
+                http2_enabled: crate::scan_config::shared_config(shared).lock().http.http2_enabled,
+            };
+            let all = crate::burp_config::export_project_options(&listener, &http);
+            let paths: Vec<String> = args["paths"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let chosen = crate::burp_config::select_paths(&all, &paths);
+            Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| e.to_string())?))
+        }
+        // A frame the extension sends over a proxied WebSocket, through the
+        // channel WebSocket Repeater uses. A frame to the server is masked,
+        // as a client's must be.
+        "ws.send" => {
+            let socket = args["socket"].as_u64().ok_or("no socket")?;
+            let to_server = args["toServer"].as_bool().unwrap_or(true);
+            let binary = args["binary"].as_bool().unwrap_or(false);
+            let payload = b64(args, "payload").ok_or("no payload")?;
+            let live = shared.ws_live.lock().get(&socket).cloned().ok_or("The proxied WebSocket has closed")?;
+            let frame = crate::net::ws_frame(if binary { 0x82 } else { 0x81 }, &payload, to_server);
+            live.inject.send((to_server, frame)).map_err(|_| "The proxied WebSocket has closed".to_string())?;
+            // Listed in WebSockets history like any other message of this
+            // connection, as Burp lists what an extension sends.
+            crate::net::ws_record(
+                shared,
+                &live.host,
+                socket,
+                if to_server { "client -> server" } else { "server -> client" },
+                if binary { "binary" } else { "text" },
+                &payload,
+            );
+            Ok(Value::Null)
+        }
+        // Close both sides with a normal-closure frame each.
+        "ws.close" => {
+            let socket = args["socket"].as_u64().ok_or("no socket")?;
+            // Already gone is not an error: close is idempotent.
+            if let Some(live) = shared.ws_live.lock().get(&socket).cloned() {
+                let _ = live.inject.send((true, crate::net::ws_close_frame(1000, "", true)));
+                let _ = live.inject.send((false, crate::net::ws_close_frame(1000, "", false)));
+            }
+            Ok(Value::Null)
+        }
         "cookiejar.cookies" => Ok(Value::Array(
-            shared.cookie_jar.lock().unwrap().cookies.iter().map(|c| json!({"name": c.name, "value": c.value, "domain": c.domain, "path": c.path, "expires": c.expires})).collect(),
+            shared.cookie_jar.lock().cookies.iter().map(|c| json!({"name": c.name, "value": c.value, "domain": c.domain, "path": c.path, "expires": c.expires})).collect(),
         )),
         "cookiejar.set" => {
-            let mut jar = shared.cookie_jar.lock().unwrap();
+            let mut jar = shared.cookie_jar.lock();
             let name = args["name"].as_str().unwrap_or_default().to_string();
             let domain = args["domain"].as_str().unwrap_or_default().trim_start_matches('.').to_ascii_lowercase();
             let path = args["path"].as_str().unwrap_or("/").to_string();
@@ -383,6 +587,108 @@ fn interaction_json(i: &crate::collaborator::Interaction) -> Value {
 mod tests {
     use super::*;
 
+    /// R-20: an extension's send and close on a proxied WebSocket reach the
+    /// relay's injection channel as well-formed frames.
+    #[test]
+    fn websocket_send_and_close_are_injected_into_the_live_connection() {
+        let shared = crate::net::Shared::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        shared.ws_live.lock().insert(
+            7,
+            crate::net::LiveWs {
+                host: "h.test".into(),
+                port: 80,
+                tls: false,
+                handshake: Vec::new(),
+                inject: tx,
+            },
+        );
+        let payload = util::b64_encode(b"hello");
+        dispatch(
+            &shared,
+            "x",
+            "ws.send",
+            &json!({"socket": 7, "toServer": true, "binary": false, "payload": payload}),
+        )
+        .unwrap();
+        let (to_server, frame) = rx.try_recv().unwrap();
+        assert!(to_server);
+        assert_eq!(frame[0], 0x81);
+        assert_eq!(frame[1] & 0x80, 0x80, "a frame to the server is masked");
+        let (opcode, body, _) = crate::net::ws_parse_frame(&frame).unwrap();
+        assert_eq!((opcode & 0x0f, body.as_slice()), (1, &b"hello"[..]));
+        dispatch(
+            &shared,
+            "x",
+            "ws.send",
+            &json!({"socket": 7, "toServer": false, "binary": true, "payload": payload}),
+        )
+        .unwrap();
+        let (to_server, frame) = rx.try_recv().unwrap();
+        assert!(!to_server);
+        assert_eq!(
+            (frame[0], frame[1] & 0x80),
+            (0x82, 0),
+            "a frame to the client is not masked"
+        );
+        dispatch(&shared, "x", "ws.close", &json!({"socket": 7})).unwrap();
+        let closes: Vec<(bool, Vec<u8>)> = rx.try_iter().collect();
+        assert_eq!(closes.len(), 2);
+        assert!(closes.iter().all(|(_, f)| f[0] & 0x0f == 8));
+        // Both sent messages are in WebSockets history, in order.
+        let rows = shared.ws_history.with_rows(|rows| {
+            rows.iter()
+                .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            rows,
+            [
+                (
+                    "client -> server".to_string(),
+                    "text".to_string(),
+                    b"hello".to_vec()
+                ),
+                (
+                    "server -> client".to_string(),
+                    "binary".to_string(),
+                    b"hello".to_vec()
+                ),
+            ]
+        );
+        // A socket that is gone: send says so, close does nothing.
+        assert!(
+            dispatch(
+                &shared,
+                "x",
+                "ws.send",
+                &json!({"socket": 9, "payload": payload})
+            )
+            .is_err()
+        );
+        dispatch(&shared, "x", "ws.close", &json!({"socket": 9})).unwrap();
+    }
+
+    #[test]
+    fn project_options_export_is_burp_shaped_json_filtered_by_path() {
+        let shared = crate::net::Shared::new();
+        shared.proxy_port.store(8089, Ordering::SeqCst);
+        let all = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
+        let all: Value = serde_json::from_str(all.as_str().unwrap()).unwrap();
+        assert_eq!(all["proxy"]["request_listeners"][0]["listener_port"], 8089);
+        assert!(all["http"]["http2"]["enable_http2"].is_boolean());
+        let part = dispatch(
+            &shared,
+            "x",
+            "suite.project-options",
+            &json!({"paths": ["proxy.request_listeners"]}),
+        )
+        .unwrap();
+        let part: Value = serde_json::from_str(part.as_str().unwrap()).unwrap();
+        assert!(part.get("http").is_none());
+        assert_eq!(part["proxy"]["request_listeners"][0]["listener_port"], 8089);
+    }
+
     #[test]
     fn calls_reach_the_engine() {
         let shared = crate::net::Shared::new();
@@ -420,10 +726,7 @@ mod tests {
         );
         let req = util::b64_encode(b"GET /r HTTP/1.1\r\nHost: r.test\r\n\r\n");
         dispatch(&shared, "x", "repeater.send", &json!({"request": req, "host": "r.test", "port": 80, "secure": false, "name": "From ext"})).unwrap();
-        assert_eq!(
-            shared.repeaters.lock().unwrap().last().unwrap().name,
-            "From ext"
-        );
+        assert_eq!(shared.repeaters.lock().last().unwrap().name, "From ext");
         dispatch(
             &shared,
             "x",
@@ -447,7 +750,7 @@ mod tests {
             &json!({"issues": [issue]}),
         )
         .unwrap();
-        let i = shared.issues.lock().unwrap()[0].clone();
+        let i = shared.issues.lock()[0].clone();
         assert_eq!(
             (
                 i.host.as_str(),

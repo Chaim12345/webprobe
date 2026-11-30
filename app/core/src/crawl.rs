@@ -225,7 +225,6 @@ pub fn crawl(shared: &Arc<Shared>, start_url: &str) -> Vec<HistEntry> {
 
     let limits = crate::scan_config::shared_config(shared)
         .lock()
-        .unwrap()
         .crawl
         .clone();
     let started = std::time::Instant::now();
@@ -419,7 +418,7 @@ mod tests {
                     .unwrap_or("")
                     .to_string();
                 let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
-                s2.lock().unwrap().push(path.clone());
+                s2.lock().push(path.clone());
                 let body = match path.as_str() {
                     "/" => "<a href=\"/a\">a</a>",
                     "/a" => "<a href=\"/b\">b</a>",
@@ -431,7 +430,7 @@ mod tests {
         let shared = Shared::new();
         {
             let cfg_slot = crate::scan_config::shared_config(&shared);
-            let mut c = cfg_slot.lock().unwrap();
+            let mut c = cfg_slot.lock();
             c.crawl = crate::scan_config::CrawlLimits {
                 max_depth: 1,
                 max_locations: 100,
@@ -441,7 +440,7 @@ mod tests {
             };
         }
         let _ = crawl(&shared, &format!("http://127.0.0.1:{port}/"));
-        let paths = seen.lock().unwrap().clone();
+        let paths = seen.lock().clone();
         assert!(
             paths.contains(&"/".to_string()) && paths.contains(&"/a".to_string()),
             "{paths:?}"
@@ -842,6 +841,8 @@ fn dom_confirmed_hit(hit: &DomHit, origin: &str, hash: &str, query: &str, stored
         "location.search" => has(query) && !has(hash) && !has(stored),
         "location.hash+location.search" => has(hash) && has(query) && !has(stored),
         "stored" => has(stored),
+        "window.name" => has(&seeded_token("wn", hash)) && !has(hash),
+        "document.referrer" => has(&seeded_token("rf", hash)) && !has(hash),
         "unknown" => hash == query && has(hash),
         _ => false,
     }
@@ -1302,7 +1303,6 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
         .to_string();
     let limits = crate::scan_config::shared_config(shared)
         .lock()
-        .unwrap()
         .crawl
         .clone();
     let started = std::time::Instant::now();
@@ -1458,6 +1458,19 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
                     let _ = cdp.call("Runtime.evaluate", serde_json::json!({"expression": js}));
                     cdp.pump(1500);
                     cdp.collect_bodies(&origin);
+                    // The page the submission leads to: its links join the
+                    // queue (a "thanks, see your comment" page is often the
+                    // only way to the page that shows what was stored).
+                    let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
+                    for l in revealed {
+                        let l = l.trim_end_matches('#').to_string();
+                        if same_origin(&l, &origin)
+                            && seen.len() < limits.max_locations
+                            && seen.insert(l.clone())
+                        {
+                            queue.push_back((l, depth + 1));
+                        }
+                    }
                 }
             }
             // Clickable elements, like Burp's browser crawler: each new one
@@ -2184,8 +2197,17 @@ pub(crate) const DOM_INSTRUMENT_JS: &str = r#"
   // application storage, so its provenance is honestly "stored". Empty
   // when no stored submission ran.
   var STOKEN = "%CANARY3%";
+  // Two more run-owned tokens seed sources the URL does not carry:
+  // NTOKEN is written to window.name before any page script runs, RTOKEN
+  // arrives in the Referer the probe navigates with. Neither contains
+  // TOKEN, so a value carrying one is attributed to that source alone.
+  var NTOKEN = "%CANARY4%";
+  var RTOKEN = "%CANARY5%";
+  try { if (NTOKEN.length > 0 && window === window.top) { window.name = NTOKEN; } } catch (e) {}
   function provenance(s) {
     if (STOKEN.length > 0 && s.indexOf(STOKEN) >= 0) { return "stored"; }
+    if (NTOKEN.length > 0 && s.indexOf(NTOKEN) >= 0) { return "window.name"; }
+    if (RTOKEN.length > 0 && s.indexOf(RTOKEN) >= 0) { return "document.referrer"; }
     var h = s.indexOf(TOKEN) >= 0;
     var q = QTOKEN.length > 0 && s.indexOf(QTOKEN) >= 0;
     if (!h && !q) { return null; }
@@ -2207,7 +2229,7 @@ pub(crate) const DOM_INSTRUMENT_JS: &str = r#"
       if (src !== null && window.__wpDomHits.length < 50) {
         // Evidence caps: values and the page URL are bounded so a hostile
         // page cannot grow a run's stored hits without limit.
-        var sv = src === "location.hash" ? String(location.hash) : src === "location.search" ? String(location.search) : src === "stored" ? s : String(location.search) + " " + String(location.hash);
+        var sv = src === "window.name" ? NTOKEN : src === "document.referrer" ? String(document.referrer) : src === "location.hash" ? String(location.hash) : src === "location.search" ? String(location.search) : src === "stored" ? s : String(location.search) + " " + String(location.hash);
         window.__wpDomHits.push({ source: src, sink: sink, sourceValue: sv.slice(0, 300), sinkValue: s.slice(0, 300), pageUrl: String(location.href).slice(0, 500) });
       }
     } catch (e) {}
@@ -2396,6 +2418,51 @@ pub(crate) const DOM_INSTRUMENT_JS: &str = r#"
   wrapSetter(HTMLInputElement.prototype, "value", "input.value");
   wrapSetter(Document.prototype, "title", "document.title");
   wrapSetter(HTMLScriptElement.prototype, "text", "script.text");
+  wrapSetter(HTMLIFrameElement.prototype, "srcdoc", "iframe.srcdoc");
+  // File-handling APIs that take a path or name (Burp's root.getFile and
+  // root.getDirectory sinks, and their origin-private file system
+  // successors). Burp reaches these by static analysis only; here the call
+  // itself is observed.
+  // Chromium does not expose the legacy directory-entry interface by name:
+  // its prototype is reachable only from a file system object, so it is
+  // patched the first time webkitRequestFileSystem hands one over.
+  try {
+    var patchFsEntry = function (entry) {
+      try {
+        var proto = entry && Object.getPrototypeOf(entry);
+        if (!proto || proto.__wpFsPatched) { return; }
+        Object.defineProperty(proto, "__wpFsPatched", { value: true });
+        if (typeof proto.getFile === "function") {
+          var origGetFile = proto.getFile;
+          proto.getFile = function (p) { record("FileSystemDirectoryEntry.getFile", p); return origGetFile.apply(this, arguments); };
+        }
+        if (typeof proto.getDirectory === "function") {
+          var origGetDirectory = proto.getDirectory;
+          proto.getDirectory = function (p) { record("FileSystemDirectoryEntry.getDirectory", p); return origGetDirectory.apply(this, arguments); };
+        }
+      } catch (e) {}
+    };
+    if (typeof window.webkitRequestFileSystem === "function") {
+      var origRequestFs = window.webkitRequestFileSystem;
+      window.webkitRequestFileSystem = function (type, size, ok, err) {
+        return origRequestFs.call(window, type, size, function (fs) {
+          patchFsEntry(fs && fs.root);
+          if (typeof ok === "function") { ok(fs); }
+        }, err);
+      };
+    }
+  } catch (e) {}
+  try {
+    var fsHandle = window.FileSystemDirectoryHandle && window.FileSystemDirectoryHandle.prototype;
+    if (fsHandle && typeof fsHandle.getFileHandle === "function") {
+      var origGetFileHandle = fsHandle.getFileHandle;
+      fsHandle.getFileHandle = function (p) { record("FileSystemDirectoryHandle.getFileHandle", p); return origGetFileHandle.apply(this, arguments); };
+    }
+    if (fsHandle && typeof fsHandle.getDirectoryHandle === "function") {
+      var origGetDirectoryHandle = fsHandle.getDirectoryHandle;
+      fsHandle.getDirectoryHandle = function (p) { record("FileSystemDirectoryHandle.getDirectoryHandle", p); return origGetDirectoryHandle.apply(this, arguments); };
+    }
+  } catch (e) {}
   wrapSetter(HTMLAnchorElement.prototype, "target", "anchor.target");
   wrapSetter(HTMLFormElement.prototype, "action", "form.action");
   wrapSetter(HTMLAnchorElement.prototype, "href", "anchor.href");
@@ -2487,11 +2554,43 @@ pub(crate) const DOM_INSTRUMENT_JS: &str = r#"
     jqWrapStatic(jq, "parseJSON");
     jqWrapStatic(jq, "parseXML");
     if (!jq.fn) { return; }
-    ["html", "append", "prepend", "before", "after", "wrap", "replaceWith"].forEach(function (m) {
+    // jQuery(markup): the constructor builds DOM from a string, so markup
+    // that is the receiver of appendTo / prependTo / insertBefore /
+    // insertAfter / replaceAll is seen here (burp.Zcwh lists jQuery.init).
+    // jQuery calls `new jQuery.fn.init(...)` and reads the property at call
+    // time, so replacing it is enough; the prototype is kept.
+    if (typeof jq.fn.init === "function" && !jqWrapped(jq.fn.init)) {
+      var origInit = jq.fn.init;
+      var init = jqTag(function (sel) {
+        if (typeof sel === "string") { record("jQuery.init", sel); }
+        return origInit.apply(this, arguments);
+      });
+      init.prototype = origInit.prototype;
+      jq.fn.init = init;
+    }
+    ["html", "append", "prepend", "before", "after", "wrap", "wrapAll", "wrapInner", "replaceWith"].forEach(function (m) {
+      var wrapFn = function (orig) {
+        if (jqWrapped(orig)) { return orig; }
+        return jqTag(function (v) { record("jQuery." + m, v); return orig.apply(this, arguments); });
+      };
       if (!jqWrapped(jq.fn[m])) {
-        var orig = jq.fn[m];
-        jq.fn[m] = jqTag(function (v) { record("jQuery." + m, v); return orig.apply(this, arguments); });
+        jq.fn[m] = wrapFn(jq.fn[m]);
+        return;
       }
+      // Not there yet (a plugin or a late build step adds it): an accessor
+      // wraps it when it is assigned, so a call in the same task is seen
+      // without waiting for the next poll.
+      try {
+        if (typeof jq.fn[m] === "undefined" && !Object.getOwnPropertyDescriptor(jq.fn, m)) {
+          var late;
+          Object.defineProperty(jq.fn, m, {
+            configurable: true,
+            enumerable: true,
+            get: function () { return late; },
+            set: function (v) { late = wrapFn(v); }
+          });
+        }
+      } catch (e) {}
     });
     if (!jqWrapped(jq.parseHTML)) {
       var origPh = jq.parseHTML;
@@ -2581,6 +2680,21 @@ pub(crate) fn dom_instrument_js(url: &str, canary: &str, stored: &str) -> String
         .replace("%CANARY%", canary)
         .replace("%CANARY2%", &query_token)
         .replace("%CANARY3%", stored)
+        .replace("%CANARY4%", &seeded_token("wn", &fragment_token))
+        .replace("%CANARY5%", &seeded_token("rf", &fragment_token))
+}
+
+/// The token seeded into `window.name` ("wn") or the Referer ("rf") for a
+/// probe. It is the fragment token reversed behind a prefix: derived, so
+/// the confirmation step can recompute it, and never containing the
+/// fragment token itself, so the two sources cannot be confused.
+fn seeded_token(prefix: &str, fragment_token: &str) -> String {
+    let reversed: String = fragment_token.chars().rev().collect();
+    if reversed == fragment_token {
+        // A palindrome would read as the fragment token; seed nothing.
+        return String::new();
+    }
+    format!("{prefix}{reversed}")
 }
 
 /// R-13 option (b) vertical slice: navigate to `url` with `#{canary}` in a
@@ -2793,7 +2907,16 @@ fn dom_probe_with_binary(
         let base = url.split('#').next().unwrap_or(url);
         cdp.call(
             "Page.navigate",
-            serde_json::json!({"url": format!("{base}#{canary}")}),
+            serde_json::json!({
+                "url": format!("{base}#{canary}"),
+                // A same-origin Referer carrying its own token, so a page
+                // that reads document.referrer into a sink is attributed.
+                "referrer": format!(
+                    "{}/?{}",
+                    origin_of(url).unwrap_or_default(),
+                    seeded_token("rf", bracket_token(canary).unwrap_or(canary))
+                ),
+            }),
         )?;
         // Snapshot evidence while running. If later evaluation fails or stop
         // arrives, retain only the previously confirmed bounded snapshot.
@@ -3115,33 +3238,145 @@ mod dom_route_tests {
         ));
     }
 
+    /// Serve one page to the probe's browser and stop the scan once the
+    /// probe has read a snapshot holding a hit for every sink in `sinks`.
+    ///
+    /// Not after a fixed delay: a slow machine needs longer than any
+    /// delay that still falls inside the probe's run. Once the hits are
+    /// recorded, a watcher in the page hooks the hit list's `toJSON`.
+    /// Only the probe's `JSON.stringify(window.__wpDomHits)` calls it, and
+    /// from there the page asks for `/done`, on which the scan is stopped.
+    /// If that never comes the scan is stopped after 30 seconds and the
+    /// test's own assertions report what was missing.
+    fn serve_and_stop_once_probe_saw(
+        l: std::net::TcpListener,
+        stop: Arc<Shared>,
+        page_script: &'static str,
+        sinks: &'static [&'static str],
+    ) -> std::thread::JoinHandle<()> {
+        use std::io::{Read, Write};
+        std::thread::spawn(move || {
+            l.set_nonblocking(true).unwrap();
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let wanted = serde_json::to_string(sinks).unwrap();
+            let body = format!(
+                "<html><head><link rel='icon' href='data:,'><script>setInterval(function(){{var want={wanted},h=window.__wpDomHits||[],seen=Object.create(null);for(var i=0;i<h.length;i++)seen[h[i].sink]=1;for(var j=0;j<want.length;j++)if(!seen[want[j]])return;if(!h.toJSON)h.toJSON=function(){{if(!window.__wpAsked){{window.__wpAsked=1;new Image().src='/done';}}return Array.prototype.slice.call(this);}};}},20);</script></head><script>{page_script}</script></html>"
+            );
+            while std::time::Instant::now() < give_up {
+                let Ok((mut stream, _)) = l.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut raw = [0; 4096];
+                let n = stream.read(&mut raw).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                if raw[..n].starts_with(b"GET /done") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    break;
+                }
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            stop.scan.stop.store(true, Ordering::SeqCst);
+        })
+    }
+
+    /// A link that appears only on the page a submitted form leads to is
+    /// crawled.
+    #[test]
+    fn links_on_the_page_after_a_form_submission_are_crawled_against_live_browser() {
+        use std::io::{Read, Write};
+        if chromium_binary().is_none() {
+            return;
+        }
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in l.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw);
+                    let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        body.len() >= length
+                    });
+                    if n == 0 || done {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&raw).into_owned();
+                let page = if head.starts_with("POST /comment") {
+                    "<html><body>thanks <a href=\"/after\">see it</a></body></html>"
+                } else if head.starts_with("GET /after") {
+                    "<html><body>the comment</body></html>"
+                } else if head.starts_with("GET / ") {
+                    "<html><body><form method=\"POST\" action=\"/comment\"><input name=\"c\" value=\"hi\"><input type=\"submit\"></form></body></html>"
+                } else {
+                    ""
+                };
+                let status = if page.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                        page.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let shared = Shared::new();
+        let seen = browser_crawl(&shared, &format!("http://127.0.0.1:{port}/")).unwrap();
+        let has = |method: &str, path: &str| {
+            seen.iter()
+                .any(|r| r.method == method && r.url.ends_with(path))
+        };
+        assert!(has("POST", "/comment"), "the form was submitted");
+        assert!(
+            has("GET", "/after"),
+            "seen: {:?}",
+            seen.iter()
+                .map(|r| format!("{} {}", r.method, r.url))
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn dom_proven_hit_survives_later_cancellation_against_live_browser() {
         if chromium_binary().is_none() {
             return;
         }
-        use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let shared = Shared::new();
-        let stop = shared.clone();
-        let server = std::thread::spawn(move || {
-            let mut stream = loop {
-                let (mut stream, _) = l.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                    .unwrap();
-                let mut raw = [0; 4096];
-                if stream.read(&mut raw).unwrap_or(0) > 0 {
-                    break stream;
-                }
-            };
-            let body = "<html><head><link rel='icon' href='data:,'></head><script>document.write(location.hash)</script></html>";
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            drop(stream);
-            std::thread::sleep(std::time::Duration::from_millis(700));
-            stop.scan.stop.store(true, Ordering::SeqCst);
-        });
+        let server = serve_and_stop_once_probe_saw(
+            l,
+            shared.clone(),
+            "document.write(location.hash)",
+            &["document.write"],
+        );
         let result = dom_analysis_probe(
             &shared,
             &format!("http://127.0.0.1:{port}/?__proto__[query]=query"),
@@ -3169,28 +3404,15 @@ mod dom_route_tests {
         if chromium_binary().is_none() {
             return;
         }
-        use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let shared = Shared::new();
-        let stop = shared.clone();
-        let server = std::thread::spawn(move || {
-            let mut stream = loop {
-                let (mut stream, _) = l.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                    .unwrap();
-                let mut raw = [0; 4096];
-                if stream.read(&mut raw).unwrap_or(0) > 0 {
-                    break stream;
-                }
-            };
-            let body = r#"<html><head><link rel='icon' href='data:,'></head><script>var m=/__proto__\[([^\]]+)\]=(.*)/.exec(location.hash);if(m)Object.prototype[m[1]]=m[2];document.write(location.hash)</script></html>"#;
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-            drop(stream);
-            std::thread::sleep(std::time::Duration::from_millis(700));
-            stop.scan.stop.store(true, Ordering::SeqCst);
-        });
+        let server = serve_and_stop_once_probe_saw(
+            l,
+            shared.clone(),
+            r#"var m=/__proto__\[([^\]]+)\]=(.*)/.exec(location.hash);if(m)Object.prototype[m[1]]=m[2];document.write(location.hash)"#,
+            &["Object.prototype", "document.write"],
+        );
         let result = dom_analysis_probe(
             &shared,
             &format!("http://127.0.0.1:{port}/?__proto__[query]=query"),
@@ -3216,6 +3438,49 @@ mod dom_route_tests {
             );
         }
         assert!(result.diagnostic.contains("confirmed"));
+    }
+
+    #[test]
+    fn window_name_and_referrer_are_attributed_sources_against_live_browser() {
+        if chromium_binary().is_none() {
+            return;
+        }
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let shared = Shared::new();
+        let server = serve_and_stop_once_probe_saw(
+            l,
+            shared.clone(),
+            "document.write(window.name);document.body.innerHTML=document.referrer;document.createElement('iframe').srcdoc=location.hash",
+            &["document.write", "element.innerHTML", "iframe.srcdoc"],
+        );
+        let result = dom_analysis_probe(
+            &shared,
+            &format!("http://127.0.0.1:{port}/?__proto__[query]=query"),
+            "__proto__[hash]=hash",
+            "",
+            "127.0.0.1",
+            port,
+            false,
+            "stored",
+            || Ok(()),
+        )
+        .unwrap();
+        server.join().unwrap();
+        for (sink, source) in [
+            ("document.write", "window.name"),
+            ("element.innerHTML", "document.referrer"),
+            ("iframe.srcdoc", "location.hash"),
+        ] {
+            assert!(
+                result
+                    .hits
+                    .iter()
+                    .any(|h| h.sink == sink && h.source == source),
+                "missing {source} -> {sink}: {:?}",
+                result.hits
+            );
+        }
     }
 
     #[test]

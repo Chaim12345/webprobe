@@ -60,10 +60,38 @@ pub fn choose(rules: &[UpstreamRule], default: &UpstreamConfig, host: &str) -> U
         .unwrap_or_else(|| default.clone())
 }
 
-fn connect_socket(host: &str, port: u16) -> Result<TcpStream, String> {
-    let addrs = webprobe_support::dns::resolve(host, port, DNS_TIMEOUT_MS)?;
+/// Why a connection to the target, or to the upstream proxy in front of
+/// it, could not be made. The text is what the UI and the event log show.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UpstreamError {
+    /// No address, or every TCP connect attempt failed.
+    #[error("{0}")]
+    Connect(String),
+    /// The upstream proxy settings cannot be used (empty host, bad port).
+    #[error("{0}")]
+    Config(String),
+    /// The SOCKS5 proxy refused, failed authentication or answered badly.
+    #[error("{0}")]
+    Socks(String),
+    /// The HTTP proxy did not open the CONNECT tunnel.
+    #[error("{0}")]
+    HttpConnect(String),
+}
+
+/// Callers that still carry errors as text keep working with `?`.
+impl From<UpstreamError> for String {
+    fn from(e: UpstreamError) -> String {
+        e.to_string()
+    }
+}
+
+fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
+    let addrs = webprobe_support::dns::resolve(host, port, DNS_TIMEOUT_MS)
+        .map_err(UpstreamError::Connect)?;
     if addrs.is_empty() {
-        return Err(format!("no address for {host}:{port}"));
+        return Err(UpstreamError::Connect(format!(
+            "no address for {host}:{port}"
+        )));
     }
     // Every resolved address in turn: `localhost` often resolves to ::1
     // first, and a server bound to IPv4 only was then unreachable.
@@ -78,13 +106,13 @@ fn connect_socket(host: &str, port: u16) -> Result<TcpStream, String> {
             Err(e) => errors.push(format!("connect {addr}: {e}")),
         }
     }
-    let stream = connected.ok_or_else(|| errors.join("; "))?;
+    let stream = connected.ok_or_else(|| UpstreamError::Connect(errors.join("; ")))?;
     stream
         .set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-        .map_err(|e| format!("set read timeout: {e}"))?;
+        .map_err(|e| UpstreamError::Connect(format!("set read timeout: {e}")))?;
     stream
         .set_write_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-        .map_err(|e| format!("set write timeout: {e}"))?;
+        .map_err(|e| UpstreamError::Connect(format!("set write timeout: {e}")))?;
     Ok(stream)
 }
 
@@ -104,23 +132,27 @@ fn socks_negotiate(
     config: &UpstreamConfig,
     host: &str,
     port: u16,
-) -> Result<TcpStream, String> {
+) -> Result<TcpStream, UpstreamError> {
     let with_auth = !config.username.is_empty();
     stream
         .write_all(&[5, if with_auth { 2 } else { 1 }, 0, 2][..if with_auth { 4 } else { 3 }])
-        .map_err(|e| format!("SOCKS greeting: {e}"))?;
+        .map_err(|e| UpstreamError::Socks(format!("SOCKS greeting: {e}")))?;
     let mut choice = [0u8; 2];
     stream
         .read_exact(&mut choice)
-        .map_err(|e| format!("SOCKS greeting response: {e}"))?;
+        .map_err(|e| UpstreamError::Socks(format!("SOCKS greeting response: {e}")))?;
     if choice[0] != 5 || choice[1] == 255 {
-        return Err("SOCKS proxy rejected all authentication methods".into());
+        return Err(UpstreamError::Socks(
+            "SOCKS proxy rejected all authentication methods".into(),
+        ));
     }
     if choice[1] == 2 {
         let user = config.username.as_bytes();
         let pass = config.password.as_bytes();
         if user.len() > 255 || pass.len() > 255 {
-            return Err("SOCKS credentials exceed 255 bytes".into());
+            return Err(UpstreamError::Socks(
+                "SOCKS credentials exceed 255 bytes".into(),
+            ));
         }
         let mut auth = Vec::with_capacity(user.len() + pass.len() + 3);
         auth.extend_from_slice(&[1, user.len() as u8]);
@@ -129,19 +161,21 @@ fn socks_negotiate(
         auth.extend_from_slice(pass);
         stream
             .write_all(&auth)
-            .map_err(|e| format!("SOCKS authentication: {e}"))?;
+            .map_err(|e| UpstreamError::Socks(format!("SOCKS authentication: {e}")))?;
         let mut result = [0u8; 2];
         stream
             .read_exact(&mut result)
-            .map_err(|e| format!("SOCKS authentication response: {e}"))?;
+            .map_err(|e| UpstreamError::Socks(format!("SOCKS authentication response: {e}")))?;
         if result[1] != 0 {
-            return Err("SOCKS username/password authentication failed".into());
+            return Err(UpstreamError::Socks(
+                "SOCKS username/password authentication failed".into(),
+            ));
         }
     } else if choice[1] != 0 {
-        return Err(format!(
+        return Err(UpstreamError::Socks(format!(
             "unsupported SOCKS authentication method {}",
             choice[1]
-        ));
+        )));
     }
 
     let mut request = vec![5, 1, 0];
@@ -156,7 +190,9 @@ fn socks_negotiate(
         }
         Err(_) => {
             if host.len() > 255 {
-                return Err("SOCKS target hostname exceeds 255 bytes".into());
+                return Err(UpstreamError::Socks(
+                    "SOCKS target hostname exceeds 255 bytes".into(),
+                ));
             }
             request.extend_from_slice(&[3, host.len() as u8]);
             request.extend_from_slice(host.as_bytes());
@@ -165,19 +201,26 @@ fn socks_negotiate(
     request.extend_from_slice(&port.to_be_bytes());
     stream
         .write_all(&request)
-        .map_err(|e| format!("SOCKS connect request: {e}"))?;
+        .map_err(|e| UpstreamError::Socks(format!("SOCKS connect request: {e}")))?;
     let mut head = [0u8; 4];
     stream
         .read_exact(&mut head)
-        .map_err(|e| format!("SOCKS connect response: {e}"))?;
+        .map_err(|e| UpstreamError::Socks(format!("SOCKS connect response: {e}")))?;
     if head[0] != 5 {
-        return Err("invalid SOCKS connect response version".into());
+        return Err(UpstreamError::Socks(
+            "invalid SOCKS connect response version".into(),
+        ));
     }
     if head[2] != 0 {
-        return Err("invalid SOCKS connect response: reserved byte is not zero".into());
+        return Err(UpstreamError::Socks(
+            "invalid SOCKS connect response: reserved byte is not zero".into(),
+        ));
     }
     if head[1] != 0 {
-        return Err(format!("SOCKS connect failed with code {}", head[1]));
+        return Err(UpstreamError::Socks(format!(
+            "SOCKS connect failed with code {}",
+            head[1]
+        )));
     }
     let address_len = match head[3] {
         1 => 4,
@@ -186,20 +229,28 @@ fn socks_negotiate(
             let mut len = [0u8; 1];
             stream
                 .read_exact(&mut len)
-                .map_err(|e| format!("SOCKS response address: {e}"))?;
+                .map_err(|e| UpstreamError::Socks(format!("SOCKS response address: {e}")))?;
             len[0] as usize
         }
-        other => return Err(format!("invalid SOCKS address type {other}")),
+        other => {
+            return Err(UpstreamError::Socks(format!(
+                "invalid SOCKS address type {other}"
+            )));
+        }
     };
     let mut remainder = vec![0u8; address_len + 2];
     stream
         .read_exact(&mut remainder)
-        .map_err(|e| format!("SOCKS response remainder: {e}"))?;
+        .map_err(|e| UpstreamError::Socks(format!("SOCKS response remainder: {e}")))?;
     Ok(stream)
 }
 
 /// Connect directly or negotiate the configured upstream transport.
-pub fn connect_target(config: &UpstreamConfig, host: &str, port: u16) -> Result<TcpStream, String> {
+pub fn connect_target(
+    config: &UpstreamConfig,
+    host: &str,
+    port: u16,
+) -> Result<TcpStream, UpstreamError> {
     match config.kind {
         UpstreamKind::None => connect_socket(host, port),
         UpstreamKind::Http | UpstreamKind::Socks5 => {
@@ -207,9 +258,9 @@ pub fn connect_target(config: &UpstreamConfig, host: &str, port: u16) -> Result<
                 .port
                 .trim()
                 .parse::<u16>()
-                .map_err(|_| "invalid upstream proxy port".to_string())?;
+                .map_err(|_| UpstreamError::Config("invalid upstream proxy port".into()))?;
             if config.host.trim().is_empty() {
-                return Err("upstream proxy host is empty".into());
+                return Err(UpstreamError::Config("upstream proxy host is empty".into()));
             }
             let stream = connect_socket(config.host.trim(), proxy_port)?;
             if config.kind == UpstreamKind::Socks5 {
@@ -226,7 +277,7 @@ pub fn connect_tls_target(
     config: &UpstreamConfig,
     host: &str,
     port: u16,
-) -> Result<TcpStream, String> {
+) -> Result<TcpStream, UpstreamError> {
     let mut stream = connect_target(config, host, port)?;
     if config.kind != UpstreamKind::Http {
         return Ok(stream);
@@ -238,30 +289,120 @@ pub fn connect_tls_target(
     } else {
         format!("{host}:{port}")
     };
-    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
-    if let Some(auth) = proxy_authorization(config) {
+    let reply = connect_exchange(
+        &mut stream,
+        &authority,
+        proxy_authorization(config).as_deref(),
+    )?;
+    if reply.status == "200" {
+        return Ok(stream);
+    }
+    // A proxy that wants NTLM (common in corporate networks) says so in its
+    // 407. NTLM authenticates a connection, so the whole handshake runs on
+    // a fresh one: negotiate, the proxy's challenge, then the answer.
+    if reply.status == "407" && !config.username.is_empty() && reply.offers_ntlm() {
+        let ntlm = |e: crate::ntlm::NtlmError| UpstreamError::HttpConnect(e.to_string());
+        let mut stream = connect_target(config, host, port)?;
+        let negotiate = crate::ntlm::negotiate_header().map_err(ntlm)?;
+        let challenged = connect_exchange(&mut stream, &authority, Some(&negotiate))?;
+        if challenged.status == "200" {
+            return Ok(stream);
+        }
+        let challenge = challenged
+            .proxy_authenticate()
+            .find_map(crate::ntlm::challenge_of)
+            .ok_or_else(|| {
+                UpstreamError::HttpConnect(format!(
+                    "the proxy offered NTLM but sent no challenge (status {})",
+                    challenged.status
+                ))
+            })?;
+        let answer =
+            crate::ntlm::authenticate_header(challenge, &config.username, &config.password)
+                .map_err(ntlm)?;
+        let done = connect_exchange(&mut stream, &authority, Some(&answer))?;
+        if done.status == "200" {
+            return Ok(stream);
+        }
+        return Err(UpstreamError::HttpConnect(format!(
+            "the proxy rejected the NTLM credentials (status {})",
+            done.status
+        )));
+    }
+    Err(UpstreamError::HttpConnect(format!(
+        "HTTP CONNECT rejected with status {}",
+        reply.status
+    )))
+}
+
+/// A proxy's answer to one CONNECT.
+struct ConnectReply {
+    status: String,
+    headers: Vec<(String, String)>,
+}
+
+impl ConnectReply {
+    fn proxy_authenticate(&self) -> impl Iterator<Item = &str> {
+        self.headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("proxy-authenticate"))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn offers_ntlm(&self) -> bool {
+        self.proxy_authenticate().any(crate::ntlm::offered)
+    }
+}
+
+/// Largest body of a refused CONNECT that is read off the connection so
+/// the next request on it starts clean.
+const MAX_CONNECT_ERROR_BODY: usize = 1024 * 1024;
+
+/// Send one CONNECT on `stream` and read the proxy's answer: the head, and
+/// the body of a refusal, so the connection can carry the next attempt.
+fn connect_exchange(
+    stream: &mut TcpStream,
+    authority: &str,
+    authorization: Option<&str>,
+) -> Result<ConnectReply, UpstreamError> {
+    let mut request = format!(
+        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: Keep-Alive\r\n"
+    );
+    if let Some(auth) = authorization {
         request.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
     }
     request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
-        .map_err(|e| format!("HTTP CONNECT write: {e}"))?;
+        .map_err(|e| UpstreamError::HttpConnect(format!("HTTP CONNECT write: {e}")))?;
     let mut response = Vec::new();
     let mut byte = [0u8; 1];
     while !response.ends_with(b"\r\n\r\n") {
         stream
             .read_exact(&mut byte)
-            .map_err(|e| format!("HTTP CONNECT response: {e}"))?;
+            .map_err(|e| UpstreamError::HttpConnect(format!("HTTP CONNECT response: {e}")))?;
         response.push(byte[0]);
         if response.len() > 64 * 1024 {
-            return Err("HTTP CONNECT response headers are too large".into());
+            return Err(UpstreamError::HttpConnect(
+                "HTTP CONNECT response headers are too large".into(),
+            ));
         }
     }
-    let status = util::parse_http(&response).status;
-    if status != "200" {
-        return Err(format!("HTTP CONNECT rejected with status {status}"));
+    let parts = util::parse_http(&response);
+    if parts.status != "200" {
+        let length = util::get_header(&parts.headers, "Content-Length")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(MAX_CONNECT_ERROR_BODY);
+        let mut body = vec![0u8; length];
+        // A proxy that closes instead of sending the body ends the attempt
+        // on the next write; that error is the useful one.
+        let _ = stream.read_exact(&mut body);
     }
-    Ok(stream)
+    Ok(ConnectReply {
+        status: parts.status,
+        headers: parts.headers,
+    })
 }
 
 /// HTTP proxies receive absolute-form URIs; direct and SOCKS connections use origin form.
@@ -402,6 +543,98 @@ mod tests {
         out
     }
 
+    /// A proxy that answers 407 NTLM gets the three-message handshake on one
+    /// new connection, and the tunnel opens when the password is right.
+    #[test]
+    fn http_proxy_ntlm_handshake_opens_the_tunnel() {
+        fn proxy(listener: TcpListener, password: &'static str) -> thread::JoinHandle<Vec<String>> {
+            thread::spawn(move || {
+                let mut log = Vec::new();
+                // First connection: no NTLM yet, refuse and name the scheme.
+                let (mut first, _) = listener.accept().unwrap();
+                first
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let head = String::from_utf8_lossy(&read_head(&mut first, 65536)).into_owned();
+                log.push(format!(
+                    "first basic={}",
+                    head.contains("Proxy-Authorization: Basic")
+                ));
+                first
+                    .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied")
+                    .unwrap();
+                drop(first);
+                // Second connection: the handshake.
+                let (mut conn, _) = listener.accept().unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let negotiate = String::from_utf8_lossy(&read_head(&mut conn, 65536)).into_owned();
+                log.push(format!(
+                    "negotiate={}",
+                    negotiate.contains("\r\nProxy-Authorization: NTLM TlRMTVNTUAAB")
+                ));
+                let challenge = format!(
+                    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: {}\r\nContent-Length: 4\r\n\r\nbody",
+                    crate::ntlm::testing::challenge_header()
+                );
+                conn.write_all(challenge.as_bytes()).unwrap();
+                let answer = String::from_utf8_lossy(&read_head(&mut conn, 65536)).into_owned();
+                let header = answer
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Proxy-Authorization: "))
+                    .unwrap_or_default()
+                    .to_string();
+                if crate::ntlm::testing::accepts(&header, "CORP\\alice", password) {
+                    log.push("accepted".into());
+                    conn.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .unwrap();
+                    let mut payload = [0u8; 4];
+                    if conn.read_exact(&mut payload).is_ok() {
+                        conn.write_all(&payload).unwrap();
+                    }
+                } else {
+                    log.push("rejected".into());
+                    conn.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: NTLM\r\nContent-Length: 0\r\n\r\n")
+                        .unwrap();
+                }
+                log
+            })
+        }
+        let config = |port: u16| UpstreamConfig {
+            kind: UpstreamKind::Http,
+            host: "127.0.0.1".into(),
+            port: port.to_string(),
+            username: "CORP\\alice".into(),
+            password: "s3cret".into(),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = proxy(listener, "s3cret");
+        let mut tunnel = connect_tls_target(&config(port), "example.com", 443).expect("tunnel");
+        tunnel.write_all(b"ping").unwrap();
+        let mut echo = [0u8; 4];
+        tunnel.read_exact(&mut echo).unwrap();
+        assert_eq!(
+            &echo, b"ping",
+            "the tunnel carries bytes after the handshake"
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            ["first basic=true", "negotiate=true", "accepted"]
+        );
+
+        // A wrong password is reported as such.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = proxy(listener, "another");
+        let error = connect_tls_target(&config(port), "example.com", 443).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the proxy rejected the NTLM credentials (status 407)"
+        );
+        assert_eq!(server.join().unwrap().last().unwrap(), "rejected");
+    }
+
     #[test]
     fn http_proxy_connect_tunnel_sends_connect_with_auth() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -469,7 +702,10 @@ mod tests {
             ..UpstreamConfig::default()
         };
         let err = connect_tls_target(&config, "example.com", 443).unwrap_err();
-        assert!(err.contains("407"), "{err}");
+        assert!(
+            matches!(&err, UpstreamError::HttpConnect(text) if text.contains("407")),
+            "{err}"
+        );
         server.join().unwrap();
     }
 
@@ -629,7 +865,10 @@ mod tests {
             ..UpstreamConfig::default()
         };
         let err = connect_target(&config, "127.0.0.1", 80).unwrap_err();
-        assert!(err.contains("code 5"), "{err}");
+        assert!(
+            matches!(&err, UpstreamError::Socks(text) if text.contains("code 5")),
+            "{err}"
+        );
         server.join().unwrap();
     }
 

@@ -27,13 +27,13 @@ static EDITS: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
 
 /// The request an extension produced for `target`, if one arrived.
 pub fn take_edit(target: &str) -> Option<Vec<u8>> {
-    let mut edits = EDITS.lock().unwrap();
+    let mut edits = EDITS.lock();
     let at = edits.iter().position(|(t, _)| t == target)?;
     Some(edits.remove(at).1)
 }
 
 fn put_edit(target: &str, request: Vec<u8>) {
-    EDITS.lock().unwrap().push((target.to_string(), request));
+    EDITS.lock().push((target.to_string(), request));
 }
 
 /// Run `work` (calls into extension JVMs) off the UI thread and repaint
@@ -82,7 +82,7 @@ fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
             .map(|(_, s)| Arc::clone(s))
     });
     if let Some(slot) = slot {
-        return slot.lock().unwrap().clone();
+        return slot.lock().clone();
     }
     let exts: Vec<_> = webprobe_core::ext_host::active_hooks(shared)
         .into_iter()
@@ -90,7 +90,7 @@ fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
         .collect();
     let slot: Slot = Arc::new(Mutex::new(None));
     if exts.is_empty() {
-        *slot.lock().unwrap() = Some(Vec::new());
+        *slot.lock() = Some(Vec::new());
     } else {
         let (fill, ctx) = (Arc::clone(&slot), ctx.clone());
         off_ui(ui.ctx(), move || {
@@ -102,12 +102,12 @@ fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
                 })
                 .filter(|(_, items)| !items.is_empty())
                 .collect();
-            *fill.lock().unwrap() = Some(found);
+            *fill.lock() = Some(found);
         });
     }
     CACHE.with(|c| *c.borrow_mut() = Some((k, Arc::clone(&slot))));
 
-    slot.lock().unwrap().clone()
+    slot.lock().clone()
 }
 
 /// Draw "Extensions > <extension> > items". A chosen item runs on a worker
@@ -144,6 +144,72 @@ pub fn submenu(ui: &mut egui::Ui, shared: &Shared, ctx: &MenuContext, target: Op
             });
         }
     });
+}
+
+/// The keys of an extension hotkey (`Ctrl+Shift+U`) as a shortcut; `None`
+/// when they do not name one key this app knows.
+fn shortcut(keys: &str) -> Option<egui::KeyboardShortcut> {
+    let chord = webprobe_core::ext_host::hotkey_chord(keys)?;
+    let key = egui::Key::from_name(&chord.key)?;
+    let mut modifiers = egui::Modifiers::NONE;
+    if chord.ctrl {
+        modifiers |= egui::Modifiers::CTRL;
+    }
+    if chord.shift {
+        modifiers |= egui::Modifiers::SHIFT;
+    }
+    if chord.alt {
+        modifiers |= egui::Modifiers::ALT;
+    }
+    if chord.meta {
+        modifiers |= egui::Modifiers::MAC_CMD;
+    }
+    Some(egui::KeyboardShortcut::new(modifiers, key))
+}
+
+/// Hotkeys Montoya extensions registered for `context` (a `HotKeyContext`
+/// name) or for no context. Call on every frame the context is live: its
+/// editor has the keyboard, or its table is the one in use. A pressed
+/// hotkey runs its handler on a worker thread with the message `make`
+/// gives (asked only when a hotkey was pressed); a request the handler
+/// sets arrives through [`take_edit`] for `target` (None: the message is
+/// read-only).
+pub fn hotkeys(
+    ui: &egui::Ui,
+    shared: &Shared,
+    context: &str,
+    target: Option<&str>,
+    make: impl FnOnce() -> Option<MenuContext>,
+) {
+    let mut make = Some(make);
+    let mut message: Option<MenuContext> = None;
+    for ext in webprobe_core::ext_host::active_hooks(shared) {
+        let keys = ext.ui().map(|u| u.hotkeys).unwrap_or_default();
+        for key in keys
+            .iter()
+            .filter(|k| k.context.is_empty() || k.context == context)
+        {
+            let Some(shortcut) = shortcut(&key.keys) else {
+                continue;
+            };
+            if !ui.input_mut(|i| i.consume_shortcut(&shortcut)) {
+                continue;
+            }
+            if let Some(make) = make.take() {
+                message = make();
+            }
+            let Some(ctx) = message.clone() else {
+                continue;
+            };
+            let (ext, id, target) = (Arc::clone(&ext), key.id.clone(), target.map(str::to_string));
+            off_ui(ui.ctx(), move || {
+                let outcome: MenuOutcome = ext.invoke_hotkey(&id, &ctx);
+                if let (Some(t), Some(r)) = (target, outcome.request) {
+                    put_edit(&t, r);
+                }
+            });
+        }
+    }
 }
 
 /// "Extension editors" items of a request editor's menu, when a loaded

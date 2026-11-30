@@ -13,7 +13,7 @@ so WebProbe does not ship it.
 |---|---|---|
 | ai | partial | `isEnabled` returns false; `prompt` unsupported |
 | bambda | unsupported | |
-| burpSuite | partial | export / import of project and user options, `shutdown`; setting the task engine state is recorded only |
+| burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener and the HTTP/2 switch (other paths come back empty); import of project options, user options and `shutdown` are unsupported; setting the task engine state is recorded only |
 | collaborator | full | custom-data payloads |
 | comparer | full | |
 | decoder | full | |
@@ -21,17 +21,17 @@ so WebProbe does not ship it.
 | http | partial | response variation analyzer; `HttpMode` and `RequestOptions` are ignored |
 | intruder | full | generator sees the first position's base value for every position; copy-other and recursive-grep sets are not processed; `sendToIntruder` replaces the current request and ignores the tab name |
 | logging | full | |
-| organizer | partial | status is always NEW |
+| organizer | full | |
 | persistence | full | |
-| project | unsupported | |
-| proxy | full | WebSocket `send*` / `close` |
+| project | partial | `name` is fixed and `id` is new for each session: the sidecar is not told which project is open |
+| proxy | full | a message an extension sends over a proxied WebSocket is written as given and listed in WebSockets history; it is not shown to message handlers or the intercept |
 | repeater | full | |
-| scanner | partial | `startAudit`, `startCrawl`, `generateReport`, `registerAuditIssueHandler`, `bChecks` |
+| scanner | partial | `bChecks`; `startAudit` queues each added request as an active-scan task under WebProbe's own scan settings (the built-in configuration and the ranges of `addRequest(request, ranges)` are ignored; request count is audited items; error and insertion-point counts are 0); `startCrawl` crawls without auditing, reports items found as its request count, never reports errors, and `delete` forgets the task without stopping a running crawl; `generateReport` writes the issues it is given without their requests and responses; an audit issue handler hears of a new issue within about a second (the issue list is polled) |
 | scope | full | the change handler fires only for changes made through the API |
 | siteMap | full | |
-| userInterface | partial | `registerHotKeyHandler`; WebSocket message editors are accepted but not shown; Swing shows in the extension's own window, not inside WebProbe's |
+| userInterface | partial | `registerHotKeyHandler` hotkeys fire in the Repeater request editor (`HTTP_MESSAGE_EDITOR`, while its text has the keyboard) and on the selected Proxy history row (`PROXY_HTTP_HISTORY`); other contexts (Intruder results, Organizer, site map, other editors) are accepted but never fire, and key names WebProbe does not know are ignored; WebSocket message editors are accepted but not shown; Swing shows in the extension's own window, not inside WebProbe's |
 | utilities | partial | `rankingUtils`, `shellUtils`, Brotli |
-| websockets | partial | `createWebSocket` |
+| websockets | partial | `createWebSocket` connects from the sidecar itself: not through WebProbe's upstream proxy settings, not listed in WebSockets history, and `upgradeResponse` is empty |
 
 Session handling: extension actions are available as the rule action "invoke extension"; they receive
 an empty macro list.
@@ -50,6 +50,32 @@ can force or skip it), "to be sent" handlers after the user's edit. Calls into a
 | MCP Server | Loads with no unsupported call and listens on 127.0.0.1:9876; its tools were not exercised |
 
 The sample is four BApps, three of them JWT tools. Other BApps may hit the unsupported calls above.
+
+## Static survey of 13 more BApps (2026-11-28)
+
+Not a load test. Each BApp was downloaded from the BApp Store and its bytecode read with `javap` for
+the Montoya interface methods it references (`scripts/bapp_montoya_survey.py` does the same for one
+jar). Nothing was run, so this says which unsupported calls a BApp can reach, not whether it loads or
+works. Loading them unmodified is still to do.
+
+| BApp (store version) | `MontoyaApi` accessors used | Unsupported calls it references |
+|---|---|---|
+| Reshaper (28) | comparer decoder extension http intruder logging organizer persistence proxy repeater scope siteMap userInterface utilities websockets | WebSocket `sendTextMessage` / `sendBinaryMessage` (proxy and created sockets) |
+| Hackvertor (68) | ai burpSuite http intruder logging persistence repeater userInterface utilities websockets | `ai` (reports itself switched off); hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| InQL (27) | burpSuite extension http intruder logging persistence proxy repeater scanner userInterface | `burpSuite().exportProjectOptionsAsJson` |
+| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson`, `websockets().createWebSocket`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| Turbo Intruder (69) | collaborator http organizer userInterface utilities | `utilities().rankingUtils`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| HTTP Request Smuggler (52) | burpSuite http organizer scanner scope siteMap userInterface utilities websockets | `websockets().createWebSocket` |
+| Stepper (10) | burpSuite extension http intruder logging persistence project repeater userInterface | none known (`project()` now answers) |
+| Backslash Powered Scanner (29) | http organizer scope userInterface utilities websockets | `websockets().createWebSocket` |
+| Sharpener (45) | burpSuite extension http logging persistence proxy userInterface | none known |
+| WebSocket Turbo Intruder (5) | ai extension logging organizer persistence userInterface websockets | `ai`, `websockets().createWebSocket` |
+| SAML Raider (29) | collaborator extension http logging userInterface utilities | none known |
+| Collaborator Everywhere (11), Bypass Bot Detection (2) | not read: their classes sit under a package the survey skips | not known |
+
+"None known" means none of the calls listed as missing in the table above; a call missing from that
+table would not show here. The most common gap is `websockets().createWebSocket` (4 of 11), then the
+options export (2).
 
 ## R-20 keyword analysis slice (2026-11-22)
 

@@ -7,8 +7,11 @@
 //! to, the names of those fields, and the last password submitted to each
 //! (burp.Zcn0.ZG / Zc / ZW).
 
+use crate::js_static::external::ScriptStore;
 use crate::sync::Mutex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::Arc;
+use webprobe_support::hist::HistEntry;
 
 /// A password value submitted to a known password field.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +28,48 @@ type Forms = BTreeMap<String, BTreeMap<String, BTreeMap<String, Option<Submitted
 #[derive(Default)]
 pub struct PassiveState {
     forms: Mutex<Forms>,
+    static_js: Mutex<StaticJs>,
+}
+
+/// S-04: what the static JavaScript analysis keeps between responses, so
+/// a page and its external scripts are analysed as one program whichever
+/// arrives first.
+#[derive(Default)]
+struct StaticJs {
+    /// Script responses seen, by URL.
+    scripts: ScriptStore,
+    /// Pages analysed without some of their external scripts.
+    pages: VecDeque<WaitingPage>,
+}
+
+/// A page whose external scripts had not all been seen when it was
+/// analysed. It is analysed again as they arrive.
+pub(crate) struct WaitingPage {
+    pub entry: HistEntry,
+    /// URLs of its scripts not seen yet.
+    pub waiting: Vec<String>,
+    /// Issues already reported for it: (family, ident).
+    pub reported: HashSet<(usize, String)>,
+}
+
+/// Most pages kept waiting, and the largest response kept.
+const MAX_WAITING_PAGES: usize = 16;
+const MAX_WAITING_PAGE_BYTES: usize = 2 * 1024 * 1024;
+
+/// The URL of an exchange, as [`crate::js_static::resolve`] writes URLs.
+pub(crate) fn url_of(e: &HistEntry) -> Option<String> {
+    let scheme = if e.https { "https" } else { "http" };
+    let host = if e.host.contains(':') {
+        format!("[{}]", e.host)
+    } else {
+        e.host.clone()
+    };
+    let path = if e.path.starts_with('/') {
+        &e.path
+    } else {
+        "/"
+    };
+    crate::js_static::resolve(&format!("{scheme}://{host}:{}{path}", e.port), "")
 }
 
 /// burp.Zcn0.storePasswordFieldName(String): a value that is likely a real
@@ -35,13 +80,65 @@ fn password_like(v: &str) -> bool {
 
 impl PassiveState {
     pub fn clear(&self) {
-        self.forms.lock().unwrap().clear();
+        self.forms.lock().clear();
+        *self.static_js.lock() = StaticJs::default();
+    }
+
+    /// For [`crate::js_static::report::analyse_page`] and its variants:
+    /// the external scripts of the page at `page_url` seen so far.
+    pub(crate) fn scripts_of<'a>(
+        &'a self,
+        page_url: &'a str,
+    ) -> impl FnMut(&str) -> Option<(String, String)> + 'a {
+        move |src| {
+            let url = crate::js_static::resolve(page_url, src)?;
+            let text = self.script(&url)?;
+            Some((url, text.to_string()))
+        }
+    }
+
+    /// The text of the script response seen at `url`.
+    pub(crate) fn script(&self, url: &str) -> Option<Arc<str>> {
+        self.static_js.lock().scripts.get(url)
+    }
+
+    /// A script response was seen at `url`. Returns the pages that were
+    /// waiting for it, taken off the list (`url` is no longer in their
+    /// `waiting`); hand back the ones still waiting with [`Self::page_waits`].
+    pub(crate) fn script_seen(&self, url: &str, text: &str) -> Vec<WaitingPage> {
+        let mut state = self.static_js.lock();
+        state.scripts.put(url, text);
+        let (mut hit, mut rest) = (Vec::new(), VecDeque::new());
+        for mut page in std::mem::take(&mut state.pages) {
+            if page.waiting.iter().any(|w| w == url) {
+                page.waiting.retain(|w| w != url);
+                hit.push(page);
+            } else {
+                rest.push_back(page);
+            }
+        }
+        state.pages = rest;
+        hit
+    }
+
+    /// Keep `page` until its remaining scripts are seen (the oldest page
+    /// goes when the list is full; a very large page is not kept).
+    pub(crate) fn page_waits(&self, page: WaitingPage) {
+        let size = page.entry.resp_raw.as_ref().map_or(0, |r| r.len());
+        if page.waiting.is_empty() || size > MAX_WAITING_PAGE_BYTES {
+            return;
+        }
+        let mut state = self.static_js.lock();
+        state.pages.push_back(page);
+        while state.pages.len() > MAX_WAITING_PAGES {
+            state.pages.pop_front();
+        }
     }
 
     /// A form posting to `host` `path` has a password field `field`
     /// (burp.Zcn0.ZG): remembered without a value unless already known.
     pub(crate) fn note_password_field(&self, host: &str, path: &str, field: &str) {
-        let mut f = self.forms.lock().unwrap();
+        let mut f = self.forms.lock();
         f.entry(host.to_string())
             .or_default()
             .entry(path.to_string())
@@ -61,7 +158,7 @@ impl PassiveState {
         params: &[(String, String)],
         request: &[u8],
     ) -> Vec<Submitted> {
-        let mut f = self.forms.lock().unwrap();
+        let mut f = self.forms.lock();
         let Some(fields) = f.get_mut(host).and_then(|h| h.get_mut(path)) else {
             return Vec::new();
         };
@@ -86,7 +183,7 @@ impl PassiveState {
     /// Every password submitted earlier on `host`, with the path it was
     /// submitted to (burp.Zcn0.ZQ).
     pub(crate) fn submitted_on(&self, host: &str) -> Vec<(String, Submitted)> {
-        let f = self.forms.lock().unwrap();
+        let f = self.forms.lock();
         f.get(host)
             .map(|paths| {
                 paths

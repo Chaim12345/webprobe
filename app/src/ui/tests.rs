@@ -3,6 +3,16 @@
 
 use super::*;
 
+// test-ca-exempt: this test asserts the constructor itself never persists.
+#[test]
+fn app_tests_use_an_in_memory_ca() {
+    // The desktop crate compiles webprobe-core without cfg(test); its
+    // dev-dependency turns on test-ca, so no app test can reach the real user
+    // CA through Shared::new().
+    let shared = net::Shared::new();
+    assert!(shared.mitm.is_in_memory(), "app test CA must be in memory");
+}
+
 #[cfg(test)]
 mod repeater_fix_tests {
     use super::*;
@@ -23,12 +33,12 @@ mod repeater_fix_tests {
     /// is dropped (its generation is stale).
     #[test]
     fn cancel_abandons_the_in_flight_send() {
-        let sh = net::Shared::new();
-        let tab = sh.repeaters.lock().unwrap()[0].id;
+        let sh = net::Shared::in_memory();
+        let tab = sh.repeaters.lock()[0].id;
         let r#gen = sh.rep.begin(tab);
         cancel_repeater_send(&sh);
         assert_eq!(
-            sh.repeaters.lock().unwrap()[0].result_line,
+            sh.repeaters.lock()[0].result_line,
             "Request cancelled",
             "shown in the tab's status line"
         );
@@ -97,12 +107,12 @@ mod repeater_fix_tests {
             }
             requests
         });
-        let sh = net::Shared::new();
+        let sh = net::Shared::in_memory();
         install_probe_header(&sh);
         let request =
             format!("GET /repeat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
         {
-            let mut tabs = sh.repeaters.lock().unwrap();
+            let mut tabs = sh.repeaters.lock();
             tabs[0].request = request.clone();
             tabs[0].host = "127.0.0.1".into();
             tabs[0].port = port;
@@ -117,7 +127,7 @@ mod repeater_fix_tests {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert!(!sh.rep.is_busy(), "Repeater send timed out");
-            let tabs = sh.repeaters.lock().unwrap();
+            let tabs = sh.repeaters.lock();
             assert!(
                 tabs[0].result_line.starts_with("Done"),
                 "{}",
@@ -166,12 +176,12 @@ mod repeater_fix_tests {
             }
             requests
         });
-        let sh = net::Shared::new();
+        let sh = net::Shared::in_memory();
         install_probe_header(&sh);
         let request =
             format!("GET /start HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
         {
-            let mut tabs = sh.repeaters.lock().unwrap();
+            let mut tabs = sh.repeaters.lock();
             tabs[0].request = request.clone();
             tabs[0].host = "127.0.0.1".into();
             tabs[0].port = port;
@@ -186,7 +196,7 @@ mod repeater_fix_tests {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert!(!sh.rep.is_busy(), "Repeater send timed out");
-            let tabs = sh.repeaters.lock().unwrap();
+            let tabs = sh.repeaters.lock();
             assert!(
                 tabs[0]
                     .result_line
@@ -259,17 +269,16 @@ mod repeater_fix_tests {
                     .unwrap();
                 final_request
             });
-            let sh = net::Shared::new();
+            let sh = net::Shared::in_memory();
             install_probe_header(&sh);
             sh.scope
                 .lock()
-                .unwrap()
                 .push(net::ScopeRule::include("/b/step", false));
             let original = format!(
                 "GET /a/start HTTP/1.1\r\nHost: 127.0.0.1:{pa}\r\nConnection: close\r\n\r\n"
             );
             {
-                let mut tabs = sh.repeaters.lock().unwrap();
+                let mut tabs = sh.repeaters.lock();
                 tabs[0].host = "127.0.0.1".into();
                 tabs[0].port = pa;
                 tabs[0].request = original.clone();
@@ -284,7 +293,7 @@ mod repeater_fix_tests {
             }
             assert!(!sh.rep.is_busy());
             {
-                let tabs = sh.repeaters.lock().unwrap();
+                let tabs = sh.repeaters.lock();
                 assert_eq!(tabs[0].request, original);
                 assert_eq!(tabs[0].port, pa);
                 assert!(tabs[0].result_line.starts_with("Done"));
@@ -292,7 +301,7 @@ mod repeater_fix_tests {
             assert!(crate::repeater_ops::can_follow(&app));
             assert!(crate::repeater_ops::load_redirect(&mut app));
             {
-                let tabs = sh.repeaters.lock().unwrap();
+                let tabs = sh.repeaters.lock();
                 assert_eq!(tabs[0].port, pb, "manual Follow must use hop 1's origin");
                 let expected = if mode == crate::repeater_ops::FollowMode::OnSite {
                     "/b/step"
@@ -315,14 +324,14 @@ mod repeater_fix_tests {
                         .contains(&format!("Host: 127.0.0.1:{pb}\r\n"))
                 );
             }
-            let clicked_request = sh.repeaters.lock().unwrap()[0].request.clone();
+            let clicked_request = sh.repeaters.lock()[0].request.clone();
             repeater_send(&mut app);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while sh.rep.is_busy() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert!(!sh.rep.is_busy());
-            assert_eq!(sh.repeaters.lock().unwrap()[0].request, clicked_request);
+            assert_eq!(sh.repeaters.lock()[0].request, clicked_request);
             origin_a.join().unwrap();
             assert!(
                 origin_b
@@ -339,8 +348,8 @@ mod repeater_fix_tests {
     /// not hit a different tab after a close.
     #[test]
     fn repeater_tab_ids_are_never_reused() {
-        let sh = net::Shared::new();
-        let first = sh.repeaters.lock().unwrap()[0].id;
+        let sh = net::Shared::in_memory();
+        let first = sh.repeaters.lock()[0].id;
         let a = sh.rep.new_tab_id();
         let b = sh.rep.new_tab_id();
         assert!(a != first && b != a && b != first);
@@ -399,11 +408,12 @@ mod suite {
             &history,
             |e| e.host.contains("old.example"),
             &TableState::new(),
+            None,
         );
         assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1]);
         assert!(!truncated);
         // No cap: all 1500 rows, newest first.
-        let (rows, truncated) = history_view(&history, |_| true, &TableState::new());
+        let (rows, truncated) = history_view(&history, |_| true, &TableState::new(), None);
         assert_eq!(rows.len(), 1500);
         assert!(!truncated);
         assert_eq!(
@@ -418,8 +428,8 @@ mod suite {
         );
         let keep = |e: &crate::net::HistEntry| e.host.contains("old.example");
         let mut incremental = history_new_rows(&grown, history.len(), keep);
-        incremental.extend(history_view(&history, keep, &TableState::new()).0);
-        let full = history_view(&grown, keep, &TableState::new()).0;
+        incremental.extend(history_view(&history, keep, &TableState::new(), None).0);
+        let full = history_view(&grown, keep, &TableState::new(), None).0;
         assert_eq!(
             incremental.iter().map(|r| r.id).collect::<Vec<_>>(),
             full.iter().map(|r| r.id).collect::<Vec<_>>()
@@ -438,10 +448,30 @@ mod suite {
         let mut state = TableState::new();
         state.sort_col = 2; // Method (Burp column order: #, Host, Method, ...)
         state.sort_asc = true;
-        let (rows, _) = history_view(&history, |_| true, &state);
+        let (rows, _) = history_view(&history, |_| true, &state, None);
         // Ascending by method: GET rows keep newest-first order, POST sorts last.
         assert_eq!(rows[0].method, "GET");
         assert_eq!(rows[4].method, "POST");
+    }
+
+    /// R-16: the Bambda custom column is the last column and sorts on the
+    /// text the script returned, not on the recorded message.
+    #[test]
+    fn history_sorts_by_the_bambda_custom_column() {
+        let history: Vec<_> = (1..=3).map(|id| entry(id, "example.test")).collect();
+        let mut state = TableState::new();
+        state.sort_col = 18; // the custom column is appended after the 18 built-in ones
+        state.sort_asc = true;
+        let custom = |e: &crate::net::HistEntry| match e.id {
+            1 => "c".to_string(),
+            2 => "a".to_string(),
+            _ => "b".to_string(),
+        };
+        let (rows, _) = history_view(&history, |_| true, &state, Some(&custom));
+        assert_eq!(rows.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3, 1]);
+        // Without a run the column sorts as an empty string, so nothing moves.
+        let (rows, _) = history_view(&history, |_| true, &state, None);
+        assert_eq!(rows.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 2, 1]);
     }
 
     #[test]
@@ -489,6 +519,45 @@ mod suite {
         assert!(!g.contains("Content-Length"));
     }
 
+    /// AR-09: Comparer keeps the bytes of a binary item, so two responses
+    /// whose text is the same lossy string still compare as different.
+    #[test]
+    fn comparer_keeps_the_bytes_of_binary_items() {
+        let mut c = crate::tool_state::ComparerState::default();
+        c.items.push("text".into());
+        c.push_bytes(b"HTTP/1.1 200 OK\r\n\r\n\x00\xfe\xff");
+        c.push_bytes(b"HTTP/1.1 200 OK\r\n\r\n\x00\xfd\xff");
+        c.push_bytes(b"plain");
+        assert_eq!(c.items[1], c.items[2], "the same lossy text");
+        assert_eq!((c.len_of(0), c.len_of(1), c.len_of(3)), (4, 22, 5));
+        assert_eq!(c.bytes_of(0), b"text");
+        let cmp =
+            crate::compare::compare(&c.bytes_of(1), &c.bytes_of(2), crate::compare::Unit::Bytes);
+        assert_eq!(cmp.differences, 1);
+        c.remove(1);
+        assert_eq!(c.bytes_of(1).last(), Some(&0xff));
+        assert_eq!(c.bytes_of(1)[20], 0xfd, "bytes follow their item");
+        c.set_items(vec!["a".into()]);
+        assert_eq!(c.bytes_of(0), b"a");
+    }
+
+    /// AR-09: a byte typed in the Hex tab that is not UTF-8 shows as one
+    /// replacement character (three bytes of text); the header must count
+    /// the byte that is sent.
+    #[test]
+    fn repeater_content_length_counts_the_bytes_of_a_binary_body() {
+        let mut t = String::from("POST /cl-bin HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\nA");
+        let at = t.len() - 1;
+        assert!(crate::msgpane::set_hex_byte(&mut t, at, "ff"));
+        let r = crate::ui::update_content_length(&t);
+        assert!(r.contains("Content-Length: 1\r\n"), "{r}");
+        assert_eq!(
+            crate::msgpane::hex_bytes(&r).last(),
+            Some(&0xff),
+            "the body is still sent as typed"
+        );
+    }
+
     #[test]
     fn a_sort_sees_the_whole_history() {
         let mut history: Vec<_> = (1..=1500u64).map(|id| entry(id, "example.test")).collect();
@@ -496,7 +565,7 @@ mod suite {
         let mut state = TableState::new();
         state.sort_col = 2; // Method
         state.sort_asc = false; // POST first
-        let (rows, truncated) = history_view(&history, |_| true, &state);
+        let (rows, truncated) = history_view(&history, |_| true, &state, None);
         assert!(!truncated);
         assert_eq!(rows.len(), 1500);
         assert_eq!(rows[0].id, 1, "the sort must see the whole list");
@@ -544,18 +613,18 @@ mod logger_menu_tests {
 
     #[test]
     fn logger_tool_row_sends_to_organizer_repeater_intruder() {
-        let mut app = App::new(net::Shared::new());
+        let mut app = App::new(net::Shared::in_memory());
         let row = tool_row();
         let e = log_row_entry(&app.shared, &row).expect("tool row keeps its message");
         assert!(e.https, "TLS on a non-443 port is kept");
         assert_eq!(e.port, 8443);
         assert_eq!(e.host, "example.test");
-        let before = app.shared.organizer.lock().unwrap().len();
+        let before = app.shared.organizer.lock().len();
         logger_command(&mut app, &e, "organizer");
-        assert_eq!(app.shared.organizer.lock().unwrap().len(), before + 1);
-        let reps_before = app.shared.repeaters.lock().unwrap().len();
+        assert_eq!(app.shared.organizer.lock().len(), before + 1);
+        let reps_before = app.shared.repeaters.lock().len();
         logger_command(&mut app, &e, "repeater");
-        assert_eq!(app.shared.repeaters.lock().unwrap().len(), reps_before + 1);
+        assert_eq!(app.shared.repeaters.lock().len(), reps_before + 1);
         assert!(app.tab == Tab::Repeater);
         logger_command(&mut app, &e, "intruder");
         assert!(app.intr_req.starts_with("GET /a?x=1"));
@@ -566,7 +635,7 @@ mod logger_menu_tests {
 
     #[test]
     fn logger_row_without_retained_message_has_no_entry() {
-        let shared = net::Shared::new();
+        let shared = net::Shared::in_memory();
         let mut row = crate::logger::LogEntry {
             hist_id: Some(999_999),
             ..Default::default()
@@ -580,7 +649,7 @@ mod logger_menu_tests {
     /// Burp's Send to Organizer / Repeater entries.
     #[test]
     fn right_click_on_logger_row_opens_the_menu() {
-        let mut app = App::new(net::Shared::new());
+        let mut app = App::new(net::Shared::in_memory());
         app.logger.push(tool_row());
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));

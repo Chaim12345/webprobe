@@ -177,6 +177,25 @@ impl Template {
         }
         out
     }
+
+    /// [`Template::render`] with payloads as bytes, so a payload that is
+    /// not text reaches the request unchanged (AR-09).
+    pub fn render_bytes(&self, values: &[Option<&[u8]>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (i, literal) in self.literals.iter().enumerate() {
+            out.extend_from_slice(literal.as_bytes());
+            if let Some(default) = self.defaults.get(i) {
+                out.extend_from_slice(
+                    values
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(default.as_bytes()),
+                );
+            }
+        }
+        out
+    }
 }
 
 /// One request of an attack and the payload used in each position (`None` where
@@ -1663,6 +1682,9 @@ impl PayloadSource {
     }
 }
 
+/// Requests one Intruder attack will send before the cap kicks in (N-04 guard).
+pub const REQUEST_LIMIT: usize = 100_000;
+
 // ---------- attack plan: sets resolved against the template ----------
 
 /// One payload set as the request matrix consumes it.
@@ -2113,28 +2135,16 @@ fn date_run(from: u64, to: u64, step: u64) -> impl Iterator<Item = u64> {
     .take(MAX_PAYLOADS)
 }
 
-/// Days since the Unix epoch to a (year, month, day) civil date (UTC), after
-/// Howard Hinnant's `civil_from_days`.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if month <= 2 { year + 1 } else { year }, month, day)
-}
-
 /// strftime subset for Intruder dates: `%Y %m %d %H %M %S %s`, plus `%%`.
 /// Anything else is copied through untouched.
 fn format_date(secs: u64, format: &str) -> String {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    let (hour, minute, second) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
+    // The calendar comes from the `time` crate, which stops at the year
+    // 9999; a later value is shown as its last second.
+    const LAST_SECOND: u64 = 253_402_300_799;
+    let at = time::OffsetDateTime::from_unix_timestamp(secs.min(LAST_SECOND) as i64)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    let (year, month, day) = (at.year(), u8::from(at.month()), at.day());
+    let (hour, minute, second) = (at.hour(), at.minute(), at.second());
     let mut out = String::with_capacity(format.len() + 8);
     let mut chars = format.chars();
     while let Some(c) = chars.next() {
@@ -2754,6 +2764,16 @@ mod tests {
             "2023/11/14 22:13"
         );
         assert_eq!(format_date(1_700_000_000, "%d%%%q"), "14%%q");
+        // Leap day, the epoch, and a value past the calendar's last year.
+        assert_eq!(
+            format_date(951_782_400, "%Y-%m-%d %H:%M:%S"),
+            "2000-02-29 00:00:00"
+        );
+        assert_eq!(format_date(0, "%Y-%m-%d %s"), "1970-01-01 0");
+        assert_eq!(
+            format_date(u64::MAX, "%Y-%m-%d %H:%M:%S"),
+            "9999-12-31 23:59:59"
+        );
         // A zero step still advances one second instead of looping forever.
         assert_eq!(
             PayloadSource::Dates {

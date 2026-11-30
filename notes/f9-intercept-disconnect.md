@@ -45,14 +45,15 @@ closed its side) and no claim about connection-reuse corruption.
   handles, stop and join the acceptor, drop held entries, then give workers a **bounded**
   `PROXY_SETTLE` (3 s) window in which finished handles are joined. Anything still running at the
   end prints `F9-PROXY-WORKERS-DETACHED` and the parent rejects it: child termination is
-  containment, not clean worker termination.
-- **C — positive evidence before expected failure.** The characterisation asserts
-  `released=false`, `held_after_3s == 1`, `accepts_before == 0`, `parsed_before == 0`,
-  `accepts_at_cancel == 0`, `parsed_at_cancel == 0`, `forwards == 1` and
-  `parsed_after_forward == parsed_at_cancel + 1` before the final target assertion. The parent
-  requires `F9-CASE-EVIDENCE-COMPLETE` and `F9-TARGET-CHECK` in the child stdout, in that order,
-  plus `F9-TARGET-FAILURE` on stderr, so an unrelated assertion failure cannot satisfy the
-  expected-failure match. The characterisation label is unchanged.
+  containment, not clean worker termination. A finished worker whose join returns a panic
+  payload prints `F9-PROXY-WORKER-PANICKED`, which the parent rejects too.
+- **C — evidence before the pass/fail assertions.** The target-behaviour regression prints
+  `F9-EVIDENCE released=…`, `held_after` and the origin counters before asserting. The parent
+  requires `F9-ISOLATION-OK`, `F9-EVIDENCE released=true` and the per-case
+  `CASE-COMPLETE: {HELD}` line (and `CASE-COMPLETE` for the control case). A failure is reported
+  by the assertions themselves (`F9-TARGET-FAILURE: …`); there is no expected-failure match
+  anymore, because the case now passes only when the held request is released and the origin
+  was never contacted.
 - **D/E — not applicable to this branch** (233 capture fixture work; see that branch's note).
 - **F — retained.** Guarded child through `finish`, file-backed child logs, exact one-case summary
   checks, canonicalised child environment plus sentinels plus the `ca.json` artefact, fail-closed
@@ -92,8 +93,11 @@ Executed after the fix, with the isolated-child fixture described above:
   already behaves this way. Accepted by the owner on 2026-11-26 (issue #241): the
   alternative keeps requests from departed clients queued and forwardable.
 - Over TLS a clean close leaves the peer's close_notify record unread in the socket buffer, so
-  the peek sees data, not EOF: a clean TLS close is not detected, only a reset or a FIN without
-  close_notify. Detecting it needs a different primitive (for example POLLRDHUP).
+  a peek sees data, not EOF. Since 2026-11-28 (#275) `tcp_closed` asks the kernel with
+  `poll(POLLRDHUP)` on Linux and Android, which reports the FIN behind the unread record;
+  `io_traits::tests::a_fin_behind_unread_data_is_seen_where_the_kernel_reports_it` covers
+  that. macOS and Windows still use the peek and keep the gap: there a clean TLS close is
+  not detected, only a reset or a FIN without close_notify.
 - A forward racing the disconnect can still reach the origin: the UI removes the item before
   the next liveness poll. A further liveness check before the upstream write would narrow that
   window but cannot close it, because the client can still leave between the check and the write.

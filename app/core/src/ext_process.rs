@@ -41,6 +41,35 @@ const MAX_FAILURES: usize = 3;
 /// largest message the proxy carries).
 const MAX_LINE: usize = 96 * 1024 * 1024;
 
+/// Why a process extension could not be started or did not answer. The
+/// text is what the Extensions tab shows.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProcessError {
+    /// The program could not be started or its pipes set up.
+    #[error("{0}")]
+    Start(String),
+    /// The extension spoke, but not the protocol.
+    #[error("{0}")]
+    Protocol(String),
+    /// No reply within the time allowed.
+    #[error("{0}")]
+    Timeout(String),
+    /// The extension has stopped or closed its input.
+    #[error("{0}")]
+    Exited(String),
+    /// The extension's output closed while a reply was awaited: the
+    /// process is gone, so its hooks are switched off at once.
+    #[error("extension exited")]
+    Disconnected,
+}
+
+/// Callers that still carry errors as text keep working with `?`.
+impl From<ProcessError> for String {
+    fn from(e: ProcessError) -> String {
+        e.to_string()
+    }
+}
+
 pub struct ProcessExtension {
     name: String,
     path: String,
@@ -69,7 +98,7 @@ pub struct ProcessExtension {
 }
 
 fn push_error(errors: &Mutex<VecDeque<String>>, line: String) {
-    let mut e = errors.lock().unwrap();
+    let mut e = errors.lock();
     if e.len() >= MAX_ERRORS {
         e.pop_front();
     }
@@ -99,7 +128,7 @@ impl ProcessExtension {
     /// register. The process gets a cleared environment apart from PATH,
     /// HOME, LANG and WEBPROBE_EXT_API, and the system temp directory as its
     /// working directory.
-    pub fn spawn(program: &str, args: &[String], timeout: Duration) -> Result<Self, String> {
+    pub fn spawn(program: &str, args: &[String], timeout: Duration) -> Result<Self, ProcessError> {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .env_clear()
@@ -115,8 +144,11 @@ impl ProcessExtension {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("cannot start {program}: {e}"))?;
-        let mut pipe = child.stdin.take().ok_or("extension stdin unavailable")?;
+            .map_err(|e| ProcessError::Start(format!("cannot start {program}: {e}")))?;
+        let mut pipe = child
+            .stdin
+            .take()
+            .ok_or_else(|| ProcessError::Start("extension stdin unavailable".into()))?;
         let (stdin, to_write) = mpsc::channel::<String>();
         std::thread::Builder::new()
             .name("ext-stdin".into())
@@ -127,9 +159,15 @@ impl ProcessExtension {
                     }
                 }
             })
-            .map_err(|e| e.to_string())?;
-        let stdout = child.stdout.take().ok_or("extension stdout unavailable")?;
-        let stderr = child.stderr.take().ok_or("extension stderr unavailable")?;
+            .map_err(|e| ProcessError::Start(e.to_string()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ProcessError::Start("extension stdout unavailable".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| ProcessError::Start("extension stderr unavailable".into()))?;
         // Bounded: a chatty extension waits for us instead of filling memory,
         // and one line is at most MAX_LINE bytes.
         let (tx, rx) = mpsc::sync_channel(64);
@@ -158,7 +196,7 @@ impl ProcessExtension {
                     }
                 }
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ProcessError::Start(e.to_string()))?;
         let errors = std::sync::Arc::new(Mutex::new(VecDeque::new()));
         let err2 = std::sync::Arc::clone(&errors);
         std::thread::Builder::new()
@@ -169,7 +207,7 @@ impl ProcessExtension {
                     push_error(&err2, format!("stderr: {line}"));
                 }
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ProcessError::Start(e.to_string()))?;
         let mut ext = ProcessExtension {
             name: String::new(),
             path: program.to_string(),
@@ -194,16 +232,18 @@ impl ProcessExtension {
             REGISTER_TIMEOUT.max(timeout),
         )?;
         if reg.get("type").and_then(|t| t.as_str()) != Some("register") {
-            return Err(format!("expected a register message, got {reg}"));
+            return Err(ProcessError::Protocol(format!(
+                "expected a register message, got {reg}"
+            )));
         }
         let api = reg
             .get("api")
             .and_then(|a| a.as_u64())
             .unwrap_or(API_VERSION);
         if api != API_VERSION {
-            return Err(format!(
+            return Err(ProcessError::Protocol(format!(
                 "extension wants API {api}; this WebProbe speaks {API_VERSION}"
-            ));
+            )));
         }
         let fallback = std::path::Path::new(program)
             .file_name()
@@ -267,7 +307,11 @@ impl ProcessExtension {
     /// One round trip. `id` is the request id the reply must carry (the
     /// hello reply has none). Failures are recorded; after MAX_FAILURES in a
     /// row the extension is marked dead and the process stopped.
-    fn call(&self, msg: serde_json::Value, id: Option<u64>) -> Result<serde_json::Value, String> {
+    fn call(
+        &self,
+        msg: serde_json::Value,
+        id: Option<u64>,
+    ) -> Result<serde_json::Value, ProcessError> {
         self.call_within(msg, id, self.timeout)
     }
 
@@ -276,36 +320,42 @@ impl ProcessExtension {
         msg: serde_json::Value,
         id: Option<u64>,
         timeout: Duration,
-    ) -> Result<serde_json::Value, String> {
-        let _io = self.io.lock().unwrap();
+    ) -> Result<serde_json::Value, ProcessError> {
+        let _io = self.io.lock();
         if self.dead.load(Ordering::SeqCst) {
-            return Err("extension stopped".into());
+            return Err(ProcessError::Exited("extension stopped".into()));
         }
         let result = (|| {
             {
-                let stdin = self.stdin.lock().unwrap();
-                let w = stdin.as_ref().ok_or("stdin closed")?;
-                w.send(msg.to_string())
-                    .map_err(|_| "write failed: extension input closed".to_string())?;
+                let stdin = self.stdin.lock();
+                let w = stdin
+                    .as_ref()
+                    .ok_or_else(|| ProcessError::Exited("stdin closed".into()))?;
+                w.send(msg.to_string()).map_err(|_| {
+                    ProcessError::Exited("write failed: extension input closed".into())
+                })?;
             }
             let deadline = std::time::Instant::now() + timeout;
-            let rx = self.lines.lock().unwrap();
+            let rx = self.lines.lock();
             loop {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 let line = match rx.recv_timeout(left) {
                     Ok(l) => l,
                     Err(RecvTimeoutError::Timeout) => {
-                        return Err(format!("no reply within {} ms", timeout.as_millis()));
+                        return Err(ProcessError::Timeout(format!(
+                            "no reply within {} ms",
+                            timeout.as_millis()
+                        )));
                     }
                     Err(RecvTimeoutError::Disconnected) => {
-                        return Err("extension exited".to_string());
+                        return Err(ProcessError::Disconnected);
                     }
                 };
                 if line.trim().is_empty() {
                     continue;
                 }
-                let v: serde_json::Value =
-                    serde_json::from_str(&line).map_err(|e| format!("bad reply {line:?}: {e}"))?;
+                let v: serde_json::Value = serde_json::from_str(&line)
+                    .map_err(|e| ProcessError::Protocol(format!("bad reply {line:?}: {e}")))?;
                 // A late reply to an earlier (timed-out) call is skipped.
                 match (id, v.get("id").and_then(|x| x.as_u64())) {
                     (Some(want), Some(got)) if got != want => continue,
@@ -323,11 +373,10 @@ impl ProcessExtension {
                         msg.get("type").and_then(|t| t.as_str()).unwrap_or("call")
                     ),
                 );
-                let exited = e == "extension exited"
+                let exited = *e == ProcessError::Disconnected
                     || self
                         .child
                         .lock()
-                        .unwrap()
                         .as_mut()
                         .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))));
                 if exited || self.failures.fetch_add(1, Ordering::SeqCst) + 1 >= MAX_FAILURES {
@@ -355,7 +404,6 @@ impl ProcessExtension {
         if let Some(found) = reply.get("issues").and_then(|i| i.as_array()) {
             self.issues
                 .lock()
-                .unwrap()
                 .entry(std::thread::current().id())
                 .or_default()
                 .extend(found.iter().filter_map(parse_issue));
@@ -379,7 +427,7 @@ impl ProcessExtension {
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         if let Ok(reply) = self.call(serde_json::json!({ "type": "tab", "id": id }), Some(id)) {
-            *self.tab_text.lock().unwrap() = reply
+            *self.tab_text.lock() = reply
                 .get("text")
                 .and_then(|t| t.as_str())
                 .unwrap_or_default()
@@ -388,8 +436,8 @@ impl ProcessExtension {
     }
 
     fn kill(&self) {
-        self.stdin.lock().unwrap().take();
-        if let Some(mut c) = self.child.lock().unwrap().take() {
+        self.stdin.lock().take();
+        if let Some(mut c) = self.child.lock().take() {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -433,7 +481,6 @@ impl ProxyHooks for ProcessExtension {
     fn take_issues(&self) -> Vec<ExtIssue> {
         self.issues
             .lock()
-            .unwrap()
             .remove(&std::thread::current().id())
             .unwrap_or_default()
     }
@@ -441,13 +488,13 @@ impl ProxyHooks for ProcessExtension {
         self.tab.clone()
     }
     fn tab_content(&self) -> String {
-        self.tab_text.lock().unwrap().clone()
+        self.tab_text.lock().clone()
     }
     fn refresh_tab(&self) {
         self.fetch_tab();
     }
     fn errors(&self) -> Vec<String> {
-        self.errors.lock().unwrap().iter().cloned().collect()
+        self.errors.lock().iter().cloned().collect()
     }
     fn healthy(&self) -> bool {
         !self.dead.load(Ordering::SeqCst)
@@ -612,6 +659,7 @@ mod tests {
             ProcessExtension::spawn("/nonexistent/ext", &[], Duration::from_secs(1))
                 .err()
                 .unwrap()
+                .to_string()
                 .contains("cannot start")
         );
         let Some(py) = python() else { return };
@@ -623,6 +671,9 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert!(err.contains("wants API 2"), "{err}");
+        assert!(
+            matches!(&err, ProcessError::Protocol(text) if text.contains("wants API 2")),
+            "{err}"
+        );
     }
 }

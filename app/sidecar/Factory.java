@@ -108,6 +108,28 @@ final class Factory {
                     return want.equals(id) || want.startsWith(id + ".");
                 }).as(burp.api.montoya.collaborator.InteractionFilter.class);
             }
+            // AuditConfiguration.auditConfiguration(builtIn): accepted, not
+            // applied (WebProbe audits with its own scan settings).
+            case "auditConfiguration": {
+                Object builtIn = a.length > 0 ? a[0] : null;
+                return Api.obj().text("AuditConfiguration " + builtIn).as(burp.api.montoya.scanner.AuditConfiguration.class);
+            }
+            // CrawlConfiguration.crawlConfiguration(seedUrls...): a value object.
+            case "crawlConfiguration": {
+                List<String> seeds = new java.util.ArrayList<>();
+                for (Object o : a) {
+                    if (o instanceof String[] many) seeds.addAll(java.util.Arrays.asList(many));
+                    else if (o != null) seeds.add(String.valueOf(o));
+                }
+                return Api.obj().on("seedUrls", x -> seeds).text("CrawlConfiguration " + seeds)
+                        .as(burp.api.montoya.scanner.CrawlConfiguration.class);
+            }
+            // HotKey.hotKey(name, keys): a plain value object.
+            case "hotKey": case "hotkey": {
+                Object[] k = a;
+                return Api.obj().on("name", x -> k.length > 0 ? k[0] : null).on("hotkey", x -> k.length > 1 ? k[1] : null)
+                        .text("HotKey " + (k.length > 0 ? k[0] : "")).as(burp.api.montoya.ui.hotkey.HotKey.class);
+            }
             case "auditResult": {
                 List<Object> issues = new ArrayList<>(Messages.many(a.length == 0 ? new Object[0] : new Object[] { a[0] }));
                 return Api.obj().on("auditIssues", x -> issues).as(burp.api.montoya.scanner.AuditResult.class);

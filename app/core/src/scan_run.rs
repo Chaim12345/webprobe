@@ -34,14 +34,45 @@ pub struct ScanRun {
     pub direct: AtomicBool,
     /// Id of the task being run, 0 when none.
     pub running_task: AtomicU64,
+    /// While a caller collects (the REST API's scan task), every issue the
+    /// scanner itself raises is copied here: the process-wide issue list is
+    /// shared with the live proxy audit and manual findings, so a position
+    /// in it does not say who raised an issue.
+    collected: Mutex<Option<Vec<webprobe_support::issues::ScanIssue>>>,
 }
 
+/// Bound on one task's collected issues.
+const MAX_COLLECTED: usize = 10_000;
+
 impl ScanRun {
+    /// Start collecting the scanner's own issues (drops an earlier set).
+    pub fn begin_collect(&self) {
+        *self.collected.lock() = Some(Vec::new());
+    }
+
+    /// Copy issues the scanner raised into the active collection, if any.
+    pub fn collect(&self, issues: &[webprobe_support::issues::ScanIssue]) {
+        if let Some(set) = self.collected.lock().as_mut() {
+            let room = MAX_COLLECTED.saturating_sub(set.len());
+            set.extend(issues.iter().take(room).cloned());
+        }
+    }
+
+    /// What has been collected so far.
+    pub fn collected(&self) -> Vec<webprobe_support::issues::ScanIssue> {
+        self.collected.lock().clone().unwrap_or_default()
+    }
+
+    /// Stop collecting and hand over the set.
+    pub fn end_collect(&self) -> Vec<webprobe_support::issues::ScanIssue> {
+        self.collected.lock().take().unwrap_or_default()
+    }
+
     pub fn record_dom(&self, mut record: DomScanRecord) {
         record.url = record.url.chars().take(500).collect();
         record.diagnostic = record.diagnostic.chars().take(500).collect();
         record.proven_hits.truncate(50);
-        let mut records = self.dom_outcomes.lock().unwrap();
+        let mut records = self.dom_outcomes.lock();
         if let Some(old) = records.iter_mut().find(|r| r.url == record.url) {
             *old = record;
         } else if records.len() < 100 {
@@ -49,13 +80,13 @@ impl ScanRun {
         }
     }
     pub fn is_busy(&self) -> bool {
-        *self.busy.lock().unwrap()
+        *self.busy.lock()
     }
 
     /// Block until no scan runs, or until `timeout` passes. True when idle.
     pub fn wait_idle(&self, timeout: Option<Duration>) -> bool {
         let deadline = timeout.map(|t| Instant::now() + t);
-        let mut busy = self.busy.lock().unwrap();
+        let mut busy = self.busy.lock();
         while *busy {
             match deadline {
                 None => busy = self.idle.wait(busy).unwrap_or_else(|p| p.into_inner()),
@@ -76,12 +107,12 @@ impl ScanRun {
     }
 
     fn claim(&self) -> bool {
-        let mut busy = self.busy.lock().unwrap();
+        let mut busy = self.busy.lock();
         if *busy {
             return false;
         }
         *busy = true;
-        self.dom_outcomes.lock().unwrap().clear();
+        self.dom_outcomes.lock().clear();
         true
     }
 
@@ -89,7 +120,7 @@ impl ScanRun {
         // The planned total assumes every check runs; settle it at the end.
         self.total
             .store(self.done.load(Ordering::SeqCst), Ordering::SeqCst);
-        *self.busy.lock().unwrap() = false;
+        *self.busy.lock() = false;
         self.idle.notify_all();
     }
 }

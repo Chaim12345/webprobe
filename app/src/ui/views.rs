@@ -29,6 +29,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new("This function lets you do a word- or byte-level comparison between different data. You can load, paste, or send data here from other tools and then select the comparison you want to perform.").size(12.5).color(theme::ink_dim()));
     ui.add_space(8.0);
     let items = app.comparer.items.clone();
+    let lens: Vec<usize> = (0..items.len()).map(|i| app.comparer.len_of(i)).collect();
     let cols = [
         table::Column::new("#", 70.0),
         table::Column::new("Length", 70.0),
@@ -54,7 +55,13 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         app.comparer.sel2
                     };
                     let mut pick = None;
-                    let rows: Vec<(usize, String)> = items.iter().cloned().enumerate().collect();
+                    let mut rows: Vec<(usize, String)> =
+                        items.iter().cloned().enumerate().collect();
+                    table::sort_rows(&mut rows, &st, |r, col| match col {
+                        0 => format!("{:020}", r.0),
+                        1 => format!("{:020}", lens.get(r.0).copied().unwrap_or(0)),
+                        _ => r.1.clone(),
+                    });
                     let h = (full_h / 2.0 - 70.0).max(100.0);
                     ui.allocate_ui(egui::vec2(ui.available_width(), h + 28.0), |ui| {
                         table::table_body(
@@ -96,7 +103,14 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                         19.0,
                                         &[
                                             (0, (i + 1).to_string(), None),
-                                            (1, d.len().to_string(), None),
+                                            (
+                                                1,
+                                                lens.get(*i)
+                                                    .copied()
+                                                    .unwrap_or(d.len())
+                                                    .to_string(),
+                                                None,
+                                            ),
                                             (2, preview, None),
                                         ],
                                     );
@@ -134,9 +148,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                 }
                 if b(ui, "Load") {
                     if let Ok(t) = std::fs::read(app.comparer.load_path.trim()) {
-                        app.comparer
-                            .items
-                            .push(String::from_utf8_lossy(&t).into_owned());
+                        app.comparer.push_bytes(&t);
                     } else {
                         feedback::toast(
                             feedback::Level::Error,
@@ -152,14 +164,12 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                 if b(ui, "Remove")
                     && let Some(i) = app.comparer.sel1.or(app.comparer.sel2)
                 {
-                    if i < app.comparer.items.len() {
-                        app.comparer.items.remove(i);
-                    }
+                    app.comparer.remove(i);
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
                 }
                 if b(ui, "Clear") {
-                    app.comparer.items.clear();
+                    app.comparer.clear();
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
                 }
@@ -187,9 +197,10 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                             _ => crate::compare::Unit::Words,
                         };
                         app.comparer.unit_label = label;
+                        // The items' real bytes: a binary body's text is lossy.
                         app.comparer.result = Some(crate::compare::compare(
-                            app.comparer_state.left.as_bytes(),
-                            app.comparer_state.right.as_bytes(),
+                            &app.comparer.bytes_of(a),
+                            &app.comparer.bytes_of(b),
                             unit,
                         ));
                         app.comparer.window = Some((a, b, bytes));
@@ -321,7 +332,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         } else {
                             &result.right
                         };
-                        let len: usize = raw.iter().map(|s| s.text.len()).sum();
+                        let len: usize = raw.iter().map(|s| s.raw.len()).sum();
                         let hexed;
                         let spans = if hex {
                             hexed = crate::compare::hex_spans(raw);
@@ -413,7 +424,7 @@ pub(crate) fn burp_ai(app: &mut App, ui: &mut Ui) {
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("New chat").clicked() {
-                app.ai.messages.lock().unwrap().clear();
+                app.ai.messages.lock().clear();
             }
         });
     });
@@ -435,7 +446,7 @@ pub(crate) fn burp_ai(app: &mut App, ui: &mut Ui) {
             hint(ui, "Requests and responses you send to WebProbe AI are transmitted to this endpoint. Use a local model server to keep traffic on your machine.");
         });
     ui.add_space(6.0);
-    let msgs = app.ai.messages.lock().unwrap().clone();
+    let msgs = app.ai.messages.lock().clone();
     let busy = app.ai.busy.load(Ordering::SeqCst);
     let h = (ui.available_height() - 90.0).max(120.0);
     egui::ScrollArea::vertical().id_salt("ai_chat").max_height(h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
@@ -512,7 +523,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
     // Burp's Logger (live 52685): a capture-filter bar with the "Logging on"
     // switch, then the log table and the message panes.
     ui.horizontal(|ui| {
-        let w = (ui.available_width() - 395.0).max(200.0);
+        let w = (ui.available_width() - 670.0).max(120.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
         ui.painter().rect(rect, 2.0, theme::header_bg(), egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Outside);
         ui.painter().with_clip_rect(rect.shrink(2.0)).text(
@@ -524,6 +535,30 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
         );
         ui.add_space(8.0);
         ui.add(egui::TextEdit::singleline(&mut app.log_filter.text).hint_text("Search").desired_width(180.0));
+        ui.add_space(6.0);
+        // View filters the engine already has (#270): tool, status class, MIME.
+        let mut tools: Vec<String> = app.logger.filter(&crate::logger::LogQuery::default()).into_iter().map(|e| e.tool.clone()).collect();
+        tools.sort();
+        tools.dedup();
+        egui::ComboBox::from_id_salt("log_tool")
+            .width(90.0)
+            .selected_text(app.log_filter.tool.clone().unwrap_or_else(|| "All tools".into()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut app.log_filter.tool, None, "All tools");
+                for t in tools {
+                    ui.selectable_value(&mut app.log_filter.tool, Some(t.clone()), t);
+                }
+            });
+        egui::ComboBox::from_id_salt("log_status")
+            .width(70.0)
+            .selected_text(app.log_filter.status_class.map_or("Any status".to_string(), |c| format!("{c}xx")))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut app.log_filter.status_class, None, "Any status");
+                for c in 1..=5u8 {
+                    ui.selectable_value(&mut app.log_filter.status_class, Some(c), format!("{c}xx"));
+                }
+            });
+        ui.add(egui::TextEdit::singleline(&mut app.log_filter.mime).hint_text("MIME").desired_width(70.0));
         ui.add_space(6.0);
         ui.add(crate::history_filter::toggle(&mut app.log_on));
         ui.label(RichText::new("Logging on").size(12.5).color(theme::ink_dim()));
@@ -541,7 +576,16 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
             ui.label("Save to");
             ui.add(egui::TextEdit::singleline(&mut app.eng.log_export_path).desired_width(320.0));
             if ui.button("Export as CSV").clicked() {
-                let rows: Vec<crate::logger::LogEntry> = app.logger.filter(&app.log_filter).into_iter().rev().cloned().collect();
+                // L-04/R-16: the export writes the rows the table shows, so a
+                // Bambda filter applies here too.
+                let rows: Vec<crate::logger::LogEntry> = app
+                    .logger
+                    .filter(&app.log_filter)
+                    .into_iter()
+                    .rev()
+                    .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+                    .cloned()
+                    .collect();
                 let csv = crate::logger::to_csv(&rows, history_time);
                 match std::fs::write(&app.eng.log_export_path, csv) {
                     Ok(()) => feedback::toast(feedback::Level::Success, format!("Exported {} row(s) to {}", rows.len(), app.eng.log_export_path)),
@@ -552,14 +596,64 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
         });
     });
     ui.add_space(6.0);
-    let rows: Vec<crate::logger::LogEntry> = app
+    // R-16: a Bambda filter or custom column for the Logger table.
+    app.bambdas.ensure_loaded();
+    {
+        let shared = app.shared.clone();
+        let logger = &app.logger;
+        let stamp = webprobe_core::bambda_rows::Stamp {
+            rows: logger.len(),
+            last_id: logger.next_id.saturating_sub(1),
+        };
+        let crate::bambda_ui::State {
+            scripts, tables, ..
+        } = &mut app.bambdas;
+        crate::bambda_tables::bar(
+            ui,
+            crate::bambda_tables::Table::Logger,
+            &mut tables.logger,
+            scripts,
+            stamp,
+            || {
+                webprobe_core::bambda_rows::log_snapshot(
+                    logger,
+                    &shared.history,
+                    webprobe_core::bambda::MAX_TABLE_ROWS,
+                )
+            },
+        );
+    }
+    let mut rows: Vec<crate::logger::LogEntry> = app
         .logger
         .filter(&app.log_filter)
         .into_iter()
         .rev()
+        .filter(|e| app.bambdas.tables.logger.keeps(e.id))
         .cloned()
         .collect();
+    table::sort_rows(&mut rows, &app.log_table, |e, col| match col {
+        0 => format!("{:020}", e.id),
+        1 => format!("{:020}", e.ts),
+        2 => e.tool.clone(),
+        3 => e.method.clone(),
+        4 => e.host.clone(),
+        5 => e.path.clone(),
+        6 => e.status.clone(),
+        7 => format!("{:020}", e.resp_len),
+        8 => e.mime.clone(),
+        _ => e.note.clone(),
+    });
     if rows.is_empty() {
+        if !app.logger.is_empty() {
+            // Filtered out, not empty: the log still holds rows.
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("No Logger rows match the filter.")
+                    .size(12.5)
+                    .color(theme::ink_hint()),
+            );
+            return;
+        }
         ui.add_space(ui.available_height() * 0.25);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(theme::icon::LIST_BULLETS).size(52.0).color(c(0x26649D)));
@@ -570,7 +664,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
         });
         return;
     }
-    let cols = [
+    let mut cols = vec![
         table::Column::new("#", 50.0),
         table::Column::new("Time", 150.0),
         table::Column::new("Tool", 70.0),
@@ -580,7 +674,13 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
         table::Column::new("Status code", 80.0),
         table::Column::new("Length", 70.0),
         table::Column::new("MIME type", 90.0),
+        table::Column::new("Notes", 160.0),
     ];
+    let bambda_run = app.bambdas.tables.logger.column_run();
+    let bambda_column = bambda_run.as_ref().map(|applied| {
+        cols.push(table::Column::new(applied.label.clone(), 160.0));
+        cols.len() - 1
+    });
     let full = ui.available_height();
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::relative(0.45))
@@ -590,6 +690,10 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                 let mut st = app.log_table.clone();
                 let mut pick = None;
                 let mut menu: Option<(u64, &'static str)> = None;
+                // #270: annotations set from the row menu, applied after the
+                // table is drawn (the rows are a copy).
+                let mut note_set: Option<(u64, String)> = None;
+                let mut highlight_set: Option<(u64, Option<u8>)> = None;
                 let sel = app.log_sel;
                 let h = ui.available_height();
                 table::table_body(
@@ -607,25 +711,45 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                         );
                         if sel == Some(e.id) {
                             ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                            highlight_strip(ui, rr, e.highlight);
+                        } else if let Some(k) = e.highlight {
+                            ui.painter().rect_filled(rr, 0.0, highlight_colours(k).0);
                         }
+                        // A highlighted row uses the colour's own ink, as in
+                        // Proxy history; a selected row keeps the selection's.
+                        let ink = match e.highlight {
+                            Some(k) if sel != Some(e.id) => Some(highlight_colours(k).1),
+                            _ => None,
+                        };
                         let row = ui
                             .horizontal(|ui| {
+                                let mut cells = vec![
+                                    (0, e.id.to_string(), ink),
+                                    (1, history_time(e.ts), ink),
+                                    (2, e.tool.clone(), ink),
+                                    (3, e.method.clone(), ink),
+                                    (4, e.host.clone(), ink),
+                                    (5, e.path.clone(), ink),
+                                    (6, e.status.clone(), ink),
+                                    (7, e.resp_len.to_string(), ink),
+                                    (8, e.mime.clone(), ink),
+                                    (9, e.note.clone(), ink),
+                                ];
+                                if let Some(index) = bambda_column {
+                                    cells.push((
+                                        index,
+                                        crate::bambda_tables::cell_text(
+                                            bambda_run.as_deref().and_then(|a| a.cell(e.id)),
+                                        ),
+                                        None,
+                                    ));
+                                }
                                 table::cells(
                                     ui,
                                     &cols,
                                     &table::TableState::default(),
                                     19.0,
-                                    &[
-                                        (0, e.id.to_string(), None),
-                                        (1, history_time(e.ts), None),
-                                        (2, e.tool.clone(), None),
-                                        (3, e.method.clone(), None),
-                                        (4, e.host.clone(), None),
-                                        (5, e.path.clone(), None),
-                                        (6, e.status.clone(), None),
-                                        (7, e.resp_len.to_string(), None),
-                                        (8, e.mime.clone(), None),
-                                    ],
+                                    &cells,
                                 );
                             })
                             .response
@@ -646,6 +770,46 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                                     menu = Some((e.id, *cmd));
                                 }
                             }
+                            // The note field must survive a click into it:
+                            // a menu closes on any click by default.
+                            egui::containers::menu::SubMenuButton::new(
+                                RichText::new("Add notes").size(13.0),
+                            )
+                            .config(
+                                egui::containers::menu::MenuConfig::new()
+                                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                            )
+                            .ui(ui, |ui| {
+                                let mut text = e.note.clone();
+                                let edit = ui.add(
+                                    egui::TextEdit::singleline(&mut text)
+                                        .hint_text("Note for this row")
+                                        .desired_width(240.0),
+                                );
+                                if edit.changed() {
+                                    note_set = Some((e.id, text));
+                                }
+                            });
+                            ui.menu_button(RichText::new("Highlight").size(13.0), |ui| {
+                                for (k, name) in HIGHLIGHT_NAMES.iter().enumerate() {
+                                    let (bg, _) = highlight_colours(k as u8);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new(*name).size(13.0))
+                                                .fill(bg),
+                                        )
+                                        .clicked()
+                                    {
+                                        highlight_set = Some((e.id, Some(k as u8)));
+                                        ui.close();
+                                    }
+                                }
+                                if ui.button(RichText::new("None").size(13.0)).clicked() {
+                                    highlight_set = Some((e.id, None));
+                                    ui.close();
+                                }
+                            });
+                            ui.separator();
                             if menu_action(ui, "Copy URL") {
                                 menu = Some((e.id, "copy_url"));
                             }
@@ -658,6 +822,12 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                 app.log_table = st;
                 if pick.is_some() {
                     app.log_sel = pick;
+                }
+                if let Some((id, text)) = note_set {
+                    app.logger.annotate(id, |e| e.note = text);
+                }
+                if let Some((id, k)) = highlight_set {
+                    app.logger.annotate(id, |e| e.highlight = k);
                 }
                 if let Some((id, cmd)) = menu {
                     app.log_sel = Some(id);
@@ -768,7 +938,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             .clicked()
                         {
                             let (id, name) = {
-                                let mut org = app.shared.organizer.lock().unwrap();
+                                let mut org = app.shared.organizer.lock();
                                 let id = org.add_collection("");
                                 let name = org
                                     .collections
@@ -799,7 +969,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 // (newest first), matching Burp's rail. The Inbox shows an
                 // orange dot when items arrived while it was not selected.
                 let sel = app.org_coll == 0;
-                let inbox_new = app.shared.organizer.lock().unwrap().inbox_new;
+                let inbox_new = app.shared.organizer.lock().inbox_new;
                 if rail_row(ui, theme::icon::TRAY, "Inbox", sel, inbox_new > 0 && !sel).clicked() {
                     app.org_coll = 0;
                     app.org_sel = None;
@@ -813,7 +983,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 );
                 ui.add_space(4.0);
                 let rail: Vec<(u64, String)> = {
-                    let org = app.shared.organizer.lock().unwrap();
+                    let org = app.shared.organizer.lock();
                     org.collections
                         .iter()
                         .rev()
@@ -836,7 +1006,6 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             app.shared
                                 .organizer
                                 .lock()
-                                .unwrap()
                                 .rename_collection(id, &buf);
                             app.org_renaming = None;
                         } else if !resp.has_focus() {
@@ -854,7 +1023,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     resp.context_menu(|ui| {
                         if ui.button("Create collection").clicked() {
                             let (nid, nname) = {
-                                let mut org = app.shared.organizer.lock().unwrap();
+                                let mut org = app.shared.organizer.lock();
                                 let nid = org.add_collection("");
                                 let nname = org
                                     .collections
@@ -880,7 +1049,6 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                 .shared
                                 .organizer
                                 .lock()
-                                .unwrap()
                                 .duplicate_collection(id);
                             if let Some(nid) = nid {
                                 app.org_coll = nid;
@@ -900,7 +1068,6 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     .shared
                     .organizer
                     .lock()
-                    .unwrap()
                     .collections
                     .iter()
                     .find(|c| c.id == app.org_coll)
@@ -909,7 +1076,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     app.org_coll = 0;
                 }
                 if app.org_coll == 0 {
-                    app.shared.organizer.lock().unwrap().mark_inbox_seen();
+                    app.shared.organizer.lock().mark_inbox_seen();
                 }
                 // Send to Organizer files into the selected collection.
                 if app.org_tab_coll != app.org_coll {
@@ -920,6 +1087,11 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     Some((n, _)) => (n.clone(), false),
                     None => ("Inbox".to_string(), true),
                 };
+                // #271: the status filter lives in egui's memory, not in an
+                // `App` field (ADR 0002).
+                let org_status_id = egui::Id::unique("org_status_filter_value");
+                let mut org_status_filter: Option<crate::organizer::Status> =
+                    ui.data_mut(|d| d.get_temp(org_status_id)).flatten();
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     let icon = if is_inbox {
@@ -935,6 +1107,50 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
+                        // #271: export the items shown (collection, search and
+                        // status filter applied) as CSV.
+                        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
+                            let path_id = egui::Id::unique("org_export_path");
+                            let mut path = ui.data_mut(|d| d.get_temp::<String>(path_id)).unwrap_or_else(|| {
+                                std::env::current_dir()
+                                    .map(|d| d.join("webprobe-organizer.csv").display().to_string())
+                                    .unwrap_or_else(|_| "webprobe-organizer.csv".into())
+                            });
+                            ui.label("Save to");
+                            ui.add(egui::TextEdit::singleline(&mut path).desired_width(320.0));
+                            ui.data_mut(|d| d.insert_temp(path_id, path.clone()));
+                            if ui.button("Export as CSV").clicked() {
+                                let q = app.org_search.to_ascii_lowercase();
+                                let org = app.shared.organizer.lock();
+                                let shown: Vec<&crate::organizer::OrganizerItem> = org
+                                    .list()
+                                    .into_iter()
+                                    .filter(|i| i.collection == app.org_coll)
+                                    .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
+                                    .filter(|i| q.is_empty() || i.name.to_ascii_lowercase().contains(&q) || i.note.to_ascii_lowercase().contains(&q))
+                                    .collect();
+                                let csv = crate::organizer::to_csv(&shown, history_time);
+                                match std::fs::write(&path, csv) {
+                                    Ok(()) => feedback::toast(feedback::Level::Success, format!("Exported {} item(s) to {path}", shown.len())),
+                                    Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
+                                }
+                                ui.close();
+                            }
+                        });
+                        let mut picked = org_status_filter;
+                        egui::ComboBox::from_id_salt("org_status_filter")
+                            .width(100.0)
+                            .selected_text(picked.map_or("Any status", |s| s.label()))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut picked, None, "Any status");
+                                for status in crate::organizer::Status::ALL {
+                                    ui.selectable_value(&mut picked, Some(status), status.label());
+                                }
+                            });
+                        if picked != org_status_filter {
+                            org_status_filter = picked;
+                            ui.data_mut(|d| d.insert_temp(org_status_id, picked));
+                        }
                         if !is_inbox
                             && ui
                                 .button(format!("{} Share", theme::icon::SHARE))
@@ -947,7 +1163,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             .add_enabled(app.org_sel.is_some(), egui::Button::new("Delete"))
                             .clicked()
                             && let Some(id) = app.org_sel.take() {
-                                app.shared.organizer.lock().unwrap().remove(id);
+                                app.shared.organizer.lock().remove(id);
                             }
                     });
                 });
@@ -988,7 +1204,6 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         app.shared
                             .organizer
                             .lock()
-                            .unwrap()
                             .set_collection_description(app.org_coll, &desc);
                     }
                     return;
@@ -998,10 +1213,10 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     .shared
                     .organizer
                     .lock()
-                    .unwrap()
                     .list()
                     .into_iter()
                     .filter(|i| i.collection == app.org_coll)
+                    .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
                     .filter(|i| {
                         q.is_empty()
                             || i.name.to_ascii_lowercase().contains(&q)
@@ -1049,12 +1264,13 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     table::Column::new("#", 50.0),
                     table::Column::new("Time", 150.0),
                     table::Column::new("Item", 300.0),
+                    table::Column::new("Status", 100.0),
                     table::Column::new("Notes", 300.0),
                 ];
                 // Right-click move/copy targets: Inbox plus every other
                 // custom collection.
                 let targets: Vec<(u64, String)> = {
-                    let org = app.shared.organizer.lock().unwrap();
+                    let org = app.shared.organizer.lock();
                     std::iter::once((0, "Inbox".to_string()))
                         .chain(org.collections.iter().map(|c| (c.id, c.name.clone())))
                         .filter(|(cid, _)| *cid != app.org_coll)
@@ -1067,8 +1283,19 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     .vertical(|mut col| {
                         col.cell(|ui| {
                             let mut st = app.org_table.clone();
+                            let mut items = items.clone();
+                            table::sort_rows(&mut items, &st, |it, col| match col {
+                                0 => format!("{:020}", it.id),
+                                1 => format!("{:020}", it.created),
+                                2 => it.name.clone(),
+                                3 => it.status.label().to_string(),
+                                _ => it.note.clone(),
+                            });
                             let mut pick = None;
                             let mut act: Option<(u64, u8, u64)> = None;
+                            // #271: status and highlight set from the row menu.
+                            let mut status_set: Option<(u64, crate::organizer::Status)> = None;
+                            let mut highlight_set: Option<(u64, Option<u8>)> = None;
                             let sel = app.org_sel;
                             let h = ui.available_height();
                             table::table_body(
@@ -1086,7 +1313,14 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     );
                                     if sel == Some(it.id) {
                                         ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                                        highlight_strip(ui, rr, it.highlight);
+                                    } else if let Some(k) = it.highlight {
+                                        ui.painter().rect_filled(rr, 0.0, highlight_colours(k).0);
                                     }
+                                    let ink = match it.highlight {
+                                        Some(k) if sel != Some(it.id) => Some(highlight_colours(k).1),
+                                        _ => None,
+                                    };
                                     let row = ui
                                         .horizontal(|ui| {
                                             table::cells(
@@ -1095,10 +1329,11 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                                 &table::TableState::default(),
                                                 19.0,
                                                 &[
-                                                    (0, it.id.to_string(), None),
-                                                    (1, history_time(it.created), None),
-                                                    (2, it.name.clone(), None),
-                                                    (3, it.note.clone(), None),
+                                                    (0, it.id.to_string(), ink),
+                                                    (1, history_time(it.created), ink),
+                                                    (2, it.name.clone(), ink),
+                                                    (3, it.status.label().to_string(), ink),
+                                                    (4, it.note.clone(), ink),
                                                 ],
                                             );
                                         })
@@ -1108,6 +1343,28 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                         pick = Some(it.id);
                                     }
                                     row.context_menu(|ui| {
+                                        ui.menu_button("Status", |ui| {
+                                            for status in crate::organizer::Status::ALL {
+                                                if ui.selectable_label(it.status == status, status.label()).clicked() {
+                                                    status_set = Some((it.id, status));
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                        ui.menu_button("Highlight", |ui| {
+                                            for (k, name) in HIGHLIGHT_NAMES.iter().enumerate() {
+                                                let (bg, _) = highlight_colours(k as u8);
+                                                if ui.add(egui::Button::new(*name).fill(bg)).clicked() {
+                                                    highlight_set = Some((it.id, Some(k as u8)));
+                                                    ui.close();
+                                                }
+                                            }
+                                            if ui.button("None").clicked() {
+                                                highlight_set = Some((it.id, None));
+                                                ui.close();
+                                            }
+                                        });
+                                        ui.separator();
                                         ui.menu_button("Move to collection", |ui| {
                                             for (cid, cname) in &targets {
                                                 if ui.button(cname).clicked() {
@@ -1131,9 +1388,15 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             if pick.is_some() {
                                 app.org_sel = pick;
                             }
+                            if let Some((id, status)) = status_set {
+                                app.shared.organizer.lock().set_status(id, status);
+                            }
+                            if let Some((id, k)) = highlight_set {
+                                app.shared.organizer.lock().set_highlight(id, k);
+                            }
                             if let Some((item_id, kind, cid)) = act {
                                 {
-                                    let mut org = app.shared.organizer.lock().unwrap();
+                                    let mut org = app.shared.organizer.lock();
                                     if kind == 0 {
                                         org.move_item(item_id, cid);
                                     } else {
@@ -1148,7 +1411,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         col.cell(|ui| {
                             let Some(id) = app.org_sel else { return };
                             let Some(mut item) =
-                                app.shared.organizer.lock().unwrap().get(id).cloned()
+                                app.shared.organizer.lock().get(id).cloned()
                             else {
                                 return;
                             };
@@ -1164,7 +1427,6 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     app.shared
                                         .organizer
                                         .lock()
-                                        .unwrap()
                                         .set_note(id, &item.note);
                                 }
                             });
@@ -1284,11 +1546,7 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                 });
                 if commit {
                     let buf = app.org_rename_buf.clone();
-                    app.shared
-                        .organizer
-                        .lock()
-                        .unwrap()
-                        .rename_collection(id, &buf);
+                    app.shared.organizer.lock().rename_collection(id, &buf);
                     done = true;
                 }
             });
@@ -1331,7 +1589,7 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
         if done {
             // The collection goes; its items move to the Inbox (D-CEO-02),
             // they are not deleted.
-            app.shared.organizer.lock().unwrap().remove_collection(id);
+            app.shared.organizer.lock().remove_collection(id);
             if app.org_coll == id {
                 app.org_coll = 0;
                 app.org_sel = None;
@@ -1344,7 +1602,7 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
     if let Some(id) = app.org_share_modal {
         let mut cancel = false;
         let export = {
-            let org = app.shared.organizer.lock().unwrap();
+            let org = app.shared.organizer.lock();
             let c = org.collections.iter().find(|c| c.id == id);
             let items: Vec<serde_json::Value> = org
                 .items

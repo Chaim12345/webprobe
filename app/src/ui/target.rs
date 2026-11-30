@@ -28,29 +28,54 @@ pub(crate) fn discover(app: &mut App, ui: &mut Ui) {
     // The hero is painted, not allocated: step below it from wherever the
     // text scope ended, so the cards sit right under the banner.
     ui.add_space((hero.bottom() - hero_text.response.rect.bottom()).max(0.0) + 24.0);
+    // Each card is a control that does what it names (#272).
+    let mut picked = None;
     ui.horizontal(|ui| {
-        for (glyph, title, sub) in [
+        for (i, (glyph, title, sub)) in [
             (
                 theme::icon::BOOK_OPEN,
                 "Documentation",
-                "docs/ in the repository",
+                "Burp Suite desktop documentation (opens the browser)",
             ),
             (
                 theme::icon::KEYBOARD,
                 "Keyboard shortcuts",
-                "Help > Keyboard shortcuts",
+                "Settings > Hotkeys",
             ),
             (theme::icon::TERMINAL, "Command palette", "Ctrl+K"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             ui.add_space(40.0);
             ui.label(RichText::new(glyph).size(28.0).color(theme::ink_dim()));
             ui.vertical(|ui| {
-                ui.label(RichText::new(title).strong().size(13.0).color(theme::ink()));
+                if ui
+                    .link(RichText::new(title).strong().size(13.0).color(theme::ink()))
+                    .clicked()
+                {
+                    picked = Some(i);
+                }
                 ui.label(RichText::new(sub).size(12.0).color(theme::ink_faint()));
             });
             ui.add_space(60.0);
         }
     });
+    match picked {
+        Some(0) => ui.ctx().open_url(egui::OpenUrl::new_tab(
+            "https://portswigger.net/burp/documentation/desktop",
+        )),
+        Some(1) => {
+            app.settings_help = crate::ui::SettingsPane::Hotkeys;
+            app.settings_open = true;
+        }
+        Some(2) => {
+            app.palette.open = true;
+            app.palette.query.clear();
+            app.palette.sel = 0;
+        }
+        _ => {}
+    }
     // The first-run setup checklist lives here, under the learning cards
     // (Burp's Dashboard has none).
     ui.add_space(16.0);
@@ -89,7 +114,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
         ui.add_space(22.0);
     }
 
-    let all_issues = app.shared.issues.lock().unwrap().clone();
+    let all_issues = app.shared.issues.lock().clone();
     let counts = |pred: &dyn Fn(&crate::scan::ScanIssue) -> bool| -> [usize; 4] {
         let mut v = [0usize; 4];
         for i in all_issues.iter().filter(|i| !i.false_positive && pred(i)) {
@@ -106,7 +131,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     let busy = app.shared.scan.is_busy();
     let has_active = scan_total > 0 || busy;
     // Scan tasks have card ids 1000 + task id (0 and 1 are the live tasks).
-    let task_list: Vec<crate::tasks::ScanTask> = app.shared.tasks.lock().unwrap().clone();
+    let task_list: Vec<crate::tasks::ScanTask> = app.shared.tasks.lock().clone();
     let card_task = |id: usize| -> Option<&crate::tasks::ScanTask> {
         id.checked_sub(1000)
             .and_then(|t| task_list.iter().find(|x| x.id as usize == t))
@@ -612,6 +637,15 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             table::Column::new("Audited", 80.0),
                         ];
                         let mut st = app.dash_items_table.clone();
+                        let mut rows = rows;
+                        table::sort_rows(&mut rows, &st, |e, col| match col {
+                            0 => format!("{:020}", e.id),
+                            1 => history_host(e),
+                            2 => e.method.clone(),
+                            3 => e.path.clone(),
+                            4 => e.status.clone(),
+                            _ => e.audited.to_string(),
+                        });
                         let h = ui.available_height();
                         table::table_body(
                             ui,
@@ -650,12 +684,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     }
                     2 => scanner(app, ui),
                     3 | 5 => {
-                        let events: Vec<String> = app
-                            .shared
-                            .events
-                            .lock()
-                            .map(|e| e.iter().rev().cloned().collect())
-                            .unwrap_or_default();
+                        let events: Vec<String> =
+                            app.shared.events.lock().iter().rev().cloned().collect();
                         let filt: Vec<&String> = events
                             .iter()
                             .filter(|e| app.dash_sub == 3 || e.contains("Scanner"))
@@ -842,7 +872,8 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                     });
                 });
                 card(ui, "Task log", theme::icon::CLOCK, &mut |ui| {
-                    let events: Vec<String> = app.shared.events.lock().map(|e| e.iter().rev().take(8).cloned().collect()).unwrap_or_default();
+                    let events: Vec<String> =
+                        app.shared.events.lock().iter().rev().take(8).cloned().collect();
                     for ev in events {
                         let msg = ev.split_once("] ").map(|x| x.1.to_string()).unwrap_or(ev);
                         ui.label(RichText::new(msg).size(12.0).color(theme::ink_dim()));
@@ -986,7 +1017,6 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         .shared
         .scope
         .lock()
-        .unwrap()
         .iter()
         .map(|r| format!("{}{}{}{}", r.enabled, r.include, r.is_regex, r.pattern))
         .collect::<Vec<_>>()
@@ -1029,7 +1059,6 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             app.shared
                 .site_links
                 .lock()
-                .unwrap()
                 .iter()
                 .filter(|(o, p)| filter.keeps(o, p, || net::in_scope(&shared, &format!("{o}{p}"))))
                 .cloned()
@@ -1047,7 +1076,6 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         .shared
         .issues
         .lock()
-        .unwrap()
         .iter()
         .filter(|i| !i.false_positive)
         .map(|i| {
@@ -1062,7 +1090,6 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         .shared
         .scope
         .lock()
-        .unwrap()
         .iter()
         .any(|r| r.enabled && r.include);
     if entries.is_empty() && links.is_empty() {
@@ -1231,10 +1258,19 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                     app.site_rows_key = rows_key;
                 }
                 let row_idx = app.site_rows.clone();
-                let rows: Vec<(bool, &net::HistEntry)> = row_idx
+                let mut rows: Vec<(bool, &net::HistEntry)> = row_idx
                     .iter()
                     .filter_map(|&i| entries.get(i).map(|e| (crawl_flags.get(i).copied().unwrap_or(false), e)))
                     .collect();
+                table::sort_rows(&mut rows, &app.target_table, |(_, e), col| match col {
+                    0 => history_host(e),
+                    1 => e.method.clone(),
+                    2 => e.path.clone(),
+                    3 => e.path.contains('?').to_string(),
+                    4 => e.status.clone(),
+                    5 => format!("{:020}", e.resp_len),
+                    _ => String::new(),
+                });
                 let full_h = ui.available_height();
                 egui_extras::StripBuilder::new(ui)
                     .size(egui_extras::Size::relative(0.45))

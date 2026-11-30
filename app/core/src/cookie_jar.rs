@@ -72,6 +72,12 @@ fn is_ip(host: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_ok()
 }
 
+/// True when `domain` is itself a public suffix (`com`, `co.uk`,
+/// `github.io`), by the Public Suffix List compiled into the `psl` crate.
+pub fn is_public_suffix(domain: &str) -> bool {
+    psl::suffix_str(domain).is_some_and(|suffix| suffix.eq_ignore_ascii_case(domain))
+}
+
 /// RFC 6265 5.1.3: the host is the domain, or a subdomain of it.
 pub fn domain_matches(host: &str, domain: &str) -> bool {
     host == domain
@@ -196,6 +202,12 @@ impl CookieJar {
                 "domain" if !v.is_empty() => {
                     let d = v.trim_start_matches('.').to_ascii_lowercase();
                     if !domain_matches(&host, &d) {
+                        return false;
+                    }
+                    // RFC 6265 5.3 step 5: a cookie for a public suffix
+                    // (`Domain=co.uk`) would be sent to every site under
+                    // it. Browsers reject it unless the host is the suffix.
+                    if d != host && is_public_suffix(&d) {
                         return false;
                     }
                     c.domain = d;
@@ -352,6 +364,23 @@ mod tests {
         // No name, or no '=' at all: rejected.
         assert!(!jar.set_cookie("shop.example.com", "/", "=v", NOW));
         assert!(!jar.set_cookie("shop.example.com", "/", "novalue", NOW));
+    }
+
+    #[test]
+    fn a_cookie_for_a_public_suffix_is_rejected() {
+        assert!(is_public_suffix("co.uk") && is_public_suffix("com"));
+        assert!(is_public_suffix("github.io"));
+        assert!(!is_public_suffix("example.co.uk") && !is_public_suffix("example.com"));
+        let mut jar = CookieJar::default();
+        let host = "shop.example.co.uk";
+        assert!(!jar.set_cookie(host, "/", "evil=1; Domain=co.uk", NOW));
+        assert!(!jar.set_cookie(host, "/", "evil2=1; Domain=.uk", NOW));
+        assert!(jar.set_cookie(host, "/", "ok=1; Domain=example.co.uk", NOW));
+        assert!(jar.cookies_for("victim.co.uk", "/", true, NOW).is_empty());
+        assert_eq!(
+            jar.cookies_for("other.example.co.uk", "/", true, NOW).len(),
+            1
+        );
     }
 
     #[test]

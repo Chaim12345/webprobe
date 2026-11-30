@@ -426,13 +426,7 @@ pub fn redirect_request(
 /// Burp's scope test (Zex.ZU): an include rule must match and no exclude
 /// rule may. Unlike `net::in_scope`, an empty scope holds nothing.
 pub fn burp_in_scope(shared: &net::Shared, url: &str) -> bool {
-    shared
-        .scope
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|r| r.enabled && r.include)
-        && net::in_scope(shared, url)
+    shared.scope.lock().iter().any(|r| r.enabled && r.include) && net::in_scope(shared, url)
 }
 
 /// Whether a redirection is followed under `mode` (Zx37 policies), given
@@ -511,7 +505,7 @@ fn send_once(
     let exts = ext_host::active_hooks(shared);
     let svc = HttpService::new(&service.host, service.port, service.https);
     let mut ann = Annotations::default();
-    let mut bytes = req.as_bytes().to_vec();
+    let mut bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
     if !ext_host::run_http_request_hooks(&exts, "Repeater", &svc, &mut bytes, &mut ann) {
         return net::Upstream {
             resp: None,
@@ -526,7 +520,7 @@ fn send_once(
         service.origin(),
         req.split_whitespace().nth(1).unwrap_or("/")
     );
-    let settings = shared.streaming.lock().unwrap().clone();
+    let settings = shared.streaming.lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
     let mut up = if service.https {
         net::send_tls_raw_with(shared, &service.host, service.port, &bytes, Some(&mut sink))
@@ -1360,6 +1354,17 @@ pub struct State {
     /// WebSockets history rows passing the filter: (history stamp, filter
     /// hash, positions). Redone only when either changes.
     pub ws_rows: (u64, u64, Vec<usize>),
+    /// The URL of each connection in the history, from its upgrade request
+    /// (rebuilt with `ws_rows`).
+    pub ws_urls: std::collections::HashMap<u64, String>,
+    /// WebSockets history sort (#269): (column, ascending). `None` keeps
+    /// arrival order.
+    pub ws_sort: Option<(usize, bool)>,
+    /// Show the selected message's upgrade request and response (#269).
+    pub ws_handshake: bool,
+    /// WebSockets history column chooser (#269): which built-in columns
+    /// are shown.
+    pub ws_cols: crate::table::TableState,
 }
 
 impl Default for State {
@@ -1382,6 +1387,10 @@ impl Default for State {
             ws_sel: None,
             ws_hex: false,
             ws_rows: (u64::MAX, 0, Vec::new()),
+            ws_urls: std::collections::HashMap::new(),
+            ws_sort: None,
+            ws_handshake: false,
+            ws_cols: crate::table::TableState::default(),
         }
     }
 }
@@ -1597,7 +1606,7 @@ pub fn apply_tab_command(
     selected: usize,
     cmd: TabCommand,
 ) -> usize {
-    let mut reps = shared.repeaters.lock().unwrap();
+    let mut reps = shared.repeaters.lock();
     let sel_id = reps.get(selected).map(|t| t.id);
     match cmd {
         TabCommand::Rename => {
@@ -1635,7 +1644,6 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
         .shared
         .repeaters
         .lock()
-        .unwrap()
         .iter()
         .map(|r| (r.id, r.name.clone()))
         .collect();
@@ -1747,7 +1755,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
             .clicked()
         {
             let id = app.shared.rep.new_tab_id();
-            let mut reps = app.shared.repeaters.lock().unwrap();
+            let mut reps = app.shared.repeaters.lock();
             reps.push(new_tab(id, "", 80, false, String::new()));
             app.repeater.sel = reps.len() - 1;
         }
@@ -1755,7 +1763,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
     if cancel_rename {
         app.rops.renaming = None;
     } else if let Some((id, name)) = commit {
-        rename_tab(&mut app.shared.repeaters.lock().unwrap(), id, &name);
+        rename_tab(&mut app.shared.repeaters.lock(), id, &name);
         app.rops.renaming = None;
     }
     // Drag-and-drop reorder: drop on another tab's slot.
@@ -1785,7 +1793,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
         if ui.input(|i| i.pointer.any_released()) {
             app.rops.drag_from = None;
             if let Some(t) = target.filter(|t| *t != from) {
-                let mut reps = app.shared.repeaters.lock().unwrap();
+                let mut reps = app.shared.repeaters.lock();
                 let sel_id = reps.get(app.repeater.sel).map(|r| r.id);
                 move_tab(&mut reps, from, t);
                 app.repeater.sel = sel_id
@@ -1828,7 +1836,7 @@ pub fn settings_menu(ui: &mut Ui, app: &mut crate::App) {
 
 /// The selected tab's request, target service and response.
 pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>)> {
-    let reps = app.shared.repeaters.lock().unwrap();
+    let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
     let service = Service::of_tab(&r.host, r.port, r.https, &r.request)?;
     Some((r.request.clone(), service, r.response.clone()))
@@ -1837,7 +1845,7 @@ pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>
 /// The response belongs to the terminal wire hop, not necessarily the
 /// request still shown in the editor. History navigation uses the same index.
 fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>)> {
-    let reps = app.shared.repeaters.lock().unwrap();
+    let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
     let (req, service) = if let Some(Some(source)) = r.response_sources.get(r.hist_pos) {
         (
@@ -1874,7 +1882,7 @@ pub fn load_redirect(app: &mut crate::App) -> bool {
     let Some((next, next_req)) = next_redirect(&req, &svc, &resp, app.rops.process_cookies) else {
         return false;
     };
-    let mut reps = app.shared.repeaters.lock().unwrap();
+    let mut reps = app.shared.repeaters.lock();
     let i = app.repeater.sel.min(reps.len().saturating_sub(1));
     let t = &mut reps[i];
     t.request = next_req;
@@ -1958,11 +1966,12 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::ToComparerRequest => {
-            app.comparer.items.push(req);
+            app.comparer
+                .push_bytes(&crate::util::restore_binary_body(req.as_bytes()));
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToComparerResponse => {
-            app.comparer.items.push(resp_text);
+            app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToDecoder => {
@@ -1971,17 +1980,14 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         }
         RepAction::ToOrganizer => {
             let first = req.lines().next().unwrap_or("").to_string();
-            app.shared.organizer.lock().unwrap().add(
-                &first,
-                "",
-                &req,
-                &resp_text,
-                util::now_secs(),
-            );
+            app.shared
+                .organizer
+                .lock()
+                .add(&first, "", &req, &resp_text, util::now_secs());
             toast(Level::Success, "Sent to Organizer");
         }
         RepAction::ChangeMethod => {
-            let mut reps = app.shared.repeaters.lock().unwrap();
+            let mut reps = app.shared.repeaters.lock();
             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
             let changed = toggle_request_method(&reps[i].request);
             reps[i].request = changed;
@@ -1997,7 +2003,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                     .collect();
                 format!("----WebKitFormBoundary{tail}")
             };
-            let mut reps = app.shared.repeaters.lock().unwrap();
+            let mut reps = app.shared.repeaters.lock();
             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
             let changed = toggle_body_encoding(&reps[i].request, &boundary);
             if changed == reps[i].request {
@@ -2021,8 +2027,9 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         }
         RepAction::CopyRaw => ctx.copy_text(req.clone()),
         RepAction::BothToComparer => {
-            app.comparer.items.push(req.clone());
-            app.comparer.items.push(resp_text);
+            app.comparer
+                .push_bytes(&crate::util::restore_binary_body(req.as_bytes()));
+            app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
             toast(Level::Success, "Request and response sent to Comparer");
         }
         RepAction::CompareWithPrevious => {
@@ -2032,15 +2039,12 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .shared
                 .repeaters
                 .lock()
-                .unwrap()
                 .get(app.repeater.sel)
                 .and_then(|t| previous_response(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer
-                        .items
-                        .push(String::from_utf8_lossy(&prev).into_owned());
-                    app.comparer.items.push(resp_text);
+                    app.comparer.push_bytes(&prev);
+                    app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -2058,7 +2062,6 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .shared
                 .repeaters
                 .lock()
-                .unwrap()
                 .get(app.repeater.sel)
                 .and_then(|t| previous_request(&t.history));
             match previous {
@@ -2086,7 +2089,6 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .shared
                 .repeaters
                 .lock()
-                .unwrap()
                 .get(app.repeater.sel)
                 .map(|t| t.id)
                 .unwrap_or(0);
@@ -2139,7 +2141,7 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
         .load(std::sync::atomic::Ordering::SeqCst);
     match paste_url_as_request(&text, keep_alive) {
         Ok((svc, req)) => {
-            let mut reps = app.shared.repeaters.lock().unwrap();
+            let mut reps = app.shared.repeaters.lock();
             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
             let t = &mut reps[i];
             t.request = req;
@@ -2168,7 +2170,6 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
     shared
         .queue
         .lock()
-        .unwrap()
         .iter()
         .map(|i| {
             let (kind, dir, method, url, tls) = match i.kind {
@@ -2332,11 +2333,81 @@ pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f3
 
 // ====================== B-09 WebSockets history ======================
 
+/// The URL a WebSocket connection was opened on, from its upgrade request:
+/// Burp's URL column shows the whole URL, not only the host. `tls` is known
+/// only while the connection is live; without it an origin-form request
+/// gives `host/path` with no scheme. `None` when the request has no target.
+fn ws_url(host: &str, upgrade_request: &str, tls: Option<bool>) -> Option<String> {
+    let target = upgrade_request.lines().next()?.split_whitespace().nth(1)?;
+    if target.contains("://") {
+        return Some(target.to_string());
+    }
+    let authority = upgrade_request
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            name.eq_ignore_ascii_case("host")
+                .then(|| value.trim().to_string())
+        })
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| host.to_string());
+    let scheme = match tls {
+        Some(true) => "https://",
+        Some(false) => "http://",
+        None => "",
+    };
+    Some(format!("{scheme}{authority}{target}"))
+}
+
+/// The upgrade exchange of one connection as text: the request head, then
+/// the response head. `parts` are (kind, text) with kind "request" or
+/// "response", as the proxy records them.
+fn ws_handshake_text(parts: &[(String, String)]) -> String {
+    let part = |kind: &str| {
+        parts
+            .iter()
+            .find(|(k, _)| k == kind)
+            .map(|(_, text)| text.trim_end().to_string())
+    };
+    match (part("request"), part("response")) {
+        (None, None) => "The handshake of this connection is no longer in the history.".into(),
+        (request, response) => format!(
+            "{}\n\n{}",
+            request.unwrap_or_else(|| "(no upgrade request recorded)".into()),
+            response.unwrap_or_else(|| "(no upgrade response recorded)".into())
+        ),
+    }
+}
+
+/// One WebSockets history cell as a sort key: numbers sort as numbers.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum WsSortKey {
+    Number(u64),
+    Text(String),
+}
+
+/// The sort key of `e` for table column `col` (#, URL, Direction, Edited,
+/// Length, Opcode, Time).
+fn ws_sort_key(e: &net::WsEntry, col: usize, edited: bool) -> WsSortKey {
+    match col {
+        0 => WsSortKey::Number(e.id),
+        1 => WsSortKey::Text(e.host.to_ascii_lowercase()),
+        2 => WsSortKey::Text(ws_direction_label(&e.direction).to_string()),
+        3 => WsSortKey::Number(u64::from(edited)),
+        4 => WsSortKey::Number(e.payload.len() as u64),
+        5 => WsSortKey::Text(e.opcode.clone()),
+        _ => WsSortKey::Number(e.ts),
+    }
+}
+
 /// Proxy > WebSockets history: filter bar, table (#, URL, Direction,
 /// Edited, Length, Opcode, Time) and the selected message below.
 pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     let shared = app.shared.clone();
     let history = &shared.ws_history;
+    app.bambdas.ensure_loaded();
     let scope = |host: &str| {
         burp_in_scope(&shared, &format!("http://{host}/"))
             || burp_in_scope(&shared, &format!("https://{host}/"))
@@ -2399,26 +2470,86 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 });
             });
     }
+    // R-16: a Bambda filter or custom column for this table. Drawn before the
+    // row cache below, so a run that finishes now is reflected in this frame.
+    {
+        let bambda_stamp = webprobe_core::bambda_rows::Stamp {
+            rows: history.len(),
+            last_id: history.stamp(),
+        };
+        let crate::bambda_ui::State {
+            scripts, tables, ..
+        } = &mut app.bambdas;
+        crate::bambda_tables::bar(
+            ui,
+            crate::bambda_tables::Table::Websocket,
+            &mut tables.websocket,
+            scripts,
+            bambda_stamp,
+            || {
+                webprobe_core::bambda_rows::websocket_snapshot(
+                    history,
+                    webprobe_core::bambda::MAX_TABLE_ROWS,
+                )
+            },
+        );
+    }
     ui.add_space(2.0);
     // The rows passing the filter, redone only when history or filter changed.
+    // A new Bambda verdict is a filter change (R-16).
     let filter_key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         st.ws_filter.hash(&mut h);
+        app.bambdas.tables.websocket.filter_version().hash(&mut h);
+        st.ws_sort.hash(&mut h);
         h.finish()
     };
     let stamp = history.stamp();
     if st.ws_rows.0 != stamp || st.ws_rows.1 != filter_key {
         let f = st.ws_filter.clone();
-        st.ws_rows = (
-            stamp,
-            filter_key,
-            history.positions(|e| e.direction != "handshake" && ws_row_visible(&f, e, scope)),
-        );
+        let sort = st.ws_sort;
+        // The sort key of each kept row, taken in the same pass that
+        // filters, so sorting never copies a payload.
+        let mut keys: Vec<WsSortKey> = Vec::new();
+        // Copied first: the history lock is never held with this one.
+        let edited_ids = shared.ws_edited.lock().clone();
+        let tls_of: std::collections::HashMap<u64, bool> = shared
+            .ws_live
+            .lock()
+            .iter()
+            .map(|(socket, live)| (*socket, live.tls))
+            .collect();
+        let mut urls = std::collections::HashMap::new();
+        let mut positions = history.positions(|e| {
+            if e.direction == "handshake" && e.opcode == "request" && e.socket != 0 {
+                let tls = tls_of.get(&e.socket).copied();
+                if let Some(url) = ws_url(&e.host, &e.text(), tls) {
+                    urls.insert(e.socket, url);
+                }
+            }
+            let keep = e.direction != "handshake"
+                && ws_row_visible(&f, e, scope)
+                && app.bambdas.tables.websocket.keeps(e.id);
+            if keep && let Some((col, _)) = sort {
+                keys.push(ws_sort_key(e, col, edited_ids.contains(&e.id)));
+            }
+            keep
+        });
+        if let Some((_, ascending)) = sort {
+            let mut order: Vec<usize> = (0..positions.len()).collect();
+            order.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
+            if !ascending {
+                order.reverse();
+            }
+            positions = order.into_iter().map(|i| positions[i]).collect();
+        }
+        st.ws_rows = (stamp, filter_key, positions);
+        st.ws_urls = urls;
     }
     let total = st.ws_rows.2.len();
     let table_h = (ui.available_height() * 0.5).max(120.0);
-    let header = [
+    let mut header = vec![
         "#",
         "URL",
         "Direction",
@@ -2427,16 +2558,66 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         "Opcode",
         "Time",
     ];
-    let widths = [56.0, 260.0, 110.0, 60.0, 70.0, 70.0, 80.0];
+    let mut widths = vec![56.0, 260.0, 110.0, 60.0, 70.0, 70.0, 80.0];
+    let bambda_column = app.bambdas.tables.websocket.column_label().map(|label| {
+        header.push(label);
+        widths.push(160.0);
+        header.len() - 1
+    });
+    let bambda_cells = &app.bambdas.tables.websocket;
+    // #269: the shared column chooser over the seven built-in columns. A
+    // Bambda custom column is switched off in its own bar, not here.
+    {
+        let built_in: Vec<crate::table::Column> = header
+            .iter()
+            .zip(widths.iter())
+            .take(7)
+            .map(|(h, w)| crate::table::Column::new(h.to_string(), *w))
+            .collect();
+        crate::table::column_chooser(ui, &built_in, &mut st.ws_cols);
+    }
+    let shown: Vec<bool> = (0..header.len())
+        .map(|i| i >= 7 || st.ws_cols.is_visible(i))
+        .collect();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        for (h, w) in header.iter().zip(widths) {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::hover());
+        for (i, (h, w)) in header.iter().zip(widths.iter().copied()).enumerate() {
+            if !shown[i] {
+                continue;
+            }
+            // The seven built-in columns sort; a Bambda column does not.
+            let sortable = i < 7;
+            let (r, head) = ui.allocate_exact_size(
+                egui::vec2(w, 22.0),
+                if sortable {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            if head.clicked() {
+                // Ascending, then descending, then back to arrival order.
+                st.ws_sort = match st.ws_sort {
+                    Some((col, true)) if col == i => Some((i, false)),
+                    Some((col, false)) if col == i => None,
+                    _ => Some((i, true)),
+                };
+            }
+            let arrow = match st.ws_sort {
+                Some((col, ascending)) if col == i => {
+                    if ascending {
+                        " \u{25B2}"
+                    } else {
+                        " \u{25BC}"
+                    }
+                }
+                _ => "",
+            };
             ui.painter().rect_filled(r, 0.0, theme::header_bg());
             ui.painter().text(
                 egui::pos2(r.left() + 6.0, r.center().y),
                 egui::Align2::LEFT_CENTER,
-                *h,
+                format!("{h}{arrow}"),
                 egui::FontId::proportional(12.5),
                 theme::ink(),
             );
@@ -2461,12 +2642,12 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         .show_rows(ui, 20.0, total, |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let window = history.rows_at(&st.ws_rows.2[range.clone()]);
-            let edited = shared.ws_edited.lock().unwrap();
+            let edited = shared.ws_edited.lock();
             for (k, e) in range.zip(window.iter()) {
                 let sel = st.ws_sel == Some(e.id);
-                let cells = [
+                let mut cells = vec![
                     e.id.to_string(),
-                    e.host.clone(),
+                    st.ws_urls.get(&e.socket).unwrap_or(&e.host).clone(),
                     ws_direction_label(&e.direction).to_string(),
                     if edited.contains(&e.id) {
                         "\u{2713}".to_string()
@@ -2477,10 +2658,17 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     e.opcode.clone(),
                     crate::ui::time_of_day(e.ts),
                 ];
+                if let Some(index) = bambda_column {
+                    debug_assert_eq!(index, cells.len());
+                    cells.push(crate::bambda_tables::cell_text(bambda_cells.cell(e.id)));
+                }
                 let resp = ui
                     .horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        for (i, (t, w)) in cells.iter().zip(widths).enumerate() {
+                        for (i, (t, w)) in cells.iter().zip(widths.iter().copied()).enumerate() {
+                            if !shown[i] {
+                                continue;
+                            }
                             let (r, _) =
                                 ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
                             if sel {
@@ -2539,13 +2727,24 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
                 ui.toggle_value(&mut st.ws_hex, "Hex");
+                ui.toggle_value(&mut st.ws_handshake, "Handshake")
+                    .on_hover_text(
+                        "Show the upgrade request and response of this message's connection",
+                    );
                 if ui.button("Send to Repeater").clicked() {
                     send_ws_to_repeater(&shared, &e);
                 }
             });
         });
         // Binary messages show as hex unless asked otherwise; never lossy-edited.
-        let text = if st.ws_hex || (e.is_binary() && std::str::from_utf8(&e.payload).is_err()) {
+        let text = if st.ws_handshake {
+            ws_handshake_text(&history.with_rows(|rows| {
+                rows.iter()
+                    .filter(|r| r.socket == e.socket && r.direction == "handshake")
+                    .map(|r| (r.opcode.clone(), r.text().into_owned()))
+                    .collect::<Vec<_>>()
+            }))
+        } else if st.ws_hex || (e.is_binary() && std::str::from_utf8(&e.payload).is_err()) {
             util::hex_view(&e.payload, 65536)
         } else {
             e.text().into_owned()
@@ -2573,13 +2772,12 @@ pub fn send_ws_to_repeater(shared: &std::sync::Arc<net::Shared>, e: &net::WsEntr
     let tls = shared
         .ws_live
         .lock()
-        .unwrap()
         .get(&e.socket)
         .map(|l| l.tls)
         .unwrap_or(false);
     let session = webprobe_core::ws_repeater::from_history(shared, e.socket, &e.host, tls);
     let id = shared.rep.new_tab_id();
-    shared.repeaters.lock().unwrap().push(net::RepTab {
+    shared.repeaters.lock().push(net::RepTab {
         id,
         name: format!("WS {id}"),
         host: session.host.clone(),
@@ -2619,7 +2817,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
     let i = app
         .repeater
         .sel
-        .min(shared.repeaters.lock().unwrap().len().saturating_sub(1));
+        .min(shared.repeaters.lock().len().saturating_sub(1));
     let ui_state_id = ui.scope_id().with(("ws_rep_ui", session_id));
     // (to_server, binary)
     let (mut to_server, mut binary): (bool, bool) = ui
@@ -2666,8 +2864,8 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
             {
                 let copy = wsr::clone_session(&shared, &session);
                 let id = shared.rep.new_tab_id();
-                let request = shared.repeaters.lock().unwrap()[i].request.clone();
-                shared.repeaters.lock().unwrap().push(net::RepTab {
+                let request = shared.repeaters.lock()[i].request.clone();
+                shared.repeaters.lock().push(net::RepTab {
                     id,
                     name: format!("WS {id}"),
                     host: copy.host.clone(),
@@ -2711,7 +2909,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
         egui::CollapsingHeader::new(RichText::new("Upgrade request").size(12.5))
             .id_salt(("ws_hs", session_id))
             .show(ui, |ui| {
-                let mut hs = session.handshake.lock().unwrap().clone();
+                let mut hs = session.handshake.lock().clone();
                 if ui
                     .add(
                         egui::TextEdit::multiline(&mut hs)
@@ -2721,7 +2919,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
                     )
                     .changed()
                 {
-                    *session.handshake.lock().unwrap() = hs;
+                    *session.handshake.lock() = hs;
                 }
             });
     }
@@ -2739,7 +2937,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
             ui.selectable_value(&mut binary, false, "Text");
             ui.selectable_value(&mut binary, true, "Binary (hex)");
         });
-        let mut text = shared.repeaters.lock().unwrap()[i].request.clone();
+        let mut text = shared.repeaters.lock()[i].request.clone();
         if ui
             .add(
                 egui::TextEdit::multiline(&mut text)
@@ -2749,7 +2947,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
             )
             .changed()
         {
-            shared.repeaters.lock().unwrap()[i].request = text.clone();
+            shared.repeaters.lock()[i].request = text.clone();
         }
         if ui
             .add(
@@ -3036,7 +3234,7 @@ mod tests {
             "javac: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let shared = net::Shared::new();
+        let shared = net::Shared::in_memory();
         let sc = Arc::new(
             JavaSidecar::spawn_with(
                 dir.to_str().unwrap(),
@@ -3168,7 +3366,7 @@ mod tests {
                 panic!("Repeater must not call proxy-only hooks")
             }
         }
-        let shared = net::Shared::new();
+        let shared = net::Shared::in_memory();
         ext_host::with_host(&shared, |h| {
             h.extensions.push(LoadedExtension::new(Dropper))
         });
@@ -3198,7 +3396,7 @@ mod tests {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = std::sync::Arc::new(crate::sync::Mutex::new(Vec::<String>::new()));
         let seen2 = seen.clone();
         std::thread::spawn(move || {
             for s in l.incoming() {
@@ -3230,7 +3428,7 @@ mod tests {
                     }
                 }
                 let text = String::from_utf8_lossy(&buf).into_owned();
-                seen2.lock().unwrap().push(text.clone());
+                seen2.lock().push(text.clone());
                 let first = text.lines().next().unwrap_or("").to_string();
                 let resp = if first.contains(" /start ") {
                     "HTTP/1.1 302 Found\r\nLocation: step2\r\nSet-Cookie: sid=abc\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
@@ -3245,7 +3443,7 @@ mod tests {
                 let _ = s.write_all(resp.as_bytes());
             }
         });
-        let shared = net::Shared::new();
+        let shared = net::Shared::in_memory();
         let service = svc("127.0.0.1", port, false);
         let req = format!(
             "POST /start HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nbody"
@@ -3263,7 +3461,7 @@ mod tests {
         assert!(
             String::from_utf8_lossy(never.response.as_deref().unwrap()).starts_with("HTTP/1.1 302")
         );
-        seen.lock().unwrap().clear();
+        seen.lock().clear();
         let r = send_following(
             &shared,
             &req,
@@ -3275,7 +3473,7 @@ mod tests {
         );
         assert_eq!(r.followed, 2, "302 then 307");
         assert!(String::from_utf8_lossy(r.response.as_deref().unwrap()).ends_with("done"));
-        let log = seen.lock().unwrap().clone();
+        let log = seen.lock().clone();
         assert!(log[0].starts_with("POST /start "));
         assert!(
             log[1].starts_with("GET /step2 ") && log[1].contains("Cookie: sid=abc"),
@@ -3326,7 +3524,7 @@ mod tests {
                 let _ = s.write_all(format!("HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
             }
         });
-        let shared = net::Shared::new();
+        let shared = net::Shared::in_memory();
         let service = svc("127.0.0.1", port, false);
         let req = format!(
             "POST /a/start HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 1\r\n\r\nx"
@@ -3344,7 +3542,6 @@ mod tests {
         shared
             .scope
             .lock()
-            .unwrap()
             .push(net::ScopeRule::include("/b/step", false));
         let r = send_following(
             &shared,
@@ -3652,6 +3849,7 @@ mod tests {
             response: Some("HTTP/1.1 200 OK\r\n\r\n".into()),
             result_line: "Done".into(),
             response_b64: None,
+            request_body_b64: None,
         };
         let d = crate::project::ProjectData {
             repeaters: vec![
@@ -3677,6 +3875,68 @@ mod tests {
             back.repeaters[0].response.as_deref(),
             Some("HTTP/1.1 200 OK\r\n\r\n")
         );
+    }
+
+    #[test]
+    fn ws_url_comes_from_the_upgrade_request() {
+        let origin =
+            "GET /chat?room=1 HTTP/1.1\r\nHost: shop.test:8443\r\nUpgrade: websocket\r\n\r\n";
+        assert_eq!(
+            ws_url("shop.test", origin, Some(true)).as_deref(),
+            Some("https://shop.test:8443/chat?room=1")
+        );
+        assert_eq!(
+            ws_url("shop.test", origin, None).as_deref(),
+            Some("shop.test:8443/chat?room=1")
+        );
+        let absolute = "GET http://127.0.0.1:9/ws HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n";
+        assert_eq!(
+            ws_url("127.0.0.1", absolute, None).as_deref(),
+            Some("http://127.0.0.1:9/ws")
+        );
+        assert_eq!(
+            ws_url("h", "GET /x HTTP/1.1\r\n\r\n", Some(false)).as_deref(),
+            Some("http://h/x")
+        );
+        assert_eq!(ws_url("h", "", None), None);
+    }
+
+    #[test]
+    fn ws_handshake_text_shows_request_then_response_and_says_when_missing() {
+        let both = vec![
+            (
+                "response".to_string(),
+                "HTTP/1.1 101 Switching Protocols\r\n\r\n".to_string(),
+            ),
+            (
+                "request".to_string(),
+                "GET /chat HTTP/1.1\r\nHost: h\r\n\r\n".to_string(),
+            ),
+        ];
+        assert_eq!(
+            ws_handshake_text(&both),
+            "GET /chat HTTP/1.1\r\nHost: h\n\nHTTP/1.1 101 Switching Protocols"
+        );
+        assert!(ws_handshake_text(&both[..1]).starts_with("(no upgrade request recorded)"));
+        assert!(ws_handshake_text(&[]).contains("no longer in the history"));
+    }
+
+    #[test]
+    fn ws_sort_keys_order_numbers_as_numbers_and_text_without_case() {
+        let entry = |id: u64, host: &str, len: usize| net::WsEntry {
+            id,
+            host: host.into(),
+            payload: vec![0; len].into(),
+            ts: 0,
+            direction: "client -> server".into(),
+            opcode: "text".into(),
+            socket: 0,
+        };
+        let (a, b) = (entry(9, "b.test", 100), entry(10, "A.test", 9));
+        assert!(ws_sort_key(&a, 0, false) < ws_sort_key(&b, 0, false));
+        assert!(ws_sort_key(&b, 1, false) < ws_sort_key(&a, 1, false));
+        assert!(ws_sort_key(&b, 4, false) < ws_sort_key(&a, 4, false));
+        assert!(ws_sort_key(&a, 3, false) < ws_sort_key(&a, 3, true));
     }
 
     #[test]

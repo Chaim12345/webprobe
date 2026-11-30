@@ -5,6 +5,7 @@
 
 pub mod analysis;
 pub mod body;
+pub mod charset;
 pub mod compare;
 pub mod decoder_ops;
 pub mod dedup;
@@ -15,6 +16,7 @@ pub mod haraka;
 mod haraka_tables;
 pub mod hash_list;
 pub mod hist;
+pub mod hotkey;
 pub mod insertion;
 pub mod intercept_rules;
 pub mod io_traits;
@@ -25,7 +27,10 @@ pub mod mime;
 pub mod notice;
 pub mod organizer;
 pub mod paths;
+#[cfg(test)]
+mod property_tests;
 pub mod rules;
+pub mod sandbox;
 pub mod scan_filter;
 pub mod seq_bits;
 pub mod streaming;

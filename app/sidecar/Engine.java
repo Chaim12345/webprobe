@@ -151,7 +151,111 @@ final class Engine {
     static burp.api.montoya.websocket.WebSockets websockets() {
         return Api.obj()
                 .on("registerWebSocketCreatedHandler", a -> reg(WS_CREATED, (burp.api.montoya.websocket.WebSocketCreatedHandler) a[0]))
+                .on("createWebSocket", a -> createWebSocket(a))
                 .as(burp.api.montoya.websocket.WebSockets.class);
+    }
+
+    private static Object wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus status, Object socket) {
+        return Api.obj()
+                .on("status", a -> status)
+                .on("webSocket", a -> java.util.Optional.ofNullable(socket))
+                // The JDK client does not hand over the 101 response.
+                .on("upgradeResponse", a -> java.util.Optional.empty())
+                .as(burp.api.montoya.websocket.extension.ExtensionWebSocketCreation.class);
+    }
+
+    /** WebSockets.createWebSocket: a WebSocket the extension owns. The
+     *  sidecar connects by itself with the JDK client, so the connection
+     *  does not go through WebProbe's upstream proxy settings and is not
+     *  listed in WebSockets history. With a request, its headers are sent
+     *  except the ones the JDK client sets itself. */
+    static Object createWebSocket(Object[] a) {
+        var Status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.class;
+        HttpService svc;
+        String path;
+        HttpRequest upgrade = null;
+        if (a.length == 2) { svc = (HttpService) a[0]; path = String.valueOf(a[1]); }
+        else if (a.length == 1 && a[0] instanceof HttpRequest q) { upgrade = q; svc = q.httpService(); path = q.path(); }
+        else return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_REQUEST, null);
+        if (svc == null || svc.host() == null || svc.host().isEmpty())
+            return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_HOST, null);
+        if (svc.port() < 1 || svc.port() > 65535)
+            return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_PORT, null);
+        java.net.URI uri;
+        try { uri = new java.net.URI((svc.secure() ? "wss" : "ws") + "://" + svc.host() + ":" + svc.port() + (path == null || path.isEmpty() ? "/" : path)); }
+        catch (java.net.URISyntaxException e) { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_REQUEST, null); }
+        List<burp.api.montoya.websocket.extension.ExtensionWebSocketMessageHandler> handlers = new CopyOnWriteArrayList<>();
+        var incoming = burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
+        java.net.http.WebSocket.Listener listener = new java.net.http.WebSocket.Listener() {
+            final StringBuilder text = new StringBuilder();
+            final java.io.ByteArrayOutputStream binary = new java.io.ByteArrayOutputStream();
+            @Override public java.util.concurrent.CompletionStage<?> onText(java.net.http.WebSocket ws, CharSequence data, boolean last) {
+                text.append(data);
+                if (last) {
+                    String whole = text.toString();
+                    text.setLength(0);
+                    Object msg = Api.obj().on("payload", x -> whole).on("direction", x -> incoming).text(whole).as(burp.api.montoya.websocket.TextMessage.class);
+                    for (var h : handlers) {
+                        try { h.textMessageReceived((burp.api.montoya.websocket.TextMessage) msg); }
+                        catch (Throwable t) { Logs.error("WebSocket message handler failed: " + Logs.trace(t)); }
+                    }
+                }
+                ws.request(1);
+                return null;
+            }
+            @Override public java.util.concurrent.CompletionStage<?> onBinary(java.net.http.WebSocket ws, java.nio.ByteBuffer data, boolean last) {
+                byte[] part = new byte[data.remaining()];
+                data.get(part);
+                binary.write(part, 0, part.length);
+                if (last) {
+                    byte[] whole = binary.toByteArray();
+                    binary.reset();
+                    Object msg = Api.obj().on("payload", x -> Messages.bytes(whole)).on("direction", x -> incoming).as(burp.api.montoya.websocket.BinaryMessage.class);
+                    for (var h : handlers) {
+                        try { h.binaryMessageReceived((burp.api.montoya.websocket.BinaryMessage) msg); }
+                        catch (Throwable t) { Logs.error("WebSocket message handler failed: " + Logs.trace(t)); }
+                    }
+                }
+                ws.request(1);
+                return null;
+            }
+            @Override public java.util.concurrent.CompletionStage<?> onClose(java.net.http.WebSocket ws, int code, String reason) {
+                for (var h : handlers) { try { h.onClose(); } catch (Throwable t) { Logs.error("WebSocket close handler failed: " + Logs.trace(t)); } }
+                return null;
+            }
+        };
+        var builder = java.net.http.HttpClient.newHttpClient().newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10));
+        if (upgrade != null) {
+            for (var h : upgrade.headers()) {
+                // The JDK refuses the handshake headers it owns; those are skipped.
+                try { builder.header(h.name(), h.value()); } catch (IllegalArgumentException restricted) { }
+            }
+        }
+        java.net.http.WebSocket ws;
+        try { ws = builder.buildAsync(uri, listener).get(15, java.util.concurrent.TimeUnit.SECONDS); }
+        catch (Exception e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            var status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED;
+            if (cause instanceof java.net.http.WebSocketHandshakeException) status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE;
+            for (Throwable t = cause; t != null; t = t.getCause())
+                if (t instanceof java.net.UnknownHostException || t instanceof java.nio.channels.UnresolvedAddressException) status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST;
+            return wsCreation(status, null);
+        }
+        Object socket = Api.obj()
+                .on("sendTextMessage", x -> { ws.sendText(String.valueOf(x[0]), true).join(); return null; })
+                .on("sendBinaryMessage", x -> { ws.sendBinary(java.nio.ByteBuffer.wrap(((ByteArray) x[0]).getBytes()), true).join(); return null; })
+                .on("close", x -> { ws.sendClose(java.net.http.WebSocket.NORMAL_CLOSURE, "").exceptionally(t -> null); return null; })
+                .on("registerMessageHandler", x -> Bridge.register(handlers, (burp.api.montoya.websocket.extension.ExtensionWebSocketMessageHandler) x[0]))
+                .text("WebSocket " + uri)
+                .as(burp.api.montoya.websocket.extension.ExtensionWebSocket.class);
+        return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.SUCCESS, socket);
+    }
+
+    /** Send one message over a proxied WebSocket. The message is written
+     *  as given: it is not shown to message handlers or the intercept. */
+    static Object wsSend(long socket, byte[] payload, boolean binary, boolean toServer) {
+        return Wire.call("ws.send", "{\"socket\":" + socket + ",\"toServer\":" + toServer + ",\"binary\":" + binary
+                + ",\"payload\":" + Wire.Json.esc(java.util.Base64.getEncoder().encodeToString(payload)) + "}");
     }
 
     /** "ws-open": WebProbe's proxy upgraded a WebSocket; the creation
@@ -162,9 +266,16 @@ final class Engine {
         List<burp.api.montoya.proxy.websocket.ProxyMessageHandler> ph = new CopyOnWriteArrayList<>();
         List<burp.api.montoya.websocket.MessageHandler> mh = new CopyOnWriteArrayList<>();
         burp.api.montoya.proxy.websocket.ProxyWebSocket pws = Api.obj()
+                .on("sendTextMessage", a -> wsSend(socket, String.valueOf(a[0]).getBytes(java.nio.charset.StandardCharsets.UTF_8), false, a[1] != burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT))
+                .on("sendBinaryMessage", a -> wsSend(socket, ((ByteArray) a[0]).getBytes(), true, a[1] != burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT))
+                .on("close", a -> Wire.call("ws.close", "{\"socket\":" + socket + "}"))
                 .on("registerProxyMessageHandler", a -> Bridge.register(ph, (burp.api.montoya.proxy.websocket.ProxyMessageHandler) a[0]))
                 .as(burp.api.montoya.proxy.websocket.ProxyWebSocket.class);
         burp.api.montoya.websocket.WebSocket ws = Api.obj()
+                // websockets() sockets send towards the server.
+                .on("sendTextMessage", a -> wsSend(socket, String.valueOf(a[0]).getBytes(java.nio.charset.StandardCharsets.UTF_8), false, true))
+                .on("sendBinaryMessage", a -> wsSend(socket, ((ByteArray) a[0]).getBytes(), true, true))
+                .on("close", a -> Wire.call("ws.close", "{\"socket\":" + socket + "}"))
                 .on("registerMessageHandler", a -> Bridge.register(mh, (burp.api.montoya.websocket.MessageHandler) a[0]))
                 .as(burp.api.montoya.websocket.WebSocket.class);
         for (var h : WS_PROXY_CREATION) {
@@ -359,6 +470,12 @@ final class Engine {
                 .as(burp.api.montoya.organizer.Organizer.class);
     }
 
+    /** The item's status as WebProbe names it; an unknown name reads as NEW. */
+    static burp.api.montoya.organizer.OrganizerItemStatus organizerStatus(String name) {
+        try { return burp.api.montoya.organizer.OrganizerItemStatus.valueOf(name); }
+        catch (IllegalArgumentException e) { return burp.api.montoya.organizer.OrganizerItemStatus.NEW; }
+    }
+
     @SuppressWarnings("unchecked")
     static List<Object> organizerItems() {
         List<Object> out = new ArrayList<>();
@@ -369,8 +486,7 @@ final class Engine {
                 HttpRequestResponse rr = Ui.pair(m);
                 out.add(Api.obj()
                         .on("id", a -> (int) Wire.num(m.get("id")))
-                        // WebProbe's Organizer has no status column: every item is new.
-                        .on("status", a -> burp.api.montoya.organizer.OrganizerItemStatus.NEW)
+                        .on("status", a -> organizerStatus(Wire.str(m, "status", "NEW")))
                         .on("request", a -> rr.request()).on("response", a -> rr.response()).on("hasResponse", a -> rr.response() != null)
                         .on("httpService", a -> rr.request().httpService()).on("url", a -> rr.request().url())
                         .on("annotations", a -> Messages.annotations(Wire.str(m, "notes", ""), HighlightColor.NONE))
@@ -589,7 +705,192 @@ final class Engine {
         o.on("registerActiveScanCheck", a -> reg(ACTIVE, new Active((ActiveScanCheck) a[0], (ScanCheckType) a[1])))
          .on("registerPassiveScanCheck", a -> reg(PASSIVE, (PassiveScanCheck) a[0]))
          .on("registerScanCheck", a -> reg(LEGACY, (ScanCheck) a[0]))
-         .on("registerInsertionPointProvider", a -> reg(POINT_PROVIDERS, (AuditInsertionPointProvider) a[0]));
+         .on("registerInsertionPointProvider", a -> reg(POINT_PROVIDERS, (AuditInsertionPointProvider) a[0]))
+         .on("registerAuditIssueHandler", a -> issueHandler((burp.api.montoya.scanner.audit.AuditIssueHandler) a[0]))
+         .on("startCrawl", a -> startCrawl((burp.api.montoya.scanner.CrawlConfiguration) a[0]))
+         .on("startAudit", a -> startAudit())
+         .on("generateReport", a -> { report((List<AuditIssue>) a[0], String.valueOf(a[1]), (java.nio.file.Path) a[2]); return null; });
+    }
+
+    /** Scanner.startAudit: an audit the extension feeds with requests. Each
+     *  added request becomes an active-scan task in WebProbe's task queue
+     *  (visible, pausable and cancellable in the Dashboard), auditing that
+     *  exact request. The built-in configuration is not applied: WebProbe's
+     *  own scan settings are, and it chooses the insertion points itself
+     *  (the ranges of addRequest(request, ranges) are ignored).
+     *  requestCount counts audited items, not probe requests; errorCount
+     *  and insertionPointCount are always 0; issues() lists the scanner
+     *  issues on the hosts added. */
+    @SuppressWarnings("unchecked")
+    static Object startAudit() {
+        List<Long> tasks = new CopyOnWriteArrayList<>();
+        java.util.Set<String> hosts = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        java.util.function.Supplier<String> ids = () -> {
+            StringBuilder b = new StringBuilder("{\"ids\":[");
+            for (int i = 0; i < tasks.size(); i++) b.append(i > 0 ? "," : "").append(tasks.get(i));
+            return b.append("]}").toString();
+        };
+        java.util.function.Supplier<Map<String, Object>> status = () -> {
+            Object r = Wire.call("scanner.audit-status", ids.get());
+            return r instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        };
+        java.util.function.BiFunction<HttpRequest, HttpResponse, Object> add = (q, r) -> {
+            Object id = Wire.call("scanner.audit-add", msg(q, r));
+            tasks.add((long) Wire.num(id));
+            HttpService s = q.httpService();
+            if (s != null) hosts.add(s.host());
+            return null;
+        };
+        return Api.obj()
+                .on("addRequest", a -> add.apply((HttpRequest) a[0], null))
+                .on("addRequestResponse", a -> add.apply(((HttpRequestResponse) a[0]).request(), ((HttpRequestResponse) a[0]).response()))
+                .on("requestCount", a -> (int) Wire.num(status.get().get("requests")))
+                .on("errorCount", a -> 0)
+                .on("insertionPointCount", a -> 0)
+                .on("issues", a -> {
+                    List<AuditIssue> out = new ArrayList<>();
+                    for (AuditIssue i : issues()) {
+                        HttpService s = i.httpService();
+                        if (s != null && hosts.contains(s.host())) out.add(i);
+                    }
+                    return out;
+                })
+                .on("statusMessage", a -> {
+                    if (tasks.isEmpty()) return "Waiting for requests";
+                    return Boolean.TRUE.equals(status.get().get("open")) ? "Auditing" : "Audit finished";
+                })
+                .on("delete", a -> { Object r = Wire.call("scanner.audit-delete", ids.get()); tasks.clear(); return r; })
+                .text("Audit")
+                .as(burp.api.montoya.scanner.audit.Audit.class);
+    }
+
+    /** Scanner.startCrawl: WebProbe crawls the seed URLs in the background
+     *  (crawl only, no audit) and adds what it finds to the site map.
+     *  requestCount is the number of items found so far; errorCount is
+     *  always 0 (the crawler does not report failed requests); delete
+     *  forgets the task, it does not stop a crawl that is running. */
+    @SuppressWarnings("unchecked")
+    static Object startCrawl(burp.api.montoya.scanner.CrawlConfiguration cfg) {
+        StringBuilder urls = new StringBuilder("{\"urls\":[");
+        List<String> seeds = cfg.seedUrls();
+        for (int i = 0; i < seeds.size(); i++) urls.append(i > 0 ? "," : "").append(Wire.Json.esc(seeds.get(i)));
+        long id = (long) Wire.num(Wire.call("scanner.start-crawl", urls.append("]}").toString()));
+        String key = "{\"id\":" + id + "}";
+        java.util.function.Supplier<Map<String, Object>> status = () -> {
+            Object r = Wire.call("scanner.crawl-status", key);
+            return r instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        };
+        return Api.obj()
+                .on("requestCount", a -> (int) Wire.num(status.get().get("items")))
+                .on("errorCount", a -> 0)
+                .on("statusMessage", a -> {
+                    Map<String, Object> s = status.get();
+                    if (Boolean.TRUE.equals(s.get("deleted"))) return "Deleted";
+                    return Boolean.TRUE.equals(s.get("done")) ? "Crawl finished" : "Crawling";
+                })
+                .on("delete", a -> Wire.call("scanner.crawl-delete", key))
+                .text("Crawl " + id)
+                .as(burp.api.montoya.scanner.Crawl.class);
+    }
+
+    private static String xmlText(String s) {
+        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    /** CDATA cannot hold "]]>"; it is split across two sections. */
+    private static String cdata(String s) {
+        return "<![CDATA[" + (s == null ? "" : s.replace("]]>", "]]]]><![CDATA[>")) + "]]>";
+    }
+
+    private static String label(Object level) {
+        String name = String.valueOf(level).toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
+        return name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    }
+
+    /** Scanner.generateReport: the given issues as a report file. XML uses
+     *  the element names of Burp's issue export (serialNumber, name, host,
+     *  path, severity, confidence, issueDetail, remediationDetail) so tools
+     *  that read one read the other; HTML is one section per issue. The
+     *  sidecar writes it itself, so it works wherever extensions run.
+     *  Requests and responses are not included. */
+    static void report(List<AuditIssue> issues, String format, java.nio.file.Path path) {
+        if (issues == null || path == null) throw new IllegalArgumentException("generateReport needs issues and a path");
+        StringBuilder b = new StringBuilder();
+        boolean xml = "XML".equals(format);
+        if (xml) b.append("<?xml version=\"1.0\"?>\r\n<issues burpVersion=\"WebProbe\" exportTime=\"").append(xmlText(new java.util.Date().toString())).append("\">\r\n");
+        else b.append("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Scan report</title></head><body>\n<h1>Scan report</h1>\n<p>").append(issues.size()).append(" issue(s)</p>\n");
+        int serial = 0;
+        for (AuditIssue i : issues) {
+            serial++;
+            String base = i.baseUrl() == null ? "" : i.baseUrl();
+            String origin = base, pathPart = "/";
+            int scheme = base.indexOf("://");
+            int slash = scheme < 0 ? -1 : base.indexOf('/', scheme + 3);
+            if (slash >= 0) { origin = base.substring(0, slash); pathPart = base.substring(slash); }
+            if (xml) {
+                b.append("  <issue>\r\n    <serialNumber>").append(serial).append("</serialNumber>\r\n")
+                 .append("    <name>").append(cdata(i.name())).append("</name>\r\n")
+                 .append("    <host ip=\"\">").append(xmlText(origin)).append("</host>\r\n")
+                 .append("    <path>").append(cdata(pathPart)).append("</path>\r\n")
+                 .append("    <location>").append(cdata(pathPart)).append("</location>\r\n")
+                 .append("    <severity>").append(xmlText(label(i.severity()))).append("</severity>\r\n")
+                 .append("    <confidence>").append(xmlText(label(i.confidence()))).append("</confidence>\r\n");
+                if (i.detail() != null && !i.detail().isEmpty()) b.append("    <issueDetail>").append(cdata(i.detail())).append("</issueDetail>\r\n");
+                if (i.remediation() != null && !i.remediation().isEmpty()) b.append("    <remediationDetail>").append(cdata(i.remediation())).append("</remediationDetail>\r\n");
+                b.append("  </issue>\r\n");
+            } else {
+                // Detail and remediation are the HTML an issue carries, as in Burp's report.
+                b.append("<h2>").append(serial).append(". ").append(xmlText(i.name())).append("</h2>\n<table>")
+                 .append("<tr><td>Severity</td><td>").append(xmlText(label(i.severity()))).append("</td></tr>")
+                 .append("<tr><td>Confidence</td><td>").append(xmlText(label(i.confidence()))).append("</td></tr>")
+                 .append("<tr><td>Host</td><td>").append(xmlText(origin)).append("</td></tr>")
+                 .append("<tr><td>Path</td><td>").append(xmlText(pathPart)).append("</td></tr></table>\n");
+                if (i.detail() != null && !i.detail().isEmpty()) b.append("<h3>Issue detail</h3>\n<div>").append(i.detail()).append("</div>\n");
+                if (i.remediation() != null && !i.remediation().isEmpty()) b.append("<h3>Remediation detail</h3>\n<div>").append(i.remediation()).append("</div>\n");
+            }
+        }
+        b.append(xml ? "</issues>\r\n" : "</body></html>\n");
+        try { java.nio.file.Files.writeString(path, b.toString(), java.nio.charset.StandardCharsets.UTF_8); }
+        catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+    }
+
+    static final List<burp.api.montoya.scanner.audit.AuditIssueHandler> ISSUE_HANDLERS = new CopyOnWriteArrayList<>();
+    private static Thread issueWatch;
+
+    private static String issueKey(AuditIssue i) {
+        return i.name() + "\n" + i.baseUrl() + "\n" + i.detail();
+    }
+
+    /** Scanner.registerAuditIssueHandler: the handler is told about every
+     *  issue that appears after it registers. WebProbe has no push channel
+     *  for issues, so one daemon thread reads the issue list once a second
+     *  while any handler is registered; issues listed before registration
+     *  are not reported. */
+    static synchronized Object issueHandler(burp.api.montoya.scanner.audit.AuditIssueHandler handler) {
+        Object registration = Bridge.register(ISSUE_HANDLERS, handler);
+        if (issueWatch == null) {
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (AuditIssue i : issues()) seen.add(issueKey(i));
+            issueWatch = new Thread(() -> {
+                while (true) {
+                    try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+                    try {
+                        // With no handler left the list is still read, so an
+                        // issue raised meanwhile is not replayed to a later one.
+                        for (AuditIssue i : issues()) {
+                            if (!seen.add(issueKey(i))) continue;
+                            for (var h : ISSUE_HANDLERS) {
+                                try { h.handleNewAuditIssue(i); }
+                                catch (Throwable t) { Logs.error("audit issue handler failed: " + Logs.trace(t)); }
+                            }
+                        }
+                    } catch (Throwable t) { /* the host is gone or busy; try again */ }
+                }
+            }, "audit-issue-watch");
+            issueWatch.setDaemon(true);
+            issueWatch.start();
+        }
+        return registration;
     }
 
     static <T> Object reg(List<T> l, T item) {

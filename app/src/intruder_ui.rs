@@ -647,7 +647,7 @@ fn install_attack(app: &mut App, state: Arc<RunState>) {
     // dragged widths, hidden columns and the sort when it changes shape.
     let columns = |r: &RunState| run::result_columns(r.sets, &r.settings);
     if app.intr_x.run.as_deref().map(columns) != Some(columns(&state)) {
-        app.intr_table = crate::table::TableState::new();
+        app.intr_table = crate::table::TableState::sorted();
     }
     app.intr_x.run = Some(state);
     app.intr_x.order_key = (usize::MAX, usize::MAX, false);
@@ -824,6 +824,8 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
         ui.add_enabled_ui(enc.enabled, |ui| {
             ui.add(egui::TextEdit::singleline(&mut enc.chars).desired_width(240.0).font(egui::TextStyle::Monospace));
         });
+        ui.checkbox(&mut enc.hex, "Payloads are hex: send the decoded bytes")
+            .on_hover_text("A payload such as 00ff41 is sent as the three bytes it names, without URL-encoding. A payload that is not valid hex is sent as text.");
         ui.add_space(10.0);
         // ---------------- Grep - Payloads ----------------
         heading(ui, "Grep - Payloads");
@@ -868,10 +870,7 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
 /// Column labels must be `&'static str`; each distinct label leaks once.
 fn intern(label: &str) -> &'static str {
     static TABLE: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-    let mut t = TABLE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap();
+    let mut t = TABLE.get_or_init(|| Mutex::new(HashMap::new())).lock();
     if let Some(s) = t.get(label) {
         return s;
     }
@@ -881,7 +880,7 @@ fn intern(label: &str) -> &'static str {
 }
 
 fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(String, u16, bool)) {
-    let mut reps = app.shared.repeaters.lock().unwrap();
+    let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
     reps.push(crate::net::RepTab {
         id,
@@ -1103,21 +1102,15 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
             match code {
                 0 => send_row_to_repeater(app, &r, &state.target),
                 1 => {
-                    app.comparer
-                        .items
-                        .push(String::from_utf8_lossy(&r.request).into_owned());
+                    app.comparer.push_bytes(&r.request);
                     crate::feedback::toast(
                         crate::feedback::Level::Success,
                         "Request sent to Comparer",
                     );
                 }
                 2 => {
-                    app.comparer.items.push(
-                        r.response
-                            .as_ref()
-                            .map(|b| String::from_utf8_lossy(b).into_owned())
-                            .unwrap_or_default(),
-                    );
+                    app.comparer
+                        .push_bytes(r.response.as_deref().unwrap_or_default());
                     crate::feedback::toast(
                         crate::feedback::Level::Success,
                         "Response sent to Comparer",

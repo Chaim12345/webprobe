@@ -2,13 +2,22 @@
 //! from the command line.
 //!
 //!     webprobe-headless proxy [--port N] [--project FILE] [--seconds N]
+//!                             [--bambda-filter FILE] [--bambda-column FILE]
+//!                             [--bambda-check FILE]
+//!         --bambda-check (proxy and scan) runs a Bambda passive scan check:
+//!         Java that returns an AuditResult for one exchange. What it raises
+//!         is reported as "Bambda generated issue".
 //!         Run the intercepting proxy (with the live passive scan) and print
 //!         one line per exchange. With --project, the history and issues are
 //!         saved to FILE when it stops (after N seconds, or on Ctrl+C /
-//!         end of standard input).
+//!         end of standard input). --bambda-filter keeps only the exchanges
+//!         a Bambda VIEW_FILTER script returns true for; --bambda-column
+//!         appends the value of a CUSTOM_COLUMN script as a last field
+//!         (R-16). A script that fails to compile or throws prints its
+//!         error to stderr and the run continues unfiltered.
 //!
-//!     webprobe-headless scan URL... [--crawl] [--speed fast|normal|thorough]
-//!                           [--report FILE.html|FILE.xml]
+//!     webprobe-headless scan URL... [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough]
+//!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print every
 //!         issue as one JSON object per line. --report also writes Burp's
 //!         HTML report or XML issue export, by the file's extension.
@@ -22,19 +31,40 @@
 //!
 //! Only point it at hosts you are authorised to test.
 
+use std::collections::HashMap;
 use std::io::BufRead;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--crawl] [--speed fast|normal|thorough] [--report FILE.html|FILE.xml]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
     std::process::exit(2)
+}
+
+/// The usage text after a line saying what was wrong with the command line.
+fn usage_because(problem: &str) -> ! {
+    eprintln!("webprobe-headless: {problem}");
+    usage()
+}
+
+/// What to say about arguments left over after every known option was
+/// taken: the first one is unknown, or (for `scan`) there is no URL.
+fn leftover_problem(args: &[String], wants_urls: bool) -> Option<String> {
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        return Some(format!("unknown option '{flag}'"));
+    }
+    match (wants_urls, args.first()) {
+        (true, None) => Some("no URL to scan".into()),
+        (false, Some(extra)) => Some(format!("unexpected argument '{extra}'")),
+        _ => None,
+    }
 }
 
 /// Burp puts its flags before the command word; accept that order too by
@@ -95,10 +125,12 @@ fn load_burp_configs(
     flags: &BurpFlags,
 ) -> (
     burp_config::ProxyListener,
+    burp_config::HttpOptions,
     burp_config::ApiConfig,
     Vec<scan_library::LibraryConfig>,
 ) {
     let mut listener = burp_config::ProxyListener::default();
+    let mut http = burp_config::HttpOptions::default();
     let mut api = burp_config::ApiConfig::default();
     let mut configs = Vec::new();
     let read = |path: &str| -> String {
@@ -114,7 +146,7 @@ fn load_burp_configs(
             std::process::exit(1);
         });
         let mut notes = Vec::new();
-        burp_config::apply_project_options(&json, &mut listener, &mut notes);
+        burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
         for n in notes {
             eprintln!("{f}: {n}");
         }
@@ -139,7 +171,7 @@ fn load_burp_configs(
             eprintln!("{f}: {n}");
         }
     }
-    (listener, api, configs)
+    (listener, http, api, configs)
 }
 
 /// Overlay the loaded scan configurations on the shared scan settings
@@ -154,14 +186,14 @@ fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConf
         eprintln!("not applied by WebProbe: {line}");
     }
     let slot = scan_config::shared_config(shared);
-    let base = slot.lock().unwrap().clone();
+    let base = slot.lock().clone();
     let applied = scan_library::apply(
         &refs,
         &base,
         shared.scan_speed.load(Ordering::SeqCst),
         shared.scan_accuracy.load(Ordering::SeqCst),
     );
-    *slot.lock().unwrap() = applied.config;
+    *slot.lock() = applied.config;
     shared.scan_speed.store(applied.speed, Ordering::SeqCst);
     shared
         .scan_accuracy
@@ -172,11 +204,44 @@ fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConf
 fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
     if i + 1 >= args.len() {
-        usage();
+        usage_because(&format!("option '{name}' needs a value"));
     }
     let v = args.remove(i + 1);
     args.remove(i);
     Some(v)
+}
+
+/// S-04: `--static-js` and `--static-js-seconds N` (Burp's
+/// `use_static_analysis` and `max_static_time_per_item`). Each is applied
+/// only when given, so a `--config-file` that sets them still counts.
+struct StaticJsOptions {
+    on: bool,
+    seconds: Option<u64>,
+}
+
+impl StaticJsOptions {
+    fn apply(&self, shared: &net::Shared) {
+        let slot = webprobe_core::scan_config::shared_config(shared);
+        let mut config = slot.lock();
+        if self.on {
+            config.static_js = true;
+        }
+        if let Some(seconds) = self.seconds {
+            config.static_js_seconds = seconds;
+        }
+    }
+}
+
+fn take_static_js(args: &mut Vec<String>) -> StaticJsOptions {
+    let on = take_flag(args, "--static-js");
+    let seconds = take_opt(args, "--static-js-seconds").map(|v| match v.parse::<u64>() {
+        Ok(n) if n <= webprobe_core::scan_config::MAX_STATIC_JS_SECONDS => n,
+        _ => usage_because(&format!(
+            "option '--static-js-seconds' needs a whole number from 0 to {}, got '{v}'",
+            webprobe_core::scan_config::MAX_STATIC_JS_SECONDS
+        )),
+    });
+    StaticJsOptions { on, seconds }
 }
 
 /// Consume both project aliases in their original order, including repeats.
@@ -220,28 +285,173 @@ fn issue_json(i: &scan::ScanIssue) -> String {
 }
 
 fn save_project(shared: &net::Shared, path: &str) -> Result<(), String> {
-    let data = project::ProjectData {
-        history: shared
-            .history
-            .snapshot()
-            .iter()
-            .map(project::ProjectHistory::from_entry)
-            .collect(),
-        issues: shared
-            .issues
-            .lock()
-            .unwrap()
-            .iter()
-            .map(project::ProjectIssue::from_issue)
-            .collect(),
-        ..Default::default()
-    };
+    // AR-02: everything the engine holds, not only history and issues.
+    let data = project::capture_engine(shared);
     project::save(std::path::Path::new(path), &data).map_err(String::from)
+}
+
+/// R-16: the Bambda filter and custom column of headless proxy mode. Rows are
+/// evaluated in bounded chunks; a script that fails to compile or throws is
+/// reported and the run continues, so a broken script never stops the proxy.
+struct BambdaPrint {
+    filter: Option<(Program, String)>,
+    column: Option<(Program, String)>,
+}
+
+/// Per-batch deadline: the same bound the desktop tables use.
+const BAMBDA_BATCH: Duration = Duration::from_secs(10);
+
+/// S-03: run a passive-check Bambda over `rows` and report what it raises
+/// as "Bambda generated issue". A failed run is reported and skipped; it
+/// never stops the proxy or the scan.
+fn bambda_check(shared: &net::Shared, check: &(Program, String), rows: &[net::HistEntry]) {
+    if rows.is_empty() {
+        return;
+    }
+    let (program, name) = check;
+    match webprobe_core::bambda_scan::run_passive(program, rows, BAMBDA_BATCH) {
+        Ok(report) => {
+            if report.row_errors > 0 || report.skipped > 0 {
+                eprintln!(
+                    "bambda check {name}: {} exchange(s) threw or returned no AuditResult, {} too large to check",
+                    report.row_errors, report.skipped
+                );
+            }
+            scan::add_passive_issues(shared, report.issues);
+        }
+        Err(e) => eprintln!("bambda check {name} failed: {e}"),
+    }
+}
+
+fn cell_text(cell: Option<&Cell>) -> String {
+    match cell {
+        Some(Cell::Text(text)) => text.clone(),
+        Some(Cell::Failed(error)) => format!("Error: {error}"),
+        None => String::new(),
+    }
+}
+
+impl BambdaPrint {
+    fn new(filter: Option<&str>, column: Option<&str>) -> Self {
+        Self {
+            filter: Self::load(filter, Kind::Filter),
+            column: Self::load(column, Kind::Column),
+        }
+    }
+
+    fn load(path: Option<&str>, kind: Kind) -> Option<(Program, String)> {
+        let path = path?;
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+        let source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(e) => {
+                eprintln!("bambda: cannot read {path}: {e}");
+                return None;
+            }
+        };
+        let (java, api) = match (
+            webprobe_core::paths::java(),
+            webprobe_core::paths::montoya_jar(),
+        ) {
+            (Ok(java), Ok(api)) => (java, api),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("bambda: {path} needs a JDK 17+ and the Montoya API jar: {e}");
+                return None;
+            }
+        };
+        match Program::compile(&java, &api, kind, &source, BAMBDA_BATCH) {
+            Ok(program) => Some((program, name)),
+            Err(e) => {
+                eprintln!("bambda: {path}: {e}");
+                None
+            }
+        }
+    }
+
+    /// The lines to print for these rows, in order.
+    fn render(&mut self, rows: &[net::HistEntry]) -> Vec<String> {
+        let mut out = Vec::new();
+        for chunk in rows.chunks(webprobe_core::bambda::MAX_TABLE_ROWS) {
+            let (exchanges, skipped) = webprobe_core::bambda_rows::history_rows(chunk);
+            for id in &skipped {
+                eprintln!("bambda: exchange {id} is larger than one batch; printed unfiltered");
+            }
+            let mut keep: Option<HashMap<u64, bool>> = None;
+            if let Some((program, name)) = self.filter.take() {
+                match program.apply(Kind::Filter, &exchanges, BAMBDA_BATCH) {
+                    Ok(outcome) => {
+                        if outcome.row_errors > 0 {
+                            eprintln!(
+                                "bambda filter {name}: {} row(s) threw; those rows are printed",
+                                outcome.row_errors
+                            );
+                        }
+                        keep = Some(
+                            outcome
+                                .verdicts
+                                .iter()
+                                .map(|(id, verdict)| (*id, *verdict != Verdict::Hide))
+                                .collect(),
+                        );
+                        self.filter = Some((program, name));
+                    }
+                    Err(e) => {
+                        eprintln!("bambda filter {name} failed: {e}; printing unfiltered")
+                    }
+                }
+            }
+            let mut cells: Option<HashMap<u64, String>> = None;
+            if let Some((program, name)) = self.column.take() {
+                match program.apply(Kind::Column, &exchanges, BAMBDA_BATCH) {
+                    Ok(outcome) => {
+                        if outcome.row_errors > 0 {
+                            eprintln!("bambda column {name}: {} row error(s)", outcome.row_errors);
+                        }
+                        cells = Some(
+                            outcome
+                                .cells
+                                .iter()
+                                .map(|(id, cell)| (*id, cell_text(Some(cell))))
+                                .collect(),
+                        );
+                        self.column = Some((program, name));
+                    }
+                    Err(e) => {
+                        eprintln!("bambda column {name} failed: {e}; no column from here")
+                    }
+                }
+            }
+            for entry in chunk {
+                if keep
+                    .as_ref()
+                    .is_some_and(|keep| keep.get(&entry.id) == Some(&false))
+                {
+                    continue;
+                }
+                let mut line = format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    entry.id,
+                    entry.method,
+                    net::history_host(entry),
+                    entry.path,
+                    entry.status
+                );
+                if let Some(cells) = &cells {
+                    line.push('\t');
+                    line.push_str(cells.get(&entry.id).map_or("", String::as_str));
+                }
+                out.push(line);
+            }
+        }
+        out
+    }
 }
 
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (listener, api, scan_configs) = load_burp_configs(&flags);
+    let (listener, http, api, scan_configs) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
     let default_port = if flags.config_files.is_empty() {
@@ -260,11 +470,29 @@ fn proxy(mut args: Vec<String>) {
     let project_file = take_project_file(&mut args);
     let seconds: Option<u64> =
         take_opt(&mut args, "--seconds").map(|s| s.parse().unwrap_or_else(|_| usage()));
-    if !args.is_empty() {
-        usage();
+    // R-16: the headless entry point applies the same Bambda filter and custom
+    // column the desktop tables do.
+    // Run as a service: with no terminal, standard input is closed (or
+    // /dev/null) from the start, and "stop on end of input" would end the
+    // proxy at once. --daemon stops only on SIGINT / SIGTERM (or --seconds).
+    let daemon = take_flag(&mut args, "--daemon");
+    // Scans started over the REST API in this mode need payloads too.
+    let collaborator = take_opt(&mut args, "--collaborator");
+    let bambda_filter = take_opt(&mut args, "--bambda-filter");
+    let bambda_column = take_opt(&mut args, "--bambda-column");
+    let bambda_check_file = take_opt(&mut args, "--bambda-check");
+    let static_js = take_static_js(&mut args);
+    if let Some(problem) = leftover_problem(&args, false) {
+        usage_because(&problem);
     }
     let shared = net::Shared::new();
+    static_js.apply(&shared);
+    webprobe_core::scan_config::shared_config(&shared)
+        .lock()
+        .http
+        .http2_enabled = http.http2_enabled;
     apply_scan_configs(&shared, &scan_configs);
+    let collab_pump = collaborator.map(|server| start_collaborator(&shared, &server));
     if api.enabled {
         // Burp serves the REST API from the running app; for the headless
         // binary that is the long-lived proxy mode. The key is never
@@ -282,7 +510,7 @@ fn proxy(mut args: Vec<String>) {
             }
         }
     }
-    *shared.api_config.lock().unwrap() = api;
+    *shared.api_config.lock() = api;
     shared.proxy_port.store(port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
     let started = Instant::now();
@@ -300,47 +528,60 @@ fn proxy(mut args: Vec<String>) {
     for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
         let _ = signal_hook::flag::register(sig, stdin_closed.clone());
     }
-    if seconds.is_none() {
+    if seconds.is_none() && !daemon {
         let flag = stdin_closed.clone();
         webprobe_core::util::spawn_contained("webprobe-headless", move || {
             for _ in std::io::stdin().lock().lines() {}
             flag.store(true, Ordering::SeqCst);
         });
     }
+    let mut printer = BambdaPrint::new(bambda_filter.as_deref(), bambda_column.as_deref());
+    let check = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck);
     let mut printed = 0usize;
+    // AR-06: the engine's wake-up call ends the wait below as soon as there
+    // is something new, instead of this loop looking every 200 ms.
+    let (woken_tx, woken) = std::sync::mpsc::channel::<()>();
+    shared.set_waker(Arc::new(move || {
+        let _ = woken_tx.send(());
+    }));
     loop {
-        // Copy the new rows out first: printing to a slow pipe must not hold
-        // the history lock every proxy thread needs to record.
-        let fresh: Vec<String> = {
-            let history = shared.history.snapshot();
-            let rows = history
-                .iter()
-                .skip(printed)
-                .map(|e| {
-                    format!(
-                        "{}\t{}\t{}\t{}\t{}",
-                        e.id,
-                        e.method,
-                        net::history_host(e),
-                        e.path,
-                        e.status
-                    )
-                })
-                .collect();
-            printed = history.len();
-            rows
-        };
-        for row in fresh {
-            println!("{row}");
+        // Only when there is something new: an idle proxy no longer copies
+        // its whole history five times a second.
+        if shared.history.len() != printed {
+            // Copy the new rows out first: printing to a slow pipe must not
+            // hold the history lock every proxy thread needs to record.
+            let (fresh, total) = {
+                let history = shared.history.snapshot();
+                let total = history.len();
+                (history.into_iter().skip(printed).collect::<Vec<_>>(), total)
+            };
+            printed = total;
+            for row in printer.render(&fresh) {
+                println!("{row}");
+            }
+            if let Some(check) = &check {
+                bambda_check(&shared, check, &fresh);
+            }
         }
         let done = stdin_closed.load(Ordering::SeqCst)
             || seconds.is_some_and(|s| started.elapsed() >= Duration::from_secs(s));
         if done {
             break;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        // The bound is for the end conditions, which are flags and a clock.
+        let _ = woken.recv_timeout(Duration::from_millis(200));
+        while woken.try_recv().is_ok() {}
     }
-    let issues = shared.issues.lock().unwrap().clone();
+    if let Some(pump) = collab_pump {
+        // One last poll and match before the issues are listed and saved.
+        pump.finish(Duration::from_secs(2));
+    }
+    // AR-05: live audits run on their own thread; let the last ones finish
+    // before the issues are listed and saved.
+    if !net::live_audit(&shared).wait_idle(Duration::from_secs(10)) {
+        eprintln!("some passive audits were still running after 10 s; their issues are not listed");
+    }
+    let issues = shared.issues.lock().clone();
     for i in &issues {
         eprintln!("issue: {}", issue_json(i));
     }
@@ -358,28 +599,79 @@ fn proxy(mut args: Vec<String>) {
     }
 }
 
+/// AR-02: start the engine's Collaborator worker for `server`
+/// (`webprobe_core::collab_pump`). Exits the process when the server cannot
+/// be registered with.
+fn start_collaborator(shared: &Arc<net::Shared>, server: &str) -> webprobe_core::collab_pump::Pump {
+    match webprobe_core::collab_pump::start(shared, server) {
+        Ok(pump) => {
+            eprintln!("Collaborator payloads use {}", pump.domain);
+            pump
+        }
+        Err(e) => {
+            eprintln!("--collaborator {server}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (_listener, _api, scan_configs) = load_burp_configs(&flags);
+    let (_listener, http, _api, scan_configs) = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
+    // AR-02: out-of-band checks need Collaborator payloads, which only the
+    // desktop app used to mint. Opt-in: the scan contacts this server.
+    let collaborator = take_opt(&mut args, "--collaborator");
+    let collaborator_wait: u64 = take_opt(&mut args, "--collaborator-wait")
+        .map(|s| s.parse().unwrap_or_else(|_| usage()))
+        .unwrap_or(10);
+    let bambda_check_file = take_opt(&mut args, "--bambda-check");
+    // AR-02: keep the scan as a project the desktop app can open.
+    let project_file = take_opt(&mut args, "--project");
+    // S-04: static JavaScript analysis (off unless asked for).
+    let static_js = take_static_js(&mut args);
     let speed = match take_opt(&mut args, "--speed").as_deref() {
         None | Some("normal") => 1,
         Some("fast") => 0,
         Some("thorough") => 2,
         Some(_) => usage(),
     };
-    if args.is_empty() || args.iter().any(|a| a.starts_with("--")) {
-        usage();
+    if let Some(problem) = leftover_problem(&args, true) {
+        usage_because(&problem);
     }
     let shared = net::Shared::new();
     shared.scan_speed.store(speed, Ordering::SeqCst);
+    // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
+    // too, not only in proxy mode.
+    webprobe_core::scan_config::shared_config(&shared)
+        .lock()
+        .http
+        .http2_enabled = http.http2_enabled;
     apply_scan_configs(&shared, &scan_configs);
+    static_js.apply(&shared);
+    // S-03: enabled active Bambda checks take part in this scan, so they
+    // are loaded before it starts.
+    let active_checks = webprobe_core::bambda_active::load_enabled(&shared);
+    if active_checks > 0 {
+        eprintln!("{active_checks} Bambda active scan check(s) loaded");
+    }
+    let pump = collaborator.map(|server| start_collaborator(&shared, &server));
     let started = Instant::now();
     scan::crawl_and_audit(&shared, &args, !crawl);
     // crawl_and_audit returns once the last item's audit has finished.
     shared.scan.wait_idle(None);
-    let issues = shared.issues.lock().unwrap().clone();
+    // S-03: the custom passive check sees every exchange the scan recorded.
+    if let Some(check) = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck) {
+        let mut seen = shared.history.snapshot();
+        seen.extend(shared.crawl_items.snapshot());
+        bambda_check(&shared, &check, &seen);
+    }
+    if let Some(pump) = pump {
+        eprintln!("waiting {collaborator_wait} s for Collaborator interactions");
+        pump.finish(Duration::from_secs(collaborator_wait));
+    }
+    let issues = shared.issues.lock().clone();
     for i in &issues {
         println!("{}", issue_json(i));
     }
@@ -388,12 +680,17 @@ fn scan_urls(mut args: Vec<String>) {
         issues.len(),
         started.elapsed().as_secs_f32()
     );
+    if let Some(path) = &project_file {
+        match save_project(&shared, path) {
+            Ok(()) => eprintln!("saved the scan to {path}"),
+            Err(e) => {
+                eprintln!("could not save {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(path) = report_file {
-        let format = if path.to_ascii_lowercase().ends_with(".xml") {
-            report::ReportFormat::Xml
-        } else {
-            report::ReportFormat::Html
-        };
+        let format = report::ReportFormat::for_path(&path);
         let options = report::ReportOptions {
             format,
             ..Default::default()
@@ -419,10 +716,7 @@ fn scan_urls(mut args: Vec<String>) {
 
 fn main() {
     webprobe_core::diagnostics::init_stderr();
-    webprobe_core::scan::register_scan_hooks();
-    webprobe_core::scan::register_task_ops();
-    webprobe_core::scan::register_type_checks();
-    webprobe_core::headless::register_browser_crawl();
+    webprobe_core::register_runtime();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         usage();
@@ -462,6 +756,78 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn hist_entry(id: u64) -> net::HistEntry {
+        net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "example.test".into(),
+            path: "/".into(),
+            status: "200".into(),
+            req_raw: webprobe_core::body::Body::from(&b"GET / HTTP/1.1\r\n\r\n"[..]),
+            ..net::HistEntry::default()
+        }
+    }
+
+    /// R-16: the two Bambda flags are consumed like every other option, and a
+    /// missing script file leaves the run unfiltered instead of aborting it.
+    #[test]
+    fn bambda_flags_are_consumed_and_a_broken_script_does_not_stop_the_run() {
+        let mut args = strings(&[
+            "--bambda-filter",
+            "f.bambda",
+            "--bambda-column",
+            "c.bambda",
+            "--seconds",
+            "2",
+        ]);
+        assert_eq!(
+            take_opt(&mut args, "--bambda-filter").as_deref(),
+            Some("f.bambda")
+        );
+        assert_eq!(
+            take_opt(&mut args, "--bambda-column").as_deref(),
+            Some("c.bambda")
+        );
+        assert_eq!(args, strings(&["--seconds", "2"]));
+
+        let missing = std::env::temp_dir().join("webprobe-r16-missing.bambda");
+        let mut print = BambdaPrint::new(Some(missing.to_str().unwrap()), None);
+        assert!(print.filter.is_none());
+        assert_eq!(
+            print.render(&[hist_entry(1), hist_entry(2)]),
+            vec![
+                "1\tGET\thttp://example.test\t/\t200".to_string(),
+                "2\tGET\thttp://example.test\t/\t200".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn bambda_cell_text_shows_values_and_row_errors() {
+        assert_eq!(cell_text(Some(&Cell::Text("fixture".into()))), "fixture");
+        assert_eq!(cell_text(Some(&Cell::Failed("boom".into()))), "Error: boom");
+        assert_eq!(cell_text(None), "");
+    }
+
+    #[test]
+    fn leftover_arguments_are_named() {
+        let unknown = strings(&["http://a.test/", "--bogus"]);
+        assert_eq!(
+            leftover_problem(&unknown, true).as_deref(),
+            Some("unknown option '--bogus'")
+        );
+        assert_eq!(
+            leftover_problem(&[], true).as_deref(),
+            Some("no URL to scan")
+        );
+        assert_eq!(leftover_problem(&strings(&["http://a.test/"]), true), None);
+        assert_eq!(leftover_problem(&[], false), None);
+        assert_eq!(
+            leftover_problem(&strings(&["extra"]), false).as_deref(),
+            Some("unexpected argument 'extra'")
+        );
     }
 
     #[test]
@@ -520,7 +886,7 @@ mod tests {
         .unwrap();
         let mut args = strings(&["--config-file", f.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
-        let (listener, _api, configs) = load_burp_configs(&flags);
+        let (listener, _http, _api, configs) = load_burp_configs(&flags);
         assert_eq!(listener.port, 9091);
         assert_eq!(configs.len(), 1);
         assert!(configs[0].tree.get("proxy").is_none());

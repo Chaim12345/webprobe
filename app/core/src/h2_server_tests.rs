@@ -1,10 +1,11 @@
 //! R-05: an in-process HTTP/2 client against the proxy listener (CONNECT,
 //! TLS with ALPN h2) and against the bare server role (hardening).
 
+use crate::sync::Mutex;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crate::h2::{Frame, PREFACE, parse_frame, write_frame};
@@ -93,7 +94,7 @@ fn upstream(shared: &Shared, release: Arc<Mutex<Option<mpsc::Receiver<()>>>>) ->
                         let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
                         let _ = tls.write_all(b"f\r\ndata: event 1\n\n\r\n");
                         let _ = tls.flush();
-                        let rx = release.lock().unwrap().take();
+                        let rx = release.lock().take();
                         if let Some(rx) = rx {
                             let _ = rx.recv_timeout(Duration::from_secs(30));
                         }
@@ -422,13 +423,13 @@ fn an_h2_response_can_be_intercepted_and_edited() {
     let shared = proxy();
     let port = upstream(&shared, Arc::new(Mutex::new(None)));
     shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.response_rules.lock().unwrap().enabled = true;
+    shared.response_rules.lock().update(|r| r.enabled = true);
     let editor = {
         let shared = shared.clone();
         std::thread::spawn(move || {
             let mut handled = 0;
             for _ in 0..3000 {
-                if let Some(item) = shared.queue.lock().unwrap().pop() {
+                if let Some(item) = shared.queue.lock().pop() {
                     let _ = item
                         .tx
                         .send(Some(item.edited.replace("original", "edited!!")));
@@ -446,6 +447,40 @@ fn an_h2_response_can_be_intercepted_and_edited() {
     let r = c.responses(&[1], |_, _| {});
     editor.join().unwrap();
     assert_eq!(r[0].1, b"<p>edited!!</p>");
+}
+
+/// F9 (#241): a request held by the intercept on an HTTP/2 stream leaves
+/// the queue when the client resets that stream, and is never forwarded.
+#[test]
+fn a_held_h2_request_is_released_when_its_stream_is_reset() {
+    let shared = proxy();
+    let port = upstream(&shared, Arc::new(Mutex::new(None)));
+    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept_rules.lock().clear();
+    let mut c = Client::new(connect(&shared, port, &[b"h2"]));
+    c.request(1, "GET", "/held", &format!("localhost:{port}"), None);
+    let wait_for = |want: usize| {
+        for _ in 0..500 {
+            if shared.queue.lock().len() == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    assert!(wait_for(1), "the HTTP/2 request was not held");
+    // RST_STREAM (type 3) on stream 1 with CANCEL (8).
+    c.io.write_all(&frame(3, 0, 1, &8u32.to_be_bytes()))
+        .unwrap();
+    c.io.flush().unwrap();
+    assert!(
+        wait_for(0),
+        "a held HTTP/2 request outlived the reset of its stream"
+    );
+    assert!(
+        shared.history.snapshot().is_empty(),
+        "the reset request was forwarded"
+    );
 }
 
 #[test]

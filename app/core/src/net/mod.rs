@@ -62,6 +62,8 @@ pub use upstream_conn::*;
 
 mod hist;
 pub use hist::*;
+mod live_audit;
+pub use live_audit::*;
 
 mod scan_hooks;
 mod send;
@@ -96,9 +98,7 @@ pub use ws::*;
 mod tls_client;
 pub use tls_client::*;
 
-mod attack;
 mod sni;
-pub use attack::*;
 #[cfg(test)]
 pub(crate) use sni::tls_sni_lab;
 pub use sni::{SniScope, sni_scope};
