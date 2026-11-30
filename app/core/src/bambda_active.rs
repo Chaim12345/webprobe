@@ -38,7 +38,7 @@ pub enum ActiveError {
     Compile(String),
     /// The compiled check did not start in the extension sidecar.
     #[error("{0}")]
-    Start(String),
+    Start(crate::ext_host::SidecarError),
 }
 
 const CLASS: &str = "WebProbeActiveBambda";

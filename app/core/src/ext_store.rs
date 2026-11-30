@@ -46,7 +46,7 @@ pub enum StoreError {
 pub enum StartError {
     /// The Java sidecar did not load the extension.
     #[error("{0}")]
-    Java(String),
+    Java(crate::ext_host::SidecarError),
     /// The process extension did not start or register.
     #[error(transparent)]
     Process(#[from] crate::ext_process::ProcessError),
