@@ -1,0 +1,271 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/ui/proxy.rs
+  - app/src/ui/history.rs
+  - app/src/history_filter.rs
+  - app/src/proxy_settings.rs
+  - app/src/msgpane.rs
+  - app/src/repeater_ops.rs
+  - app/src/ui/actions.rs
+
+flows:
+  - id: proxy.intercept-http
+    title: Intercept, edit, forward, and drop a held HTTP request
+    entry: Proxy > Intercept
+    preconditions:
+      - QA proxy footer is verified on port 6566.
+      - Use a disposable project and a controlled localhost origin only.
+      - Traffic-producing controls require an explicit local fixture request.
+    cases:
+      - id: proxy.intercept.toggle-and-single
+        status: not_run
+        actions:
+          - control: Intercept on/off
+            do: Toggle interception on, send one fixture request, then toggle off.
+            expect: Held count changes when a request is held; switching off releases queued traffic according to app behavior; indicator matches state.
+            risk: localhost_network
+          - control: request/response message editor
+            do: Inspect held request and response; edit only a harmless local test header; verify changed/raw content.
+            expect: Editor reflects selection and edits remain scoped to the held message.
+            risk: localhost_network
+          - control: Forward
+            do: Forward one held local HTTP item.
+            expect: Origin receives exactly one request and the queue removes only that item.
+            risk: localhost_network
+          - control: Forward dropdown > Forward all
+            do: Use two held local fixture requests and forward all.
+            expect: All queued items release once and held count reaches zero.
+            risk: localhost_network
+          - control: Drop
+            do: Drop one held local item.
+            expect: Client is not forwarded to origin; only selected item leaves queue.
+            risk: localhost_network
+          - control: Drop dropdown > Drop all
+            do: Drop a controlled local queue.
+            expect: Queue empties and origin receives none of the dropped requests.
+            risk: localhost_network
+          - control: held request context actions
+            do: Inspect Copy, edit/apply, and Send to Repeater where present; do not forward a changed request except to loopback.
+            expect: Copy preserves bytes; apply updates held item; Repeater receives selected message.
+            risk: localhost_network
+      - id: proxy.intercept-websocket
+        status: not_run
+        actions:
+          - control: Intercept client-to-server / server-to-client messages
+            do: Toggle each direction independently with a loopback WebSocket fixture.
+            expect: Only selected direction is held.
+            risk: localhost_network
+          - control: Only intercept in-scope messages
+            do: Toggle with explicit loopback scope and verify in/out-of-scope behavior.
+            expect: Out-of-scope messages are not held when enabled.
+            risk: localhost_network
+          - control: Forward / Drop single WebSocket item and Forward all / Drop all
+            do: Exercise each action with benign local messages and ping/pong control frames.
+            expect: Queue and origin/client observations match each action.
+            risk: localhost_network
+          - control: edit/apply WebSocket payload
+            do: Edit a benign fixture message and apply.
+            expect: Forwarded message contains the edit; unselected messages remain unchanged.
+            risk: localhost_network
+
+  - id: proxy.http-history
+    title: Filter, sort, select, inspect, annotate, and route HTTP history
+    entry: Proxy > HTTP history
+    preconditions:
+      - Seed one or more localhost-only requests through the QA proxy.
+    cases:
+      - id: proxy.history.filter-table
+        status: observed_pass
+        actions:
+          - control: Filter settings disclosure
+            do: Expand/collapse settings; inspect hide/show MIME groups, status groups, regex, in-scope-only, and revert controls.
+            expect: Expanded settings remain usable and selected filter state is summarized.
+            risk: ui_only
+          - control: Search
+            do: Type a present substring, absent substring, invalid regex when regex is enabled, and clear.
+            expect: Match count and rows update; invalid regex is surfaced without crash; clearing restores rows.
+            risk: ui_only
+          - control: Method / status / MIME filters
+            do: Apply each criterion separately, combine criteria, and restore defaults.
+            expect: Rows match all active criteria and counter reflects visible/total rows.
+            risk: ui_only
+          - control: Hide / Show method, status, MIME, HTML, Script, XML, CSS, Other text, Images, Flash, Other binary
+            do: Toggle each filter option in an isolated sequence; use Show all, Hide all, and Revert changes.
+            expect: Visible rows follow filter selection; Show all/Hide all/Revert have documented scope and do not delete history.
+            risk: ui_only
+          - control: in-scope-only and regex switches
+            do: Toggle with zero rules and then with a loopback rule; test a valid and invalid regex.
+            expect: In-scope-only has a clear empty result with no scope rules; regex matching does not panic.
+            risk: ui_only
+          - control: column chooser
+            do: Hide then restore every column; resize and reorder if supported.
+            expect: Chosen columns disappear/reappear; labels and row data stay aligned.
+            risk: ui_only
+          - control: column sort headers
+            do: Sort ascending/descending by supported headers and verify stable row order.
+            expect: Sort indicator and ordering agree; selection remains attached to the correct request.
+            risk: ui_only
+          - control: row selection, Ctrl/Shift multi-selection, keyboard row navigation
+            do: Select one row, move selection with arrows, then select a range with modifiers.
+            expect: Request/response panes follow the active row and multi-selection state is visible.
+            risk: ui_only
+          - control: table scroll and horizontal scroll
+            do: Scroll through a populated local fixture table and inspect last columns.
+            expect: Rows and all columns remain reachable; scroll position does not alter records.
+            risk: ui_only
+          - control: Clear history
+            do: Use only in a disposable project after saving evidence.
+            expect: History is emptied; project and unrelated user data remain untouched.
+            risk: destructive_gated
+        evidence:
+          - qa/mcp-uat-shots/60-proxy-filter-empty.png
+          - qa/mcp-uat-shots/61-proxy-filter-restored.png
+
+      - id: proxy.history.message-inspector
+        status: partially_exercised
+        actions:
+          - control: Request / Response pane selection
+            do: Select a captured request and inspect both panes.
+            expect: Correct message is associated with selected row.
+            risk: ui_only
+          - control: Pretty / Raw / Hex / Headers / Params / Render views
+            do: Open each view supported by the message type; compare content and switch back.
+            expect: Raw contains bytes/text, Hex shows byte and ASCII columns, Headers/Params parse fields, Render is safe for captured content.
+            risk: ui_only
+          - control: wrap and newline markers
+            do: Toggle wrap and visible line-ending controls.
+            expect: Wrapping/markers change presentation only.
+            risk: ui_only
+          - control: message search, case sensitivity, previous/next, highlight count
+            do: Search for present and absent terms; toggle case; cycle hits; clear query.
+            expect: Hit count and navigation are consistent and clearing removes highlights.
+            risk: ui_only
+          - control: editor font-size controls
+            do: Increase/decrease font and restore default.
+            expect: Text size changes without changing message content.
+            risk: ui_only
+          - control: edit message / Apply changes / Remove / Cancel
+            do: Use a disposable local request; apply one harmless edit, then verify Cancel leaves an edit unapplied and Remove deletes only the chosen edit/parameter.
+            expect: Apply changes updates the intended request fields; Cancel discards pending edit; Remove affects only the selected field.
+            risk: temporary_project_write
+          - control: Inspector / Notes / collapse dock
+            do: Expand request attributes, request headers, response headers; switch to Notes, type a note, switch/collapse and reopen.
+            expect: Inspector sections expand; notes persist with selected history entry; dock selection is preserved.
+            risk: temporary_project_write
+          - control: splitter between history and detail; vertical detail splitters
+            do: Drag each splitter up/down or left/right and back.
+            expect: Panes resize within sensible minimums and remain usable.
+            risk: ui_only
+        evidence:
+          - qa/mcp-uat-shots/51-request-raw.png
+          - qa/mcp-uat-shots/52-request-hex.png
+          - qa/mcp-uat-shots/58-proxy-response-raw-recheck.png
+          - qa/mcp-uat-shots/59-proxy-response-hex-recheck.png
+          - qa/mcp-uat-shots/85-fresh-response-raw.png
+          - qa/mcp-uat-shots/86-fresh-response-hex.png
+        known_history:
+          - "Proxy Response > Raw appeared blank in an earlier capture. Rechecked on an existing row (58/59) and again on a fresh seeded row on 2026-11-30 (85/86): Pretty, Raw, and Hex all render. Closed unless it recurs."
+
+      - id: proxy.history.context-actions
+        status: not_run
+        actions:
+          - control: Send to Repeater / Send to Intruder
+            do: Route selected localhost request to each tool and verify request bytes, target, and selected tab.
+            expect: Destination tool receives the selected request; no request is sent until its explicit Send/Start action.
+            risk: temporary_project_write
+          - control: Open browser
+            do: Open only a localhost URL with isolated browser profile.
+            expect: Browser navigates to the selected local URL through QA proxy.
+            risk: localhost_network
+          - control: Create CSRF proof / Copy / Copy HTML
+            do: Generate or copy only from local fixture data; inspect copied artifact in a scratch field.
+            expect: Generated proof refers to selected request and clipboard contains expected text/HTML.
+            risk: ui_only
+          - control: open history in separate window, filter it, copy, close
+            do: Open the separate history view, search, copy a selected entry, close.
+            expect: Separate view selection/filter behaves independently and close preserves main history.
+            risk: ui_only
+          - control: Engagement tools context submenu
+            do: Open it from a selected local history row and run only local-content actions.
+            expect: Tools receive the correct host/path selection.
+            risk: ui_only
+          - control: Highlight color / None
+            do: Apply each available highlight and clear with None.
+            expect: Row color changes and clears without changing request data.
+            risk: temporary_project_write
+          - control: delete selected row(s)
+            do: Delete only disposable fixture rows after confirming the selection.
+            expect: Only selected rows disappear.
+            risk: destructive_gated
+
+      - id: proxy.websocket-history
+        status: not_run
+        actions:
+          - control: WebSockets history selection
+            do: Select incoming, outgoing, and control-frame rows from a local WebSocket fixture.
+            expect: Selected message and direction are shown.
+            risk: localhost_network
+          - control: WebSocket filter query
+            do: Test text, negative, regex, case-sensitive, in-scope-only, hide-incoming, hide-outgoing, and hide-ping/pong/close.
+            expect: Rows follow filter state; invalid regex safely produces no match or validation feedback.
+            risk: ui_only
+          - control: WebSocket message editor and Forward/Drop
+            do: Edit/apply and forward/drop selected local messages; exercise send-to-Repeater.
+            expect: Only the selected message is changed, forwarded, dropped, or routed.
+            risk: localhost_network
+
+  - id: proxy.match-replace-settings
+    title: Proxy rules, listeners, certificate, WebSocket and upstream settings
+    entry: Proxy > Match and replace or Proxy settings gear
+    cases:
+      - id: proxy.match-replace
+        status: not_run
+        actions:
+          - control: request and response rule tables
+            do: Add a rule, enable/disable it, edit match/replace text, choose match type and operator, move Up/Down, remove it, and restore original rules.
+            expect: Rule order/enabled state and request-versus-response side are preserved.
+            risk: temporary_project_write
+          - control: test rule application
+            do: Use only a single localhost request with a harmless marker; inspect recorded request/response.
+            expect: Only matching local fixture is rewritten and event log identifies the applied rule.
+            risk: localhost_network
+          - control: request/response pass-through and WebSocket match/replace
+            do: Toggle pass-through and WebSocket rules with local fixtures.
+            expect: Matching behavior follows the active rule and can be restored.
+            risk: localhost_network
+      - id: proxy.listener-certificate-upstream
+        status: not_run
+        actions:
+          - control: Listen on / Restart listener
+            do: Verify current port first; change only to an unused QA-owned loopback port; restart and restore 6566.
+            expect: Footer reports the active bound address; bind failure is explicit and does not claim listening.
+            risk: destructive_gated
+          - control: listener table
+            do: Inspect/add/edit/remove a listener on loopback only; restore original list.
+            expect: Listener status and configuration match the row.
+            risk: destructive_gated
+          - control: Export CA certificate
+            do: Export to a temporary QA directory; validate PEM; clean up only after confirmation.
+            expect: File is created at the selected path and certificate matches the active local CA.
+            risk: destructive_gated
+          - control: interception rules
+            do: Add, reorder, enable, edit, and remove loopback-only rules; restore defaults.
+            expect: Rules compose in displayed order and apply only to matching fixture traffic.
+            risk: temporary_project_write
+          - control: WebSocket interception direction/scope/extension-header options
+            do: Toggle each option independently; verify with a local WebSocket fixture.
+            expect: Direction, scope, and header handling match the chosen options.
+            risk: localhost_network
+          - control: streaming response options
+            do: Inspect/toggle with a local streaming fixture.
+            expect: Streamed response and history details remain consistent.
+            risk: localhost_network
+          - control: upstream proxy options
+            do: Configure only an explicitly approved local upstream test proxy; then restore.
+            expect: Traffic routes only to the configured local upstream and errors are surfaced.
+            risk: network_gated
+          - control: Learn more / Open browser
+            do: Do not follow external links; if browser launch is needed, target loopback.
+            expect: Learn more is recognized as external; browser uses isolated local profile.
+            risk: network_gated

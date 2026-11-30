@@ -1,0 +1,241 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/ui/views.rs
+  - app/src/tools.rs
+  - app/src/organizer.rs
+  - app/src/logger.rs
+  - app/src/cookie_jar.rs
+  - app/core/src/net/session.rs
+
+flows:
+  - id: logger.capture
+    title: Capture proxied traffic in the Logger, filter it, inspect it, and export it
+    entry: Logger
+    preconditions:
+      - At least one request already proxied in the current project.
+      - Export writes a file; target a fresh QA temporary path.
+    cases:
+      - id: logger.table
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/67-logger-seeded-rows.png
+          - qa/mcp-uat-shots/68-logger-filter-echo.png
+        actions:
+          - control: search field
+            do: Filter by host, path, and method; clear the field.
+            expect: Rows narrow to matches and restore on clear without deleting entries.
+            risk: ui_only
+          - control: Logging on toggle
+            do: Toggle off, send one fixture request, toggle on, and send another.
+            expect: No new row is captured while logging is off; capture resumes when on; state is visually explicit.
+            risk: localhost_network
+          - control: Clear log
+            do: Clear in a disposable project, then generate one new request.
+            expect: Rows empty and new traffic is captured again; history in other tools is unaffected.
+            risk: destructive_gated
+          - control: Export > Save to
+            do: Set a QA temporary folder path.
+            expect: The chosen folder is used for the next export and is shown in the menu.
+            risk: ui_only
+          - control: Export as CSV
+            do: Export the current log to a fresh QA path and open the file.
+            expect: CSV columns match Time, Tool, Method, Host, Path, Status code, Length, MIME type and contain one row per visible entry.
+            risk: destructive_gated
+          - control: table headers and row scrolling
+            do: Scroll a long log and inspect each column.
+            expect: Values align with headers; long paths are readable or truncated consistently; no column drifts.
+            risk: ui_only
+          - control: empty state
+            do: Open Logger with no captured traffic.
+            expect: '"Logger is empty" is shown instead of a blank or broken table.'
+            risk: ui_only
+        known_history:
+          - "2026-11-30: filtering by 'echo' returned Scanner rows whose visible columns do not contain the term (the match was in the captured body), so the field searches message content, not only the columns."
+      - id: logger.row-detail
+        status: not_run
+        actions:
+          - control: row selection
+            do: Select several rows in sequence.
+            expect: Detail pane follows the selected row and the row highlight is unambiguous.
+            risk: ui_only
+          - control: context menu Copy URL
+            do: Copy the selected row URL and paste into a scratch field.
+            expect: Clipboard contains the exact scheme/host/path of the selected row.
+            risk: ui_only
+          - control: context menu Copy as curl command (bash)
+            do: Copy and inspect the generated command.
+            expect: Command reproduces method, URL, and headers of the selected request and shell-quotes values.
+            risk: ui_only
+          - control: Request / Response tabs
+            do: Open both tabs for a retained row.
+            expect: Tabs show the captured bytes for that row; the "message no longer retained" notice appears only for evicted entries.
+            risk: ui_only
+          - control: eviction notice
+            do: Scroll to an old row after a long capture session.
+            expect: Evicted rows explain that the message is no longer retained and do not show another row's content.
+            risk: ui_only
+
+  - id: organizer.collections
+    title: Organize messages into collections and manage collection metadata
+    entry: Organizer
+    preconditions:
+      - Logger or Proxy history has at least two captured messages to move.
+    cases:
+      - id: organizer.collections
+        status: not_run
+        actions:
+          - control: Collections rail (Inbox and collections)
+            do: Select Inbox, create a collection, select it, then return to Inbox.
+            expect: Rail selection drives the content pane and Inbox always remains available.
+            risk: temporary_project_write
+          - control: new collection (+) / Create collection
+            do: Create a named collection; cancel a second attempt.
+            expect: Named collection appears once; Cancel creates nothing.
+            risk: temporary_project_write
+          - control: Search
+            do: Search within the selected collection and in Inbox.
+            expect: Matching items remain and non-matching items are hidden without being moved or deleted.
+            risk: ui_only
+          - control: Rename collection
+            do: Rename a QA collection; test an empty name.
+            expect: New name propagates to the rail; empty names are rejected with an explanation.
+            risk: temporary_project_write
+          - control: Duplicate collection
+            do: Duplicate a collection containing items.
+            expect: Copy appears with the same items and notes, and editing the copy does not change the original.
+            risk: temporary_project_write
+          - control: Delete collection
+            do: Delete a disposable collection and read the dialog text.
+            expect: Dialog states items move to Inbox; after delete the collection is gone and its items remain in Inbox.
+            risk: destructive_gated
+          - control: Share collection
+            do: Open Share collection, inspect the export text, and Copy to clipboard.
+            expect: Dialog explains the export is for sending to another person; clipboard receives the full share text; Close changes nothing.
+            risk: ui_only
+          - control: About / Contents tabs and description
+            do: Switch tabs, edit the description, leave and return.
+            expect: Description persists per collection; Contents shows only that collection's items.
+            risk: temporary_project_write
+      - id: organizer.items
+        status: not_run
+        actions:
+          - control: item table (Time / Item / Notes)
+            do: Inspect items with long notes and scroll.
+            expect: Rows align, notes are attributable to the right item, and order is stable.
+            risk: ui_only
+          - control: Notes editor
+            do: Add a note to one item, reselect, and verify another item has no note.
+            expect: Notes are per item and persist across selection changes.
+            risk: temporary_project_write
+          - control: Move to collection
+            do: Move an Inbox item into a QA collection.
+            expect: Item disappears from Inbox and appears once in the target collection.
+            risk: temporary_project_write
+          - control: Copy to collection
+            do: Copy an item into a second collection.
+            expect: Both collections contain the item and the original is unchanged.
+            risk: temporary_project_write
+          - control: item Request / Response
+            do: Open both views for a moved item.
+            expect: Captured bytes are preserved through move/copy.
+            risk: ui_only
+          - control: delete item
+            do: Delete one disposable item.
+            expect: Only that item is removed from the current collection.
+            risk: destructive_gated
+
+  - id: sessions.handling
+    title: Session handling rules, cookie jar, and macros
+    entry: View menu > Sessions (also Settings > Sessions)
+    preconditions:
+      - A local fixture that sets a cookie and a second endpoint that echoes it.
+      - Macro steps built only from fixture requests.
+    cases:
+      - id: sessions.rules
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/71-settings-session-rule-clipped.png
+          - qa/mcp-uat-shots/72-settings-session-rule-wide.png
+          - qa/mcp-uat-shots/75-settings-session-rule-removed.png
+        actions:
+          - control: "+ session rule"
+            do: Add a rule and inspect the default row.
+            expect: A new disabled/enabled row appears with name, action, host match, value, and tool scope controls.
+            risk: temporary_project_write
+          - control: rule enabled checkbox and name
+            do: Disable a rule, rename it, and re-enable it.
+            expect: Disabled rules are not applied; names are unique enough to identify the rule and persist.
+            risk: temporary_project_write
+          - control: action list (set header / set cookie / use cookie / use cookie jar / run macro / check session / post-request macro / invoke extension)
+            do: Select each action and observe the value control.
+            expect: 'Value control matches the action (header "Name: value", cookie "name=value", macro selector, extension actions, or no value for cookie jar).'
+            risk: ui_only
+          - control: host match
+            do: Set a fixture host pattern and a non-matching pattern; send fixture requests.
+            expect: The rule applies only to matching hosts.
+            risk: localhost_network
+          - control: Tools scope checkboxes
+            do: Tick one tool at a time and send a request from that tool and from an unticked tool.
+            expect: The rule affects only ticked tools.
+            risk: localhost_network
+          - control: check session expression + Match indicates invalid/valid session
+            do: Configure a check for a fixture response marker and exercise both radio meanings.
+            expect: The rule triggers exactly when the marker and radio agree and reports the outcome in the event log.
+            risk: localhost_network
+          - control: Remove
+            do: Remove a disposable rule.
+            expect: Only that rule disappears; other rules and the cookie jar remain.
+            risk: temporary_project_write
+          - control: rule ordering
+            do: Add two rules that set the same header and reorder if supported.
+            expect: Applied order matches the displayed order and the effective value is predictable.
+            risk: temporary_project_write
+        known_findings:
+          - "2026-11-30: at the default Settings window width (1040 px) the session-rule row overflows its pane. The Remove button is clipped and unreachable, and the cookie-jar tool checkbox for Target is cut off. Dragging the window wider (about 1560 px) restores both. The row does not wrap or scroll horizontally."
+      - id: sessions.cookie-jar
+        status: not_run
+        actions:
+          - control: monitor tools checkboxes
+            do: Tick only Proxy, send a fixture response with Set-Cookie, then send one from an unticked tool.
+            expect: Only ticked tool traffic updates the jar.
+            risk: localhost_network
+          - control: apply-to tools checkboxes
+            do: Tick only Repeater and send a fixture request that echoes cookies.
+            expect: Cookies are attached only for ticked tools.
+            risk: localhost_network
+          - control: cookie table (Domain / Path / Name / Value / Secure / Expires)
+            do: Inspect a cookie set by the fixture and scroll a multi-cookie jar.
+            expect: Values match the Set-Cookie attributes and expired/secure flags are represented correctly.
+            risk: ui_only
+          - control: per-cookie remove
+            do: Remove one cookie.
+            expect: Only that cookie disappears and later requests no longer send it.
+            risk: temporary_project_write
+          - control: Clear cookie jar
+            do: Clear in a disposable project.
+            expect: Table empties, cookie count reads zero, and subsequent requests carry no jar cookies.
+            risk: destructive_gated
+      - id: sessions.macros
+        status: not_run
+        actions:
+          - control: macro name + Save macro
+            do: Save a new macro; save again under the same name with changed steps.
+            expect: New name creates one entry; saving an existing name updates it instead of duplicating.
+            risk: temporary_project_write
+          - control: Add step from selected history item
+            do: Select a fixture request in Proxy history and add it as a step.
+            expect: Button is disabled without a selected history item; with one, the step text is appended in order.
+            risk: temporary_project_write
+          - control: macro editor (### separators, https marker, derive=)
+            do: Edit steps with a ### separator, an https step, and a derive= parameter list.
+            expect: Hint text documents the syntax and the editor preserves it exactly.
+            risk: ui_only
+          - control: Test macro
+            do: Run a two-step local macro and inspect the per-step results.
+            expect: Each step reports request/response outcome; a failed step is identified without hiding earlier results.
+            risk: localhost_network
+          - control: macro list run / load into editor / x
+            do: Run a saved macro, load it back into the editor, then delete a disposable macro.
+            expect: Run executes the saved steps, load restores the saved text, x removes only that macro.
+            risk: localhost_network

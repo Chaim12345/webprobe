@@ -1,0 +1,89 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/collaborator_ui.rs
+  - app/src/collaborator.rs
+  - app/src/interactsh.rs
+  - app/src/ui/mod.rs
+
+flows:
+  - id: collaborator.client
+    title: Generate out-of-band payloads, collect interactions, and inspect them
+    entry: Collaborator
+    preconditions:
+      - A disposable project.
+      - Public interactsh registration is an external service; use it only when the QA lead approves that egress.
+      - The loopback HTTP/DNS listeners see this machine only.
+    cases:
+      - id: collaborator.onboarding
+        status: not_run
+        actions:
+          - control: onboarding panel (Get started / Learn more)
+            do: Open the tab before first use; read the onboarding text; press Get started.
+            expect: Onboarding explains public servers versus loopback listeners; Get started reveals the polling bar and server settings; Learn more is explicitly external.
+            risk: ui_only
+          - control: polling bar (Copy to clipboard / payload field / Include Collaborator server location / Poll now / settings gear)
+            do: Generate one payload, copy it, toggle the server-location inclusion, and poll.
+            expect: Copy places the current payload on the clipboard; the inclusion toggle changes the generated string; Poll now refreshes without duplicating interactions.
+            risk: network_gated
+      - id: collaborator.server
+        status: not_run
+        actions:
+          - control: Collaborator server (interactsh) server field and Public list
+            do: Inspect the public server list; do not activate a public server without approval. Optionally register an approved private server.
+            expect: Choosing a server and pressing Use server shows Registering..., then the assigned domain; failures surface the server error text.
+            risk: network_gated
+          - control: Stop
+            do: Stop an active registration.
+            expect: Server becomes inactive, payload hints revert to local-only, and polling stops.
+            risk: network_gated
+          - control: Auth token
+            do: Enter a token for a private server; verify masking and that the field is disabled while a server is active.
+            expect: Token is masked, sent only to the configured server, and retained for the session.
+            risk: network_gated
+          - control: Poll every / Keep interactions for
+            do: Change the poll interval within 1 s to 3600 s and retention within 0 to 10080 minutes, including 0 = ever.
+            expect: Values are enforced and reflected in registration/polling behaviour.
+            risk: ui_only
+          - control: registration status and error labels
+            do: Observe while idle, registering, active, and after a forced failure (bad host).
+            expect: Status names the active server or shows a concrete error; no false "registered" state.
+            risk: network_gated
+      - id: collaborator.local-listeners
+        status: not_run
+        actions:
+          - control: HTTP listener port / Start HTTP / Stop HTTP
+            do: Start on an unused loopback port, send a local request to a generated HTTP payload, then stop the listener.
+            expect: Status shows 127.0.0.1:port while running; the request appears as an interaction with method, target, version, and headers; Stop releases the port.
+            risk: localhost_network
+          - control: DNS listener port / Start DNS / Stop DNS
+            do: Start on an unused local port, issue a local DNS query for a generated payload name, then stop.
+            expect: The query is recorded as a DNS interaction; stopping releases the port and status clears.
+            risk: localhost_network
+          - control: listener error path
+            do: Attempt to start a listener on a port already bound by another process.
+            expect: A concrete bind error is shown and the listener is not reported as running.
+            risk: localhost_network
+          - control: Generated payloads (Generate payload / copy HTTP / copy DNS)
+            do: Generate several payloads; copy each form; check the retained count and the 500-item cap message.
+            expect: Each payload is unique, both copies match the displayed URL/name, and the cap is enforced with the oldest evicted.
+            risk: ui_only
+      - id: collaborator.interactions
+        status: not_run
+        actions:
+          - control: interactions table (Time / Type / Payload / Source IP address / Comment)
+            do: Collect at least one HTTP and one DNS interaction from the local listeners; sort and scroll.
+            expect: Each row maps to one interaction and columns reflect its protocol and source.
+            risk: ui_only
+          - control: interaction row selection and detail tabs (Description / Request to Collaborator / Response from Collaborator)
+            do: Select an HTTP interaction, inspect all three detail tabs, then select a DNS interaction.
+            expect: Details belong to the selected row; HTTP shows request line, headers, and returned body; DNS shows the query/answer semantics.
+            risk: ui_only
+          - control: Comment / Notes on an interaction
+            do: Add a comment to one interaction and reselect it later.
+            expect: Comment persists with that interaction and does not leak to other rows.
+            risk: temporary_project_write
+          - control: clear interactions / clear payload log
+            do: Use only in a disposable project; clear and verify new interactions still arrive.
+            expect: Existing rows are removed, listeners keep running, and new interactions repopulate the table.
+            risk: destructive_gated

@@ -1,0 +1,185 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/tools.rs
+  - app/src/ext_menu.rs
+  - app/src/bambda_ui.rs
+  - app/src/ui/views.rs
+  - app/src/ai.rs
+
+flows:
+  - id: extensions.installed
+    title: Inspect, load, order, and remove extensions
+    entry: Extensions > Installed
+    preconditions:
+      - Extension loading executes third-party code; only use a reviewed local extension or the bundled catalogue.
+      - A disposable data directory is recommended because loading changes the install list.
+    cases:
+      - id: extensions.installed
+        status: not_run
+        actions:
+          - control: system impact bar (Total estimated system impact)
+            do: Read with no extensions and after loading one.
+            expect: Impact reads None when empty and increases with the loaded extension; explanation matches the table.
+            risk: ui_only
+          - control: extension table (Loaded / Type / Name / Hooks)
+            do: Inspect an empty list then a list with one loaded extension; scroll a long list.
+            expect: One row per extension, type reflects the runtime (Rust/Java/Process), and hooks summarize registered capabilities.
+            risk: ui_only
+          - control: Add
+            do: Inspect the Add menu and cancel without selecting a file.
+            expect: Add exposes the supported types; Cancel leaves the list unchanged and runs no code.
+            risk: code_execution_gated
+          - control: Remove
+            do: Remove a disposable extension.
+            expect: Only the selected extension unloads; its menu items and hooks disappear.
+            risk: code_execution_gated
+          - control: Up / Down
+            do: Reorder two disposable extensions.
+            expect: Load/registration order follows the table and is restored on restart.
+            risk: code_execution_gated
+          - control: Details / Output / Errors
+            do: Select an extension and open each tab, including one that writes output or fails to load.
+            expect: Details describes the extension; Output shows its log lines; Errors shows load/runtime failures without hiding the extension row.
+            risk: ui_only
+          - control: Retry / Forget on a failed row
+            do: Retry a failed load, then Forget it.
+            expect: Retry re-attempts once and reports the same concrete error; Forget removes only the failed entry.
+            risk: code_execution_gated
+          - control: per-extension enabled checkbox
+            do: Disable and re-enable a loaded extension.
+            expect: Disabled extension hooks stop firing and re-enabling restores them without a restart.
+            risk: code_execution_gated
+      - id: extensions.store
+        status: not_run
+        actions:
+          - control: BApp Store catalogue table (Name / Type / Requires / Detail)
+            do: Open the store and scroll the catalogue.
+            expect: Catalogue rows are readable; Requires names dependencies or is empty; detail explains what the extension does.
+            risk: ui_only
+          - control: Install
+            do: Inspect the enabled state for an entry with unmet requirements; install only a reviewed catalogue entry.
+            expect: Entries with unmet dependencies are disabled with an explanation; an approved install starts in the background and appears in Installed.
+            risk: code_execution_gated
+          - control: catalogue write failure notice
+            do: Run with an unwritable WEBPROBE_EXTENSIONS_DIR or WEBPROBE_DATA_DIR.
+            expect: Store explains that the catalogue could not be written and does not silently show an empty list.
+            risk: ui_only
+      - id: extensions.apis
+        status: not_run
+        actions:
+          - control: APIs page
+            do: Read the page and its links.
+            expect: Text describes the extension API surface without claiming live execution.
+            risk: ui_only
+      - id: extensions.bchecks
+        status: not_run
+        actions:
+          - control: BChecks table
+            do: Inspect with no checks, then with a reviewed local .bcheck loaded.
+            expect: '"No BChecks loaded." appears when empty; loaded checks show name, severity, and enabled state.'
+            risk: ui_only
+          - control: Load with File path
+            do: Load a small reviewed .bcheck; try a non-existent path and an over-1 MiB file.
+            expect: 'A valid check is added; missing files are rejected; oversize files log "BCheck not loaded: the file is over the 1 MiB limit".'
+            risk: code_execution_gated
+          - control: Remove
+            do: Remove a loaded check.
+            expect: Only that check disappears and scanning no longer runs it.
+            risk: temporary_project_write
+      - id: extensions.bambda
+        status: not_run
+        actions:
+          - control: Bambda library table and Reload library
+            do: Inspect the list, add scripts to the library folder, then Reload.
+            expect: Table lists name, function, and location; Reload reflects files added or removed on disk.
+            risk: ui_only
+          - control: New filter / New custom column
+            do: Create each type and inspect the editor.
+            expect: The correct template is created and switching with unsaved edits is guarded.
+            risk: temporary_project_write
+          - control: Import into editor (path to .bambda)
+            do: Import a reviewed script; test a missing file.
+            expect: Script text loads into the editor without executing; a missing file reports an error.
+            risk: code_execution_gated
+          - control: Save to library / Replace confirmation
+            do: Save a new script; save again over the same ID.
+            expect: First save creates one file; replacing requires the confirmation checkbox; no code runs during save.
+            risk: temporary_project_write
+          - control: Delete saved script with Confirm delete
+            do: Delete a disposable script.
+            expect: Delete is disabled until confirmed and removes only that script.
+            risk: destructive_gated
+          - control: Export
+            do: Export a disposable script to a fresh QA path.
+            expect: A .bambda file is written with the same ID and no execution.
+            risk: destructive_gated
+          - control: trust checkbox + Compile and preview recent HTTP history
+            do: Compile a reviewed filter over recent history; then try a deliberately broken script.
+            expect: Preview is capped at 20 recent exchanges and 5 rows/1 MiB per batch; a compile error is shown and the previous successful preview is unchanged.
+            risk: code_execution_gated
+          - control: Cancel preview
+            do: Start a slow preview and cancel.
+            expect: Worker stops at the next safe point and the UI reports cancellation without freezing.
+            risk: ui_only
+      - id: extensions.settings
+        status: not_run
+        actions:
+          - control: Extensions settings page
+            do: Inspect the page and toggle any available options.
+            expect: Options describe their effect and persist; no extension is installed or executed by toggling settings.
+            risk: temporary_project_write
+
+  - id: webprobe-ai.chat
+    title: Configure an OpenAI-compatible endpoint and chat about captured traffic
+    entry: View menu > WebProbe AI (header spark icon)
+    preconditions:
+      - Default QA state is unconfigured; do not send traffic to a third-party provider without approval.
+      - A local OpenAI-compatible server is the preferred QA endpoint.
+    cases:
+      - id: webprobe-ai.endpoint
+        status: not_run
+        actions:
+          - control: Model endpoint disclosure
+            do: Open with no endpoint, then with an endpoint and model set.
+            expect: Panel is expanded when unconfigured and collapsed once configured; values persist for the session/project.
+            risk: ui_only
+          - control: Endpoint (OpenAI-compatible) / Model / API key
+            do: Enter a local endpoint, model name, and a dummy key; verify the key is masked.
+            expect: Values are accepted, the key is not displayed in clear, and Send becomes enabled only when endpoint and model are present.
+            risk: network_gated
+          - control: endpoint hint text
+            do: Read the disclosure under the fields.
+            expect: It states that chat content is transmitted to the endpoint and recommends a local model server.
+            risk: ui_only
+      - id: webprobe-ai.chat
+        status: not_run
+        actions:
+          - control: empty chat state
+            do: Open the tab with no messages.
+            expect: A prompt explains asking about a request or using "Send to WebProbe AI" from a history item.
+            risk: ui_only
+          - control: New chat
+            do: Send one message, then start a new chat.
+            expect: Message history clears and the endpoint configuration remains.
+            risk: temporary_project_write
+          - control: message input + Send
+            do: With a local endpoint configured, send a short question; also press Ctrl+Enter.
+            expect: User message appears, "Thinking..." shows while busy, and the assistant reply is appended; Enter alone does not send.
+            risk: network_gated
+          - control: Send disabled state
+            do: Attempt Send with no endpoint, with an endpoint but no model, and while a reply is pending.
+            expect: Send stays disabled with "Set the model endpoint first" or a busy state; no request is made.
+            risk: ui_only
+          - control: failed request
+            do: Point at a closed local port and send.
+            expect: A concrete connection error is shown, the user message is preserved, and the app stays responsive.
+            risk: network_gated
+          - control: Send to WebProbe AI (history context menu)
+            do: Right-click a captured history item and choose Send to WebProbe AI.
+            expect: The selected request/response is added to the chat context and the AI tab becomes active.
+            risk: network_gated
+          - control: long conversation
+            do: Exchange several messages and scroll the chat.
+            expect: The scroll area sticks to the newest message and older messages remain readable.
+            risk: ui_only

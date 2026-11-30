@@ -1,0 +1,202 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/ui/intruder_tab.rs
+  - app/src/intruder_ui.rs
+  - app/src/ui/repeater.rs
+  - app/src/repeater_ops.rs
+  - app/src/repeater_groups.rs
+  - app/src/ui/actions.rs
+  - app/src/msgpane.rs
+
+flows:
+  - id: intruder.configuration
+    title: Configure attack type, positions, payloads, and attack options
+    entry: Intruder
+    preconditions:
+      - Use a disposable project and localhost request only.
+      - Default run must stop before Start attack.
+    cases:
+      - id: intruder.request-and-positions
+        status: partially_exercised
+        actions:
+          - control: request editor and target field
+            do: Load a local history request; edit target to 127.0.0.1:17666; inspect Host update behavior.
+            expect: Request text, target, and Host checkbox remain consistent.
+            risk: temporary_project_write
+          - control: attack type
+            do: Select Sniper, Battering ram, Pitchfork, and Cluster bomb; restore Sniper.
+            expect: Type changes position/payload-set requirements as documented.
+            risk: ui_only
+          - control: Add § / Clear § / Auto §
+            do: Add a manually selected marker, clear it, auto-mark parameters, then clear.
+            expect: Position boundaries and count update; no network request is sent.
+            risk: ui_only
+          - control: payload positions pane open/close
+            do: Open Payloads dock, close via its close control, reopen from dock tab.
+            expect: Dock toggles without losing request or payload state.
+            risk: ui_only
+      - id: intruder.payload-sets
+        status: partially_exercised
+        actions:
+          - control: payload set select / add payload set
+            do: Select each available set, add/remove a set, and restore initial count.
+            expect: Set selection and position assignment are stable.
+            risk: temporary_project_write
+          - control: Payload type dropdown
+            do: Inspect Simple list and each generator type; choose a harmless small list and restore.
+            expect: Type-specific options are shown and generated value preview is deterministic.
+            risk: ui_only
+          - control: Simple list Paste / Load / Remove / Clear / Deduplicate
+            do: Use a two-item benign fixture list; test clipboard paste, newline file loading, remove-last, clear, and deduplicate; restore the list.
+            expect: Count and content update for each control; Load reports invalid path; no attack is started.
+            risk: temporary_project_write
+          - control: Add from list
+            do: Select a built-in list item and inspect inserted payloads.
+            expect: Chosen list is added to the active set only.
+            risk: temporary_project_write
+          - control: custom payload Add
+            do: Add a benign string; attempt blank add; remove the test entry.
+            expect: Nonblank value is added once; blank value does not create an entry.
+            risk: temporary_project_write
+          - control: payload processor and encoding/case options
+            do: Exercise configured processors, location inclusion, No change, lower/upper/proper-name variants, and encoding options without launching an attack.
+            expect: Configuration and preview reflect selected transformations.
+            risk: ui_only
+      - id: intruder.attack-options
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/105-intruder-loaded.png
+          - qa/mcp-uat-shots/108-intruder-results.png
+          - qa/mcp-uat-shots/109-intruder-row-selected.png
+          - qa/mcp-uat-shots/111-intruder-results-closed.png
+        actions:
+          - control: Resource Pool dock
+            do: Open, inspect pool selectors and resource limits, then return to original pool.
+            expect: Selected pool/rate controls are visible and changing them does not start a run.
+            risk: ui_only
+          - control: Settings dock
+            do: Inspect thread/concurrency, retry, timeout, redirect, and attack configuration controls; restore original settings.
+            expect: Settings values remain visible and validated.
+            risk: temporary_project_write
+          - control: Grep - Match
+            do: Exercise Simple string/Regex, case sensitivity, exclude headers, Add/Paste/Clear/Restore defaults/remove.
+            expect: Match rules update and can be restored.
+            risk: ui_only
+          - control: Grep - Extract
+            do: Open Define extract grep item; switch start/end and regex-group modes; add, reorder, and remove a disposable extraction rule.
+            expect: Rule editor validates required values and extraction order is respected.
+            risk: ui_only
+          - control: Grep - Payloads / payload encoding
+            do: Toggle response search, case sensitivity, header exclusion, pre-encoded matching, and encoding choices.
+            expect: Configuration updates without issuing requests.
+            risk: ui_only
+          - control: Start attack
+            do: Do not run in default UAT. If specifically approved, validate localhost target, small payload count, concurrency and rate limits before clicking.
+            expect: Results and progress correspond exactly to the configured attack; Stop halts new sends.
+            risk: network_gated
+          - control: pause/resume/stop active run
+            do: Exercise only in an approved local attack; verify controls during an active run.
+            expect: Pause suspends sends, Resume continues, Stop ends the run.
+            risk: localhost_network
+          - control: attack results table / Show last attack results
+            do: Inspect results, select rows, open request/response details, and close using visible close/Escape controls.
+            expect: Selected row details match payload/result columns; close returns to Intruder without restarting the app.
+            risk: localhost_network
+          - control: result context > Send to Repeater / Send request to Comparer / Send response to Comparer
+            do: Route selected local result to each tool.
+            expect: Correct request/response is transferred to the destination tool.
+            risk: temporary_project_write
+          - control: Save as XML / Save as CSV
+            do: Export only to a new QA temp path, verify output, then clean up with confirmation.
+            expect: Valid file matches visible results.
+            risk: destructive_gated
+        known_history:
+          - "2026-11-30: a two-payload Sniper attack against 127.0.0.1:17666 finished, listed both rows, selected a row into the request/response panes, and closed with the window X (108, 109, 111). The overlay is not input-dead on this build."
+          - "Escape alone does not close the attack-results window (110); use the X. Treat as a shortcut gap, not a blocking defect, unless Playwright/keyboard-only operation is required."
+          - "An earlier UAT found the Intruder results overlay ignored close, row selection, and Escape; close and row selection now pass."
+
+  - id: repeater.request-tabs
+    title: Create, edit, send, compare, and organize Repeater requests
+    entry: Repeater
+    preconditions:
+      - Repeater contains a local-only fixture request.
+      - A fresh empty-project launch is a known crash scenario; include the empty-state case separately.
+    cases:
+      - id: repeater.empty-project
+        status: observed_pass
+        evidence:
+          - qa/mcp-uat-shots/114-repeater-empty-temp-project.png
+          - qa/mcp-uat-shots/115-repeater-new-tab-from-empty.png
+        actions:
+          - control: Repeater tab with zero entries
+            do: Open Repeater only in a disposable temporary project after confirming the current build under test.
+            expect: Empty state renders and process remains alive.
+            risk: ui_only
+        known_findings:
+          - "2026-11-29: reproduced a worker panic at app/src/repeater.rs:31 when the list was empty."
+          - "2026-11-30: retested on a build containing the empty-list guard (app/src/ui/repeater.rs). Project > New temporary project, then Repeater, showed 'No Repeater tabs' with a New Repeater tab button and the process stayed alive; the button created tab 5x with an empty request and Target: Not specified. Fixed."
+      - id: repeater.send-edit-history
+        status: partially_exercised
+        actions:
+          - control: request tabs + / duplicate / close / reopen closed tab / rename
+            do: Create a tab, duplicate a fixture request, rename, close, reopen, and restore the initial count.
+            expect: Tab identity, request content, and active selection remain correct.
+            risk: temporary_project_write
+          - control: target host / port / Use HTTPS
+            do: Set loopback host and fixture port; toggle HTTPS only when a local TLS fixture exists.
+            expect: Derived target matches editor and protocol checkbox.
+            risk: localhost_network
+          - control: Send
+            do: Send one harmless request to 127.0.0.1:17666.
+            expect: Response status, headers, body, time, and byte count populate.
+            risk: localhost_network
+          - control: Cancel in-flight request
+            do: Use only the local `/seed/slow?ms=1200` fixture; press Cancel while busy.
+            expect: Request stops promptly and response is marked cancelled.
+            risk: localhost_network
+          - control: back/forward request history
+            do: Send two different local requests; navigate back and forward.
+            expect: Editor restores the corresponding request version and bounds disable appropriately.
+            risk: localhost_network
+          - control: Repeater settings gear
+            do: Inspect Update Content-Length, Follow redirections, cookie processing in redirects, HTTP/2 ALPN override, and Action > Send request.
+            expect: Settings toggle and action labels reflect current values; send action uses only loopback.
+            risk: localhost_network
+          - control: request/response views and editor actions
+            do: Exercise Pretty/Raw/Hex/Headers/Params/Render as applicable, search, wrap, line endings, copy/paste/undo/redo, apply/remove/cancel.
+            expect: Presentation-only controls do not mutate bytes; edit controls update only after apply; clipboard actions match selection.
+            risk: temporary_project_write
+          - control: Inspector / Notes / pane splitters
+            do: Expand inspector sections, add a note, switch dock, drag splitters, restore.
+            expect: Inspector values correspond to active request/response; notes persist per request.
+            risk: temporary_project_write
+          - control: Send to Intruder / Comparer / Organizer
+            do: Route the selected local request via toolbar, context, or menu.
+            expect: Destination receives the selected request; no attack or network send begins automatically.
+            risk: temporary_project_write
+        known_history:
+          - "A local Repeater request returned HTTP 200 and the fixture response in the earlier UAT."
+          - "2026-11-30: Send to Repeater from a history row created a new tab with the selected request and the correct target (http://127.0.0.1:17666) (101)."
+          - "2026-11-30: Cancel is effective on this build. Against /seed/slow?ms=1200 the status bar reported 'Request cancelled', the response pane stayed empty, and Cancel returned to its disabled state (102, 103). The fixture server still completed its delayed response, so cancellation stops the client wait rather than guaranteeing upstream aborts."
+          - "The Repeater target field is not edited by clicking its text or the pencil; the reliable way to retarget is Send to Repeater from a request whose Host is the intended target."
+          - "Clipboard paste into message editors was unreliable in an earlier UAT; this pass typed into the editor and did not retest paste."
+        evidence:
+          - qa/mcp-uat-shots/101-repeater-from-history.png
+          - qa/mcp-uat-shots/102-repeater-slow-request.png
+          - qa/mcp-uat-shots/103-repeater-cancel-result.png
+      - id: repeater.groups
+        status: not_run
+        actions:
+          - control: create/edit/delete group, color, order, add/remove Repeater tabs
+            do: Create a QA-only group, assign two fixture tabs, change color/order, remove a member, then delete group.
+            expect: Membership/order/color are correct and restored; deleting group does not delete requests.
+            risk: temporary_project_write
+          - control: send group
+            do: Use only local request tabs with low concurrency and explicit confirmation.
+            expect: Each selected request is sent once and group progress/results are visible.
+            risk: localhost_network
+          - control: group dialogs Cancel
+            do: Open create/edit dialog and cancel.
+            expect: Pending changes are discarded.
+            risk: ui_only

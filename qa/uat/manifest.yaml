@@ -1,0 +1,101 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+revision: 1
+intent: "Source-mapped manual UAT definitions for every built-in user-facing desktop surface."
+definition_only: true
+default_status: not_run
+
+entry_points:
+  visible_tabs:
+    - Dashboard
+    - Target
+    - Proxy
+    - Intruder
+    - Repeater
+    - Collaborator
+    - Sequencer
+    - Decoder
+    - Comparer
+    - Logger
+    - Organizer
+    - Extensions
+    - Discover
+  alternate_routes:
+    - "View menu: Sessions, Search, Burp AI, plus the visible tools"
+    - "WebProbe menu: Search, Settings, Configuration library, Collaborator client, Exit"
+    - "Status bar: Event log window and All issues"
+    - "Header icons: browser, command palette, Search, Settings, WebProbe AI"
+
+safety:
+  default_risk: ui_only
+  allowed_network_destinations:
+    - 127.0.0.1
+    - ::1
+  never_automatic:
+    - "Discover: Send sample traffic (uses example.com)"
+    - "Target / Dashboard / Scanner: active scan, crawl, discovery, or live scan against a non-loopback host"
+    - "Intruder: Start attack"
+    - "Collaborator: public server selection, public polling, or external payload interactions"
+    - "Browser launch or navigation outside a local fixture"
+    - "WebProbe AI requests to a configured provider"
+    - "Macro execution unless every request resolves to an approved local fixture"
+    - "Install, load, enable, refresh, or execute third-party extensions or custom code"
+    - "Clear, delete, overwrite, restore, exit, or reset actions without an isolated project and human confirmation"
+  required_preflight:
+    - "Use a disposable temporary project and isolated config/data directories."
+    - "Verify the footer says Proxy 127.0.0.1:6566 and collaborator 6567 before local traffic."
+    - "Abort traffic tests if a port, listener, or destination differs from the definition."
+    - "Keep the prior QA run log and evidence; write a new dated result record."
+
+status_values:
+  - not_run
+  - partially_exercised
+  - observed_pass
+  - known_failure
+  - blocked
+
+definitions:
+  - path: flows/01-shell-project.yaml
+    surfaces: [startup, recovery, menus, navigation, project_lifecycle, command_palette, shortcuts, status_bar]
+    source_files: [app/src/main.rs, app/src/ui/mod.rs, app/src/menus.rs, app/src/project_start.rs, app/src/recovery.rs, app/src/shortcuts.rs]
+  - path: flows/02-dashboard-target-discover.yaml
+    surfaces: [dashboard, target, site_map, engagement_tools, discover]
+    source_files: [app/src/ui/target.rs, app/src/engagement.rs, app/src/discovery.rs, app/src/onboarding.rs]
+  - path: flows/03-proxy.yaml
+    surfaces: [proxy_intercept, http_history, websocket_history, message_panes, match_replace, proxy_settings]
+    source_files: [app/src/ui/proxy.rs, app/src/ui/history.rs, app/src/history_filter.rs, app/src/proxy_settings.rs, app/src/msgpane.rs, app/src/repeater_ops.rs]
+  - path: flows/04-scanner-issues-report.yaml
+    surfaces: [scanner, issue_filters, issue_detail, issue_actions, report]
+    source_files: [app/src/ui/scanner.rs, app/src/issue_view.rs, app/src/report.rs, app/src/settings_dialog.rs]
+  - path: flows/05-intruder-repeater.yaml
+    surfaces: [intruder, payloads, attack_results, repeater, repeater_groups, request_history]
+    source_files: [app/src/ui/intruder_tab.rs, app/src/intruder_ui.rs, app/src/ui/repeater.rs, app/src/repeater_ops.rs, app/src/repeater_groups.rs]
+  - path: flows/06-analysis-tools.yaml
+    surfaces: [sequencer, comparer, decoder, search]
+    source_files: [app/src/tools.rs, app/src/ui/views.rs, app/src/ui/decoder.rs, app/src/analysis_ui.rs]
+  - path: flows/07-collaborator.yaml
+    surfaces: [collaborator_client, local_http_listener, local_dns_listener, interactions]
+    source_files: [app/src/collaborator_ui.rs, app/src/ui/mod.rs]
+  - path: flows/08-logger-organizer-sessions.yaml
+    surfaces: [logger, organizer, sessions, cookie_jar, session_rules, macros]
+    source_files: [app/src/ui/views.rs, app/src/tools.rs, app/src/organizer.rs, app/src/logger.rs]
+  - path: flows/09-extensions-ai.yaml
+    surfaces: [extensions, extension_store, bchecks, bambdas, webprobe_ai]
+    source_files: [app/src/tools.rs, app/src/ext_menu.rs, app/src/bambda_ui.rs, app/src/ui/views.rs]
+  - path: flows/10-settings-help.yaml
+    surfaces: [appearance, settings, configuration_library, hotkeys, help, diagnostics]
+    source_files: [app/src/settings_dialog.rs, app/src/scan_library_ui.rs, app/src/tools.rs, app/src/menus.rs, app/src/shortcuts.rs]
+
+coverage:
+  app_dispatch_inventory:
+    source: app/src/ui/mod.rs
+    enum_variants: [Dashboard, Target, Proxy, Scanner, Intruder, Repeater, Sequencer, Comparer, Logger, Organizer, Sessions, Decoder, Search, Collaborator, Extensions, BurpAi, Discover]
+    visible_tab_count: 13
+    alternate_tabs: [Sessions, Search, BurpAi]
+  shared_interactions:
+    - "Mouse click, right-click/context menu, selection, multi-selection, drag splitters, resize window, scroll"
+    - "Text editing, paste/copy, checkboxes, radios, combo boxes, menus, dialogs, confirmation/cancel"
+    - "Global shortcuts, command palette, hotkey capture, tab navigation"
+    - "Message editor: Pretty/Raw/Hex/Headers/Params/Render where available; search, wrap, newline display, font size, edit/apply/remove/cancel"
+  generated_extension_controls: "Enumerate per installed extension only after review; not inferred here."
+  execution_note: "No case is automatically runnable. risk gates override any UI action."
