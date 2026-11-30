@@ -339,10 +339,9 @@ pub fn pretty_body(body: &str) -> String {
     let t = body.trim();
     if (t.starts_with('{') || t.starts_with('['))
         && t.len() < 2_000_000
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(t)
-        && let Ok(s) = serde_json::to_string_pretty(&v)
+        && serde_json::from_str::<serde::de::IgnoredAny>(t).is_ok()
     {
-        return s;
+        return indent_json(t);
     }
     if t.len() < 2_000_000
         && let Some(xml) = pretty_xml(t)
@@ -350,6 +349,66 @@ pub fn pretty_body(body: &str) -> String {
         return xml;
     }
     body.to_string()
+}
+
+/// Valid JSON text laid out one member per line with two-space indents.
+/// The text is re-spaced, not re-serialised: keys keep the order the server
+/// sent them in, duplicate keys stay, and numbers and escapes read exactly
+/// as on the wire.
+fn indent_json(text: &str) -> String {
+    fn line(out: &mut String, depth: usize) {
+        out.push('\n');
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
+    }
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut depth = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                out.push(c);
+                let mut escaped = false;
+                for s in chars.by_ref() {
+                    out.push(s);
+                    if escaped {
+                        escaped = false;
+                    } else if s == '\\' {
+                        escaped = true;
+                    } else if s == '"' {
+                        break;
+                    }
+                }
+            }
+            '{' | '[' => {
+                out.push(c);
+                while chars.peek().is_some_and(|n| n.is_whitespace()) {
+                    chars.next();
+                }
+                // An empty object or array stays on one line.
+                if chars.peek().is_some_and(|n| matches!(n, '}' | ']')) {
+                    out.extend(chars.next());
+                } else {
+                    depth += 1;
+                    line(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                line(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                line(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            c if c.is_whitespace() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// XML with one element per line, indented by depth; an element holding only
@@ -2151,5 +2210,18 @@ mod tests {
             None
         );
         assert_eq!(same, "abc");
+    }
+
+    /// The Pretty view re-spaces JSON without re-ordering it: keys stay in
+    /// the order the server sent, and values read as on the wire.
+    #[test]
+    fn pretty_json_keeps_key_order_and_the_original_values() {
+        let body = r#"{"zeta":1.50,"alpha":{"b":[],"a":{}},"s":"a,b:{\"x\"}","list":[1,{"k":null}],"zeta":2}"#;
+        let want = "{\n  \"zeta\": 1.50,\n  \"alpha\": {\n    \"b\": [],\n    \"a\": {}\n  },\n  \"s\": \"a,b:{\\\"x\\\"}\",\n  \"list\": [\n    1,\n    {\n      \"k\": null\n    }\n  ],\n  \"zeta\": 2\n}";
+        assert_eq!(pretty_body(body), want);
+        // Already spaced input gives the same layout.
+        assert_eq!(pretty_body(want), want);
+        // Not JSON: left alone.
+        assert_eq!(pretty_body("{not json}"), "{not json}");
     }
 }
