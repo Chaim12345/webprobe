@@ -128,14 +128,18 @@ flows:
             risk: ui_only
 
       - id: shell.window-layout
-        status: known_failure
+        # The narrow-window collision was fixed in #395 (header overflow) and
+        # #397 / #396 (Discover, issue filter, Settings > Sessions rows). Not
+        # re-run since; the status stays not_run until it is.
+        status: not_run
         actions:
           - control: window resize
             do: Inspect 1440x900, 1024x768, and 800x600; restore the original size.
             expect: Menu, tool tabs, utilities, and active-page controls remain reachable without overlap or clipping.
             risk: ui_only
-        known_findings:
-          - narrow-window navigation collision at 1024x768 and 800x600
+        known_findings: []
+        fixed_findings:
+          - narrow-window navigation collision at 1024x768 and 800x600 (#395, #397, #396)
 
   - id: project.lifecycle
     title: Start, recover, save, import, and restore project state

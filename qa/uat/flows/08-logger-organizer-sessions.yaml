@@ -194,8 +194,9 @@ flows:
             do: Add two rules that set the same header and reorder if supported.
             expect: Applied order matches the displayed order and the effective value is predictable.
             risk: temporary_project_write
-        known_findings:
-          - "2026-11-30: at the default Settings window width (1040 px) the session-rule row overflows its pane. The Remove button is clipped and unreachable, and the cookie-jar tool checkbox for Target is cut off. Dragging the window wider (about 1560 px) restores both. The row does not wrap or scroll horizontally."
+        known_findings: []
+        fixed_findings:
+          - "2026-11-30: at the default Settings window width (1040 px) the session-rule row overflowed its pane and clipped Remove and the Target checkbox. Fixed in #396 (wrapped rows); not re-run in the harness."
       - id: sessions.cookie-jar
         status: not_run
         actions:
