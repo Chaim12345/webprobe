@@ -70,6 +70,21 @@ final class VariationAnalysis implements ResponseVariationsAnalyzer {
         initialized = true;
     }
 
+    /** The attributes of one response, as {@link #updateWith} extracts them
+     *  (also what rankingUtils compares). */
+    static Map<AttributeType, Object> attributesOf(HttpResponse response) {
+        Map<String, List<String>> headers = new java.util.LinkedHashMap<>();
+        for (HttpHeader h : response.headers())
+            headers.computeIfAbsent(h.name().toLowerCase(Locale.ROOT), k -> new ArrayList<>()).add(h.value());
+        byte[] bodyBytes = response.body().getBytes();
+        String body = new String(bodyBytes, 0, Math.min(bodyBytes.length, MAX_BODY_BYTES), java.nio.charset.StandardCharsets.ISO_8859_1);
+        List<Tag> tags = tags(body);
+        Map<AttributeType, Object> out = new EnumMap<>(AttributeType.class);
+        for (AttributeType type : AttributeType.values())
+            out.put(type, extract(type, response.statusCode(), bodyBytes.length, headers, body, tags));
+        return out;
+    }
+
     private static Object extract(AttributeType type, int status, int bodyLength, Map<String, List<String>> headers, String body, List<Tag> tags) {
         switch (type) {
             case STATUS_CODE: return status;

@@ -1,7 +1,9 @@
 // Utils.java: MontoyaApi.utilities() in plain Java: Base64, URL, HTML,
 // byte, number, random, compression (gzip, deflate), crypto (the digests
 // the JDK has), string and JSON (dotted / indexed paths). Brotli,
-// digests the JDK lacks, shellUtils and rankingUtils are not supported.
+// digests the JDK lacks and shellUtils are not supported. rankingUtils ranks
+// responses by how rare their attribute values are within the set (see
+// Ranking); it is WebProbe's own definition, not Burp's.
 
 import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.utilities.Base64DecodingOptions;
@@ -56,6 +58,7 @@ final class Utils {
                 .on("cryptoUtils", a -> crypto())
                 .on("stringUtils", a -> strings())
                 .on("jsonUtils", a -> Json.utils())
+                .on("rankingUtils", a -> Ranking.utils())
                 .as(Utilities.class);
     }
 

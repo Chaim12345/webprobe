@@ -1747,6 +1747,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// R-20: utilities().rankingUtils() ranks responses by how rare their
+    /// attribute values are in the set (WebProbe's own definition).
+    #[test]
+    fn montoya_ranking_utils() {
+        let Some(dir) = stage_extension("RankingExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("ranking extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("ranking regression passed")),
+            "ranking checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-20: burpSuite().exportProjectOptionsAsJson answers from the engine,
     /// whole and filtered by path.
     #[test]
