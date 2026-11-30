@@ -20,9 +20,9 @@ pub struct Chooser {
 }
 
 fn after_switch(app: &mut App, path: &str, what: &str) {
-    app.hist_cache_key.clear();
-    app.site_cache_key.clear();
-    app.history_sel = None;
+    app.hist.cache_key.clear();
+    app.target.site_cache_key.clear();
+    app.hist.sel = None;
     project_files::note_used(path);
     app.project_status = what.to_string();
     feedback::toast(Level::Success, format!("{what}: {path}"));
@@ -143,9 +143,9 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
         let _ = crate::tools::save_project(app, true);
         after_switch(app, &target, "New project");
     } else {
-        app.hist_cache_key.clear();
-        app.site_cache_key.clear();
-        app.history_sel = None;
+        app.hist.cache_key.clear();
+        app.target.site_cache_key.clear();
+        app.hist.sel = None;
         app.project_status = "temporary project".into();
         feedback::toast(Level::Success, "Temporary project started");
     }
@@ -306,7 +306,7 @@ mod tests {
             name: "previous finding".into(),
             ..Default::default()
         });
-        app.logger.push(logger::LogEntry {
+        app.log.logger.push(logger::LogEntry {
             host: "previous-project.test".into(),
             ..Default::default()
         });
@@ -335,10 +335,10 @@ mod tests {
             created: 0,
             finished: None,
         });
-        app.log_sel = Some(1);
-        app.log_seen = 77;
+        app.log.sel = Some(1);
+        app.log.seen = 77;
         app.decoder.input = "previous secret".into();
-        app.history_sel = Some(77);
+        app.hist.sel = Some(77);
         (app, dir)
     }
 
@@ -352,18 +352,18 @@ mod tests {
             "new project inherited findings"
         );
         assert!(
-            app.logger.entries.is_empty(),
+            app.log.logger.entries.is_empty(),
             "project inherited Logger rows"
         );
         assert!(app.shared.repeaters.lock().is_empty());
         assert!(app.shared.tasks.lock().is_empty());
-        assert!(app.log_sel.is_none());
-        assert_eq!(app.log_seen, 0);
+        assert!(app.log.sel.is_none());
+        assert_eq!(app.log.seen, 0);
         assert!(
             app.decoder.input.is_empty(),
             "project inherited editor contents"
         );
-        assert!(app.history_sel.is_none());
+        assert!(app.hist.sel.is_none());
     }
 
     #[test]

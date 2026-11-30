@@ -145,10 +145,10 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
         id.checked_sub(1000)
             .and_then(|t| task_list.iter().find(|x| x.id as usize == t))
     };
-    if (app.dash_task == 2 && !(has_active && app.shared.scan.direct.load(Ordering::SeqCst)))
-        || (app.dash_task >= 1000 && card_task(app.dash_task).is_none())
+    if (app.dash.task == 2 && !(has_active && app.shared.scan.direct.load(Ordering::SeqCst)))
+        || (app.dash.task >= 1000 && card_task(app.dash.task).is_none())
     {
-        app.dash_task = 1;
+        app.dash.task = 1;
     }
 
     let rail_w = 390.0;
@@ -179,7 +179,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             .min_size(egui::vec2(90.0, 24.0))
                     };
                     if ui.add(orange("New scan")).clicked() {
-                        app.new_scan_open = true;
+                        app.dash.new_scan_open = true;
                     }
                     if ui
                         .add(orange("New live task"))
@@ -187,7 +187,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         .clicked()
                     {
                         app.shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
-                        app.dash_task = 1;
+                        app.dash.task = 1;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
@@ -239,7 +239,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
                         ui.add(
-                            egui::TextEdit::singleline(&mut app.dash_search)
+                            egui::TextEdit::singleline(&mut app.dash.search)
                                 .hint_text("Search")
                                 .desired_width(140.0),
                         );
@@ -296,12 +296,12 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     "Add links. Add item itself, same domain and URLs in suite scope.".into(),
                     true,
                 ));
-                let q = app.dash_search.to_ascii_lowercase();
+                let q = app.dash.search.to_ascii_lowercase();
                 for (id, title, sub, capturing) in cards {
                     if !q.is_empty() && !title.to_ascii_lowercase().contains(&q) {
                         continue;
                     }
-                    let sel = app.dash_task == id;
+                    let sel = app.dash.task == id;
                     // The card's click area goes in before its contents, so
                     // the menu and pause buttons stay on top of it (egui hit-
                     // tests the last widget first). Its size is last frame's.
@@ -455,7 +455,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                                     ui.close();
                                                 }
                                                 if ui.button("View details").clicked() {
-                                                    app.dash_task = id;
+                                                    app.dash.task = id;
                                                     ui.close();
                                                 }
                                             },
@@ -566,14 +566,14 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     }
                     ui.data_mut(|d| d.insert_temp(rect_key, resp.rect));
                     if card_click.is_some_and(|r| r.clicked()) {
-                        app.dash_task = id;
+                        app.dash.task = id;
                     }
                 }
             });
             // ---------------- Selected task ----------------
             strip.cell(|ui| {
                 let task_title;
-                let title = match app.dash_task {
+                let title = match app.dash.task {
                     0 => "1. Live passive crawl from Proxy (all traffic)",
                     2 => {
                         task_title = format!(
@@ -621,10 +621,10 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             "Logger",
                             "Audit log",
                         ],
-                        app.dash_sub,
+                        app.dash.sub,
                         13.0,
                     ) {
-                        app.dash_sub = v;
+                        app.dash.sub = v;
                     }
                 });
                 let r = ui.cursor();
@@ -634,7 +634,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     egui::Stroke::new(1.0, theme::line()),
                 );
                 ui.add_space(10.0);
-                match app.dash_sub {
+                match app.dash.sub {
                     0 => dashboard_summary(app, ui, &all_issues),
                     1 => {
                         let rows: Vec<net::HistEntry> = app
@@ -649,7 +649,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             table::Column::new("Status", 80.0),
                             table::Column::new("Audited", 80.0),
                         ];
-                        let mut st = app.dash_items_table.clone();
+                        let mut st = app.dash.items_table.clone();
                         let mut rows = rows;
                         table::sort_rows(&mut rows, &st, |e, col| match col {
                             0 => format!("{:020}", e.id),
@@ -693,7 +693,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 );
                             },
                         );
-                        app.dash_items_table = st;
+                        app.dash.items_table = st;
                     }
                     2 => scanner(app, ui),
                     3 | 5 => {
@@ -701,7 +701,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             app.shared.events.lock().iter().rev().cloned().collect();
                         let filt: Vec<&String> = events
                             .iter()
-                            .filter(|e| app.dash_sub == 3 || e.contains("Scanner"))
+                            .filter(|e| app.dash.sub == 3 || e.contains("Scanner"))
                             .collect();
                         egui::ScrollArea::vertical()
                             .id_salt("dash_events")
@@ -739,7 +739,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
             });
         });
 
-    if app.new_scan_open {
+    if app.dash.new_scan_open {
         let mut open = true;
         egui::Window::new("New scan").default_pos(crate::theme::window_pos(ui.ctx()))
             .open(&mut open)
@@ -750,12 +750,12 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Scan type").size(12.5).color(theme::ink()));
-                    ui.radio_value(&mut app.new_scan_type, 0, "Crawl and audit");
-                    ui.radio_value(&mut app.new_scan_type, 1, "Audit selected items");
+                    ui.radio_value(&mut app.dash.new_scan_type, 0, "Crawl and audit");
+                    ui.radio_value(&mut app.dash.new_scan_type, 1, "Audit selected items");
                 });
                 ui.add_space(4.0);
                 ui.label(RichText::new("URLs to scan").size(12.5).color(theme::ink_dim()));
-                ui.add(egui::TextEdit::multiline(&mut app.new_scan_urls).desired_rows(4).desired_width(520.0).hint_text("https://example.com/"));
+                ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_urls).desired_rows(4).desired_width(520.0).hint_text("https://example.com/"));
                 ui.add_space(6.0);
                 ui.label(RichText::new("Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Audit selected items audits only the URLs listed.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(8.0);
@@ -764,22 +764,22 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     let ok = egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1)).min_size(egui::vec2(70.0, 24.0));
                     if ui.add(ok).clicked() {
-                        let urls: Vec<String> = app.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                        let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
                         let applied = crate::scan_library_ui::apply_launch(app);
                         if !applied.is_empty() {
                             app.shared.log(&format!("Scan configuration from library: {}", applied.join(", ")));
                         }
                         start_url_scan(app, urls);
-                        app.new_scan_open = false;
-                        app.dash_task = 2;
+                        app.dash.new_scan_open = false;
+                        app.dash.task = 2;
                     }
                     if ui.button("Cancel").clicked() {
-                        app.new_scan_open = false;
+                        app.dash.new_scan_open = false;
                     }
                 });
             });
         if !open {
-            app.new_scan_open = false;
+            app.dash.new_scan_open = false;
         }
     }
 }
@@ -899,7 +899,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
 /// Dashboard > New scan: fetch each URL once and run the active audit on it,
 /// one after the other (Burp: "Audit" scan type over the listed URLs).
 pub(crate) fn start_url_scan(app: &mut App, urls: Vec<String>) {
-    let audit_only = app.new_scan_type == 1;
+    let audit_only = app.dash.new_scan_type == 1;
     let name = format!(
         "{} of {}",
         if audit_only {
@@ -966,11 +966,11 @@ pub(crate) fn path_segments(path: &str) -> Vec<String> {
 
 pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // Burp's Target: Site map | Scope | Issues (live 52685 reference).
-    if let Some(v) = sub_tabs(ui, &["Site map", "Scope", "Issues"], app.target_sub) {
-        app.target_sub = v;
+    if let Some(v) = sub_tabs(ui, &["Site map", "Scope", "Issues"], app.target.sub) {
+        app.target.sub = v;
     }
     ui.add_space(6.0);
-    match app.target_sub {
+    match app.target.sub {
         1 => {
             egui::ScrollArea::vertical()
                 .id_salt("scope_page")
@@ -986,7 +986,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (i, label) in ["URL view", "Crawl paths view"].iter().enumerate() {
-            let sel = app.target_view == i;
+            let sel = app.target.view == i;
             let b = egui::Button::new(RichText::new(*label).size(12.0).color(if sel {
                 egui::Color32::WHITE
             } else {
@@ -995,7 +995,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             .fill(if sel { c(0x26649D) } else { theme::header_bg() })
             .corner_radius(2.0);
             if ui.add(b).clicked() {
-                app.target_view = i;
+                app.target.view = i;
             }
         }
     });
@@ -1008,16 +1008,16 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 .color(theme::ink_dim()),
         );
         ui.add(
-            egui::TextEdit::singleline(&mut app.site_filter.text)
+            egui::TextEdit::singleline(&mut app.target.site_filter.text)
                 .hint_text("Filter by host or path")
                 .desired_width(220.0),
         );
         ui.checkbox(
-            &mut app.site_filter.in_scope_only,
+            &mut app.target.site_filter.in_scope_only,
             "Show only in-scope items",
         );
         ui.checkbox(
-            &mut app.site_filter.hide_unrequested,
+            &mut app.target.site_filter.hide_unrequested,
             "Hide unrequested items",
         );
     });
@@ -1036,9 +1036,11 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         .join("|");
     let key = format!(
         "{hist_len}|{crawl_len}|{}|{}|{}|{scope_key}",
-        app.site_filter.text, app.site_filter.in_scope_only, app.site_filter.hide_unrequested
+        app.target.site_filter.text,
+        app.target.site_filter.in_scope_only,
+        app.target.site_filter.hide_unrequested
     );
-    if key != app.site_cache_key {
+    if key != app.target.site_cache_key {
         let mut all: Vec<(bool, net::HistEntry)> = app
             .shared
             .history
@@ -1058,7 +1060,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 .map(|e| (true, e)),
         );
         let shared = app.shared.clone();
-        let filter = app.site_filter.clone();
+        let filter = app.target.site_filter.clone();
         let (kept_flags, kept): (Vec<bool>, Vec<net::HistEntry>) = all
             .into_iter()
             .filter(|(_, e)| {
@@ -1079,10 +1081,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 .cloned()
                 .collect()
         };
-        app.site_cache = std::sync::Arc::new((kept, links, kept_flags));
-        app.site_cache_key = key;
+        app.target.site_cache = std::sync::Arc::new((kept, links, kept_flags));
+        app.target.site_cache_key = key;
     }
-    let cache = app.site_cache.clone();
+    let cache = app.target.site_cache.clone();
     let entries: &Vec<net::HistEntry> = &cache.0;
     let links: &Vec<(String, String)> = &cache.1;
     let crawl_flags: &Vec<bool> = &cache.2;
@@ -1137,8 +1139,8 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // the live passive crawl (shown grey, as in Burp). Rebuilt only when the
     // contents or the view change: rebuilding it every frame cost ~100 ms a
     // frame with 10k items.
-    let tree_key = format!("{}|{}", app.site_cache_key, app.target_view);
-    if tree_key != app.site_tree_key {
+    let tree_key = format!("{}|{}", app.target.site_cache_key, app.target.view);
+    if tree_key != app.target.site_tree_key {
         let mut roots: std::collections::BTreeMap<String, MapNode> =
             std::collections::BTreeMap::new();
         for e in entries.iter() {
@@ -1151,7 +1153,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 root.insert(&refs, true);
             }
         }
-        if app.target_view == 0 {
+        if app.target.view == 0 {
             for (origin, path) in links.iter() {
                 let segs = path_segments(path);
                 let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
@@ -1162,14 +1164,14 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             }
         }
         app.site_tree = std::sync::Arc::new(roots);
-        app.site_tree_key = tree_key;
+        app.target.site_tree_key = tree_key;
     }
     let roots_arc = app.site_tree.clone();
     let roots = &*roots_arc;
 
     // Tree | contents divider: draggable, kept in the project layout.
     let map_w = ui.available_width().max(500.0);
-    let tree_w = (map_w * app.map_split).clamp(180.0, map_w - 300.0);
+    let tree_w = (map_w * app.target.map_split).clamp(180.0, map_w - 300.0);
     let map_top = ui.cursor().min;
     let map_h = ui.available_height();
     egui_extras::StripBuilder::new(ui)
@@ -1183,13 +1185,13 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                     // Swing-tree density: ~18 px rows.
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.spacing_mut().interact_size.y = 18.0;
-                    if app.target_view == 1 {
+                    if app.target.view == 1 {
                         ui.label(RichText::new("Crawl paths (links found by the live passive crawl)").size(12.0).color(theme::ink_hint()));
                         for (origin, path) in links.iter() {
                             let label = format!("{origin}{path}");
-                            let sel = app.target_node.as_ref() == Some(&(origin.clone(), path.clone()));
+                            let sel = app.target.node.as_ref() == Some(&(origin.clone(), path.clone()));
                             if ui.selectable_label(sel, RichText::new(label).size(12.5).color(theme::ink_faint())).clicked() {
-                                app.target_node = Some((origin.clone(), path.clone()));
+                                app.target.node = Some((origin.clone(), path.clone()));
                             }
                         }
                         return;
@@ -1202,7 +1204,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                     #[expect(clippy::too_many_arguments, reason = "the parameters are one call's inputs; a struct would only move the list to the call sites")]
                     fn draw(ui: &mut Ui, app: &mut App, marks: &Marks, origin: &str, prefix: &str, name: &str, node: &MapNode, depth: usize) {
                         let full = format!("{prefix}{name}");
-                        let sel = app.target_node.as_ref().map(|(o, p)| o == origin && p == &full).unwrap_or(false);
+                        let sel = app.target.node.as_ref().map(|(o, p)| o == origin && p == &full).unwrap_or(false);
                         // Burp: unrequested items grey; with a scope defined,
                         // hosts outside it grey and in-scope hosts in bold.
                         let in_scope = depth > 0 || !marks.scope_set || net::in_scope(&app.shared, origin);
@@ -1226,7 +1228,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 let r = ui.selectable_label(sel, text);
                                 dot(ui);
                                 if r.clicked() {
-                                    app.target_node = Some((origin.to_string(), full.clone()));
+                                    app.target.node = Some((origin.to_string(), full.clone()));
                                 }
                                 // L-02: copy URLs / Engagement tools.
                                 r.context_menu(|ui| crate::engagement::site_map_menu(ui, app, origin, &full));
@@ -1238,7 +1240,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                     let r = ui.selectable_label(sel, text);
                                     dot(ui);
                                     if r.clicked() {
-                                        app.target_node = Some((origin.to_string(), full.clone()));
+                                        app.target.node = Some((origin.to_string(), full.clone()));
                                     }
                                     r.context_menu(|ui| crate::engagement::site_map_menu(ui, app, origin, &full));
                                 })
@@ -1259,10 +1261,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 // The selected node's items, as indices into the cached
                 // contents, recomputed only when the contents or the node
                 // change (cloning every entry each frame cost ~40 ms at 10k).
-                let (origin, prefix) = app.target_node.clone().unwrap_or_default();
-                let rows_key = format!("{}|{origin}|{prefix}", app.site_tree_key);
-                if rows_key != app.site_rows_key {
-                    app.site_rows = std::sync::Arc::new(
+                let (origin, prefix) = app.target.node.clone().unwrap_or_default();
+                let rows_key = format!("{}|{origin}|{prefix}", app.target.site_tree_key);
+                if rows_key != app.target.site_rows_key {
+                    app.target.site_rows = std::sync::Arc::new(
                         entries
                             .iter()
                             .enumerate()
@@ -1270,14 +1272,14 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             .map(|(i, _)| i)
                             .collect(),
                     );
-                    app.site_rows_key = rows_key;
+                    app.target.site_rows_key = rows_key;
                 }
-                let row_idx = app.site_rows.clone();
+                let row_idx = app.target.site_rows.clone();
                 let mut rows: Vec<(bool, &net::HistEntry)> = row_idx
                     .iter()
                     .filter_map(|&i| entries.get(i).map(|e| (crawl_flags.get(i).copied().unwrap_or(false), e)))
                     .collect();
-                table::sort_rows(&mut rows, &app.target_table, |(_, e), col| match col {
+                table::sort_rows(&mut rows, &app.target.table, |(_, e), col| match col {
                     0 => history_host(e),
                     1 => e.method.clone(),
                     2 => e.path.clone(),
@@ -1303,10 +1305,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 table::Column::new("Title", 160.0),
                                 table::Column::new("Comment", 140.0),
                             ];
-                            let mut st = app.target_table.clone();
+                            let mut st = app.target.table.clone();
                             let mut pick = None;
                             let h = ui.available_height();
-                            let sel = app.target_entry;
+                            let sel = app.target.entry;
                             table::table_body(ui, "site_contents", &cols, &rows, &mut st, 19.0, h, &mut |&(is_crawl, e), ui| {
                                 let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
                                 if sel == Some((is_crawl, e.id)) {
@@ -1329,13 +1331,13 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                     pick = Some((is_crawl, e.id));
                                 }
                             });
-                            app.target_table = st;
+                            app.target.table = st;
                             if pick.is_some() {
-                                app.target_entry = pick;
+                                app.target.entry = pick;
                             }
                         });
                         col.cell(|ui| {
-                            let e = app.target_entry.and_then(|key| find_site_entry(entries, crawl_flags, key).cloned());
+                            let e = app.target.entry.and_then(|key| find_site_entry(entries, crawl_flags, key).cloned());
                             let req = e.as_ref().map(|e| util::origin_form(&e.req_raw));
                             let resp = e.as_ref().and_then(|e| e.resp_raw.clone());
                             let h = ui.available_height().max(full_h * 0.5);
@@ -1343,11 +1345,11 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 .size(egui_extras::Size::remainder())
                                 .size(egui_extras::Size::remainder())
                                 .horizontal(|mut s2| {
-                                    s2.cell(|ui| crate::msgpane::message_pane(ui, "site_req", "Request", req.as_deref(), &mut app.site_req_pane, false, h));
+                                    s2.cell(|ui| crate::msgpane::message_pane(ui, "site_req", "Request", req.as_deref(), &mut app.target.site_req_pane, false, h));
                                     s2.cell(|ui| {
                                         let r = ui.max_rect();
                                         ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
-                                        crate::msgpane::message_pane(ui, "site_resp", "Response", resp.as_deref(), &mut app.site_resp_pane, true, h)
+                                        crate::msgpane::message_pane(ui, "site_resp", "Response", resp.as_deref(), &mut app.target.site_resp_pane, true, h)
                                     });
                                 });
                         });
@@ -1359,7 +1361,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         "map_split",
         map_top.x + tree_w,
         map_top.y..=map_top.y + map_h,
-        &mut app.map_split,
+        &mut app.target.map_split,
         map_w,
     );
 }

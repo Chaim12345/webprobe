@@ -15,21 +15,21 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         "send_to_repeater" if app.tab == Tab::Repeater => repeater_tab_to_new_tab(app),
         "send_to_intruder" if app.tab == Tab::Repeater => repeater_tab_to_intruder(app),
         "send_to_repeater" => {
-            if app.history_sel.is_none() {
+            if app.hist.sel.is_none() {
                 feedback::toast(feedback::Level::Warn, "Select a history entry first");
             }
             send_history_to_repeater(app);
         }
         "send_to_intruder" => {
-            if app.history_sel.is_none() {
+            if app.hist.sel.is_none() {
                 feedback::toast(feedback::Level::Warn, "Select a history entry first");
             }
             send_history_to_intruder(app);
         }
         "forward_intercepted_proxy_message" => {
             // The message on screen, with its edits (Burp forwards the selection).
-            let done = app.intercept_cur.take().is_some_and(|id| {
-                net::intercept_release(&app.shared, id, false, Some(app.intercept_text.clone()))
+            let done = app.icpt.cur.take().is_some_and(|id| {
+                net::intercept_release(&app.shared, id, false, Some(app.icpt.text.clone()))
             });
             if !done {
                 net::intercept_forward(&app.shared, false);
@@ -217,7 +217,7 @@ pub(crate) fn request_for_tools(raw: &[u8]) -> String {
 }
 
 pub fn send_history_to_repeater(app: &mut App) {
-    let Some(id) = app.history_sel else { return };
+    let Some(id) = app.hist.sel else { return };
     let entry = app.shared.history.get(id);
     if let Some(e) = entry {
         send_entry_to_repeater(app, &e);
@@ -262,8 +262,8 @@ pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
         feedback::toast(feedback::Level::Warn, "The Repeater tab has no request");
         return;
     }
-    app.intr_req = req;
-    app.intr_https = https;
+    app.intr.req = req;
+    app.intr.https = https;
     app.tab = Tab::Intruder;
 }
 
@@ -291,15 +291,15 @@ pub(crate) fn repeater_tab_to_new_tab(app: &mut App) {
 }
 
 pub fn send_history_to_intruder(app: &mut App) {
-    let Some(id) = app.history_sel else { return };
+    let Some(id) = app.hist.sel else { return };
     if let Some(e) = app.shared.history.get(id) {
         send_entry_to_intruder(app, &e);
     }
 }
 
 pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
-    app.intr_req = request_for_tools(&e.req_raw);
-    app.intr_https = e.https;
+    app.intr.req = request_for_tools(&e.req_raw);
+    app.intr.https = e.https;
     app.tab = Tab::Intruder;
 }
 

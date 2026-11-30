@@ -119,7 +119,7 @@ pub(crate) fn event_log_window(app: &mut App, ctx: &egui::Context) {
 
 /// Burp's Search (top-right magnifier / Burp > Search) opens in its own window.
 pub(crate) fn search_window(app: &mut App, ctx: &egui::Context) {
-    if !app.search_open {
+    if !app.search.open {
         return;
     }
     let mut open = true;
@@ -129,6 +129,6 @@ pub(crate) fn search_window(app: &mut App, ctx: &egui::Context) {
         .default_size(egui::vec2(820.0, 520.0))
         .show(ctx, |ui| crate::tools::search(app, ui));
     if !open {
-        app.search_open = false;
+        app.search.open = false;
     }
 }

@@ -1358,7 +1358,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     // step. Testing: run the editor's steps and show what each one did.
     let test_id = egui::Id::unique("macro_test_results");
     ui.horizontal(|ui| {
-        let selected = app.history_sel.and_then(|id| app.shared.history.get(id));
+        let selected = app.hist.sel.and_then(|id| app.shared.history.get(id));
         let label = match &selected {
             Some(e) => format!(
                 "Add step: {} {}",
@@ -1464,12 +1464,12 @@ pub fn search(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut app.search_query)
+            egui::TextEdit::singleline(&mut app.search.query)
                 .desired_width(360.0)
                 .font(egui::TextStyle::Monospace),
         );
-        ui.checkbox(&mut app.search_case, "case sensitive");
-        if ui.button("Search all tools").clicked() && !app.search_query.trim().is_empty() {
+        ui.checkbox(&mut app.search.case, "case sensitive");
+        if ui.button("Search all tools").clicked() && !app.search.query.trim().is_empty() {
             let mut records = Vec::new();
             for e in app.shared.history.snapshot().iter() {
                 records.push(analysis::SearchRecord {
@@ -1519,15 +1519,15 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                     });
                 }
             });
-            app.search_results =
-                analysis::search_records(app.search_case, &app.search_query, &records);
+            app.search.results =
+                analysis::search_records(app.search.case, &app.search.query, &records);
         }
     });
     ui.add_space(6.0);
     egui::ScrollArea::vertical()
         .id_salt("search_results_scroll")
         .show(ui, |ui| {
-            for hit in &app.search_results {
+            for hit in &app.search.results {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(hit.tool.clone())
@@ -1547,7 +1547,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                 );
                 ui.add_space(4.0);
             }
-            if app.search_results.is_empty() {
+            if app.search.results.is_empty() {
                 ui.label(
                     RichText::new("no results yet")
                         .size(12.0)
@@ -1958,12 +1958,12 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
             "Bambda library",
             "\u{E270} Extensions settings",
         ],
-        app.ext_sub,
+        app.ext.sub,
     ) {
-        app.ext_sub = v;
+        app.ext.sub = v;
     }
     ui.add_space(6.0);
-    match app.ext_sub {
+    match app.ext.sub {
         0 => {
             extensions_installed(app, ui);
         }
@@ -2034,7 +2034,7 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
             .filter_map(|e| e.source.as_ref().map(|s| s.source.clone()))
             .collect()
     });
-    let loading = app.ext_loading.load(std::sync::atomic::Ordering::SeqCst);
+    let loading = app.ext.loading.load(std::sync::atomic::Ordering::SeqCst);
     egui::Grid::new("bapps")
         .striped(true)
         .num_columns(5)
@@ -2110,10 +2110,11 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
                     )
                     .clicked()
                 {
-                    app.ext_loading
+                    app.ext
+                        .loading
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     let (flag, shared) = (
-                        std::sync::Arc::clone(&app.ext_loading),
+                        std::sync::Arc::clone(&app.ext.loading),
                         std::sync::Arc::clone(&app.shared),
                     );
                     ext_store::start_in_background(&app.shared, item, move |res| {
@@ -2259,7 +2260,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     })
                     .collect()
             });
-        let mut st = app.ext_table.clone();
+        let mut st = app.ext.table.clone();
         let mut rows = rows;
         crate::table::sort_rows(&mut rows, &st, |r, col| match col {
             0 => r.1.to_string(),
@@ -2269,7 +2270,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         });
         let mut pick = None;
         let mut toggle = None;
-        let sel = app.ext_sel;
+        let sel = app.ext.sel;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width() - 16.0, 160.0),
             egui::Layout::top_down(egui::Align::Min),
@@ -2323,9 +2324,9 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 );
             },
         );
-        app.ext_table = st;
+        app.ext.table = st;
         if pick.is_some() {
-            app.ext_sel = pick;
+            app.ext.sel = pick;
         }
         if let Some(i) = toggle {
             {
@@ -2344,9 +2345,9 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         }
     });
     match action {
-        Some("Add") => app.ext_add_open = true,
+        Some("Add") => app.ext.add_open = true,
         Some("Remove") => {
-            if let Some(i) = app.ext_sel.take() {
+            if let Some(i) = app.ext.sel.take() {
                 let removed = webprobe_core::ext_host::with_host(&app.shared, |host| {
                     (i < host.extensions.len()).then(|| host.extensions.remove(i))
                 });
@@ -2358,7 +2359,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
             }
         }
         Some(dir @ ("Up" | "Down")) => {
-            if let Some(i) = app.ext_sel {
+            if let Some(i) = app.ext.sel {
                 let moved = webprobe_core::ext_host::with_host(&app.shared, |host| {
                     let j = if dir == "Up" {
                         i.checked_sub(1)
@@ -2368,7 +2369,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     j.inspect(|&j| host.extensions.swap(i, j))
                 });
                 if let Some(j) = moved {
-                    app.ext_sel = Some(j);
+                    app.ext.sel = Some(j);
                     save(app);
                 }
             }
@@ -2376,7 +2377,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         _ => {}
     }
     ui.add_space(8.0);
-    let sel = app.ext_sel.and_then(|i| {
+    let sel = app.ext.sel.and_then(|i| {
         webprobe_core::ext_host::with_host(&app.shared, |host| {
             host.extensions
                 .get(i)
@@ -2390,14 +2391,14 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         "Errors".to_string(),
     ];
     labels.extend(own_tab.clone());
-    if app.ext_detail >= labels.len() {
-        app.ext_detail = 0;
+    if app.ext.detail >= labels.len() {
+        app.ext.detail = 0;
     }
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        if let Some(v) = crate::msgpane::underline_tabs(ui, &refs, app.ext_detail, 13.0) {
-            app.ext_detail = v;
+        if let Some(v) = crate::msgpane::underline_tabs(ui, &refs, app.ext.detail, 13.0) {
+            app.ext.detail = v;
         }
     });
     let r = ui.cursor();
@@ -2408,13 +2409,13 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
     );
     ui.add_space(6.0);
     // The extension's tab: refresh its text off the UI thread about once a second.
-    if let (3, Some((_, hooks, _))) = (app.ext_detail, &sel) {
+    if let (3, Some((_, hooks, _))) = (app.ext.detail, &sel) {
         let now = ui.input(|i| i.time);
-        if now - app.ext_tab_at > 1.0 && !app.ext_tab_busy.swap(true, O::SeqCst) {
-            app.ext_tab_at = now;
+        if now - app.ext.tab_at > 1.0 && !app.ext.tab_busy.swap(true, O::SeqCst) {
+            app.ext.tab_at = now;
             let (hooks, busy, ctx) = (
                 std::sync::Arc::clone(hooks),
-                std::sync::Arc::clone(&app.ext_tab_busy),
+                std::sync::Arc::clone(&app.ext.tab_busy),
                 ui.ctx().clone(),
             );
             webprobe_core::util::spawn_contained("tools", move || {
@@ -2438,7 +2439,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical()
         .id_salt("ext_detail")
         .auto_shrink([false, false])
-        .show(ui, |ui| match (app.ext_detail, &sel) {
+        .show(ui, |ui| match (app.ext.detail, &sel) {
             (_, None) => {
                 ui.label(
                     RichText::new("Select an extension to see its details, output and errors.")
@@ -2570,9 +2571,9 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
-    if app.ext_add_open {
+    if app.ext.add_open {
         let mut open = true;
-        let loading = app.ext_loading.load(O::SeqCst);
+        let loading = app.ext.loading.load(O::SeqCst);
         egui::Window::new("Load extension")
             .default_pos(crate::theme::window_pos(ui.ctx()))
             .open(&mut open)
@@ -2583,18 +2584,18 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     ui.label("Extension type:");
                     ui.radio_value(
-                        &mut app.ext_add_kind,
+                        &mut app.ext.add_kind,
                         ext_store::Kind::Process,
                         "WebProbe (process)",
                     );
                     ui.radio_value(
-                        &mut app.ext_add_kind,
+                        &mut app.ext.add_kind,
                         ext_store::Kind::Java,
                         "Java (Montoya API, sidecar JVM)",
                     );
                 });
                 ui.horizontal(|ui| {
-                    let (label, hint) = match app.ext_add_kind {
+                    let (label, hint) = match app.ext.add_kind {
                         ext_store::Kind::Process => (
                             "Command:",
                             "python3 -I extensions/examples/marker_reflection.py",
@@ -2606,7 +2607,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     ui.label(label);
                     ui.add_enabled(
                         !loading,
-                        egui::TextEdit::singleline(&mut app.ext_add_path)
+                        egui::TextEdit::singleline(&mut app.ext.add_path)
                             .hint_text(hint)
                             .desired_width(360.0),
                     );
@@ -2620,18 +2621,18 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     )
                     .fill(c(theme::ORANGE_1));
                     if ui
-                        .add_enabled(!loading && !app.ext_add_path.trim().is_empty(), next)
+                        .add_enabled(!loading && !app.ext.add_path.trim().is_empty(), next)
                         .clicked()
                     {
                         let item = ext_store::Installed {
-                            kind: app.ext_add_kind,
-                            source: app.ext_add_path.trim().to_string(),
+                            kind: app.ext.add_kind,
+                            source: app.ext.add_path.trim().to_string(),
                             enabled: true,
                         };
-                        app.ext_loading.store(true, O::SeqCst);
+                        app.ext.loading.store(true, O::SeqCst);
                         let (flag, done, shared) = (
-                            std::sync::Arc::clone(&app.ext_loading),
-                            std::sync::Arc::clone(&app.ext_add_done),
+                            std::sync::Arc::clone(&app.ext.loading),
+                            std::sync::Arc::clone(&app.ext.add_done),
                             std::sync::Arc::clone(&app.shared),
                         );
                         ext_store::start_in_background(&app.shared, item, move |res| {
@@ -2657,13 +2658,13 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         });
                     }
                     if ui.button("Cancel").clicked() {
-                        app.ext_add_open = false;
+                        app.ext.add_open = false;
                     }
                 });
             });
         // Close once a load started from the dialog has finished.
-        if !open || app.ext_add_done.swap(false, O::SeqCst) {
-            app.ext_add_open = false;
+        if !open || app.ext.add_done.swap(false, O::SeqCst) {
+            app.ext.add_open = false;
         }
     }
 }
@@ -2847,10 +2848,10 @@ pub fn drain_tool_sends(app: &mut App) {
                 target,
                 https,
             } => {
-                app.intr_req = crate::ui::request_for_tools(request.as_bytes());
-                app.intr_https = https;
+                app.intr.req = crate::ui::request_for_tools(request.as_bytes());
+                app.intr.https = https;
                 if !target.is_empty() {
-                    app.intr_target = target;
+                    app.intr.target = target;
                 }
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
@@ -3034,7 +3035,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     };
     scan_cfg.save_into(&mut locked_scanner);
     locked_scanner.library = crate::scan_library_ui::project_entries(app);
-    locked_scanner.library_selection = app.scan_lib.launch.clone();
+    locked_scanner.library_selection = app.dash.scan_lib.launch.clone();
     let locked_proxy = project::ProjectProxy {
         listeners: net::listener_specs(&app.shared)
             .into_iter()
@@ -3107,6 +3108,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             }
         },
         logger: app
+            .log
             .logger
             .entries
             .iter()
@@ -3156,12 +3158,12 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             })
             .collect(),
         intruder: project::ProjectIntruder {
-            attack: attack_name(app.intr_attack).into(),
+            attack: attack_name(app.intr.attack).into(),
             host: String::new(),
             port: 0,
-            https: app.intr_https,
-            base_request: app.intr_req.clone(),
-            payload_sets: app.intr_sets.clone(),
+            https: app.intr.https,
+            base_request: app.intr.req.clone(),
+            payload_sets: app.intr.sets.clone(),
             results: Vec::new(),
         },
         decoder: project::ProjectDecoder {
@@ -3178,19 +3180,19 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         layout: project::ProjectLayout {
             tab: tab_name(app.tab).into(),
             proxy_sub: Some(app.proxy_sub),
-            target_sub: Some(app.target_sub),
-            target_view: Some(app.target_view),
-            intruder_sub: Some(app.intr_sub),
+            target_sub: Some(app.target.sub),
+            target_view: Some(app.target.view),
+            intruder_sub: Some(app.intr.sub),
             sequencer_sub: Some(app.sequencer.sub),
-            dashboard_task: Some(app.dash_task),
+            dashboard_task: Some(app.dash.task),
             dock: Some(app.dock_sel),
             split_detail: Some(app.split_detail),
             rep_split: Some(app.repeater.split),
-            map_split: Some(app.map_split),
+            map_split: Some(app.target.map_split),
             repeater_tab: Some(app.repeater.sel),
         },
         editors: project::ProjectEditors {
-            intruder_target: app.intr_target.clone(),
+            intruder_target: app.intr.target.clone(),
             comparer_items: app.comparer.items.clone(),
             comparer_raws: app.comparer.saved_raws(),
             macro_name: app.macro_name.clone(),
@@ -3451,7 +3453,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .next_id
             .fetch_max(ws_max + 1, Ordering::SeqCst);
     }
-    app.map_cache_len = usize::MAX;
+    app.target.map_cache_len = usize::MAX;
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {
@@ -3609,19 +3611,19 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.proxy_sub = v.min(4);
     }
     if let Some(v) = l.target_sub {
-        app.target_sub = v.min(2);
+        app.target.sub = v.min(2);
     }
     if let Some(v) = l.target_view {
-        app.target_view = v.min(1);
+        app.target.view = v.min(1);
     }
     if let Some(v) = l.intruder_sub {
-        app.intr_sub = v;
+        app.intr.sub = v;
     }
     if let Some(v) = l.sequencer_sub {
         app.sequencer.sub = v;
     }
     if let Some(v) = l.dashboard_task {
-        app.dash_task = v.min(2);
+        app.dash.task = v.min(2);
     }
     if let Some(v) = l.dock {
         app.dock_sel = v.min(2);
@@ -3633,13 +3635,13 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.repeater.split = v.clamp(0.15, 0.85);
     }
     if let Some(v) = l.map_split {
-        app.map_split = v.clamp(0.15, 0.85);
+        app.target.map_split = v.clamp(0.15, 0.85);
     }
     if let Some(v) = l.repeater_tab {
         app.repeater.sel = v;
     }
     let ed = &data.editors;
-    app.intr_target = ed.intruder_target.clone();
+    app.intr.target = ed.intruder_target.clone();
     app.comparer
         .set_items_with_raws(ed.comparer_items.clone(), &ed.comparer_raws);
     if !ed.macro_name.is_empty() {
@@ -3651,16 +3653,16 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.sequencer.manual = ed.sequencer_manual.clone();
     // Intruder and Decoder buffers.
     if let Some(a) = attack_of(&data.intruder.attack) {
-        app.intr_attack = a;
+        app.intr.attack = a;
     }
-    app.intr_req = data.intruder.base_request.clone();
-    app.intr_https = data.intruder.https;
-    app.intr_sets = if data.intruder.payload_sets.is_empty() {
+    app.intr.req = data.intruder.base_request.clone();
+    app.intr.https = data.intruder.https;
+    app.intr.sets = if data.intruder.payload_sets.is_empty() {
         vec![String::new()]
     } else {
         data.intruder.payload_sets.clone()
     };
-    app.intr_set_sel = 0;
+    app.intr.set_sel = 0;
     app.decoder.input = data.decoder.input.clone();
     app.decoder.output = data.decoder.output.clone();
     // Organizer.
@@ -3693,12 +3695,12 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     org.repair_collections();
     org.next_id = org.items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
     drop(org);
-    app.org_sel = None;
+    app.org.sel = None;
     // Logger: replace even an empty saved list, otherwise rows from the
     // previous project survive. Reset body-retention bookkeeping as well.
     {
-        app.logger = crate::logger::Logger::new(app.logger.cap);
-        app.logger.entries = data
+        app.log.logger = crate::logger::Logger::new(app.log.logger.cap);
+        app.log.logger.entries = data
             .logger
             .iter()
             .map(|e| crate::logger::LogEntry {
@@ -3720,13 +3722,21 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 ..Default::default()
             })
             .collect();
-        app.logger.next_id = app.logger.entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
-        app.log_seen = app
+        app.log.logger.next_id = app
+            .log
+            .logger
+            .entries
+            .iter()
+            .map(|e| e.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        app.log.seen = app
             .shared
             .history
             .with_rows(|h| h.iter().map(|e| e.id).max())
             .unwrap_or(0);
-        app.log_sel = None;
+        app.log.sel = None;
     }
 }
 
@@ -4514,7 +4524,7 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
         .lock()
         .bchecks
         .clone();
-    app.bcheck_ui_cache.refresh(&sources);
+    app.ext.bcheck_ui_cache.refresh(&sources);
     let mut remove: Option<usize> = None;
     {
         if sources.is_empty() {
@@ -4527,7 +4537,7 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
                 );
             });
         }
-        for (i, summary) in app.bcheck_ui_cache.summaries.iter().enumerate() {
+        for (i, summary) in app.ext.bcheck_ui_cache.summaries.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 match summary {
@@ -4562,12 +4572,12 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         ui.label(RichText::new("File:").size(12.5).color(theme::ink()));
         ui.add(
-            egui::TextEdit::singleline(&mut app.bcheck_load_path)
+            egui::TextEdit::singleline(&mut app.ext.bcheck_load_path)
                 .desired_width(360.0)
                 .font(egui::TextStyle::Monospace),
         );
         if ui.button("Load").clicked() {
-            let path = app.bcheck_load_path.trim();
+            let path = app.ext.bcheck_load_path.trim();
             let too_big = std::fs::metadata(path)
                 .map(|m| m.len() > BCHECK_MAX_FILE_BYTES)
                 .unwrap_or(false);

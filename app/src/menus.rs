@@ -78,12 +78,12 @@ struct IntruderPrefs {
 }
 
 pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
-    let has_request = !app.intr_req.trim().is_empty();
+    let has_request = !app.intr.req.trim().is_empty();
     if ui
         .add_enabled(has_request, egui::Button::new("Start attack"))
         .clicked()
     {
-        let request = app.intr_req.clone();
+        let request = app.intr.req.clone();
         if let Err(e) = crate::intruder_ui::start_attack(app, &request) {
             feedback::toast(Level::Error, e);
         }
@@ -156,8 +156,8 @@ pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
 
 /// Open the Intruder request (payload markers removed) in a new Repeater tab.
 pub fn intruder_request_to_repeater(app: &mut App) {
-    let request = app.intr_req.replace('\u{a7}', "");
-    let (host, port, https) = target_parts(&app.intr_target, app.intr_https);
+    let request = app.intr.req.replace('\u{a7}', "");
+    let (host, port, https) = target_parts(&app.intr.target, app.intr.https);
     let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
     reps.push(net::RepTab {
