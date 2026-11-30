@@ -2829,7 +2829,7 @@ mod tests {
                 "missing {want:?} in {log:#?}"
             );
         }
-        assert!(!shared.intercept_on.load(Ordering::SeqCst));
+        assert!(!shared.intercept.on.load(Ordering::SeqCst));
         // Collaborator: payloads from WebProbe's pool, interactions it saw.
         let pay = log
             .iter()
@@ -2973,7 +2973,7 @@ mod tests {
             "Stage4 session".into(),
             vec!["Proxy".into()],
         );
-        *shared.session_rules.lock() = vec![rule];
+        *shared.session.rules.lock() = vec![rule];
         let out = crate::net::apply_session_rules(
             &shared,
             b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n",
@@ -2985,7 +2985,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out)
         );
-        shared.session_rules.lock().clear();
+        shared.session.rules.lock().clear();
         // Proxy WebSocket handlers edit and drop messages; close is heard.
         let watch = crate::net::WsWatch::open(
             &shared,
@@ -3024,7 +3024,7 @@ mod tests {
         assert_eq!(crate::net::parse_ws_frame(&out).unwrap().2, [1, 2]);
         // Held for the user: "received" handlers run before (the user sees
         // "hi+ext"), "to be sent" handlers after the user's edit.
-        shared.intercept_on.store(true, Ordering::SeqCst);
+        shared.intercept.on.store(true, Ordering::SeqCst);
         shared.ws.intercept_client.store(true, Ordering::SeqCst);
         let held = std::thread::scope(|s| {
             let relay = s.spawn(|| {
@@ -3036,13 +3036,13 @@ mod tests {
                     true,
                 )
             });
-            let item = eventually(|| shared.queue.lock().pop());
+            let item = eventually(|| shared.intercept.queue.lock().pop());
             assert_eq!(item.edited, "hi+ext");
             item.tx.send(Some("user edit".into())).unwrap();
             relay.join().unwrap()
         });
         assert_eq!(crate::net::parse_ws_frame(&held).unwrap().2, b"user edit>");
-        shared.intercept_on.store(false, Ordering::SeqCst);
+        shared.intercept.on.store(false, Ordering::SeqCst);
         drop(st);
         eventually(|| {
             sc.errors()

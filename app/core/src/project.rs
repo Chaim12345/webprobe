@@ -1768,7 +1768,9 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .ws
             .history
             .with_rows(|rows| rows.iter().map(ProjectWebsocket::from_entry).collect()),
-        cookie_jar: Some(ProjectCookieJar::from_jar(&shared.cookie_jar.lock())),
+        cookie_jar: Some(ProjectCookieJar::from_jar(
+            &shared.session.cookie_jar.lock(),
+        )),
         ..Default::default()
     }
 }

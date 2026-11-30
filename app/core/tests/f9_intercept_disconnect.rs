@@ -592,12 +592,12 @@ impl Drop for HeldQueueGuard {
 fn wait_queue(shared: &Shared, want: usize, deadline: Duration) -> bool {
     let end = Instant::now() + deadline;
     while Instant::now() < end {
-        if shared.queue.lock().len() == want {
+        if shared.intercept.queue.lock().len() == want {
             return true;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    shared.queue.lock().len() == want
+    shared.intercept.queue.lock().len() == want
 }
 
 fn request(origin_port: u16) -> Vec<u8> {
@@ -650,8 +650,8 @@ fn control_body() {
 fn held_body() {
     let origin = Origin::start();
     let shared = owned_shared();
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.intercept_rules.lock().clear();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared.intercept.rules.lock().clear();
     let proxy = Proxy::start(Arc::clone(&shared));
     // Declared after the proxy so it drops first: a panic anywhere below tears
     // the held queue down before the proxy settle window runs.
@@ -675,7 +675,7 @@ fn held_body() {
     let started = Instant::now();
     let released = wait_queue(&shared, 0, WAIT);
     let released_after = started.elapsed();
-    let held_after = shared.queue.lock().len();
+    let held_after = shared.intercept.queue.lock().len();
     let accepts_at_cancel = origin.accepts.load(Ordering::SeqCst);
     let parsed_at_cancel = origin.parsed.load(Ordering::SeqCst);
 
@@ -731,10 +731,10 @@ fn held_body() {
 fn held_response_body() {
     let origin = Origin::start();
     let shared = owned_shared();
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.intercept_rules.lock().clear();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared.intercept.rules.lock().clear();
     // Hold every response: the origin's has no Content-Type to match on.
-    shared.response_rules.lock().update(|r| {
+    shared.intercept.response_rules.lock().update(|r| {
         r.enabled = true;
         r.content_type_on = false;
     });
@@ -762,7 +762,7 @@ fn held_response_body() {
     );
     assert!(wait_queue(&shared, 1, WAIT), "the response was not held",);
     let held_is_response = matches!(
-        shared.queue.lock().first().map(|i| i.kind),
+        shared.intercept.queue.lock().first().map(|i| i.kind),
         Some(webprobe_core::net::InterceptKind::Response { .. })
     );
     assert!(held_is_response, "the held item is not the response");

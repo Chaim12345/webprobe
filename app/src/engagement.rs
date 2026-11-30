@@ -646,7 +646,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
 /// the session invalid and a request is waiting while the user logs in
 /// again through the proxied browser.
 fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
-    let Some(p) = app.shared.browser_recovery.pending() else {
+    let Some(p) = app.shared.session.browser_recovery.pending() else {
         return;
     };
     egui::Window::new("Session recovery")
@@ -664,10 +664,10 @@ fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
                         crate::feedback::toast(crate::feedback::Level::Error, e);
                     }
                 if ui.button("Done").clicked() {
-                    app.shared.browser_recovery.answer(true);
+                    app.shared.session.browser_recovery.answer(true);
                 }
                 if ui.button("Cancel").clicked() {
-                    app.shared.browser_recovery.answer(false);
+                    app.shared.session.browser_recovery.answer(false);
                 }
             });
         });

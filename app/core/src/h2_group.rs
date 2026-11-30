@@ -227,7 +227,7 @@ mod tests {
             .with_root_certificates(roots)
             .with_no_client_auth();
         cfg.alpn_protocols = vec![b"h2".to_vec()];
-        Arc::get_mut(&mut shared).unwrap().tls_upstream = Arc::new(cfg);
+        Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = Arc::new(cfg);
         let server_config = shared
             .mitm
             .server_config_with_alpn("localhost", vec![b"h2".to_vec()])

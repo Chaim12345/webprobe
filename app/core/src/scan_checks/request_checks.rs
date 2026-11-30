@@ -1022,7 +1022,7 @@ impl RequestCheck for TlsCertificate {
         // capture follows it, and a failed route fails closed (logged, not
         // retried this run) rather than falling back to a direct connection.
         let route = cx.shared.upstream_for(&cx.host);
-        let roots = cx.shared.tls_roots.lock().clone();
+        let roots = cx.shared.egress.tls_roots.lock().clone();
         let Some(attempt) =
             claim_and_capture(
                 &cx.state().openapi_hosts,

@@ -271,7 +271,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         2,
                         format!(
                             "{}. Active scan",
-                            app.shared.next_task_id.load(Ordering::SeqCst) + 2
+                            app.shared.ids.next_task.load(Ordering::SeqCst) + 2
                         ),
                         if busy {
                             format!("Auditing: {done} of {scan_total} requests")
@@ -574,7 +574,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     2 => {
                         task_title = format!(
                             "{}. Active scan",
-                            app.shared.next_task_id.load(Ordering::SeqCst) + 2
+                            app.shared.ids.next_task.load(Ordering::SeqCst) + 2
                         );
                         task_title.as_str()
                     }

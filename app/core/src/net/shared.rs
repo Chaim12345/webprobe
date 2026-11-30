@@ -5,11 +5,6 @@ use super::*;
 
 pub struct Shared {
     pub mitm: crate::tls::MitmAuthority,
-    pub tls_upstream: Arc<rustls::ClientConfig>,
-    pub intercept_on: AtomicBool,
-    /// Response interception rules (Proxy settings).
-    pub response_rules: Mutex<CompiledResponseInterceptRules>,
-    pub queue: Mutex<Vec<InterceptItem>>,
     pub history: crate::history::ProxyHistory,
     pub events: Mutex<Vec<String>>,
     /// Dashboard task 1, "Live passive crawl from Proxy": while on, links in
@@ -24,15 +19,6 @@ pub struct Shared {
     /// Report WebProbe-only passive checks (names Burp's KB does not have).
     pub extra_checks: AtomicBool,
     pub repeaters: Mutex<Vec<RepTab>>,
-    pub next_id: AtomicU64,
-    /// Scan issue numbers: their own sequence, so passive findings do not leave
-    /// gaps in the HTTP history numbering (Burp numbers each list from 1).
-    pub next_issue_id: AtomicU64,
-    /// Held intercept items (requests/responses waiting in the queue).
-    pub next_queue_id: AtomicU64,
-    /// Crawler / site-map-only items: they are not Proxy history rows, so they
-    /// number on their own. The Target site map keys rows by (kind, id).
-    pub next_crawl_id: AtomicU64,
     /// The private listener of the embedded browser (0 until first opened).
     /// Browsers opened from WebProbe (main pid, profile dir), closed on exit.
     pub browsers: Mutex<Vec<(u32, String)>>,
@@ -60,17 +46,6 @@ pub struct Shared {
     pub rep: crate::repeater_run::RepeaterRun,
     /// The scan task queue (`tasks.rs`).
     pub tasks: Mutex<Vec<webprobe_support::tasks::ScanTask>>,
-    pub next_task_id: AtomicU64,
-    /// Called when engine state a front end shows has changed (new traffic,
-    /// a held message, a log line): lets a UI redraw on events instead of
-    /// polling. Calls are coalesced: see [`Shared::wake`].
-    pub waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// When the waker last ran, on the [`wake_clock_ms`] clock. `None` means
-    /// it has never run: a separate state, because clock value 0 is a real
-    /// reading (the first wake can land in the clock's first millisecond).
-    pub last_wake_ms: Mutex<Option<u64>>,
-    /// Wake-ups skipped inside the coalescing window (tests, diagnostics).
-    pub wakes_coalesced: AtomicU64,
     /// Burp scan configuration "Audit speed" (burp.Zsv7): 0 fast, 1 normal, 2 thorough.
     pub scan_speed: AtomicU8,
     /// Which checks run and which insertion point types are attacked.
@@ -85,16 +60,21 @@ pub struct Shared {
     pub mr_response: Mutex<Arc<crate::rules::CompiledMrRules>>,
     /// Target scope entries; include/exclude patterns can be literal or regex.
     pub scope: Mutex<ScopeRules>,
-    /// Session handling rules and their reusable request macros.
-    pub session_rules: Mutex<Vec<SessionRule>>,
-    /// In-browser session recovery prompt ("check session" rules).
-    pub browser_recovery: BrowserRecovery,
-    pub macros: Mutex<Vec<Macro>>,
     /// WebSocket Repeater connections.
     /// State of tools net does not know (WebSocket Repeater sessions, ...):
     /// each tool stores its own state type here (keeps `Shared` free of
     /// tool-module types).
     pub tool_state: ToolState,
+    /// Front-end wake-up: the callback and its coalescing state.
+    pub wakeup: WakeState,
+    /// Id counters for the numbered things (history rows, issues, crawl items, tasks).
+    pub ids: IdCounters,
+    /// Session handling: rules, macros, the cookie jar and browser recovery.
+    pub session: SessionState,
+    /// How requests leave the proxy: upstream settings and rules, TLS bypass, client certificates, trust roots and the connection pools.
+    pub egress: EgressState,
+    /// Proxy interception: the on switch, the held queue and the request and response rules.
+    pub intercept: InterceptState,
     /// Upstream connection behaviour and counters: keep-alive, h2c upgrade, open and pooled connections.
     pub conn: ConnState,
     /// The proxy listeners: their specs, running and restart flags, and the default port.
@@ -114,34 +94,8 @@ pub struct Shared {
     /// for the Logger to collect them. Proxy traffic reaches the Logger
     /// through `history` instead.
     pub tool_log: Mutex<Vec<ToolExchange>>,
-    /// The session-handling cookie jar (Burp's suite-wide jar): fed by the
-    /// responses of the tools it monitors, applied to the requests of the
-    /// tools its rule covers.
-    pub cookie_jar: Mutex<crate::cookie_jar::CookieJar>,
-    /// Which requests the Intercept tab holds (Burp's request interception
-    /// rules table).
-    pub intercept_rules: Mutex<crate::intercept_rules::CompiledInterceptRules>,
     /// Monotonic counter of proxied messages, for the status bar's activity read.
     pub messages: std::sync::atomic::AtomicUsize,
-    /// Upstream direct/HTTP/SOCKS routing configuration.
-    pub upstream: Mutex<crate::upstream::UpstreamConfig>,
-    /// Per-destination upstream proxy rules, checked before `upstream`.
-    pub upstream_rules: Mutex<Vec<crate::upstream::UpstreamRule>>,
-    /// Hosts whose HTTPS traffic is passed through without MITM (SSL pass-through).
-    /// Exact names or `*.example.com` wildcards.
-    pub tls_bypass: Mutex<Vec<String>>,
-    /// Client certificates presented to upstream servers (mTLS), matched by host.
-    pub client_certs: Mutex<Vec<ClientCertRule>>,
-    /// Trusted roots for upstream TLS (also used to build client-cert configs).
-    pub tls_roots: Mutex<rustls::RootCertStore>,
-    /// Idle upstream connections, one per (host, port).
-    pub(crate) pool: Mutex<std::collections::HashMap<(String, u16), UpstreamConn>>,
-    pub(crate) tls_pool: Mutex<std::collections::HashMap<(String, u16), UpstreamConn>>,
-    /// Idle HTTP/2 upstream connections with their protocol state, one per
-    /// (host, port): a reused h2 connection answers on its next odd stream.
-    pub(crate) h2_pool: Mutex<
-        std::collections::HashMap<super::conn_reuse::H2PoolKey, crate::h2::Conn<UpstreamConn>>,
-    >,
 }
 
 /// Minimum gap between front-end wake-ups (see [`Shared::wake`]).
@@ -186,10 +140,6 @@ impl Shared {
     fn with_authority(mitm: crate::tls::MitmAuthority) -> Arc<Self> {
         Arc::new(Self {
             mitm,
-            tls_upstream: crate::tls::upstream_config(),
-            intercept_on: AtomicBool::new(false), // Burp default: never intercept at startup
-            response_rules: Mutex::new(CompiledResponseInterceptRules::default()),
-            queue: Mutex::new(Vec::new()),
             history: Default::default(),
             events: Mutex::new(Vec::new()),
             extra_checks: AtomicBool::new(false),
@@ -222,10 +172,6 @@ impl Shared {
                 ws: None,
             }]),
             messages: std::sync::atomic::AtomicUsize::new(0),
-            next_id: AtomicU64::new(1),
-            next_issue_id: AtomicU64::new(1),
-            next_queue_id: AtomicU64::new(1),
-            next_crawl_id: AtomicU64::new(1),
             browsers: Mutex::new(Vec::new()),
             issues: Mutex::new(Vec::new()),
             streaming: Mutex::new(crate::streaming::StreamSettings::default()),
@@ -239,10 +185,6 @@ impl Shared {
             rep: Default::default(),
             scan_enabled: AtomicBool::new(true),
             tasks: Mutex::new(Vec::new()),
-            next_task_id: AtomicU64::new(1),
-            waker: Mutex::new(None),
-            last_wake_ms: Mutex::new(None),
-            wakes_coalesced: AtomicU64::new(0),
 
             // AuditDefaults.json: scan_speed / scan_accuracy "normal"
             scan_speed: AtomicU8::new(1),
@@ -251,31 +193,19 @@ impl Shared {
             mr_request: Mutex::new(Arc::new(crate::rules::CompiledMrRules::default())),
             mr_response: Mutex::new(Arc::new(crate::rules::CompiledMrRules::default())),
             scope: Mutex::new(ScopeRules::default()),
-            session_rules: Mutex::new(Vec::new()),
-            browser_recovery: BrowserRecovery::default(),
-            macros: Mutex::new(Vec::new()),
             ws: WsState::default(),
             listen: ListenState::default(),
             conn: ConnState::default(),
+            intercept: InterceptState::default(),
+            egress: EgressState::default(),
+            session: SessionState::default(),
+            ids: IdCounters::default(),
+            wakeup: WakeState::default(),
             tool_state: ToolState::new(),
             diff_tracker: Mutex::new(DiffTracker::default()),
             ext_hooks: Mutex::new(Box::new(NoExtHooks)),
             ip_cache: Mutex::new(std::collections::HashMap::new()),
             tool_log: Mutex::new(Vec::new()),
-            cookie_jar: Mutex::new(crate::cookie_jar::CookieJar::default()),
-            intercept_rules: Mutex::new(crate::intercept_rules::CompiledInterceptRules::new(
-                crate::intercept_rules::defaults(),
-            )),
-            upstream: Mutex::new(crate::upstream::UpstreamConfig::default()),
-            upstream_rules: Mutex::new(Vec::new()),
-            tls_bypass: Mutex::new(Vec::new()),
-            client_certs: Mutex::new(Vec::new()),
-            tls_roots: Mutex::new(rustls::RootCertStore::from_iter(
-                webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-            )),
-            pool: Mutex::new(std::collections::HashMap::new()),
-            tls_pool: Mutex::new(std::collections::HashMap::new()),
-            h2_pool: Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -326,14 +256,14 @@ impl Shared {
 
     /// Install the front end's wake-up call (see `waker`).
     pub fn set_waker(&self, f: Arc<dyn Fn() + Send + Sync>) {
-        *self.waker.lock() = Some(f);
+        *self.wakeup.waker.lock() = Some(f);
     }
 
     /// The next id for a held intercept item. HTTP requests, responses and
     /// WebSocket frames share one queue, so they share this one sequence:
     /// forward and drop find an item by id alone.
     pub fn next_queue_item_id(&self) -> u64 {
-        self.next_queue_id.fetch_add(1, Ordering::SeqCst)
+        self.intercept.next_id.fetch_add(1, Ordering::SeqCst)
     }
 
     /// Tell the front end that something it shows has changed.
@@ -352,16 +282,16 @@ impl Shared {
     /// [`Shared::wake`] with the clock reading supplied by the caller, so
     /// tests can pin the clock instead of sleeping.
     pub(crate) fn wake_at(&self, now: u64) {
-        let f = self.waker.lock().clone();
+        let f = self.wakeup.waker.lock().clone();
         let Some(f) = f else { return };
         {
             // Claim the window under the lock: when two threads race, the
             // loser's event is already visible to the winner's frame.
-            let mut last = self.last_wake_ms.lock();
+            let mut last = self.wakeup.last_ms.lock();
             if let Some(prev) = *last
                 && now.saturating_sub(prev) < WAKE_COALESCE_MS
             {
-                self.wakes_coalesced.fetch_add(1, Ordering::SeqCst);
+                self.wakeup.coalesced.fetch_add(1, Ordering::SeqCst);
                 return;
             }
             *last = Some(now);
@@ -370,13 +300,17 @@ impl Shared {
     }
 
     pub fn count_waiting(&self) -> usize {
-        self.queue.lock().len()
+        self.intercept.queue.lock().len()
     }
 
     /// The upstream route for a destination host (Settings > Network >
     /// Upstream proxy servers, then the global setting).
     pub fn upstream_for(&self, host: &str) -> crate::upstream::UpstreamConfig {
-        crate::upstream::choose(&self.upstream_rules.lock(), &self.upstream.lock(), host)
+        crate::upstream::choose(
+            &self.egress.rules.lock(),
+            &self.egress.upstream.lock(),
+            host,
+        )
     }
 
     /// Extension request hooks (Montoya-shaped, Path A): run every enabled
@@ -507,7 +441,7 @@ mod diagnostic_tests {
         // frontend or was counted as coalesced, and the first one always woke it.
         let woke = wakes.load(Ordering::SeqCst) as u64;
         assert!(woke >= 1);
-        assert_eq!(woke + shared.wakes_coalesced.load(Ordering::SeqCst), 503);
+        assert_eq!(woke + shared.wakeup.coalesced.load(Ordering::SeqCst), 503);
     }
 
     #[test]

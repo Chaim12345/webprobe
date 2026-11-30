@@ -121,8 +121,12 @@ fn matching_responses_are_held_and_forwarded_edited() {
         .unwrap()
         .port();
     shared.listen.proxy_port.store(pport, Ordering::SeqCst);
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.response_rules.lock().update(|r| r.enabled = true);
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared
+        .intercept
+        .response_rules
+        .lock()
+        .update(|r| r.enabled = true);
     start_proxy(shared.clone());
     while !shared.listen.running.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(10));
@@ -139,6 +143,7 @@ fn matching_responses_are_held_and_forwarded_edited() {
     let t0 = std::time::Instant::now();
     let held = loop {
         if let Some(i) = shared
+            .intercept
             .queue
             .lock()
             .iter()
@@ -152,7 +157,7 @@ fn matching_responses_are_held_and_forwarded_edited() {
     };
     assert!(held.1.ends_with("\r\n\r\nbody"));
     let item = {
-        let mut q = shared.queue.lock();
+        let mut q = shared.intercept.queue.lock();
         let i = q.iter().position(|i| i.id == held.0).unwrap();
         q.remove(i)
     };
@@ -169,7 +174,7 @@ fn release_all_forwards_or_drops_every_held_message() {
     let mut rx = Vec::new();
     for i in 0..3 {
         let (tx, r) = mpsc::channel();
-        sh.queue.lock().push(InterceptItem::new(
+        sh.intercept.queue.lock().push(InterceptItem::new(
             i,
             "h",
             80,
@@ -180,7 +185,7 @@ fn release_all_forwards_or_drops_every_held_message() {
         rx.push(r);
     }
     assert_eq!(intercept_release_all(&sh, false), 3);
-    assert!(sh.queue.lock().is_empty());
+    assert!(sh.intercept.queue.lock().is_empty());
     let got: Vec<_> = rx.iter().map(|r| r.recv().unwrap()).collect();
     assert_eq!(
         got,
@@ -191,7 +196,7 @@ fn release_all_forwards_or_drops_every_held_message() {
         ]
     );
     let (tx, r) = mpsc::channel();
-    sh.queue.lock().push(InterceptItem::new(
+    sh.intercept.queue.lock().push(InterceptItem::new(
         9,
         "h",
         80,
@@ -210,7 +215,7 @@ fn release_by_id_forwards_the_selected_message_with_its_edit() {
     let mut rx = Vec::new();
     for i in 0..3 {
         let (tx, r) = mpsc::channel();
-        sh.queue.lock().push(InterceptItem::new(
+        sh.intercept.queue.lock().push(InterceptItem::new(
             i,
             "h",
             80,
@@ -225,6 +230,6 @@ fn release_by_id_forwards_the_selected_message_with_its_edit() {
     assert!(intercept_release(&sh, 2, true, None));
     assert_eq!(rx[2].recv().unwrap(), None);
     assert!(!intercept_release(&sh, 2, false, None), "already released");
-    let left: Vec<u64> = sh.queue.lock().iter().map(|i| i.id).collect();
+    let left: Vec<u64> = sh.intercept.queue.lock().iter().map(|i| i.id).collect();
     assert_eq!(left, vec![0]);
 }

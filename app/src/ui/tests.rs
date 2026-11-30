@@ -793,7 +793,8 @@ mod logger_menu_tests {
     fn session_rules_and_the_cookie_jar_wrap_in_a_narrow_pane() {
         let mut app = App::new(net::Shared::in_memory());
         app.shared
-            .session_rules
+            .session
+            .rules
             .lock()
             .push(net::SessionRule::new());
         let ctx = egui::Context::default();

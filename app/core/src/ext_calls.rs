@@ -394,7 +394,7 @@ pub fn dispatch(
             shared.wake();
             Ok(Value::Null)
         }
-        "proxy.intercept-state" => Ok(shared.intercept_on.load(Ordering::SeqCst).into()),
+        "proxy.intercept-state" => Ok(shared.intercept.on.load(Ordering::SeqCst).into()),
         "scope.in" => Ok(crate::net::in_scope(shared, args["url"].as_str().unwrap_or_default()).into()),
         "scope.include" | "scope.exclude" => {
             let url = args["url"].as_str().unwrap_or_default().to_string();
@@ -411,7 +411,7 @@ pub fn dispatch(
         }
         "sitemap.add" => {
             let mut e = entry_of(args).ok_or(CallError::NoRequest)?;
-            e.id = shared.next_crawl_id.fetch_add(1, Ordering::SeqCst);
+            e.id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
             shared.crawl_items.push(e);
             shared.wake();
             Ok(Value::Null)
@@ -605,10 +605,10 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "cookiejar.cookies" => Ok(Value::Array(
-            shared.cookie_jar.lock().cookies.iter().map(|c| json!({"name": c.name, "value": c.value, "domain": c.domain, "path": c.path, "expires": c.expires})).collect(),
+            shared.session.cookie_jar.lock().cookies.iter().map(|c| json!({"name": c.name, "value": c.value, "domain": c.domain, "path": c.path, "expires": c.expires})).collect(),
         )),
         "cookiejar.set" => {
-            let mut jar = shared.cookie_jar.lock();
+            let mut jar = shared.session.cookie_jar.lock();
             let name = args["name"].as_str().unwrap_or_default().to_string();
             let domain = args["domain"].as_str().unwrap_or_default().trim_start_matches('.').to_ascii_lowercase();
             let path = args["path"].as_str().unwrap_or("/").to_string();
