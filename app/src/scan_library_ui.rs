@@ -188,7 +188,7 @@ pub fn load_project_entries(
     for e in saved {
         match lib::parse_config(&e.name, e.config.to_string().as_bytes(), false) {
             Ok(c) => app.scan_lib.project.push(c),
-            Err(err) => app.scan_lib.notes.push(err),
+            Err(err) => app.scan_lib.notes.push(err.to_string()),
         }
     }
     app.scan_lib.launch = selection.to_vec();

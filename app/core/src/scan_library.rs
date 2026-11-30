@@ -203,36 +203,77 @@ fn kind_ok(kind: Kind, v: &Value) -> bool {
 /// read. Unknown keys are kept.
 pub use webprobe_support::scan_filter::*;
 
-pub fn parse_config(name: &str, bytes: &[u8], built_in: bool) -> Result<LibraryConfig, String> {
-    if bytes.len() > MAX_CONFIG_BYTES {
-        return Err(format!("{name}: larger than {} bytes", MAX_CONFIG_BYTES));
+/// Why a scan configuration file was refused. The text names the file.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigError {
+    #[error("{name}: larger than {limit} bytes")]
+    TooLarge { name: String, limit: usize },
+    #[error("{name}: not valid JSON ({reason})")]
+    NotJson { name: String, reason: String },
+    #[error("{0}: a scan configuration is a JSON object")]
+    NotAnObject(String),
+    /// A known setting of the wrong type.
+    #[error("{name}: {path} has the wrong type (expected {expected})")]
+    WrongType {
+        name: String,
+        path: String,
+        expected: String,
+    },
+    #[error("{name}: selected_issues[{index}] has no valid type_index")]
+    BadTypeIndex { name: String, index: usize },
+    #[error("a scan configuration needs a name")]
+    NoName,
+}
+
+/// Callers that report text keep working with `?`.
+impl From<ConfigError> for String {
+    fn from(error: ConfigError) -> String {
+        error.to_string()
     }
-    let tree: Value =
-        serde_json::from_slice(bytes).map_err(|e| format!("{name}: not valid JSON ({e})"))?;
+}
+
+pub fn parse_config(
+    name: &str,
+    bytes: &[u8],
+    built_in: bool,
+) -> Result<LibraryConfig, ConfigError> {
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(ConfigError::TooLarge {
+            name: name.to_string(),
+            limit: MAX_CONFIG_BYTES,
+        });
+    }
+    let tree: Value = serde_json::from_slice(bytes).map_err(|e| ConfigError::NotJson {
+        name: name.to_string(),
+        reason: e.to_string(),
+    })?;
     if !tree.is_object() {
-        return Err(format!("{name}: a scan configuration is a JSON object"));
+        return Err(ConfigError::NotAnObject(name.to_string()));
     }
     for (path, kind) in TYPED {
         if let Some(v) = get_path(&tree, path)
             && !kind_ok(*kind, v)
         {
-            return Err(format!(
-                "{name}: {path} has the wrong type (expected {kind:?})"
-            ));
+            return Err(ConfigError::WrongType {
+                name: name.to_string(),
+                path: path.to_string(),
+                expected: format!("{kind:?}"),
+            });
         }
     }
     if let Some(Value::Array(items)) = get_path(&tree, "scanner.issues_reported.selected_issues") {
         for (i, it) in items.iter().enumerate() {
             if parse_type_index(it.get("type_index")).is_none() {
-                return Err(format!(
-                    "{name}: selected_issues[{i}] has no valid type_index"
-                ));
+                return Err(ConfigError::BadTypeIndex {
+                    name: name.to_string(),
+                    index: i,
+                });
             }
         }
     }
     let name = name.trim();
     if name.is_empty() {
-        return Err("a scan configuration needs a name".into());
+        return Err(ConfigError::NoName);
     }
     Ok(LibraryConfig {
         name: name.to_string(),
@@ -259,7 +300,7 @@ pub fn load_builtin(src: &BurpResources) -> Result<LoadReport, String> {
     for (name, bytes) in files {
         match parse_config(&name, &bytes, true) {
             Ok(c) => rep.configs.push(c),
-            Err(e) => rep.errors.push(e),
+            Err(e) => rep.errors.push(e.to_string()),
         }
     }
     rep.configs.sort_by_key(|a| a.name.to_lowercase());
@@ -736,11 +777,11 @@ pub fn load_dir(dir: &Path) -> LoadReport {
             for (name, bytes) in files {
                 match parse_config(&name, &bytes, false) {
                     Ok(c) => rep.configs.push(c),
-                    Err(e) => rep.errors.push(e),
+                    Err(e) => rep.errors.push(e.to_string()),
                 }
             }
         }
-        Err(e) => rep.errors.push(e),
+        Err(e) => rep.errors.push(e.to_string()),
     }
     rep.configs.sort_by_key(|a| a.name.to_lowercase());
     rep
@@ -887,8 +928,14 @@ mod tests {
 
     #[test]
     fn malformed_configs_are_rejected_and_unknown_keys_kept() {
-        assert!(parse_config("x", b"[1]", false).is_err());
-        assert!(parse_config("x", b"{", false).is_err());
+        assert_eq!(
+            parse_config("x", b"[1]", false).unwrap_err(),
+            ConfigError::NotAnObject("x".into())
+        );
+        assert!(matches!(
+            parse_config("x", b"{", false).unwrap_err(),
+            ConfigError::NotJson { .. }
+        ));
         assert!(
             parse_config(
                 "x",
@@ -906,6 +953,50 @@ mod tests {
             .is_err()
         );
         assert!(parse_config("x", &vec![b' '; MAX_CONFIG_BYTES + 1], false).is_err());
+        // #34: the refusals are typed and name the file, as they always did.
+        let too_large = parse_config("big", &vec![b' '; MAX_CONFIG_BYTES + 1], false).unwrap_err();
+        assert_eq!(
+            too_large,
+            ConfigError::TooLarge {
+                name: "big".into(),
+                limit: MAX_CONFIG_BYTES
+            }
+        );
+        assert_eq!(
+            too_large.to_string(),
+            format!("big: larger than {MAX_CONFIG_BYTES} bytes")
+        );
+        let wrong = parse_config(
+            "w",
+            br#"{"crawler":{"crawl_limits":{"maximum_crawl_time":"x"}}}"#,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&wrong, ConfigError::WrongType { path, expected, .. } if path == "crawler.crawl_limits.maximum_crawl_time" && expected == "Int"),
+            "{wrong:?}"
+        );
+        assert!(wrong.to_string().starts_with(
+            "w: crawler.crawl_limits.maximum_crawl_time has the wrong type (expected Int)"
+        ));
+        let bad = parse_config(
+            "b",
+            br#"{"scanner":{"issues_reported":{"selected_issues":[{"enabled":true}]}}}"#,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            bad.to_string(),
+            "b: selected_issues[0] has no valid type_index"
+        );
+        assert_eq!(
+            parse_config("  ", b"{}", false).unwrap_err().to_string(),
+            "a scan configuration needs a name"
+        );
+        assert_eq!(
+            String::from(ConfigError::NoName),
+            "a scan configuration needs a name"
+        );
         let c = cfg(
             "x",
             r#"{"scanner":{"future_section":{"k":1}},"other":true}"#,

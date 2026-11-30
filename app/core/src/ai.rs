@@ -78,9 +78,30 @@ pub fn request_body(model: &str, history: &[ChatMsg]) -> String {
     serde_json::json!({"model": model, "messages": msgs, "temperature": 0.2}).to_string()
 }
 
+/// Why the assistant did not answer. The text is what the chat shows after
+/// "[error]".
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AiError {
+    /// The response body is not JSON.
+    #[error("not JSON: {0}")]
+    NotJson(String),
+    /// The service answered with an error message.
+    #[error("{0}")]
+    Service(String),
+    #[error("no choices in the response")]
+    NoChoices,
+    /// The request did not get an answer (connection or TLS failure).
+    #[error("{0}")]
+    Transport(String),
+    /// A non-2xx status, with the service's message or the start of the body.
+    #[error("HTTP {status}: {detail}")]
+    Http { status: String, detail: String },
+}
+
 /// The assistant text of a chat-completions response body.
-pub fn parse_reply(body: &str) -> Result<String, String> {
-    let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("not JSON: {e}"))?;
+pub fn parse_reply(body: &str) -> Result<String, AiError> {
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| AiError::NotJson(e.to_string()))?;
     if let Some(t) = v
         .pointer("/choices/0/message/content")
         .and_then(|x| x.as_str())
@@ -88,9 +109,9 @@ pub fn parse_reply(body: &str) -> Result<String, String> {
         return Ok(t.to_string());
     }
     if let Some(e) = v.pointer("/error/message").and_then(|x| x.as_str()) {
-        return Err(e.to_string());
+        return Err(AiError::Service(e.to_string()));
     }
-    Err("no choices in the response".into())
+    Err(AiError::NoChoices)
 }
 
 impl AiChat {
@@ -136,7 +157,7 @@ fn complete(
     model: &str,
     key: &str,
     history: &[ChatMsg],
-) -> Result<String, String> {
+) -> Result<String, AiError> {
     let https = endpoint.starts_with("https://");
     let rest = endpoint.split_once("://").map(|x| x.1).unwrap_or(endpoint);
     let (authority, base) = match rest.find('/') {
@@ -168,7 +189,7 @@ fn complete(
     };
     let resp = up
         .resp
-        .ok_or_else(|| up.error.unwrap_or_else(|| "no response".into()))?;
+        .ok_or_else(|| AiError::Transport(up.error.unwrap_or_else(|| "no response".into())))?;
     let parts = util::parse_http(&resp);
     let mut b = resp[parts.head_len.min(resp.len())..].to_vec();
     let chunked = util::get_header(&parts.headers, "Transfer-Encoding")
@@ -185,12 +206,13 @@ fn complete(
         .to_string();
     let text = String::from_utf8_lossy(&b).into_owned();
     if !status.starts_with('2') {
-        return Err(format!(
-            "HTTP {status}: {}",
-            parse_reply(&text)
+        return Err(AiError::Http {
+            status,
+            detail: parse_reply(&text)
                 .err()
-                .unwrap_or_else(|| text.chars().take(300).collect())
-        ));
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| text.chars().take(300).collect()),
+        });
     }
     parse_reply(&text)
 }
@@ -217,10 +239,9 @@ mod tests {
                 .unwrap(),
             "ok"
         );
-        assert!(
-            parse_reply(r#"{"error":{"message":"bad key"}}"#)
-                .unwrap_err()
-                .contains("bad key")
+        assert_eq!(
+            parse_reply(r#"{"error":{"message":"bad key"}}"#),
+            Err(AiError::Service("bad key".into()))
         );
         assert!(explain_prompt(b"GET / HTTP/1.1", Some(b"HTTP/1.1 200 OK")).contains("Response:"));
     }
@@ -258,6 +279,83 @@ mod tests {
             "{}",
             msgs[1].text
         );
+    }
+
+    /// #34: the assistant's failures are typed, and read as they always did.
+    #[test]
+    fn ai_errors_are_typed_and_keep_their_text() {
+        let error = parse_reply("{").unwrap_err();
+        assert!(matches!(error, AiError::NotJson(_)));
+        assert!(error.to_string().starts_with("not JSON: "));
+        assert_eq!(parse_reply("{}"), Err(AiError::NoChoices));
+        assert_eq!(
+            parse_reply("{}").unwrap_err().to_string(),
+            "no choices in the response"
+        );
+        // A server that answers 401 with a service error message.
+        let serve = |status: &'static str, body: &'static str| {
+            use std::io::{Read, Write};
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = vec![0u8; 65536];
+                let _ = s.read(&mut buf);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+            format!("http://127.0.0.1:{port}")
+        };
+        let chat = [ChatMsg {
+            role: "user".into(),
+            text: "x".into(),
+        }];
+        let shared = Shared::new();
+        let denied = complete(
+            &shared,
+            &serve("401 Unauthorized", r#"{"error":{"message":"bad key"}}"#),
+            "m",
+            "k",
+            &chat,
+        )
+        .unwrap_err();
+        assert_eq!(
+            denied,
+            AiError::Http {
+                status: "401".into(),
+                detail: "bad key".into()
+            }
+        );
+        assert_eq!(denied.to_string(), "HTTP 401: bad key");
+        // Not JSON: the start of the body stands in for the message.
+        let plain = complete(
+            &shared,
+            &serve("502 Bad Gateway", "upstream down"),
+            "m",
+            "k",
+            &chat,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&plain, AiError::Http { status, detail } if status == "502" && detail.starts_with("not JSON")),
+            "{plain:?}"
+        );
+        // Nothing listening: a transport error.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let refused = complete(
+            &shared,
+            &format!("http://127.0.0.1:{port}"),
+            "m",
+            "k",
+            &chat,
+        )
+        .unwrap_err();
+        assert!(matches!(refused, AiError::Transport(_)), "{refused:?}");
     }
 
     /// A fake OpenAI-compatible server answers the chat request.
