@@ -790,7 +790,7 @@ impl CollaboratorState {
                         }
                     }
                 }
-                Err(e) => *lock(&err) = Some(e),
+                Err(e) => *lock(&err) = Some(e.to_string()),
             },
             move || cleanup_session.deregister(),
         );
