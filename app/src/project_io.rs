@@ -509,8 +509,7 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
 
 /// End the work the outgoing session started outside the scan queue: the
 /// Intruder attack (its results go with it), Sequencer's live capture and a
-/// content discovery session. Scan tasks are cancelled where the project's
-/// own tasks are restored (AR-06).
+/// content discovery session, and its scans (AR-06).
 fn stop_session_work(app: &mut App) {
     crate::intruder_ui::stop(app);
     app.intr.x.run = None;
@@ -522,7 +521,34 @@ fn stop_session_work(app: &mut App) {
     if let Some(run) = &app.eng.discovery.run {
         run.stop.store(true, Ordering::SeqCst);
     }
+    // Scan tasks still open are dropped in favour of the project's, and a
+    // scan in flight is told to stop and given a moment to: what it finds
+    // after the switch would land in the new project's issue list.
+    let open: Vec<u64> = app
+        .shared
+        .tasks
+        .lock()
+        .iter()
+        .filter(|t| t.state.is_open())
+        .map(|t| t.id)
+        .collect();
+    for id in open {
+        crate::tasks::cancel(&app.shared, id);
+    }
+    if app.shared.scan.is_busy() {
+        app.shared.scan.stop.store(true, Ordering::SeqCst);
+        app.shared.scan.paused.store(false, Ordering::SeqCst);
+        if !app.shared.scan.wait_idle(Some(SCAN_STOP_WAIT)) {
+            app.shared
+                .log("Project switch: a scan was still stopping when the project was replaced");
+        }
+    }
 }
+
+/// How long a project switch waits for a running scan to stop. The window
+/// is frozen meanwhile, so this is short; a scan stuck in a slow request
+/// is left to end on its own.
+const SCAN_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Put loaded project data into the running app. With `content` false
 /// (Settings > Restore defaults, settings import) only settings change:
@@ -864,22 +890,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     if !content {
         return;
     }
-    // Scan tasks still open in the current session are dropped in favour of
-    // the project's (opening a project replaces the session).
-    {
-        let ids: Vec<u64> = app
-            .shared
-            .tasks
-            .lock()
-            .iter()
-            .filter(|t| t.state.is_open())
-            .map(|t| t.id)
-            .collect();
-        for id in ids {
-            crate::tasks::cancel(&app.shared, id);
-        }
-        app.shared.tasks.lock().clear();
-    }
+    // The old session's tasks were cancelled in `stop_session_work`.
+    app.shared.tasks.lock().clear();
     project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
     let l = &data.layout;
     // QA launch hooks (main.rs) win over the saved layout.
