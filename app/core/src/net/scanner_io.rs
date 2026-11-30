@@ -20,6 +20,34 @@ pub(crate) struct PartialExchange {
     pub status: ExchangeStatus,
     pub diagnostic: Option<String>,
 }
+/// Why a budgeted scanner send was refused. The text is what the exchange's
+/// diagnostic shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum BudgetError {
+    #[error("marker identity exhausted")]
+    MarkerExhausted,
+    #[error("marker depth exceeded")]
+    MarkerDepth,
+    #[error("invalid budgeted owner")]
+    InvalidOwner,
+    #[error("budgeted execution ambient owner/ledger mismatch")]
+    OwnerMismatch,
+    #[error("budgeted transport incomplete: configured boundary unsupported")]
+    Unsupported,
+    #[error("scanner execution context missing")]
+    ContextMissing,
+    #[error("scanner execution context cancelled, stale or mismatched")]
+    ContextStale,
+    #[error("scanner execution ledger denied")]
+    LedgerDenied,
+}
+
+impl From<BudgetError> for String {
+    fn from(error: BudgetError) -> String {
+        error.to_string()
+    }
+}
+
 fn io_error(reason: impl ToString) -> std::io::Error {
     std::io::Error::other(reason.to_string())
 }
@@ -29,7 +57,7 @@ pub(crate) fn permit(_shared: &Shared) -> Option<BudgetedExecution> {
         _ => None,
     }
 }
-pub(crate) fn supported(shared: &Shared, host: &str, sink: bool) -> Result<(), String> {
+pub(crate) fn supported(shared: &Shared, host: &str, sink: bool) -> Result<(), BudgetError> {
     if sink
         || shared.upstream_for(host).kind != crate::upstream::UpstreamKind::None
         || shared.h2c_upgrade.load(Ordering::SeqCst)
@@ -41,7 +69,7 @@ pub(crate) fn supported(shared: &Shared, host: &str, sink: bool) -> Result<(), S
         || !shared.mr_response.lock().is_empty()
         || !shared.ext_hooks.lock().as_any_mut().is::<NoExtHooks>()
     {
-        return Err("budgeted transport incomplete: configured boundary unsupported".into());
+        return Err(BudgetError::Unsupported);
     }
     Ok(())
 }
@@ -229,14 +257,14 @@ thread_local! {
 pub(crate) struct ExpectedScanner;
 pub(crate) struct ExpectedInstalled(u64, std::marker::PhantomData<std::rc::Rc<()>>);
 impl ExpectedScanner {
-    pub(crate) fn install(self) -> Result<ExpectedInstalled, String> {
+    pub(crate) fn install(self) -> Result<ExpectedInstalled, BudgetError> {
         let id = MARKER_ID
             .with(|v| v.get().checked_add(1))
-            .ok_or("marker identity exhausted")?;
+            .ok_or(BudgetError::MarkerExhausted)?;
         EXPECTED.with(|v| {
             let mut v = v.borrow_mut();
             if v.len() >= 64 {
-                return Err::<(), String>("marker depth exceeded".into());
+                return Err::<(), BudgetError>(BudgetError::MarkerDepth);
             }
             v.push(id);
             Ok(())
@@ -253,10 +281,10 @@ impl Drop for ExpectedInstalled {
 pub(crate) fn expected() -> bool {
     EXPECTED.with(|v| !v.borrow().is_empty())
 }
-fn exact(shared: &Shared, permit: &BudgetedExecution) -> Result<(), String> {
+fn exact(shared: &Shared, permit: &BudgetedExecution) -> Result<(), BudgetError> {
     permit
         .validate_shared(shared)
-        .map_err(|_| "invalid budgeted owner")?;
+        .map_err(|_| BudgetError::InvalidOwner)?;
     match crate::scan_lifecycle::captured() {
         Some(ExecutionContext::Budgeted(p))
             if Arc::ptr_eq(p.owner(), permit.owner())
@@ -264,7 +292,7 @@ fn exact(shared: &Shared, permit: &BudgetedExecution) -> Result<(), String> {
         {
             Ok(())
         }
-        _ => Err("budgeted execution ambient owner/ledger mismatch".into()),
+        _ => Err(BudgetError::OwnerMismatch),
     }
 }
 pub(crate) fn send_budgeted(

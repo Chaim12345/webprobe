@@ -145,7 +145,7 @@ mod tool_state_tests;
 /// Wrappers check status without charging: transport accounting is a separate
 /// unified patch, and this seam is not evidence of byte/attempt limits.
 #[cfg(test)]
-pub(crate) fn scanner_send_admission(shared: &Shared) -> Result<(), String> {
+pub(crate) fn scanner_send_admission(shared: &Shared) -> Result<(), scanner_io::BudgetError> {
     use crate::scan_lifecycle::{ExecutionContext, captured};
     let inherited = captured();
     // TOOL is a display/session label, not experimental admission evidence.
@@ -154,16 +154,16 @@ pub(crate) fn scanner_send_admission(shared: &Shared) -> Result<(), String> {
     if inherited.is_none() && !scanner_io::expected() {
         return Ok(());
     }
-    let context = inherited.ok_or("scanner execution context missing")?;
+    let context = inherited.ok_or(scanner_io::BudgetError::ContextMissing)?;
     loop {
         context
             .validate(shared)
-            .map_err(|_| "scanner execution context cancelled, stale or mismatched")?;
+            .map_err(|_| scanner_io::BudgetError::ContextStale)?;
         if let ExecutionContext::Budgeted(permit) = &context {
             permit
                 .ledger()
                 .reserve(&[])
-                .map_err(|_| "scanner execution ledger denied")?;
+                .map_err(|_| scanner_io::BudgetError::LedgerDenied)?;
         }
         if !shared.scan.paused.load(Ordering::SeqCst) {
             return Ok(());
