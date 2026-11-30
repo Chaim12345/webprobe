@@ -23,7 +23,7 @@ pub struct ExtView {
     /// Extensions > Custom scan checks: path of the BCheck file to load.
     pub bcheck_load_path: String,
     /// Extensions > Custom scan checks: cached parse summaries (R-14).
-    pub bcheck_ui_cache: crate::tools::BcheckUiCache,
+    pub bcheck_ui_cache: crate::extensions_ui::BcheckUiCache,
 }
 
 impl Default for ExtView {

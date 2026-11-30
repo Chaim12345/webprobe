@@ -662,7 +662,7 @@ fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button("Open browser").clicked()
-                    && let Err(e) = crate::tools::launch_preconfigured_browser(&app.shared) {
+                    && let Err(e) = crate::browser_launch::launch_preconfigured_browser(&app.shared) {
                         crate::feedback::toast(crate::feedback::Level::Error, e);
                     }
                 if ui.button("Done").clicked() {

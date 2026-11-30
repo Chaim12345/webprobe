@@ -1,0 +1,1061 @@
+//! The Extensions tab: installed extensions, the BApp store, the extension's own UI, custom scan checks and Bambda checks.
+
+use eframe::egui::{self, RichText, Ui};
+
+use crate::App;
+use crate::theme::{self, c};
+
+pub fn extensions(app: &mut App, ui: &mut Ui) {
+    // Burp's Extensions (live 52685): Installed | BApp Store | APIs | Custom
+    // scan checks | Bambda library | Extensions settings. Installed shows the
+    // system-impact bar, the extension table with Add / Remove / Up / Down,
+    // and Details / Output / Errors for the selection.
+    if let Some(v) = crate::ui::sub_tabs_pub(
+        ui,
+        &[
+            "Installed",
+            "BApp Store",
+            "APIs",
+            "Custom scan checks",
+            "Bambda library",
+            "\u{E270} Extensions settings",
+        ],
+        app.ext.sub,
+    ) {
+        app.ext.sub = v;
+    }
+    ui.add_space(6.0);
+    match app.ext.sub {
+        0 => {
+            extensions_installed(app, ui);
+        }
+        1 => bapp_store(app, ui),
+        2 => {
+            ui.label(
+                RichText::new("APIs")
+                    .strong()
+                    .size(14.0)
+                    .color(theme::ink()),
+            );
+            ui.label(RichText::new("WebProbe extension API v1: any program speaking JSON lines on stdin/stdout can edit or drop requests and responses, report issues of its own declared types and show a tab (docs/extensions.md; example: extensions/examples/marker_reflection.py). Montoya API: Java extensions run against Burp's own Montoya classes through the sidecar JVM (initialize, logging, request/response continue-or-drop). Rust extensions implement ProxyHooks in-process.").size(12.5).color(theme::ink_dim()));
+        }
+        3 => bcheck_checks(app, ui),
+        4 => crate::bambda_ui::show(app, ui),
+        _ => {
+            ui.label(
+                RichText::new("Extensions settings")
+                    .strong()
+                    .size(14.0)
+                    .color(theme::ink()),
+            );
+            let jar = match webprobe_core::paths::montoya_jar() {
+                Ok(p) => format!("sidecar JVM against {}", p.display()),
+                Err(missing) => missing.to_string(),
+            };
+            ui.label(
+                RichText::new(format!("Java runtime for extensions: {jar}"))
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+        }
+    }
+}
+
+/// Extensions > BApp Store: the installable catalogue
+/// (extensions/catalogue.json), with each entry's runtime dependencies and
+/// whether they are available, and Install (loads in the background and
+/// adds it to the saved extension list).
+fn bapp_store(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::ext_store;
+    ui.label(
+        RichText::new("Customize WebProbe with extensions")
+            .strong()
+            .size(14.0)
+            .color(theme::ink()),
+    );
+    ui.label(RichText::new("Extensions in this installation's catalogue. Install starts one in the background and keeps it in your extension list. Burp .jar extensions (BApps) load through Installed > Add > Java.").size(12.5).color(theme::ink_dim()));
+    ui.add_space(6.0);
+    let Some(dir) = ext_store::catalogue_dir() else {
+        ui.label(RichText::new("The extension catalogue could not be written out to WebProbe's data directory (set WEBPROBE_EXTENSIONS_DIR or WEBPROBE_DATA_DIR).").size(12.5).color(theme::ink_dim()));
+        return;
+    };
+    let cat = match ext_store::load_catalogue(&dir) {
+        Ok(c) => c,
+        Err(e) => {
+            ui.label(
+                RichText::new(format!("Could not read the catalogue: {e}"))
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+            return;
+        }
+    };
+    let installed: Vec<String> = webprobe_core::ext_host::with_host(&app.shared, |h| {
+        h.extensions
+            .iter()
+            .filter_map(|e| e.source.as_ref().map(|s| s.source.clone()))
+            .collect()
+    });
+    let loading = app.ext.loading.load(std::sync::atomic::Ordering::SeqCst);
+    egui::Grid::new("bapps")
+        .striped(true)
+        .num_columns(5)
+        .spacing([18.0, 6.0])
+        .show(ui, |ui| {
+            for h in ["Name", "Type", "Requires", "Detail", ""] {
+                ui.label(RichText::new(h).strong());
+            }
+            ui.end_row();
+            for entry in &cat {
+                let item = entry.installed(&dir);
+                let deps_ok = entry
+                    .requires
+                    .iter()
+                    .all(|r| ext_store::program_available(r));
+                ui.label(RichText::new(&entry.name).size(12.5).color(theme::ink()));
+                ui.label(
+                    RichText::new(entry.kind.label())
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                );
+                let deps = entry
+                    .requires
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "{r} ({})",
+                            if ext_store::program_available(r) {
+                                "found"
+                            } else {
+                                "missing"
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ui.label(
+                    RichText::new(if deps.is_empty() {
+                        "-".to_string()
+                    } else {
+                        deps
+                    })
+                    .size(12.5)
+                    .color(if deps_ok {
+                        theme::ink_dim()
+                    } else {
+                        egui::Color32::from_rgb(0xD6, 0x21, 0x3F)
+                    }),
+                );
+                // A fixed width: a wrapping label in a grid otherwise shrinks to
+                // one word per line.
+                ui.vertical(|ui| {
+                    ui.set_width(560.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&entry.description)
+                                .size(12.5)
+                                .color(theme::ink_dim()),
+                        )
+                        .wrap(),
+                    );
+                });
+                if installed.contains(&item.source) {
+                    ui.label(
+                        RichText::new("Installed")
+                            .size(12.5)
+                            .color(theme::ink_dim()),
+                    );
+                } else if ui
+                    .add_enabled(deps_ok && !loading, egui::Button::new("Install"))
+                    .on_disabled_hover_text(
+                        "A required program is missing, or another extension is loading",
+                    )
+                    .clicked()
+                {
+                    app.ext
+                        .loading
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    let (flag, shared) = (
+                        std::sync::Arc::clone(&app.ext.loading),
+                        std::sync::Arc::clone(&app.shared),
+                    );
+                    ext_store::start_in_background(&app.shared, item, move |res| {
+                        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                        match res {
+                            Ok(name) => {
+                                if let Err(e) = ext_store::save(&ext_store::current(&shared)) {
+                                    shared.log(&format!("Could not save the extension list: {e}"));
+                                }
+                                crate::feedback::toast(
+                                    crate::feedback::Level::Success,
+                                    format!("Installed {name}"),
+                                );
+                            }
+                            Err(e) => crate::feedback::toast(
+                                crate::feedback::Level::Error,
+                                format!("Could not install: {e}"),
+                            ),
+                        }
+                    });
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// Extensions > Installed: the extension table (Add / Remove / Up / Down,
+/// enable checkbox) and Details / Output / Errors / the extension's own tab
+/// for the selection. User-added extensions are remembered (ext_store).
+fn extensions_installed(app: &mut App, ui: &mut Ui) {
+    use std::sync::atomic::Ordering as O;
+    use webprobe_core::ext_store;
+    let save = |app: &App| {
+        if let Err(e) = ext_store::save(&ext_store::current(&app.shared)) {
+            app.shared
+                .log(&format!("Could not save the extension list: {e}"));
+        }
+    };
+    let n = webprobe_core::ext_host::with_host(&app.shared, |h| h.extensions.len());
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Total estimated system impact:")
+                .size(12.5)
+                .color(theme::ink()),
+        );
+        ui.label(
+            RichText::new(if n == 0 { "None" } else { "Low" })
+                .strong()
+                .size(12.5)
+                .color(theme::ink()),
+        );
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("WebProbe extensions")
+                .strong()
+                .size(14.0)
+                .color(theme::ink()),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new("Extensions let you customize WebProbe's behavior using your own or third-party code: WebProbe extensions (any program speaking the JSON-lines API, docs/extensions.md) and Montoya .jar extensions through the sidecar JVM.").size(12.5).color(theme::ink_dim()));
+    });
+    // Remembered extensions that failed to load this session: kept in the
+    // saved list until the user forgets them, and retried on request.
+    let not_loaded = webprobe_core::ext_host::with_host(&app.shared, |h| h.not_loaded.clone());
+    for item in not_loaded {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "Not loaded: {} ({})",
+                    item.source,
+                    item.kind.label()
+                ))
+                .size(12.5)
+                .color(theme::ink_dim()),
+            );
+            if ui.small_button("Retry").clicked() {
+                let shared = app.shared.clone();
+                ext_store::start_in_background(&app.shared, item.clone(), move |res| {
+                    if res.is_ok()
+                        && let Err(e) = ext_store::save(&ext_store::current(&shared))
+                    {
+                        shared.log(&format!("Could not save the extension list: {e}"));
+                    }
+                });
+            }
+            if ui.small_button("Forget").clicked() {
+                webprobe_core::ext_host::with_host(&app.shared, |h| {
+                    h.not_loaded.retain(|i| i.source != item.source);
+                });
+                save(app);
+            }
+        });
+    }
+    ui.add_space(6.0);
+    let mut action: Option<&str> = None;
+    ui.horizontal_top(|ui| {
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            for label in ["Add", "Remove", "Up", "Down"] {
+                if ui
+                    .add_sized(
+                        [90.0, 22.0],
+                        egui::Button::new(RichText::new(label).strong()),
+                    )
+                    .clicked()
+                {
+                    action = Some(label);
+                }
+            }
+        });
+        let cols = [
+            crate::table::Column::new("Loaded", 60.0),
+            crate::table::Column::new("Type", 70.0),
+            crate::table::Column::new("Name", 360.0),
+            crate::table::Column::new("Hooks", 360.0),
+        ];
+        let rows: Vec<(usize, bool, String, String, String)> =
+            webprobe_core::ext_host::with_host(&app.shared, |h| {
+                h.extensions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        let hooks = e.hooks.hooks_registered().to_string();
+                        let ty = match &e.source {
+                            Some(src) => src.kind.label(),
+                            None if hooks.contains("sidecar") => "Java",
+                            None if hooks.contains("process") => "Process",
+                            None => "Rust",
+                        };
+                        let name = if e.hooks.healthy() {
+                            e.hooks.extension_name().to_string()
+                        } else {
+                            format!("{} (stopped)", e.hooks.extension_name())
+                        };
+                        (i, e.enabled, ty.to_string(), name, hooks)
+                    })
+                    .collect()
+            });
+        let mut st = app.ext.table.clone();
+        let mut rows = rows;
+        crate::table::sort_rows(&mut rows, &st, |r, col| match col {
+            0 => r.1.to_string(),
+            1 => r.2.clone(),
+            2 => r.3.clone(),
+            _ => r.4.clone(),
+        });
+        let mut pick = None;
+        let mut toggle = None;
+        let sel = app.ext.sel;
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width() - 16.0, 160.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                crate::table::table_body(
+                    ui,
+                    "ext_rows",
+                    &cols,
+                    &rows,
+                    &mut st,
+                    19.0,
+                    130.0,
+                    &mut |(i, en, ty, name, hooks), ui| {
+                        let rr = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(ui.available_width(), 19.0),
+                        );
+                        if sel == Some(*i) {
+                            ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                        }
+                        let row = ui
+                            .horizontal(|ui| {
+                                let mut on = *en;
+                                ui.allocate_ui(
+                                    egui::vec2(60.0 + crate::table::DIVIDER, 19.0),
+                                    |ui| {
+                                        if ui.checkbox(&mut on, "").changed() {
+                                            toggle = Some(*i);
+                                        }
+                                    },
+                                );
+                                crate::table::cell_w(ui, &cols[1], 70.0, ty.clone(), None, 19.0);
+                                ui.add_space(crate::table::DIVIDER);
+                                crate::table::cell_w(ui, &cols[2], 360.0, name.clone(), None, 19.0);
+                                ui.add_space(crate::table::DIVIDER);
+                                crate::table::cell_w(
+                                    ui,
+                                    &cols[3],
+                                    360.0,
+                                    hooks.clone(),
+                                    None,
+                                    19.0,
+                                );
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if row.clicked() {
+                            pick = Some(*i);
+                        }
+                    },
+                );
+            },
+        );
+        app.ext.table = st;
+        if pick.is_some() {
+            app.ext.sel = pick;
+        }
+        if let Some(i) = toggle {
+            {
+                webprobe_core::ext_host::with_host(&app.shared, |host| {
+                    if let Some(e) = host.extensions.get_mut(i) {
+                        e.enabled = !e.enabled;
+                        app.shared.log(&format!(
+                            "Extension {} {}",
+                            e.hooks.extension_name(),
+                            if e.enabled { "enabled" } else { "disabled" }
+                        ));
+                    }
+                });
+            }
+            save(app);
+        }
+    });
+    match action {
+        Some("Add") => app.ext.add_open = true,
+        Some("Remove") => {
+            if let Some(i) = app.ext.sel.take() {
+                let removed = webprobe_core::ext_host::with_host(&app.shared, |host| {
+                    (i < host.extensions.len()).then(|| host.extensions.remove(i))
+                });
+                if let Some(e) = removed {
+                    app.shared
+                        .log(&format!("Removed extension {}", e.hooks.extension_name()));
+                    save(app);
+                }
+            }
+        }
+        Some(dir @ ("Up" | "Down")) => {
+            if let Some(i) = app.ext.sel {
+                let moved = webprobe_core::ext_host::with_host(&app.shared, |host| {
+                    let j = if dir == "Up" {
+                        i.checked_sub(1)
+                    } else {
+                        (i + 1 < host.extensions.len()).then_some(i + 1)
+                    };
+                    j.inspect(|&j| host.extensions.swap(i, j))
+                });
+                if let Some(j) = moved {
+                    app.ext.sel = Some(j);
+                    save(app);
+                }
+            }
+        }
+        _ => {}
+    }
+    ui.add_space(8.0);
+    let sel = app.ext.sel.and_then(|i| {
+        webprobe_core::ext_host::with_host(&app.shared, |host| {
+            host.extensions
+                .get(i)
+                .map(|e| (e.enabled, std::sync::Arc::clone(&e.hooks), e.source.clone()))
+        })
+    });
+    let own_tab = sel.as_ref().and_then(|(_, h, _)| h.tab_title());
+    let mut labels = vec![
+        "Details".to_string(),
+        "Output".to_string(),
+        "Errors".to_string(),
+    ];
+    labels.extend(own_tab.clone());
+    if app.ext.detail >= labels.len() {
+        app.ext.detail = 0;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        if let Some(v) = crate::msgpane::underline_tabs(ui, &refs, app.ext.detail, 13.0) {
+            app.ext.detail = v;
+        }
+    });
+    let r = ui.cursor();
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        r.top(),
+        egui::Stroke::new(1.0, theme::line()),
+    );
+    ui.add_space(6.0);
+    // The extension's tab: refresh its text off the UI thread about once a second.
+    if let (3, Some((_, hooks, _))) = (app.ext.detail, &sel) {
+        let now = ui.input(|i| i.time);
+        if now - app.ext.tab_at > 1.0 && !app.ext.tab_busy.swap(true, O::SeqCst) {
+            app.ext.tab_at = now;
+            let (hooks, busy, ctx) = (
+                std::sync::Arc::clone(hooks),
+                std::sync::Arc::clone(&app.ext.tab_busy),
+                ui.ctx().clone(),
+            );
+            webprobe_core::util::spawn_contained("tools", move || {
+                // Clear busy however this thread ends: a refresh_tab panic
+                // must not wedge the tab's refresh loop (review nit on #32).
+                struct ClearOnExit(std::sync::Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for ClearOnExit {
+                    fn drop(&mut self) {
+                        self.0.store(false, O::SeqCst);
+                    }
+                }
+                let _clear = ClearOnExit(busy);
+                hooks.refresh_tab();
+                ctx.request_repaint();
+            });
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    let events: Vec<String> = app.shared.events.lock().clone();
+    egui::ScrollArea::vertical()
+        .id_salt("ext_detail")
+        .auto_shrink([false, false])
+        .show(ui, |ui| match (app.ext.detail, &sel) {
+            (_, None) => {
+                ui.label(
+                    RichText::new("Select an extension to see its details, output and errors.")
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                );
+            }
+            (0, Some((en, hooks, source))) => {
+                egui::Grid::new("ext_det")
+                    .num_columns(2)
+                    .spacing([20.0, 6.0])
+                    .show(ui, |ui| {
+                        let mut rows = vec![
+                            (
+                                "Extension loaded",
+                                if *en {
+                                    "Yes".to_string()
+                                } else {
+                                    "No".to_string()
+                                },
+                            ),
+                            ("Name", hooks.extension_name().to_string()),
+                            (
+                                "Status",
+                                if hooks.healthy() {
+                                    "Running".to_string()
+                                } else {
+                                    "Stopped (hooks pass everything through); see Errors"
+                                        .to_string()
+                                },
+                            ),
+                            ("Hooks registered", hooks.hooks_registered().to_string()),
+                        ];
+                        if let Some(src) = source {
+                            rows.push(("Source", format!("{} {}", src.kind.label(), src.source)));
+                            // Dependency view: the runtime it needs and whether it is there.
+                            let rt = webprobe_core::ext_store::runtime_of(src);
+                            let ok = webprobe_core::ext_store::program_available(&rt);
+                            rows.push((
+                                "Runtime",
+                                format!(
+                                    "{rt} ({})",
+                                    if ok { "available" } else { "not found on PATH" }
+                                ),
+                            ));
+                        }
+                        if let Some(t) = hooks.tab_title() {
+                            rows.push(("Tab", t));
+                        }
+                        for (k, v) in rows {
+                            ui.label(RichText::new(k).size(12.5).color(theme::ink()));
+                            ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
+                            ui.end_row();
+                        }
+                    });
+                if let Some(u) = hooks.ui() {
+                    ext_ui_section(ui, hooks.as_ref(), &u);
+                }
+                let defs = hooks.issue_definitions();
+                if !defs.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Issue types")
+                            .strong()
+                            .size(12.5)
+                            .color(theme::ink()),
+                    );
+                    egui::Grid::new("ext_issue_defs")
+                        .striped(true)
+                        .num_columns(3)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            for d in defs {
+                                ui.label(RichText::new(&d.name).size(12.5).color(theme::ink()));
+                                ui.label(
+                                    RichText::new(&d.severity)
+                                        .size(12.5)
+                                        .color(theme::ink_dim()),
+                                );
+                                ui.label(
+                                    RichText::new(&d.description)
+                                        .size(12.5)
+                                        .color(theme::ink_dim()),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                }
+            }
+            (3, Some((_, hooks, _))) => {
+                let text = hooks.tab_content();
+                ui.label(
+                    RichText::new(if text.is_empty() {
+                        "(no content yet)".to_string()
+                    } else {
+                        text
+                    })
+                    .monospace()
+                    .size(12.5)
+                    .color(theme::ink()),
+                );
+            }
+            (k, Some((_, hooks, _))) => {
+                let want_err = k == 2;
+                let name = hooks.extension_name().to_string();
+                for ev in events.iter().filter(|e| {
+                    e.contains(name.as_str()) || e.contains("Sidecar") || e.contains("Extension")
+                }) {
+                    let is_err = ev.to_ascii_lowercase().contains("fail")
+                        || ev.to_ascii_lowercase().contains("error");
+                    if is_err == want_err {
+                        ui.label(
+                            RichText::new(ev)
+                                .monospace()
+                                .size(12.0)
+                                .color(theme::ink_dim()),
+                        );
+                    }
+                }
+                if want_err {
+                    for e in hooks.errors() {
+                        ui.label(
+                            RichText::new(e)
+                                .monospace()
+                                .size(12.0)
+                                .color(theme::ink_dim()),
+                        );
+                    }
+                }
+            }
+        });
+    if app.ext.add_open {
+        let mut open = true;
+        let loading = app.ext.loading.load(O::SeqCst);
+        egui::Window::new("Load extension")
+            .default_pos(crate::theme::window_pos(ui.ctx()))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(560.0)
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new("Extension details").strong().size(13.0));
+                ui.horizontal(|ui| {
+                    ui.label("Extension type:");
+                    ui.radio_value(
+                        &mut app.ext.add_kind,
+                        ext_store::Kind::Process,
+                        "WebProbe (process)",
+                    );
+                    ui.radio_value(
+                        &mut app.ext.add_kind,
+                        ext_store::Kind::Java,
+                        "Java (Montoya API, sidecar JVM)",
+                    );
+                });
+                ui.horizontal(|ui| {
+                    let (label, hint) = match app.ext.add_kind {
+                        ext_store::Kind::Process => (
+                            "Command:",
+                            "python3 -I extensions/examples/marker_reflection.py",
+                        ),
+                        ext_store::Kind::Java => {
+                            ("Extension file (.jar):", "/path/to/extension.jar")
+                        }
+                    };
+                    ui.label(label);
+                    ui.add_enabled(
+                        !loading,
+                        egui::TextEdit::singleline(&mut app.ext.add_path)
+                            .hint_text(hint)
+                            .desired_width(360.0),
+                    );
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let next = egui::Button::new(
+                        RichText::new(if loading { "Loading..." } else { "Next" })
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(c(theme::ORANGE_1));
+                    if ui
+                        .add_enabled(!loading && !app.ext.add_path.trim().is_empty(), next)
+                        .clicked()
+                    {
+                        let item = ext_store::Installed {
+                            kind: app.ext.add_kind,
+                            source: app.ext.add_path.trim().to_string(),
+                            enabled: true,
+                        };
+                        app.ext.loading.store(true, O::SeqCst);
+                        let (flag, done, shared) = (
+                            std::sync::Arc::clone(&app.ext.loading),
+                            std::sync::Arc::clone(&app.ext.add_done),
+                            std::sync::Arc::clone(&app.shared),
+                        );
+                        ext_store::start_in_background(&app.shared, item, move |res| {
+                            flag.store(false, O::SeqCst);
+                            match res {
+                                Ok(name) => {
+                                    done.store(true, O::SeqCst);
+                                    if let Err(e) = ext_store::save(&ext_store::current(&shared)) {
+                                        shared.log(&format!(
+                                            "Could not save the extension list: {e}"
+                                        ));
+                                    }
+                                    crate::feedback::toast(
+                                        crate::feedback::Level::Success,
+                                        format!("Loaded extension {name}"),
+                                    );
+                                }
+                                Err(e) => crate::feedback::toast(
+                                    crate::feedback::Level::Error,
+                                    format!("Could not load the extension: {e}"),
+                                ),
+                            }
+                        });
+                    }
+                    if ui.button("Cancel").clicked() {
+                        app.ext.add_open = false;
+                    }
+                });
+            });
+        // Close once a load started from the dialog has finished.
+        if !open || app.ext.add_done.swap(false, O::SeqCst) {
+            app.ext.add_open = false;
+        }
+    }
+}
+
+/// The Montoya extension's own UI in the Extensions tab: its registered
+/// tabs with "Open", or why they cannot be shown.
+fn ext_ui_section(
+    ui: &mut egui::Ui,
+    hooks: &dyn webprobe_core::ext_host::ProxyHooks,
+    u: &webprobe_core::ext_host::ExtUi,
+) {
+    let engine = u.active_checks + u.passive_checks + u.generators.len() + u.processors.len() > 0;
+    if u.tabs.is_empty()
+        && u.menu_providers == 0
+        && u.request_editors + u.response_editors == 0
+        && !engine
+    {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new("Extension UI")
+            .strong()
+            .size(12.5)
+            .color(theme::ink()),
+    );
+    ui.label(
+        RichText::new(if u.headless {
+            "This extension's JVM runs without a display, so its Swing tabs and editors cannot be shown. Its context-menu items still work."
+        } else {
+            "Swing tabs and editors are shown in a window owned by the extension's JVM; WebProbe cannot embed Swing in its own window."
+        })
+        .size(12.0)
+        .color(theme::ink_dim()),
+    );
+    egui::Grid::new("ext_ui_tabs")
+        .num_columns(2)
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            for t in &u.tabs {
+                ui.label(RichText::new(t).size(12.5).color(theme::ink()));
+                if ui
+                    .add_enabled(!u.headless, egui::Button::new("Open"))
+                    .on_hover_text("Show the extension's window")
+                    .clicked()
+                {
+                    hooks.show_window();
+                }
+                ui.end_row();
+            }
+        });
+    let mut also = Vec::new();
+    if u.menu_providers > 0 {
+        also.push(
+            "context-menu items (under Extensions in Proxy history and Repeater menus)".to_string(),
+        );
+    }
+    if u.request_editors + u.response_editors > 0 {
+        also.push(format!(
+            "{} message editor(s) (Repeater request menu > Extension editors)",
+            u.request_editors + u.response_editors
+        ));
+    }
+    if u.active_checks + u.passive_checks > 0 {
+        also.push(format!(
+            "{} active and {} passive scan check(s) (run in every scan)",
+            u.active_checks, u.passive_checks
+        ));
+    }
+    if !u.generators.is_empty() {
+        also.push(format!(
+            "Intruder payload generators {} (payload type Extension-generated)",
+            u.generators.join(", ")
+        ));
+    }
+    if !u.processors.is_empty() {
+        also.push(format!(
+            "Intruder payload processors {} (Intruder > Payloads > Extension processor)",
+            u.processors.join(", ")
+        ));
+    }
+    if !also.is_empty() {
+        ui.label(
+            RichText::new(format!("Also registered: {}.", also.join("; ")))
+                .size(12.0)
+                .color(theme::ink_dim()),
+        );
+    }
+}
+/// Extensions > Custom scan checks: the loaded BChecks (R-14), each with
+/// its validation state, a file picker by path (the same pattern as
+/// Sequencer's load), and Remove. Loaded checks run in every audit.
+/// Cached BCheck parse summaries for the UI: (name, description) or the
+/// joined error string, recomputed only when the source list changes.
+#[derive(Default)]
+pub struct BcheckUiCache {
+    sources: Vec<String>,
+    summaries: Vec<Result<(String, Option<String>), String>>,
+}
+
+impl BcheckUiCache {
+    fn refresh(&mut self, sources: &[String]) {
+        if self.sources == sources {
+            return;
+        }
+        self.sources = sources.to_vec();
+        self.summaries = sources
+            .iter()
+            .map(|s| match webprobe_core::bcheck::parse(s) {
+                Ok(def) => Ok((def.metadata.name.clone(), def.metadata.description.clone())),
+                Err(errs) => Err(errs
+                    .iter()
+                    .map(|e| format!("line {}: {}", e.line, e.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")),
+            })
+            .collect();
+    }
+}
+
+/// The largest BCheck file the UI loads: definitions are kilobytes of
+/// text, and an unbounded read lets a mistyped path stall the UI.
+const BCHECK_MAX_FILE_BYTES: u64 = 1_048_576;
+
+fn bcheck_checks(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Custom scan checks (BChecks)")
+                .strong()
+                .size(14.0)
+                .color(theme::ink()),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new("BChecks are PortSwigger's definition language for custom scan checks (v2-beta). Loaded checks run in every audit: passive checks on the traffic, active checks per request, host, path and insertion point.").size(12.5).color(theme::ink_dim()));
+    });
+    ui.add_space(6.0);
+    // Copy the sources out and drop the lock immediately: the scanner
+    // threads take the same mutex, and parsing must never happen under it.
+    let sources = webprobe_core::scan_config::shared_config(&app.shared)
+        .lock()
+        .bchecks
+        .clone();
+    app.ext.bcheck_ui_cache.refresh(&sources);
+    let mut remove: Option<usize> = None;
+    {
+        if sources.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("No BChecks loaded.")
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                );
+            });
+        }
+        for (i, summary) in app.ext.bcheck_ui_cache.summaries.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                match summary {
+                    Ok((name, description)) => {
+                        ui.label(RichText::new(name).strong().size(12.5).color(theme::ink()));
+                        if let Some(d) = description {
+                            ui.label(RichText::new(d).size(12.5).color(theme::ink_dim()));
+                        }
+                    }
+                    Err(msg) => {
+                        ui.label(
+                            RichText::new(format!("Invalid BCheck ({msg}); it does not run."))
+                                .size(12.5)
+                                .color(c(theme::BAD)),
+                        );
+                    }
+                }
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+    }
+    if let Some(i) = remove {
+        webprobe_core::scan_config::shared_config(&app.shared)
+            .lock()
+            .bchecks
+            .remove(i);
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new("File:").size(12.5).color(theme::ink()));
+        ui.add(
+            egui::TextEdit::singleline(&mut app.ext.bcheck_load_path)
+                .desired_width(360.0)
+                .font(egui::TextStyle::Monospace),
+        );
+        if ui.button("Load").clicked() {
+            let path = app.ext.bcheck_load_path.trim();
+            let too_big = std::fs::metadata(path)
+                .map(|m| m.len() > BCHECK_MAX_FILE_BYTES)
+                .unwrap_or(false);
+            if too_big {
+                app.shared
+                    .log("BCheck not loaded: the file is over the 1 MiB limit");
+            } else {
+                match std::fs::read_to_string(path) {
+                    Err(e) => app
+                        .shared
+                        .log(&format!("Could not read the BCheck file: {e}")),
+                    Ok(src) => match webprobe_core::bcheck::parse(&src) {
+                        Ok(def) => {
+                            app.shared
+                                .log(&format!("Loaded BCheck \"{}\"", def.metadata.name));
+                            webprobe_core::scan_config::shared_config(&app.shared)
+                                .lock()
+                                .bchecks
+                                .push(src);
+                        }
+                        Err(errs) => {
+                            let msg = errs
+                                .iter()
+                                .map(|e| format!("line {}: {}", e.line, e.message))
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            app.shared.log(&format!("BCheck not loaded: {msg}"));
+                        }
+                    },
+                }
+            }
+        }
+    });
+    bambda_checks(app, ui);
+}
+
+/// Extensions > Custom scan checks, second half (S-03): the saved Bambda
+/// passive scan checks and whether each runs after every scan. They are
+/// written, tested and enabled in Extensions > Bambda library.
+fn bambda_checks(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::bambda_library::Store;
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Custom scan checks (Bambdas)")
+                .strong()
+                .size(14.0)
+                .color(theme::ink()),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new("A Bambda passive scan check is Java that returns an AuditResult for one exchange; what it raises is reported as \"Bambda generated issue\". Write, test and enable checks in Extensions > Bambda library.").size(12.5).color(theme::ink_dim()));
+    });
+    app.bambdas.ensure_loaded();
+    let checks: Vec<_> = app
+        .bambdas
+        .scripts
+        .iter()
+        .filter(|s| s.function.is_scan_check())
+        .cloned()
+        .collect();
+    if checks.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("No Bambda scan checks are saved.")
+                    .size(12.5)
+                    .color(theme::ink_hint()),
+            );
+        });
+        return;
+    }
+    // Which are enabled is read from the library's trust file about once a
+    // second, not every frame.
+    let id = egui::Id::unique("bambda_scan_check_states");
+    let now = ui.input(|i| i.time);
+    let cached: Option<(f64, Vec<bool>)> = ui.data(|d| d.get_temp(id));
+    let enabled = match cached {
+        Some((at, states)) if now - at < 1.0 && states.len() == checks.len() => states,
+        _ => {
+            let store = Store::default_store();
+            let states: Vec<bool> = checks.iter().map(|c| store.is_enabled(c)).collect();
+            ui.data_mut(|d| d.insert_temp(id, (now, states.clone())));
+            states
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        egui::Grid::new("bambda_scan_checks")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("Name");
+                ui.strong("Runs after every scan");
+                ui.end_row();
+                for (check, on) in checks.iter().zip(enabled) {
+                    ui.label(&check.name).on_hover_text(&check.id);
+                    ui.label(if on { "Yes" } else { "No" });
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bcheck_ui_cache_summarizes_valid_and_invalid_sources() {
+        let valid = "metadata:\n language: v2-beta\n name: \"git-exposed\"\n description: \"finds .git\"\ngiven response then\n if {latest.response} matches \".git\" then\n  report issue:\n   severity: high\n   confidence: certain\n end if\n";
+        let invalid = "this is not a bcheck";
+        let mut cache = BcheckUiCache::default();
+        cache.refresh(&[valid.to_string(), invalid.to_string()]);
+        assert_eq!(cache.summaries.len(), 2);
+        match &cache.summaries[0] {
+            Ok((name, desc)) => {
+                assert_eq!(name, "git-exposed");
+                assert_eq!(desc.as_deref(), Some("finds .git"));
+            }
+            Err(e) => panic!("valid source summarized as error: {e}"),
+        }
+        match &cache.summaries[1] {
+            Err(e) => assert!(e.starts_with("line "), "error carries its line: {e}"),
+            Ok(_) => panic!("invalid source summarized as loaded"),
+        }
+        // Unchanged sources keep the cached summaries (no reparse).
+        let before = format!("{:?}", cache.summaries);
+        cache.refresh(&[valid.to_string(), invalid.to_string()]);
+        assert_eq!(format!("{:?}", cache.summaries), before);
+    }
+}

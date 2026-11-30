@@ -807,7 +807,8 @@ mod logger_menu_tests {
                 ..Default::default()
             };
             let out = ctx.run_ui(raw, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| crate::tools::sessions(&mut app, ui));
+                egui::CentralPanel::default()
+                    .show(ui, |ui| crate::sessions_ui::sessions(&mut app, ui));
             });
             texts.clear();
             for cs in &out.shapes {

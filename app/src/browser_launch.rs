@@ -1,0 +1,501 @@
+//! Launching the embedded browser: finding Burp's bundled Chromium or Chrome, a private profile with the proxy CA, and its command line.
+
+/// Where Burp's own embedded Chromium lives, if the Burp installation is
+/// present on this machine. build 52685 ships a versioned Chromium directory
+/// next to burpsuite.jar (/opt/BurpSuite/burpbrowser/<version>/chrome); the
+/// reference install has 150.0.7871.186. Returned newest-first when several
+/// versions are installed.
+fn burp_bundled_browsers() -> Vec<std::path::PathBuf> {
+    let mut out: Vec<(u64, std::path::PathBuf)> = Vec::new();
+    for root in webprobe_core::paths::burp_browser_roots() {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let chrome = p.join("chrome");
+            if !chrome.is_file() {
+                continue;
+            }
+            // Version directories sort numerically; a non-numeric name sorts 0.
+            let ver: u64 = e
+                .file_name()
+                .to_string_lossy()
+                .split('.')
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            out.push((ver, chrome));
+        }
+    }
+    out.sort_by_key(|x| std::cmp::Reverse(x.0));
+    out.into_iter().map(|(_, p)| p).collect()
+}
+
+/// A launcher script that pins its own `--user-data-dir` (e.g. an xrdp
+/// wrapper in /usr/local/bin) hands every launch to the desktop browser that
+/// is already open, dropping our proxy flags. Distro launchers (/usr/bin/
+/// chromium, google-chrome) are scripts too but pass the profile through.
+fn pins_profile(path: &std::path::Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    bytes.starts_with(b"#!")
+        && bytes.len() < 64 * 1024
+        && String::from_utf8_lossy(&bytes).contains("--user-data-dir")
+}
+
+/// The browser candidates as absolute paths, in preference order: Burp's own
+/// bundled Chromium first (the real embedded browser of build 52685), then the
+/// system Chrome/Chromium found on PATH (build 52685 also drives
+/// chrome/chromium by name: Zrg5.java:38 / Zrgu.java:28), skipping
+/// profile-pinning wrappers.
+fn browser_candidates() -> Vec<String> {
+    let mut v: Vec<String> = burp_bundled_browsers()
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for name in [
+        "google-chrome-stable",
+        "google-chrome",
+        "chromium-browser",
+        "chromium",
+    ] {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join(name);
+            if p.is_file() && !pins_profile(&p) {
+                let canon = |x: &str| std::fs::canonicalize(x).unwrap_or_else(|_| x.into());
+                let s = p.to_string_lossy().into_owned();
+                if !v.iter().any(|x| canon(x) == canon(&s)) {
+                    v.push(s);
+                }
+            }
+        }
+    }
+    for p in ["/opt/google/chrome/chrome", "/usr/lib/chromium/chromium"] {
+        if std::path::Path::new(p).is_file() && !v.iter().any(|x| x == p) {
+            v.push(p.into());
+        }
+    }
+    v
+}
+
+/// True when WebProbe runs as root: Chromium refuses to start as root unless
+/// its sandbox is off (Burp's equivalent is Settings > Burp's browser >
+/// "Allow Burp's browser to run without a sandbox").
+fn running_as_root() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self")
+            .map(|m| m.uid() == 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// The profile for the browser of the listener on `port` (the private browser
+/// listener, random per WebProbe run, as Burp uses a fresh profile per
+/// browser session). A second launch in the same run opens a window in the
+/// running instance; another WebProbe gets its own instance instead of
+/// borrowing one wired to the wrong proxy.
+fn browser_profile(port: u16) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("webprobe-browser-{port}"))
+}
+
+/// Close the browsers WebProbe opened (whole process trees). Burp's browser
+/// closes when Burp exits; leaving them would keep tens of processes running.
+pub fn close_launched_browsers(shared: &crate::net::Shared) {
+    for (pid, profile) in shared.browsers.lock().drain(..) {
+        crate::util::kill_process_tree(pid, Some(&profile), std::time::Duration::from_secs(2));
+    }
+}
+
+/// A private HOME for the browser whose NSS database (~/.pki/nssdb, where
+/// Chromium on Linux reads user-added roots) trusts WebProbe's CA, so HTTPS
+/// through the proxy loads with no warning, the way Burp's browser trusts
+/// Burp's CA. Only this browser sees it: the user's own browsers and the
+/// system trust store are untouched. None when certutil (libnss3-tools) is
+/// missing; --ignore-certificate-errors still lets pages load then.
+fn browser_home_with_ca(profile: &std::path::Path, ca_pem: &str) -> Option<std::path::PathBuf> {
+    let home = profile.join("home");
+    let db = home.join(".pki").join("nssdb");
+    let marker = db.join("webprobe-ca.pem");
+    if std::fs::read_to_string(&marker).ok().as_deref() == Some(ca_pem) {
+        return Some(home);
+    }
+    std::fs::create_dir_all(&db).ok()?;
+    let dbarg = format!("sql:{}", db.display());
+    let certutil = |args: &[&str]| {
+        std::process::Command::new("certutil")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    };
+    if !db.join("cert9.db").exists() {
+        certutil(&["-N", "-d", &dbarg, "--empty-password"])?;
+    }
+    std::fs::write(&marker, ca_pem).ok()?;
+    let _ = certutil(&["-D", "-d", &dbarg, "-n", "WebProbe Local CA"]);
+    certutil(&[
+        "-A",
+        "-d",
+        &dbarg,
+        "-n",
+        "WebProbe Local CA",
+        "-t",
+        "C,,",
+        "-i",
+        &marker.to_string_lossy(),
+    ])?;
+    Some(home)
+}
+
+/// First-run preferences that keep the browser's own traffic out of the
+/// proxy and the history: no omnibox search suggestions (every keystroke in
+/// the address bar would go to the search engine), no sign-in, no Safe
+/// Browsing lookups, no network prediction, no alternate error pages.
+fn seed_browser_prefs(profile: &std::path::Path) {
+    let file = profile.join("Default").join("Preferences");
+    if file.exists() {
+        return;
+    }
+    let prefs = serde_json::json!({
+        "search": {"suggest_enabled": false},
+        "signin": {"allowed": false},
+        "safebrowsing": {"enabled": false},
+        "net": {"network_prediction_options": 2},
+        "alternate_error_pages": {"enabled": false},
+        "browser": {"has_seen_welcome_page": true},
+        "url_keyed_anonymized_data_collection": {"enabled": false},
+        "translate": {"enabled": false},
+    });
+    if std::fs::create_dir_all(file.parent().unwrap()).is_ok() {
+        let _ = std::fs::write(&file, prefs.to_string());
+    }
+}
+
+/// Delete browser profiles left by earlier WebProbe runs whose browser is no
+/// longer running (each run gets a new random listener port, so they pile up).
+fn clear_old_profiles(current: u16) {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(port) = name
+            .strip_prefix("webprobe-browser-")
+            .and_then(|p| p.parse::<u16>().ok())
+        else {
+            continue;
+        };
+        if port == current || !e.path().is_dir() {
+            continue;
+        }
+        clear_stale_lock(&e.path());
+        if std::fs::symlink_metadata(e.path().join("SingletonLock")).is_err() {
+            let _ = std::fs::remove_dir_all(e.path());
+            let _ = std::fs::remove_file(
+                std::env::temp_dir().join(format!("webprobe-browser-{port}.log")),
+            );
+        }
+    }
+}
+
+/// Remove Chromium's singleton lock when the process that holds it is gone
+/// (a crashed or killed browser leaves it behind and blocks the next start).
+/// The lock is a symlink to "<host>-<pid>".
+fn clear_stale_lock(profile: &std::path::Path) {
+    let lock = profile.join("SingletonLock");
+    let Ok(target) = std::fs::read_link(&lock) else {
+        return;
+    };
+    let t = target.to_string_lossy();
+    let Some((host, pid)) = t.rsplit_once('-') else {
+        return;
+    };
+    let this_host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let alive = pid
+        .parse::<u32>()
+        .is_ok_and(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
+    if host == this_host.trim() && !alive {
+        for f in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+            let _ = std::fs::remove_file(profile.join(f));
+        }
+    }
+}
+
+/// The launch arguments: proxy preconfigured, the per-port profile, Burp's own
+/// embedded-browser flags (burp.Zi9a.java:57 passes `--class=burp-browser`
+/// and `--ignore-certificate-errors`, so HTTPS through the proxy's MITM CA
+/// works without installing the CA), `--no-sandbox` when running as root,
+/// and the onboarding page (served at http://webprobe through the proxy) as
+/// start URL.
+fn browser_args(port: u16, root: bool) -> Vec<String> {
+    let mut v = vec![
+        format!("--proxy-server=http://127.0.0.1:{port}"),
+        // Chromium sends localhost / 127.0.0.1 direct unless told otherwise;
+        // Burp's browser passes this so local targets go through the proxy.
+        "--proxy-bypass-list=<-loopback>".into(),
+        format!("--user-data-dir={}", browser_profile(port).display()),
+        "--class=burp-browser".into(),
+        "--ignore-certificate-errors".into(),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        // Burp's browser flags that keep the browser's own background traffic
+        // (Safe Browsing, component updates, pings) out of the proxy.
+        "--disable-background-networking".into(),
+        "--no-pings".into(),
+        "--disable-default-apps".into(),
+        "--disable-breakpad".into(),
+        "--disable-crash-reporter".into(),
+        "--no-service-autorun".into(),
+        "--disable-features=ChromeWhatsNewUI,HttpsUpgrades,LensOverlay,TrackingProtection3pcd"
+            .into(),
+    ];
+    if root {
+        v.push("--no-sandbox".into());
+    }
+    // Burp's embedded browser opens as a chrome-less app window; --app gives
+    // the standalone window the same surface (no tab strip / omnibox), the
+    // closest parity without bundling a private Chromium build.
+    v.push("--app=http://webprobe/".into());
+    v.push("http://webprobe/".into());
+    v
+}
+
+/// "Open browser" (build 52685 Zw5t.java:63, Zrxt.java:217): launch a
+/// proxy-configured Chromium. Burp embeds its own Chromium; when the Burp
+/// installation is present WebProbe launches that exact binary, so the
+/// browsing surface is Burp's own — otherwise the system Chrome/Chromium.
+/// The launch is checked: a browser that exits with an error within 1.5
+/// seconds is reported (with its last log line) and the next candidate is
+/// tried; a quick clean exit means the window opened in this proxy's running
+/// instance.
+pub fn launch_preconfigured_browser(
+    shared: &std::sync::Arc<crate::net::Shared>,
+) -> Result<String, String> {
+    let port = crate::net::browser_listener(shared)?;
+    clear_old_profiles(port);
+    let args = browser_args(port, running_as_root());
+    let profile = browser_profile(port);
+    let _ = std::fs::create_dir_all(&profile);
+    clear_stale_lock(&profile);
+    let log_path = std::env::temp_dir().join(format!("webprobe-browser-{port}.log"));
+    seed_browser_prefs(&profile);
+    let home = browser_home_with_ca(&profile, shared.mitm.ca_pem());
+    if home.is_none() {
+        shared.log("certutil not found: the browser will load HTTPS through the proxy but mark it Not secure (install libnss3-tools)");
+    }
+    let mut tried = Vec::new();
+    for name in browser_candidates() {
+        let log = std::fs::File::create(&log_path).ok();
+        let mut cmd = std::process::Command::new(&name);
+        crate::util::own_process_group(&mut cmd);
+        cmd.args(&args).stdout(std::process::Stdio::null());
+        if let Some(h) = &home {
+            // The X server cookie is found through HOME by default; keep it.
+            if std::env::var_os("XAUTHORITY").is_none()
+                && let Some(real) = std::env::var_os("HOME")
+            {
+                let xa = std::path::PathBuf::from(real).join(".Xauthority");
+                if xa.exists() {
+                    cmd.env("XAUTHORITY", xa);
+                }
+            }
+            cmd.env("HOME", h);
+        }
+        match log {
+            Some(f) => cmd.stderr(f),
+            None => cmd.stderr(std::process::Stdio::null()),
+        };
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                tried.push(format!("{name}: spawn failed ({e})"));
+                continue;
+            }
+        };
+        let t0 = std::time::Instant::now();
+        let mut exit = None;
+        while t0.elapsed() < std::time::Duration::from_millis(1500) {
+            if let Ok(Some(st)) = child.try_wait() {
+                exit = Some(st);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let is_burp = name.contains("burpbrowser");
+        match exit {
+            Some(st) if !st.success() => {
+                let last = std::fs::read_to_string(&log_path)
+                    .unwrap_or_default()
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.trim().chars().take(200).collect::<String>())
+                    .unwrap_or_else(|| format!("exit {st}"));
+                tried.push(format!("{name}: exited ({last})"));
+                continue;
+            }
+            Some(_) => {
+                shared.log(&format!(
+                    "Opened a new window in the browser already running for proxy 127.0.0.1:{port}"
+                ));
+            }
+            None => {
+                // Closed with WebProbe, like Burp's browser (App::on_exit).
+                shared
+                    .browsers
+                    .lock()
+                    .push((child.id(), profile.display().to_string()));
+                // Reap it when it closes, so no zombie is left behind.
+                webprobe_core::util::spawn_contained("tools", move || {
+                    let _ = child.wait();
+                });
+                shared.log(&format!(
+                    "Launched {name} with the proxy preconfigured (127.0.0.1:{port}){}",
+                    if is_burp {
+                        " — Burp's own bundled Chromium"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+        return Ok(if is_burp {
+            format!("{name} (Burp embedded Chromium)")
+        } else {
+            name
+        });
+    }
+    Err(if tried.is_empty() {
+        "no Chromium found. Install Burp (which ships its own embedded Chromium) or Google Chrome."
+            .into()
+    } else {
+        format!("the browser did not start: {}", tried.join("; "))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_launch_configuration_is_grounded() {
+        // Burp's own bundled Chromium leads the preference order when the Burp
+        // installation is present (that is the real embedded browser); the
+        // system names follow (Zrg5.java:38 / Zrgu.java:28 mention "chrome",
+        // "chromium").
+        let cands = browser_candidates();
+        let burp: Vec<&String> = cands.iter().filter(|c| c.contains("burpbrowser")).collect();
+        if !burp.is_empty() {
+            // Newest bundled version first, and always ahead of the system ones.
+            if let Some(sys) = cands.iter().position(|c| !c.contains("burpbrowser")) {
+                assert!(
+                    cands
+                        .iter()
+                        .position(|c| c.contains("burpbrowser"))
+                        .unwrap()
+                        < sys
+                );
+            }
+            let v: Vec<u64> = burp
+                .iter()
+                .map(|p| {
+                    std::path::Path::new(p)
+                        .parent()
+                        .and_then(|d| d.file_name())
+                        .and_then(|n| n.to_string_lossy().split('.').next().map(|s| s.to_string()))
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0)
+                })
+                .collect();
+            assert!(
+                v.windows(2).all(|w| w[0] >= w[1]),
+                "bundled versions must sort newest-first: {v:?}"
+            );
+        }
+        // Candidates are absolute paths, never a launcher that pins its own
+        // profile (an xrdp wrapper would hand the launch to the desktop
+        // browser and drop the proxy flags).
+        assert!(cands.iter().all(|c| c.starts_with('/')), "{cands:?}");
+        assert!(
+            cands.iter().all(|c| !pins_profile(std::path::Path::new(c))),
+            "{cands:?}"
+        );
+        // The arguments preconfigure the proxy, use the per-port profile, and
+        // start on the onboarding page served at http://webprobe.
+        let args = browser_args(8080, false);
+        assert_eq!(
+            args[0], "--proxy-server=http://127.0.0.1:8080",
+            "proxy preconfigured"
+        );
+        assert!(
+            args.iter()
+                .any(|a| a == &format!("--user-data-dir={}", browser_profile(8080).display())),
+            "per-port profile"
+        );
+        assert_ne!(
+            browser_profile(8080),
+            browser_profile(8081),
+            "one instance per proxy port"
+        );
+        assert!(!args.iter().any(|a| a == "--no-sandbox"));
+        // Loopback targets must not bypass the proxy (Burp passes the same).
+        assert!(args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>"));
+        assert!(args.iter().any(|a| a == "--disable-background-networking"));
+        assert!(
+            browser_args(8080, true).iter().any(|a| a == "--no-sandbox"),
+            "root needs --no-sandbox"
+        );
+        // Burp's own embedded-browser flags (burp.Zi9a.java:57).
+        assert!(args.iter().any(|a| a == "--class=burp-browser"));
+        assert!(args.iter().any(|a| a == "--ignore-certificate-errors"));
+        assert!(
+            args.last().is_some_and(|a| a == "http://webprobe/"),
+            "onboarding start URL"
+        );
+    }
+
+    #[test]
+    fn profile_pinning_wrappers_and_stale_locks() {
+        let d = std::env::temp_dir().join(format!("wp-browser-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let wrapper = d.join("chromium");
+        std::fs::write(
+            &wrapper,
+            "#!/bin/sh\nexec /usr/bin/chromium --user-data-dir=\"$HOME/x\" \"$@\"\n",
+        )
+        .unwrap();
+        assert!(pins_profile(&wrapper));
+        let launcher = d.join("chromium2");
+        std::fs::write(
+            &launcher,
+            "#!/bin/sh\nexec /usr/lib/chromium/chromium \"$@\"\n",
+        )
+        .unwrap();
+        assert!(!pins_profile(&launcher));
+        // A lock held by a dead pid on this host is removed; a live one stays.
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let lock = d.join("SingletonLock");
+        std::os::unix::fs::symlink(format!("{host}-999999999"), &lock).unwrap();
+        clear_stale_lock(&d);
+        assert!(
+            std::fs::symlink_metadata(&lock).is_err(),
+            "stale lock removed"
+        );
+        std::os::unix::fs::symlink(format!("{host}-{}", std::process::id()), &lock).unwrap();
+        clear_stale_lock(&d);
+        assert!(std::fs::symlink_metadata(&lock).is_ok(), "live lock kept");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
