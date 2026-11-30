@@ -371,6 +371,53 @@ pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+
+    fn binary_request(path: &str, body: &[u8]) -> Vec<u8> {
+        let mut raw = format!("POST {path} HTTP/1.1\r\nHost: h\r\n\r\n").into_bytes();
+        raw.extend_from_slice(body);
+        raw
+    }
+
+    /// The editor text of a captured request: what a tool shows and sends back.
+    fn editor_text(raw: &[u8]) -> Vec<u8> {
+        String::from_utf8_lossy(raw).into_owned().into_bytes()
+    }
+
+    /// AR-09: two binary bodies whose lossy text is the same (`ff` and `fe`
+    /// both read as one replacement character) come back as their own bytes
+    /// when their requests differ, not as whichever was captured last.
+    #[test]
+    fn binary_bodies_with_the_same_lossy_text_keep_their_own_bytes() {
+        let a = binary_request("/ar09-collide-a", &[0xff]);
+        let b = binary_request("/ar09-collide-b", &[0xfe]);
+        remember_binary_body(&a);
+        remember_binary_body(&b);
+        assert_eq!(
+            editor_text(&a)[editor_text(&a).len() - 3..],
+            editor_text(&b)[editor_text(&b).len() - 3..]
+        );
+        assert_eq!(restore_binary_body(&editor_text(&a)), a);
+        assert_eq!(restore_binary_body(&editor_text(&b)), b);
+        assert_eq!(binary_body_of(&editor_text(&a)), Some(vec![0xff]));
+        // Edit the head of one: it still gets a body (the newest for that text).
+        let edited = editor_text(&binary_request("/ar09-collide-edited", &[0xff]));
+        assert_eq!(restore_binary_body(&edited).last(), Some(&0xfe));
+    }
+
+    /// AR-09: a project with many binary tabs (each remembered again on load)
+    /// keeps every tab's bytes; the table is not a 64-entry cache.
+    #[test]
+    fn many_binary_bodies_are_all_remembered() {
+        let raws: Vec<Vec<u8>> = (0..300)
+            .map(|i| binary_request(&format!("/ar09-many-{i}"), &[0xff, 0x80 + (i % 100) as u8]))
+            .collect();
+        for raw in &raws {
+            remember_binary_body(raw);
+        }
+        for raw in &raws {
+            assert_eq!(restore_binary_body(&editor_text(raw)), *raw);
+        }
+    }
     use super::*;
 
     #[test]
@@ -854,9 +901,25 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
 /// the captured bytes back, so an unedited binary body reaches the wire
 /// exactly, whatever was edited in the head. An edited body no longer
 /// matches and is sent as typed.
-static BINARY_BODIES: std::sync::Mutex<std::collections::VecDeque<(String, Vec<u8>)>> =
+///
+/// Two different binary bodies can have the same lossy text (`ff` and `fe`
+/// both read "\u{fffd}"), so an entry also keeps the head of the request it
+/// came from: a lookup prefers the entry whose head matches the request being
+/// sent, and falls back to the newest entry for that body text (the head may
+/// have been edited since).
+struct BinaryBody {
+    head: Vec<u8>,
+    text: String,
+    body: Vec<u8>,
+}
+
+static BINARY_BODIES: std::sync::Mutex<std::collections::VecDeque<BinaryBody>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
-const BINARY_BODIES_CAP: usize = 64;
+/// Bounds on what is remembered: enough for every tab of a large project
+/// (each persisted tab is remembered again when the project loads), without
+/// letting captured traffic grow without limit. The oldest entries go first.
+const BINARY_BODIES_MAX_ENTRIES: usize = 4096;
+const BINARY_BODIES_MAX_BYTES: usize = 64 << 20;
 
 fn body_start(raw: &[u8]) -> Option<usize> {
     raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
@@ -870,20 +933,31 @@ pub fn remember_binary_body(raw: &[u8]) {
         return;
     }
     let text = String::from_utf8_lossy(body).into_owned();
+    let head = raw[..start].to_vec();
     let mut known = BINARY_BODIES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    known.retain(|(t, _)| *t != text);
-    if known.len() >= BINARY_BODIES_CAP {
-        known.pop_front();
+    // The same head and text: this capture replaces the earlier one.
+    known.retain(|k| !(k.text == text && k.head == head));
+    known.push_back(BinaryBody {
+        head,
+        text,
+        body: body.to_vec(),
+    });
+    let mut bytes: usize = known.iter().map(|k| k.body.len() + k.head.len()).sum();
+    while known.len() > BINARY_BODIES_MAX_ENTRIES
+        || (bytes > BINARY_BODIES_MAX_BYTES && known.len() > 1)
+    {
+        if let Some(old) = known.pop_front() {
+            bytes -= old.body.len() + old.head.len();
+        }
     }
-    known.push_back((text, body.to_vec()));
 }
 
-/// The remembered bytes of `request`'s body, when its text is the lossy view
-/// of a binary body that was captured. Used to store those bytes with a
-/// saved tab, so they survive a restart.
-pub fn binary_body_of(request: &[u8]) -> Option<Vec<u8>> {
+/// The remembered entry for `request` (editor text as bytes), when its body
+/// is the lossy view of a binary body that was captured: the newest entry
+/// whose head is the request's own head, else the newest for that body text.
+fn lookup_binary_body(request: &[u8]) -> Option<(usize, Vec<u8>)> {
     let start = body_start(request)?;
     let text = std::str::from_utf8(&request[start..]).ok()?;
     if !text.contains('\u{fffd}') {
@@ -892,29 +966,24 @@ pub fn binary_body_of(request: &[u8]) -> Option<Vec<u8>> {
     let known = BINARY_BODIES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    known
-        .iter()
-        .rev()
-        .find(|(t, _)| t == text)
-        .map(|(_, body)| body.clone())
+    let same_text = || known.iter().rev().filter(|k| k.text == text);
+    same_text()
+        .find(|k| k.head == request[..start])
+        .or_else(|| same_text().next())
+        .map(|k| (start, k.body.clone()))
+}
+
+/// The remembered bytes of `request`'s body, when its text is the lossy view
+/// of a binary body that was captured. Used to store those bytes with a
+/// saved tab, so they survive a restart.
+pub fn binary_body_of(request: &[u8]) -> Option<Vec<u8>> {
+    lookup_binary_body(request).map(|(_, body)| body)
 }
 
 /// `request` (editor text as bytes) with a remembered binary body put back.
 pub fn restore_binary_body(request: &[u8]) -> Vec<u8> {
-    let Some(start) = body_start(request) else {
-        return request.to_vec();
-    };
-    let Ok(text) = std::str::from_utf8(&request[start..]) else {
-        return request.to_vec();
-    };
-    if !text.contains('\u{fffd}') {
-        return request.to_vec();
-    }
-    let known = BINARY_BODIES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match known.iter().rev().find(|(t, _)| t == text) {
-        Some((_, body)) => [&request[..start], body.as_slice()].concat(),
+    match lookup_binary_body(request) {
+        Some((start, body)) => [&request[..start], body.as_slice()].concat(),
         None => request.to_vec(),
     }
 }
