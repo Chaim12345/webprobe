@@ -645,6 +645,90 @@ mod logger_menu_tests {
         assert!(log_row_entry(&shared, &row).is_none());
     }
 
+    /// #379: tabs that do not fit beside the utilities move to "»", and the
+    /// project title is painted only when it clears the menus.
+    #[test]
+    fn tool_tabs_overflow_and_the_title_yields_when_the_window_is_narrow() {
+        let widths = [60.0, 70.0, 80.0, 90.0];
+        assert_eq!(tabs_that_fit(&widths, 1000.0), 4, "all fit: no overflow");
+        assert_eq!(tabs_that_fit(&widths, 300.0), 4, "exactly enough");
+        // Not all fit: the "»" button's room comes out first.
+        assert_eq!(tabs_that_fit(&widths, 299.0), 3);
+        assert_eq!(tabs_that_fit(&widths, 200.0), 2);
+        assert_eq!(tabs_that_fit(&widths, 100.0), 1);
+        assert_eq!(tabs_that_fit(&widths, 20.0), 0);
+        assert_eq!(tabs_that_fit(&widths, -50.0), 0);
+        let bar = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 26.0));
+        assert!(title_fits(bar, 300.0, 240.0), "room on both sides");
+        assert!(!title_fits(bar, 400.0, 240.0), "menus reach the title");
+        assert!(!title_fits(bar, 100.0, 980.0), "wider than the bar");
+        let narrow = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 26.0));
+        assert!(
+            !title_fits(narrow, 330.0, 340.0),
+            "800 px: the title yields"
+        );
+    }
+
+    /// #379 in real frames: at 1024x768 and 800x600 the tool tabs that are
+    /// drawn all end before the utilities begin, and "»" lists the rest.
+    #[test]
+    fn the_header_tabs_do_not_overlap_the_utilities_at_small_sizes() {
+        for (w, h) in [(1440.0_f32, 900.0_f32), (1024.0, 768.0), (800.0, 600.0)] {
+            let mut app = App::new(net::Shared::in_memory());
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+            let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+            for _ in 0..3 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| show(&mut app, ui));
+                texts.clear();
+                for cs in &out.shapes {
+                    if let egui::epaint::Shape::Text(t) = &cs.shape {
+                        texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+            let find = |name: &str| texts.iter().find(|(t, _)| t == name).map(|(_, r)| *r);
+            let ai = texts
+                .iter()
+                .find(|(t, _)| t.contains("WebProbe AI"))
+                .map(|(_, r)| *r)
+                .expect("the AI pill is painted");
+            // The tool tabs row is below the menu bar (which has its own
+            // "Intruder" and "Repeater" menus).
+            let tab_rect = |name: &str| {
+                texts
+                    .iter()
+                    .find(|(t, r)| t == name && r.min.y > 30.0 && r.max.y < 70.0)
+                    .map(|(_, r)| *r)
+            };
+            let drawn: Vec<&str> = TABS
+                .iter()
+                .map(|(n, _)| *n)
+                .filter(|n| tab_rect(n).is_some())
+                .collect();
+            assert!(!drawn.is_empty(), "{w}x{h}: some tabs are drawn");
+            for name in &drawn {
+                let r = tab_rect(name).unwrap();
+                assert!(
+                    r.max.x <= ai.min.x,
+                    "{w}x{h}: {name} overlaps the utilities"
+                );
+            }
+            let more = texts.iter().any(|(t, _)| t == "\u{bb}");
+            assert_eq!(more, drawn.len() < TABS.len(), "{w}x{h}: overflow button");
+            // The title never lands on the menus.
+            if let Some(title) = texts.iter().find(|(t, _)| t.starts_with("WebProbe - ")) {
+                let help = find("Help").expect("the Help menu is painted");
+                assert!(title.1.min.x > help.max.x, "{w}x{h}: title over the menus");
+            }
+        }
+    }
+
     /// A project with no Repeater tab (a fresh temporary one, or after the
     /// last tab is closed) shows an empty state; the view used to index the
     /// empty list and panic. Send and the editor shortcuts are safe too.
