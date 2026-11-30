@@ -283,6 +283,9 @@ impl Default for IssueFilter {
 pub const SEVERITIES: [&str; 4] = ["High", "Medium", "Low", "Information"];
 pub const CONFIDENCES: [&str; 3] = ["Certain", "Firm", "Tentative"];
 
+/// Room the "Group by" label and its combo need on one line (#381).
+const GROUP_BY_WIDTH: f32 = 230.0;
+
 impl IssueFilter {
     pub fn matches(&self, issue: &ScanIssue) -> bool {
         if issue.false_positive {
@@ -309,7 +312,8 @@ impl IssueFilter {
 
     /// The row of checkboxes above the issue table.
     pub fn bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        // Wraps when narrow (#381); "Group by" and its combo stay together.
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new("Severity")
                     .size(12.0)
@@ -330,6 +334,11 @@ impl IssueFilter {
             ui.add_space(10.0);
             ui.checkbox(&mut self.false_positives, "False positives");
             ui.add_space(10.0);
+            // Room left on this line (available_width is the whole wrapped
+            // area's).
+            if ui.max_rect().right() - ui.cursor().left() < GROUP_BY_WIDTH {
+                ui.end_row();
+            }
             ui.label(
                 RichText::new("Group by")
                     .size(12.0)

@@ -772,6 +772,109 @@ mod logger_menu_tests {
         }
     }
 
+    /// #381: at 800 px the issue filter bar wraps, keeping "Group by" and
+    /// its combo inside the window and together on one line.
+    #[test]
+    fn the_issue_filter_bar_wraps_and_keeps_group_by_together() {
+        let ctx = egui::Context::default();
+        let width = 800.0_f32;
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 600.0));
+        let mut filter = crate::issue_view::IssueFilter::default();
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| filter.bar(ui));
+            });
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        let rect = |name: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == name)
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("{name} is painted: {texts:?}"))
+        };
+        let (label, combo) = (rect("Group by"), rect("No grouping"));
+        assert!(
+            combo.max.x <= width,
+            "the combo runs past the window: {combo:?}"
+        );
+        assert!(
+            (label.center().y - combo.center().y).abs() < 6.0,
+            "label and combo on one line: {label:?} {combo:?}"
+        );
+    }
+
+    /// #380: the Discover page scrolls, so its checklist actions stay
+    /// reachable when the window is short.
+    #[test]
+    fn the_discover_page_scrolls_in_a_short_window() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0));
+        let frame = |events: Vec<egui::Event>, app: &mut App, ctx: &egui::Context| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut found: Vec<(String, egui::Rect)> = Vec::new();
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| discover(app, ui));
+            });
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    found.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                }
+            }
+            out.drop_without_applying_deltas();
+            found
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = frame(vec![], &mut app, &ctx);
+        }
+        let button_y = |texts: &[(String, egui::Rect)]| {
+            texts
+                .iter()
+                .find(|(t, _)| t == "Send sample traffic")
+                .map(|(_, r)| r.min.y)
+        };
+        // Below the window (and so not painted at all) before scrolling.
+        assert!(
+            button_y(&texts).is_none_or(|y| y > 400.0),
+            "visible before scrolling: {:?}",
+            button_y(&texts)
+        );
+        // Wheel down over the page: the action comes into view.
+        for _ in 0..6 {
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -200.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            };
+            texts = frame(
+                vec![egui::Event::PointerMoved(egui::pos2(400.0, 200.0)), wheel],
+                &mut app,
+                &ctx,
+            );
+        }
+        let after = button_y(&texts).expect("the setup action is still painted");
+        assert!(after < 400.0, "scrolled into view: {after}");
+    }
+
     /// A project with no Repeater tab (a fresh temporary one, or after the
     /// last tab is closed) shows an empty state; the view used to index the
     /// empty list and panic. Send and the editor shortcuts are safe too.

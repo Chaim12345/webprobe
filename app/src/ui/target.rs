@@ -3,8 +3,17 @@
 
 use super::*;
 
-/// Discover: WebProbe's own learning page (Burp's Discover tab slot).
+/// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
+/// scrolls, so the checklist and its buttons stay reachable in a short
+/// window (#380).
 pub(crate) fn discover(app: &mut App, ui: &mut Ui) {
+    egui::ScrollArea::vertical()
+        .id_salt("discover_tab")
+        .auto_shrink([false, false])
+        .show(ui, |ui| discover_body(app, ui));
+}
+
+fn discover_body(app: &mut App, ui: &mut Ui) {
     let r = ui.available_rect_before_wrap();
     let hero = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 300.0_f32.min(r.height())));
     ui.painter().rect_filled(hero, 0.0, c(0x14102A));
