@@ -5232,3 +5232,44 @@ fn issues_are_attributed_to_the_scan_that_reported_them() {
     clear_issue_owners(&shared);
     assert!(issue_owners(&shared).is_empty());
 }
+
+/// A page that prints the request URL echoes the payload URL-encoded. The
+/// boolean checks compare responses with the payload's echo removed, in
+/// whichever form it comes back, so an echo alone is no finding.
+#[test]
+fn url_encoded_echo_of_a_boolean_payload_is_not_xpath_injection() {
+    use crate::scan::checks::{strip_reflection, xpath_boolean_detection};
+    let page = |echo: &str| {
+        let body = format!("<html><body>hello /item?id={echo}</body></html>");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    // Every echo form leaves the same response behind.
+    let payload = "1 and true()";
+    let clean = strip_reflection(&page(""), payload);
+    for echo in [
+        "1 and true()",
+        "1%20and%20true()",
+        "1+and+true()",
+        "1%20and%20true%28%29",
+        "1%20and%20true%28%29".to_lowercase().as_str(),
+    ] {
+        assert_eq!(
+            String::from_utf8_lossy(&strip_reflection(&page(echo), payload)),
+            String::from_utf8_lossy(&clean),
+            "echo form {echo}"
+        );
+    }
+    // A server that only echoes the URL-encoded value is not injectable.
+    let echo_server = |p: &str| Some(page(&encode_query_payload(p)));
+    let found = xpath_boolean_detection(
+        &page("1"),
+        crate::variations::Accuracy::from_u8(1),
+        "1",
+        echo_server,
+    );
+    assert!(found.is_none(), "an echo was reported as XPath injection");
+}

@@ -843,15 +843,19 @@ impl RequestCheck for BackupFile {
             let Some(cresp) = burp_send(cx, &control) else {
                 continue;
             };
-            let mut c = crate::variations::Comparator::new(&fp(&resp), &fp(&cresp));
+            // A server that prints the requested path answers every name
+            // differently; compare with each name's own echo removed.
+            let own = |r: &[u8]| fp(&strip_reflection(r, &name));
+            let ctl = |r: &[u8]| fp(&strip_reflection(r, &control_name));
+            let mut c = crate::variations::Comparator::new(&own(&resp), &ctl(&cresp));
             if !c.distinguishable() {
                 continue;
             }
             let (Some(again), Some(cagain)) = (burp_send(cx, &req), burp_send(cx, &control)) else {
                 continue;
             };
-            c.add_a(&fp(&again));
-            c.add_b(&fp(&cagain));
+            c.add_a(&own(&again));
+            c.add_b(&ctl(&cagain));
             if !c.distinguishable() {
                 continue;
             }

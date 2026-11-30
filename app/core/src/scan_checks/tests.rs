@@ -4758,3 +4758,29 @@ fn suspicious_input_transformation_against_a_live_lab() {
     );
     assert!(scan("/echo?q=x").is_empty(), "a plain echo");
 }
+
+/// A server that answers every path with a page naming that path has no
+/// backup files: the answers differ only by the echoed name.
+#[test]
+fn a_server_that_echoes_the_path_has_no_backup_file() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = format!("<html><body>hello {path}</body></html>");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let req = format!("GET /files/index.php HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let got = lab_scan(
+        port,
+        &["active.backup-file"],
+        "GET",
+        "/files/index.php",
+        req,
+    );
+    assert!(
+        !got.iter().any(|(issue, _, _)| issue == "Backup file"),
+        "{got:?}"
+    );
+}
