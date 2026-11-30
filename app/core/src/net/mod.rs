@@ -159,6 +159,9 @@ mod url_scope_tests;
 mod hist_tests;
 
 #[cfg(test)]
+mod shared_defaults_tests;
+
+#[cfg(test)]
 mod tool_state_tests;
 
 /// Experimental inherited-context seam only. No production send policy changes.
