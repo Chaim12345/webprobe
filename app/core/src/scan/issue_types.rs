@@ -102,10 +102,35 @@ pub fn match_oob_interactions(
     n
 }
 
+crate::net::tool_slot!(
+    /// Which scan reported an issue, by issue id: the scan task's id, or 0
+    /// for an active scan started outside the task queue. Issues from the
+    /// live passive audit are not in it. Session only (the Dashboard's task
+    /// cards count their own findings with it).
+    IssueOwners(crate::sync::Mutex<std::collections::HashMap<u64, u64>>)
+);
+
+/// The scan that reported each issue: see [`IssueOwners`].
+pub fn issue_owners(shared: &Shared) -> std::collections::HashMap<u64, u64> {
+    let owners: IssueOwners = shared.tool_state.get_or_insert();
+    owners.lock().clone()
+}
+
+/// Forget which scan reported what (the issue list was replaced).
+pub fn clear_issue_owners(shared: &Shared) {
+    let owners: IssueOwners = shared.tool_state.get_or_insert();
+    owners.lock().clear();
+}
+
 pub fn add_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
     if issues.is_empty() {
         return;
     }
+    // Reported while a scan runs: that scan's finding.
+    let owner = shared
+        .scan
+        .is_busy()
+        .then(|| shared.scan.running_task.load(Ordering::SeqCst));
     let mut iss = shared.issues.lock();
     for issue in issues.iter_mut() {
         issue.id = shared.ids.next_issue.fetch_add(1, Ordering::SeqCst);
@@ -117,6 +142,11 @@ pub fn add_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
             issue.type_id = issue_type_id(&issue.name);
         }
         iss.push(issue.clone());
+    }
+    drop(iss);
+    if let Some(task) = owner {
+        let owners: IssueOwners = shared.tool_state.get_or_insert();
+        owners.lock().extend(issues.iter().map(|i| (i.id, task)));
     }
     shared.event(
         crate::diagnostics::Level::Info,

@@ -5196,3 +5196,39 @@ fn stage_a4_finds_stored_suspicious_input_transformation() {
     assert_eq!(h.evidence.len(), 2, "injection and retrieval exchanges");
     assert!(run("/list").is_empty(), "a page that only shows the input");
 }
+
+/// Dashboard task cards count their own findings: an issue reported while a
+/// scan runs belongs to that scan's task (0 for a scan outside the queue),
+/// and one reported with no scan running belongs to none (the live audit).
+#[test]
+fn issues_are_attributed_to_the_scan_that_reported_them() {
+    let shared = net::Shared::in_memory();
+    let issue = |name: &str| ScanIssue {
+        name: name.into(),
+        sev: "low".into(),
+        ..Default::default()
+    };
+    let id_of = |name: &str| {
+        shared
+            .issues
+            .lock()
+            .iter()
+            .find(|i| i.name == name)
+            .map(|i| i.id)
+            .unwrap()
+    };
+    add_issues(&shared, vec![issue("no scan running")]);
+    {
+        let _scan = crate::scan_run::try_claim(&shared.scan).unwrap();
+        shared.scan.running_task.store(7, Ordering::SeqCst);
+        add_issues(&shared, vec![issue("task seven")]);
+        shared.scan.running_task.store(0, Ordering::SeqCst);
+        add_issues(&shared, vec![issue("direct scan")]);
+    }
+    let owners = issue_owners(&shared);
+    assert_eq!(owners.get(&id_of("no scan running")), None);
+    assert_eq!(owners.get(&id_of("task seven")), Some(&7));
+    assert_eq!(owners.get(&id_of("direct scan")), Some(&0));
+    clear_issue_owners(&shared);
+    assert!(issue_owners(&shared).is_empty());
+}
