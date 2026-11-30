@@ -16,6 +16,9 @@ pub struct ProjectScanner {
     pub accuracy: u8,
     #[serde(default)]
     pub extra_checks: bool,
+    /// AR-05: insertion points audited at once (absent: Burp's 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<usize>,
     /// Check ids switched off in the scan configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_checks: Vec<String>,
@@ -77,6 +80,7 @@ impl Default for ProjectScanner {
             speed: 1,
             accuracy: 1,
             extra_checks: false,
+            concurrency: None,
             disabled_checks: Vec::new(),
             static_js_analysis: false,
             static_js_seconds: None,
@@ -470,5 +474,33 @@ mod tests {
         assert!(!json.contains("bchecks"), "empty bchecks are not written");
         let old: ProjectScanner = serde_json::from_str(&json).unwrap();
         assert!(ScanConfig::from_saved(&old).bchecks.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod concurrency_setting_tests {
+    use super::ProjectScanner;
+
+    /// AR-05: the setting is absent from older projects and from projects
+    /// that keep the default; a chosen value survives a save and a load.
+    #[test]
+    fn scan_concurrency_is_optional_in_the_project_file() {
+        let default_json = serde_json::to_string(&ProjectScanner::default()).unwrap();
+        assert!(!default_json.contains("concurrency"), "{default_json}");
+        let old: ProjectScanner = serde_json::from_str(r#"{"speed":1,"accuracy":1}"#).unwrap();
+        assert_eq!(old.concurrency, None);
+        let chosen = ProjectScanner {
+            concurrency: Some(3),
+            ..Default::default()
+        };
+        let back: ProjectScanner =
+            serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(back.concurrency, Some(3));
+        let settings = crate::net::ScanSettings::default();
+        assert_eq!(settings.concurrency(), crate::net::DEFAULT_SCAN_CONCURRENCY);
+        settings
+            .concurrency
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(settings.concurrency(), 1, "never below one");
     }
 }

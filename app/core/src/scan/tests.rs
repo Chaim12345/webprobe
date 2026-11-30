@@ -2737,10 +2737,18 @@ fn scan_configuration_switches_checks_and_insertion_types_off() {
     assert_eq!(sorted.len(), ids.len());
 }
 
-#[test]
-fn characterisation_active_scan_issue_list() {
+/// The issues an active scan of the characterisation server reports, sorted,
+/// with `concurrency` insertion points audited at once.
+/// (name, severity, confidence, path) of a reported issue.
+type IssueRow = (String, String, String, String);
+
+fn characterisation_issues(concurrency: usize) -> (Arc<net::Shared>, u16, Vec<IssueRow>) {
     let port = characterisation_server();
     let shared = net::Shared::new();
+    shared
+        .scan_cfg
+        .concurrency
+        .store(concurrency, Ordering::SeqCst);
     // Every check, the WebProbe-only ones included, is characterised.
     shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
     let host = format!("127.0.0.1:{port}");
@@ -2841,6 +2849,31 @@ fn characterisation_active_scan_issue_list() {
         })
         .collect();
     got.sort();
+    (shared, port, got)
+}
+
+/// AR-05: auditing ten insertion points at once finds the same issues as
+/// auditing them one by one. How often a repeated finding is listed can
+/// differ (the stored-input check repeats on every later point when the
+/// points run in order), so the distinct issues are compared.
+#[test]
+fn concurrent_active_scan_reports_the_same_issues() {
+    let (_, _, mut got) = characterisation_issues(10);
+    got.dedup();
+    let mut want: Vec<(String, String, String, String)> = CHARACTERISATION_ISSUES
+        .iter()
+        .map(|(n, s, c, p)| (n.to_string(), s.to_string(), c.to_string(), p.to_string()))
+        .collect();
+    want.dedup();
+    assert_eq!(got, want);
+}
+
+/// The list is the sequential engine's (one insertion point at a time):
+/// its repeats are part of what is pinned.
+#[test]
+fn characterisation_active_scan_issue_list() {
+    let (shared, port, got) = characterisation_issues(1);
+    let host = format!("127.0.0.1:{port}");
     let want: Vec<(String, String, String, String)> = CHARACTERISATION_ISSUES
         .iter()
         .map(|(n, s, c, p)| (n.to_string(), s.to_string(), c.to_string(), p.to_string()))

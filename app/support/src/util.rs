@@ -773,6 +773,19 @@ impl Drop for WorkerEntry {
     }
 }
 
+/// Enter the calling thread in the worker registry under `name` until the
+/// returned guard is dropped: for threads not started by [`spawn_named`]
+/// (scoped threads).
+pub fn enter_worker(name: &str) -> impl Drop + use<> {
+    let id = NEXT_WORKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((id, name.to_owned(), std::time::Instant::now()));
+    WorkerEntry(id)
+}
+
 /// The running workers as (name, time since it started), oldest first.
 pub fn live_workers() -> Vec<(String, std::time::Duration)> {
     WORKERS

@@ -100,7 +100,7 @@ mod id_counters;
 mod scan_settings;
 mod wake_state;
 mod ws_state;
-pub use scan_settings::ScanSettings;
+pub use scan_settings::{DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY, ScanSettings};
 mod crawl_state;
 pub use crawl_state::CrawlState;
 pub use id_counters::IdCounters;

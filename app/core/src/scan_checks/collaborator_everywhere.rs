@@ -289,26 +289,67 @@ pub fn zibp_zu_value_ok(v: &str) -> bool {
     !is_bool_word(v) && !v.contains('\u{2}')
 }
 
-/// The insertion-point phase: every point in order, every applicable check
-/// in registry order. Stops at the next point once the scan is stopped.
+/// The insertion-point phase: every applicable check in registry order on
+/// every point. Up to `scan_cfg.concurrency` points are audited at once
+/// (AR-05); with 1 they go strictly in order. A point's own checks always
+/// run one after another. No new point is started once the scan is stopped.
 pub(crate) fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
-    let mut st = ScanState::default();
     let config = crate::scan_config::shared_config(&cx.shared).lock().clone();
-    for (idx, ip) in points.iter().enumerate() {
-        if cx.stopped() {
-            break;
-        }
-        let mut pt = PointRun {
-            idx,
-            ip,
-            sqli_reported: false,
-        };
-        for check in POINT_CHECKS {
-            if check_applies(*check, ip, &config) && cx.runs(check.issue()) {
-                check.run(cx, &mut st, &mut pt);
+    // Scan-wide state. A point starts from what the points finished before
+    // it left here and adds its own when it is done.
+    let state = crate::sync::Mutex::new(ScanState::default());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let audit_points = || {
+        loop {
+            let idx = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let Some(ip) = points.get(idx) else { break };
+            if cx.stopped() {
+                break;
             }
+            let (mut st, seen) = {
+                let all = state.lock();
+                (all.clone(), (all.stored_markers.len(), all.oob_used.len()))
+            };
+            let mut pt = PointRun {
+                idx,
+                ip,
+                sqli_reported: false,
+            };
+            for check in POINT_CHECKS {
+                if check_applies(*check, ip, &config) && cx.runs(check.issue()) {
+                    check.run(cx, &mut st, &mut pt);
+                }
+            }
+            let mut all = state.lock();
+            all.stored_markers.extend(st.stored_markers.drain(seen.0..));
+            all.oob_used.extend(st.oob_used.drain(seen.1..));
         }
+    };
+    let workers = cx.shared.scan_cfg.concurrency().min(points.len());
+    // A scan under an installed execution context (the budgeted lifecycle
+    // engine, test builds only) stays on its thread: the context is bound
+    // to it.
+    #[cfg(test)]
+    let workers = if crate::scan_lifecycle::captured().is_some() {
+        1
+    } else {
+        workers
+    };
+    if workers <= 1 {
+        audit_points();
+        return;
     }
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                // What the scan thread carries in thread-locals: the tool
+                // its requests are logged under.
+                let _worker = crate::util::enter_worker("scan-point");
+                let _tool = crate::net::tool_scope("Scanner");
+                audit_points();
+            });
+        }
+    });
 }
 
 /// Montoya extensions' active scan checks (R-03 stage 4), after the

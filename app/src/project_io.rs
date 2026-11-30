@@ -287,6 +287,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         speed: app.shared.scan_cfg.speed.load(Ordering::SeqCst),
         accuracy: app.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
         extra_checks: app.shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
+        concurrency: Some(app.shared.scan_cfg.concurrency())
+            .filter(|n| *n != net::DEFAULT_SCAN_CONCURRENCY),
         ..Default::default()
     };
     scan_cfg.save_into(&mut locked_scanner);
@@ -830,6 +832,12 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .scan_cfg
         .extra_checks
         .store(s.extra_checks, Ordering::SeqCst);
+    app.shared.scan_cfg.concurrency.store(
+        s.concurrency
+            .unwrap_or(net::DEFAULT_SCAN_CONCURRENCY)
+            .clamp(1, net::MAX_SCAN_CONCURRENCY),
+        Ordering::SeqCst,
+    );
     let (library, selection) = (s.library.clone(), s.library_selection.clone());
     crate::scan_library_ui::load_project_entries(app, &library, &selection);
     app.shared
