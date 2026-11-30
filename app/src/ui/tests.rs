@@ -579,9 +579,9 @@ mod suite {
         let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
         app.comparer.push_bytes(&[0x00, 0xfe, 0xff, 0x41]);
         app.comparer.push_bytes(&[0x00, 0xfd, 0xff, 0x41]);
-        let data = crate::tools::project_snapshot(&mut app);
+        let data = crate::project_io::project_snapshot(&mut app);
         let mut other = crate::App::new(webprobe_core::net::Shared::in_memory());
-        crate::tools::apply_project(&mut other, &data, true);
+        crate::project_io::apply_project(&mut other, &data, true);
         assert_eq!(other.comparer.bytes_of(0), [0x00, 0xfe, 0xff, 0x41]);
         assert_eq!(other.comparer.bytes_of(1), [0x00, 0xfd, 0xff, 0x41]);
         // An older project has no bytes: the items are their text.
