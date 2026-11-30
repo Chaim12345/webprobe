@@ -42,19 +42,19 @@ table to insertion order, WebProbe only toggles ascending/descending.
 status code - the thing being tested - was only in the response pane. It now
 reads `Done  HTTP/1.0 200 OK | 296 bytes | 1 millis | HTTP/1.1`, as Burp does.
 
-### 3. Collaborator copies something you cannot see (medium — D-07)
+### 3. Collaborator copies something you cannot see (medium — D-07, #383)
 
 `Copy to clipboard` raises `Copied <payload>` as a toast that fades. The tab
 never shows the payload, so a user cannot re-read it, compare it with a
 previous one, or confirm what went into a request. Burp keeps it on screen
 with the copy button beside it.
 
-### 4. Sorting state is not announced (low — D-09)
+### 4. Sorting state is not announced (low — D-09, #385)
 
 The arrow is painted but absent from the accessibility label, so the sorted
 column is only conveyed visually.
 
-### 5. Repeater tab affordances are quiet (low — D-06)
+### 5. Repeater tab affordances are quiet (low — D-06, #382)
 
 Tab labels are `1..N` with a 9 px faint `x`. Burp's tabs are wider, show the
 request name and a clearer close control. New users do not discover that
@@ -69,7 +69,7 @@ request name and a clearer close control. New users do not discover that
   lives in `Target > Issues` and in `Dashboard > Issues`. Three doors is fine
   for parity, but the labels do not tell you they are the same thing.
 
-### 7. Reopening Settings shows a stale, filtered list (low — D-10)
+### 7. Reopening Settings shows a stale, filtered list (low — D-10, #386)
 
 After searching `hotkey` and closing the window, `WebProbe > Settings` reopens
 with the search box still holding `hotkey` and only the Hotkeys category in the

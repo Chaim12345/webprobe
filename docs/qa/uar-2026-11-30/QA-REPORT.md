@@ -98,7 +98,7 @@ bytes and both send paths (single tab in `ui/repeater.rs`, group send in
 `repeater_groups.rs`) put it after `Done`. `R01` now reports
 `Done  HTTP/1.0 200 OK | 296 bytes | 1 millis | HTTP/1.1`.
 
-### D-06 — Repeater tab close cross is small and low-contrast (low)
+### D-06 — Repeater tab close cross is small and low-contrast (low) — #382
 
 The `x` on each Repeater tab is painted in `ink_faint` at ~9 px. It works
 (R03 closes a tab), but at 100% zoom the tabs read as `1 2 3 4 5` and the
@@ -106,7 +106,7 @@ close affordance is easy to miss; at 300% it is legible
 (`storybook/shots/probe-d06-tabstrip-zoom.png`). Burp shows the cross on the
 active tab in a readable colour and size.
 
-### D-07 — Collaborator payload is never shown, only copied (low)
+### D-07 — Collaborator payload is never shown, only copied (low) — #383
 
 `Copy to clipboard` generates a payload, puts it on the clipboard and raises a
 toast, but no field on the Collaborator tab displays it
@@ -114,12 +114,12 @@ toast, but no field on the Collaborator tab displays it
 cannot re-read the payload or confirm what was copied. Burp keeps the payload
 on screen.
 
-### D-08 — Sub-millisecond timings read "0 millis" (low, cosmetic)
+### D-08 — Sub-millisecond timings read "0 millis" (low, cosmetic) — #384
 
 Same line as D-05: `0 millis` for a loopback request. Not wrong, but it reads
 as a bug to a user.
 
-### D-10 — Settings keeps the previous search when reopened (low)
+### D-10 — Settings keeps the previous search when reopened (low) — #386
 
 The search text and the All/User/Project pill live in egui temporary memory
 (`app/src/settings_dialog.rs`, `state_id = "settings_dialog_state"`) and are not
@@ -128,13 +128,15 @@ reset when the window is closed. Reopening Settings after searching for
 settings are gone" (`storybook/shots/probe-settings-tree.png`). Clear `query`
 and `pill` on the closed -> open edge.
 
-### D-09 — Sorted column arrow is not exposed to assistive tech (low, a11y)
+### D-09 — Sorted column arrow is not exposed to assistive tech (low, a11y) — #385
 
 When a table is sorted by a header (via the AccessKit click action) the arrow
 is painted, but the header's accessibility label stays `Status code` rather
 than `Status code ↑` (observed in `storybook/shots/probe-d09.png`, where the
 rows are sorted by status but the header label is plain). Screen-reader users
 cannot tell which column is sorted.
+
+Every open finding is filed: #382 to #386, tracked by #387 (the run itself).
 
 ## Changes made in this branch
 
