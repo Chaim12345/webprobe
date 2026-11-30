@@ -508,26 +508,55 @@ mod process_tree_tests {
             .count()
     }
 
+    /// Live (non-zombie) members of a process group. `kill -0 -- -pgid`
+    /// cannot answer this: a zombie stays in its group until it is reaped,
+    /// and a container whose PID 1 does not reap leaves them for good.
+    fn live_in_group(pgid: u32) -> usize {
+        let want = pgid.to_string();
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+            .filter(|p| *p != std::process::id())
+            .filter(|p| {
+                let st = std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap_or_default();
+                // "pid (comm) state ppid pgrp ..."; comm may itself contain ')'.
+                let Some(tail) = st.rfind(')').map(|i| &st[i + 1..]) else {
+                    return false;
+                };
+                let mut f = tail.split_whitespace();
+                let state = f.next().unwrap_or("");
+                let _ppid = f.next();
+                let group = f.next().unwrap_or("");
+                !state.starts_with('Z') && group == want
+            })
+            .count()
+    }
+
     #[test]
     fn a_forking_child_is_ended_with_all_its_descendants() {
         let marker = format!("wp-tree-test-{}", std::process::id());
         let mut cmd = std::process::Command::new("sh");
+        // The inner `sh` keeps the marker in its cmdline for the whole run and
+        // `exec -a` is not portable to dash.
         cmd.args([
             "-c",
-            &format!("sleep 300 & sleep 300 & exec -a {marker} sleep 300"),
+            &format!("sleep 300 & sleep 300 & sh -c 'sleep 300' {marker}"),
         ]);
         super::own_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         super::kill_process_tree(child.id(), Some(&marker), std::time::Duration::from_secs(2));
         let _ = child.wait();
-        let pgid_left = std::process::Command::new("kill")
-            .args(["-0", "--", &format!("-{}", child.id())])
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(!pgid_left, "the background sleeps must be gone too");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while live_in_group(child.id()) > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(
+            live_in_group(child.id()),
+            0,
+            "the background sleeps must be gone too"
+        );
         assert_eq!(alive_with(&marker), 0);
     }
 }
