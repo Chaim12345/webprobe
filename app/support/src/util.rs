@@ -576,40 +576,73 @@ pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Durat
 
 #[cfg(all(test, unix))]
 mod process_tree_tests {
-    fn alive_with(marker: &str) -> usize {
-        std::fs::read_dir("/proc")
-            .unwrap()
+    /// State and process group from `/proc/<pid>/stat`. The comm field can
+    /// contain spaces and parentheses, so only parse after its last `)`.
+    fn stat_state_and_pgid(pid: u32) -> Option<(char, u32)> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = stat.rsplit_once(") ")?.1;
+        let mut fields = rest.split_whitespace();
+        let state = fields.next()?.chars().next()?;
+        let _ppid = fields.next()?;
+        Some((state, fields.next()?.parse().ok()?))
+    }
+
+    /// Every other process on the box.
+    fn other_pids() -> Vec<u32> {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        entries
             .flatten()
             .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
             .filter(|p| *p != std::process::id())
+            .collect()
+    }
+
+    /// Live (not zombie) processes carrying `marker` in their command line.
+    fn alive_with(marker: &str) -> usize {
+        other_pids()
+            .into_iter()
+            .filter(|p| stat_state_and_pgid(*p).is_some_and(|(state, _)| state != 'Z'))
             .filter(|p| {
                 let c = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
-                let st = std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap_or_default();
-                String::from_utf8_lossy(&c).contains(marker) && !st.contains(") Z ")
+                String::from_utf8_lossy(&c).contains(marker)
             })
+            .count()
+    }
+
+    /// Live (not zombie) members of `pgid`. A killed leader that PID 1 never
+    /// reaps stays a zombie, and `kill -0 -<pgid>` still succeeds for it, so
+    /// the group's mere existence says nothing about its members.
+    fn alive_in_group(pgid: u32) -> usize {
+        other_pids()
+            .into_iter()
+            .filter(|p| stat_state_and_pgid(*p).is_some_and(|(s, g)| s != 'Z' && g == pgid))
             .count()
     }
 
     #[test]
     fn a_forking_child_is_ended_with_all_its_descendants() {
         let marker = format!("wp-tree-test-{}", std::process::id());
+        // `exec -a` is a bash extension, and `sh` is dash in CI and most
+        // containers. Naming the marker in the exec'd shell's argv keeps it
+        // on a command line the way a browser's --user-data-dir is.
         let mut cmd = std::process::Command::new("sh");
         cmd.args([
             "-c",
-            &format!("sleep 300 & sleep 300 & exec -a {marker} sleep 300"),
+            &format!("sleep 300 & sleep 300 & exec sh -c 'sleep 300' {marker}"),
         ]);
         super::own_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
+        let pgid = child.id();
         std::thread::sleep(std::time::Duration::from_millis(300));
-        super::kill_process_tree(child.id(), Some(&marker), std::time::Duration::from_secs(2));
+        super::kill_process_tree(pgid, Some(&marker), std::time::Duration::from_secs(2));
         let _ = child.wait();
-        let pgid_left = std::process::Command::new("kill")
-            .args(["-0", "--", &format!("-{}", child.id())])
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(!pgid_left, "the background sleeps must be gone too");
+        assert_eq!(
+            alive_in_group(pgid),
+            0,
+            "the background sleeps must be gone too"
+        );
         assert_eq!(alive_with(&marker), 0);
     }
 }
