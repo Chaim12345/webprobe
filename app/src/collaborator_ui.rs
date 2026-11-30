@@ -721,12 +721,12 @@ mod tests {
         let short = crate::collaborator::payload_text(&payload.dns_name, false);
         let shown = texts(&mut state);
         assert!(shown.iter().any(|t| t == "Last payload:"), "{shown:?}");
-        assert!(shown.iter().any(|t| *t == short), "{shown:?}");
+        assert!(shown.contains(&short), "{shown:?}");
         assert!(shown.iter().any(|t| t == "Copy again"));
         // With the server location the whole name is shown.
         state.include_server = true;
         let full = texts(&mut state);
-        assert!(full.iter().any(|t| *t == payload.dns_name), "{full:?}");
+        assert!(full.contains(&payload.dns_name), "{full:?}");
         // Showing it generates nothing: the newest payload is the same one.
         assert_eq!(state.payloads().len(), 1);
         assert_eq!(
