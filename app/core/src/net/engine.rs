@@ -348,12 +348,10 @@ pub fn spawn_connection_limited(shared: Arc<Shared>, admitted: bool, stream: Tcp
         }
     }
     let counter = shared.clone();
-    let spawned = std::thread::Builder::new()
-        .name("proxy-conn".into())
-        .spawn(move || {
-            let _slot = Slot(shared.clone());
-            handle_conn(shared, stream);
-        });
+    let spawned = crate::util::try_spawn_named("proxy-conn", move || {
+        let _slot = Slot(shared.clone());
+        handle_conn(shared, stream);
+    });
     if spawned.is_err() {
         // The closure (and its slot) was never run.
         counter.conn.active.fetch_sub(1, Ordering::SeqCst);

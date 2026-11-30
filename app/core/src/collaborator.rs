@@ -378,10 +378,7 @@ impl HttpCapture {
         self.shared.clear_error();
         self.shared.running.store(true, Ordering::SeqCst);
         let shared = Arc::clone(&self.shared);
-        match thread::Builder::new()
-            .name("collab-http".to_string())
-            .spawn(move || http_loop(listener, shared))
-        {
+        match crate::util::try_spawn_named("collab-http", move || http_loop(listener, shared)) {
             Ok(handle) => {
                 self.handle = Some(handle);
                 self.bound = Some(local);
@@ -484,10 +481,7 @@ impl DnsCapture {
         self.shared.clear_error();
         self.shared.running.store(true, Ordering::SeqCst);
         let shared = Arc::clone(&self.shared);
-        match thread::Builder::new()
-            .name("collab-dns".to_string())
-            .spawn(move || dns_loop(socket, shared))
-        {
+        match crate::util::try_spawn_named("collab-dns", move || dns_loop(socket, shared)) {
             Ok(handle) => {
                 self.handle = Some(handle);
                 self.bound = Some(local);

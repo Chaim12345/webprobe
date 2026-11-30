@@ -194,24 +194,22 @@ pub fn ensure_runner(shared: &Arc<Shared>) {
         return;
     }
     let shared = shared.clone();
-    std::thread::Builder::new()
-        .name("scan-tasks".into())
-        .spawn(move || {
-            loop {
-                let next = {
-                    let tasks = shared.tasks.lock();
-                    tasks
-                        .iter()
-                        .find(|t| t.state == TaskState::Queued)
-                        .map(|t| (t.id, t.kind.clone()))
-                };
-                match next {
-                    Some((id, kind)) if !shared.scan.is_busy() => run(&shared, id, kind),
-                    _ => wait_for_change(&shared, Duration::from_millis(200)),
-                }
+    crate::util::try_spawn_named("scan-tasks", move || {
+        loop {
+            let next = {
+                let tasks = shared.tasks.lock();
+                tasks
+                    .iter()
+                    .find(|t| t.state == TaskState::Queued)
+                    .map(|t| (t.id, t.kind.clone()))
+            };
+            match next {
+                Some((id, kind)) if !shared.scan.is_busy() => run(&shared, id, kind),
+                _ => wait_for_change(&shared, Duration::from_millis(200)),
             }
-        })
-        .expect("scan task runner thread");
+        }
+    })
+    .expect("scan task runner thread");
 }
 
 fn wait_idle(shared: &Shared) {

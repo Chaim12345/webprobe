@@ -220,14 +220,12 @@ impl CompareUi {
             app_shared.clone(),
         );
         let (m, r) = (self.match_options(), self.response_options());
-        std::thread::Builder::new()
-            .name("sitemap-compare".into())
-            .spawn(move || {
-                let right = right.unwrap_or_else(|| smc::rerequest(&shared, &left, &stop, &done));
-                *result.lock() = Some(Ok(smc::compare(&left, &right, &m, &r)));
-                shared.wake();
-            })
-            .expect("site map comparison thread");
+        crate::util::try_spawn_named("sitemap-compare", move || {
+            let right = right.unwrap_or_else(|| smc::rerequest(&shared, &left, &stop, &done));
+            *result.lock() = Some(Ok(smc::compare(&left, &right, &m, &r)));
+            shared.wake();
+        })
+        .expect("site map comparison thread");
         self.job = Some(job);
         self.results = None;
         self.sel = None;

@@ -835,6 +835,16 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
+    try_spawn_named(name, f).expect("failed to spawn thread")
+}
+
+/// [`spawn_named`] for callers that handle the thread not being created
+/// (the proxy sheds the connection, a save runs on the calling thread).
+pub fn try_spawn_named<F, T>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<T>>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
     // Entered before the thread starts, so a caller that spawns and then
     // waits cannot miss it.
     let id = NEXT_WORKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -850,7 +860,6 @@ where
             let _entry = entry;
             f()
         })
-        .expect("failed to spawn thread")
 }
 
 #[cfg(test)]

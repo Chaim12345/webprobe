@@ -40,44 +40,42 @@ impl Resolver {
         for _ in 0..WORKERS {
             let rx = rx.clone();
             let lookup = lookup.clone();
-            let worker = std::thread::Builder::new()
-                .name("scanner-dns".into())
-                .spawn(move || {
-                    loop {
-                        let job = {
-                            let guard = rx.lock();
-                            guard.recv()
-                        };
-                        let Ok(job) = job else { break };
-                        if job.owner.is_cancelled() {
-                            let _ = job.response.try_send(Err(ResolveError::Cancelled));
-                            continue;
-                        }
-                        if Instant::now() >= job.deadline {
-                            let _ = job.response.try_send(Err(ResolveError::Expired));
-                            continue;
-                        }
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            lookup(&job.host, job.port)
-                        }))
-                        .unwrap_or(Err(ResolveError::Unavailable));
-                        let result = if job.owner.is_cancelled() {
-                            Err(ResolveError::Cancelled)
-                        } else if Instant::now() >= job.deadline {
-                            Err(ResolveError::Expired)
-                        } else {
-                            result.and_then(|items| {
-                                if items.len() > ADDRESSES {
-                                    Err(ResolveError::Unavailable)
-                                } else {
-                                    Ok(items)
-                                }
-                            })
-                        };
-                        let _ = job.response.try_send(result);
+            let worker = crate::util::try_spawn_named("scanner-dns", move || {
+                loop {
+                    let job = {
+                        let guard = rx.lock();
+                        guard.recv()
+                    };
+                    let Ok(job) = job else { break };
+                    if job.owner.is_cancelled() {
+                        let _ = job.response.try_send(Err(ResolveError::Cancelled));
+                        continue;
                     }
-                })
-                .map_err(|_| ResolveError::Unavailable)?;
+                    if Instant::now() >= job.deadline {
+                        let _ = job.response.try_send(Err(ResolveError::Expired));
+                        continue;
+                    }
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        lookup(&job.host, job.port)
+                    }))
+                    .unwrap_or(Err(ResolveError::Unavailable));
+                    let result = if job.owner.is_cancelled() {
+                        Err(ResolveError::Cancelled)
+                    } else if Instant::now() >= job.deadline {
+                        Err(ResolveError::Expired)
+                    } else {
+                        result.and_then(|items| {
+                            if items.len() > ADDRESSES {
+                                Err(ResolveError::Unavailable)
+                            } else {
+                                Ok(items)
+                            }
+                        })
+                    };
+                    let _ = job.response.try_send(result);
+                }
+            })
+            .map_err(|_| ResolveError::Unavailable)?;
             workers.push(worker);
         }
         Ok(Self { tx, workers })

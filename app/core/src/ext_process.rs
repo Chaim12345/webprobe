@@ -150,16 +150,14 @@ impl ProcessExtension {
             .take()
             .ok_or_else(|| ProcessError::Start("extension stdin unavailable".into()))?;
         let (stdin, to_write) = mpsc::channel::<String>();
-        std::thread::Builder::new()
-            .name("ext-stdin".into())
-            .spawn(move || {
-                for line in to_write {
-                    if writeln!(pipe, "{line}").and_then(|_| pipe.flush()).is_err() {
-                        break;
-                    }
+        crate::util::try_spawn_named("ext-stdin", move || {
+            for line in to_write {
+                if writeln!(pipe, "{line}").and_then(|_| pipe.flush()).is_err() {
+                    break;
                 }
-            })
-            .map_err(|e| ProcessError::Start(e.to_string()))?;
+            }
+        })
+        .map_err(|e| ProcessError::Start(e.to_string()))?;
         let stdout = child
             .stdout
             .take()
@@ -171,43 +169,39 @@ impl ProcessExtension {
         // Bounded: a chatty extension waits for us instead of filling memory,
         // and one line is at most MAX_LINE bytes.
         let (tx, rx) = mpsc::sync_channel(64);
-        std::thread::Builder::new()
-            .name("ext-stdout".into())
-            .spawn(move || {
-                let mut reader = BufReader::new(stdout);
-                loop {
-                    let mut buf = Vec::new();
-                    match (&mut reader)
-                        .take(MAX_LINE as u64)
-                        .read_until(b'\n', &mut buf)
-                    {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {}
-                    }
-                    if buf.len() >= MAX_LINE && buf.last() != Some(&b'\n') {
-                        // Skip the rest of an oversized line.
-                        let _ = reader.skip_until(b'\n');
-                    }
-                    let line = String::from_utf8_lossy(&buf)
-                        .trim_end_matches(['\r', '\n'])
-                        .to_string();
-                    if tx.send(line).is_err() {
-                        break;
-                    }
+        crate::util::try_spawn_named("ext-stdout", move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut buf = Vec::new();
+                match (&mut reader)
+                    .take(MAX_LINE as u64)
+                    .read_until(b'\n', &mut buf)
+                {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
                 }
-            })
-            .map_err(|e| ProcessError::Start(e.to_string()))?;
+                if buf.len() >= MAX_LINE && buf.last() != Some(&b'\n') {
+                    // Skip the rest of an oversized line.
+                    let _ = reader.skip_until(b'\n');
+                }
+                let line = String::from_utf8_lossy(&buf)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string();
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+        .map_err(|e| ProcessError::Start(e.to_string()))?;
         let errors = std::sync::Arc::new(Mutex::new(VecDeque::new()));
         let err2 = std::sync::Arc::clone(&errors);
-        std::thread::Builder::new()
-            .name("ext-stderr".into())
-            .spawn(move || {
-                // Bounded like stdout (MAX_LINE): no unbounded partial line.
-                for line in crate::util::capped_lines(BufReader::new(stderr), MAX_LINE) {
-                    push_error(&err2, format!("stderr: {line}"));
-                }
-            })
-            .map_err(|e| ProcessError::Start(e.to_string()))?;
+        crate::util::try_spawn_named("ext-stderr", move || {
+            // Bounded like stdout (MAX_LINE): no unbounded partial line.
+            for line in crate::util::capped_lines(BufReader::new(stderr), MAX_LINE) {
+                push_error(&err2, format!("stderr: {line}"));
+            }
+        })
+        .map_err(|e| ProcessError::Start(e.to_string()))?;
         let mut ext = ProcessExtension {
             name: String::new(),
             path: program.to_string(),

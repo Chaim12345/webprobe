@@ -378,6 +378,12 @@ impl eframe::App for App {
         // thread stays blocked waiting for a verdict.
         webprobe_core::net::intercept_release_all(&self.shared, false);
         browser_launch::close_launched_browsers(&self.shared);
+        // A background save still writing finishes first: the process must
+        // not end in the middle of it, nor race the save below (AR-06).
+        webprobe_core::util::wait_for_workers(
+            |name| name == "project-save",
+            std::time::Duration::from_secs(10),
+        );
         if autosave_enabled() && autosave_signature(self) != (0, 0, 0) {
             let _ = project_io::save_project(self, true);
         }
