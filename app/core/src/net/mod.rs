@@ -94,6 +94,8 @@ pub use intercept::*;
 
 mod ws;
 pub use ws::*;
+mod ws_state;
+pub use ws_state::WsState;
 
 mod tls_client;
 pub use tls_client::*;

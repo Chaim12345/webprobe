@@ -1507,7 +1507,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                     body: format!("{} {}\n{}", i.host, i.path, i.detail),
                 });
             }
-            app.shared.ws_history.with_rows(|rows| {
+            app.shared.ws.history.with_rows(|rows| {
                 for w in rows {
                     records.push(analysis::SearchRecord {
                         id: w.id.to_string(),
@@ -3010,7 +3010,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         .iter()
         .map(project::ProjectIssue::from_issue)
         .collect();
-    let locked_websockets = app.shared.ws_history.with_rows(|rows| {
+    let locked_websockets = app.shared.ws.history.with_rows(|rows| {
         rows.iter()
             .map(project::ProjectWebsocket::from_entry)
             .collect()
@@ -3039,8 +3039,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 http2: l.http2,
             })
             .collect(),
-        ws_intercept_client: app.shared.ws_intercept_client.load(Ordering::SeqCst),
-        ws_intercept_server: app.shared.ws_intercept_server.load(Ordering::SeqCst),
+        ws_intercept_client: app.shared.ws.intercept_client.load(Ordering::SeqCst),
+        ws_intercept_server: app.shared.ws.intercept_server.load(Ordering::SeqCst),
         redirects: {
             let mut v: Vec<(u16, String, u16)> = app
                 .shared
@@ -3060,13 +3060,14 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .lock()
             .http
             .http2_enabled,
-        ws_match_replace_rules: app.shared.ws_rules.lock().rules().to_vec(),
+        ws_match_replace_rules: app.shared.ws.rules.lock().rules().to_vec(),
         ws_match_replace_disable_out_of_scope: app
             .shared
-            .ws_rules_in_scope_only
+            .ws
+            .rules_in_scope_only
             .load(Ordering::SeqCst),
-        ws_intercept_in_scope_only: app.shared.ws_intercept_in_scope.load(Ordering::SeqCst),
-        strip_sec_websocket_extensions: app.shared.ws_strip_extensions.load(Ordering::SeqCst),
+        ws_intercept_in_scope_only: app.shared.ws.intercept_in_scope.load(Ordering::SeqCst),
+        strip_sec_websocket_extensions: app.shared.ws.strip_extensions.load(Ordering::SeqCst),
     };
     let locked_tasks = project::ProjectTasks {
         live_passive_crawl: app.shared.crawl_capture.load(Ordering::SeqCst),
@@ -3355,7 +3356,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         webprobe_core::ext_host::with_host(&app.shared, |h| {
             h.restore_data(data.extension_data.clone());
         });
-        app.shared.ws_history.set_all(
+        app.shared.ws.history.set_all(
             data.websockets
                 .iter()
                 .map(project::ProjectWebsocket::to_entry)
@@ -3430,11 +3431,13 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .fetch_max(issue_max + 1, Ordering::SeqCst);
         let ws_max = app
             .shared
-            .ws_history
+            .ws
+            .history
             .with_rows(|rows| rows.iter().map(|w| w.id).max())
             .unwrap_or(0);
         app.shared
-            .next_ws_id
+            .ws
+            .next_id
             .fetch_max(ws_max + 1, Ordering::SeqCst);
     }
     app.map_cache_len = usize::MAX;
@@ -3494,7 +3497,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     let (library, selection) = (s.library.clone(), s.library_selection.clone());
     crate::scan_library_ui::load_project_entries(app, &library, &selection);
     app.shared
-        .ws_intercept_client
+        .ws
+        .intercept_client
         .store(data.proxy.ws_intercept_client, Ordering::SeqCst);
     *app.shared.streaming.lock() = data.proxy.streaming_responses.clone();
     app.shared
@@ -3504,20 +3508,23 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .lock()
         .http
         .http2_enabled = data.proxy.http2_enabled;
-    *app.shared.ws_rules.lock() =
+    *app.shared.ws.rules.lock() =
         webprobe_core::ws_rules::CompiledWsRules::new(data.proxy.ws_match_replace_rules.clone());
-    app.shared.ws_rules_in_scope_only.store(
+    app.shared.ws.rules_in_scope_only.store(
         data.proxy.ws_match_replace_disable_out_of_scope,
         Ordering::SeqCst,
     );
     app.shared
-        .ws_intercept_in_scope
+        .ws
+        .intercept_in_scope
         .store(data.proxy.ws_intercept_in_scope_only, Ordering::SeqCst);
     app.shared
-        .ws_strip_extensions
+        .ws
+        .strip_extensions
         .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
     app.shared
-        .ws_intercept_server
+        .ws
+        .intercept_server
         .store(data.proxy.ws_intercept_server, Ordering::SeqCst);
     *app.shared.response_rules.lock() = crate::net::CompiledResponseInterceptRules::new(
         data.proxy.response_rules.clone().unwrap_or_default(),

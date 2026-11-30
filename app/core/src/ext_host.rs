@@ -3025,7 +3025,7 @@ mod tests {
         // Held for the user: "received" handlers run before (the user sees
         // "hi+ext"), "to be sent" handlers after the user's edit.
         shared.intercept_on.store(true, Ordering::SeqCst);
-        shared.ws_intercept_client.store(true, Ordering::SeqCst);
+        shared.ws.intercept_client.store(true, Ordering::SeqCst);
         let held = std::thread::scope(|s| {
             let relay = s.spawn(|| {
                 crate::net::intercept_ws_stream(

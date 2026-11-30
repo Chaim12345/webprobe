@@ -160,6 +160,6 @@ mod id_sequence_tests {
         assert_eq!(shared.next_id.load(Ordering::SeqCst), 1);
         // Held intercept items and WebSocket frames have their own sequences.
         assert_eq!(shared.next_queue_id.load(Ordering::SeqCst), 1);
-        assert_eq!(shared.next_ws_id.load(Ordering::SeqCst), 1);
+        assert_eq!(shared.ws.next_id.load(Ordering::SeqCst), 1);
     }
 }

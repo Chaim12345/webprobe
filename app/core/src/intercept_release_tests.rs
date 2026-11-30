@@ -93,9 +93,9 @@ fn turning_interception_off_forwards_a_held_ws_message_unchanged() {
             "queue empty after the release"
         );
         assert!(!shared.intercept_on.load(Ordering::SeqCst));
-        assert!(shared.ws_edited.lock().is_empty(), "not marked as edited");
+        assert!(shared.ws.edited.lock().is_empty(), "not marked as edited");
         assert_eq!(
-            shared.ws_history.len(),
+            shared.ws.history.len(),
             1,
             "the forwarded message is in the history"
         );
@@ -200,7 +200,7 @@ fn a_held_message_is_dropped_and_dequeued_when_the_connection_is_gone() {
     assert!(!out.closed, "a gone peer is not a protocol error");
     assert!(shared.queue.lock().is_empty(), "the item left the queue");
     assert_eq!(
-        shared.ws_history.len(),
+        shared.ws.history.len(),
         0,
         "a dropped message is not recorded as forwarded"
     );

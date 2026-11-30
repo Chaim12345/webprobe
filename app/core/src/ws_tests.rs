@@ -15,7 +15,7 @@ fn frames(bytes: &[u8]) -> Vec<(u8, Vec<u8>, bool)> {
 }
 
 fn texts(shared: &Shared) -> Vec<(String, String, Vec<u8>)> {
-    shared.ws_history.with_rows(|r| {
+    shared.ws.history.with_rows(|r| {
         r.iter()
             .map(|e| (e.direction.clone(), e.opcode.clone(), e.payload.to_vec()))
             .collect()
@@ -232,7 +232,7 @@ fn permessage_deflate_is_inflated_for_history_and_forwarded_plain() {
 #[test]
 fn match_and_replace_changes_text_and_binary_messages() {
     let shared = Shared::new();
-    shared.ws_rules.lock().extend([
+    shared.ws.rules.lock().extend([
         crate::ws_rules::WsRule::new(true, "secret", "XXXXXX"),
         crate::ws_rules::WsRule::new(false, "\u{00ff}", "!"),
     ]);
@@ -265,7 +265,7 @@ fn match_and_replace_changes_text_and_binary_messages() {
         (f[0].1.as_slice(), f[0].2),
         ([0x80, b'!', 0xfe].as_slice(), false)
     );
-    assert!(shared.ws_edited.lock().len() == 2);
+    assert!(shared.ws.edited.lock().len() == 2);
 }
 
 #[test]
@@ -313,7 +313,7 @@ fn interception_edits_and_drops_in_both_directions() {
         .scope
         .lock()
         .push(crate::net::ScopeRule::include("in-scope.test", false));
-    shared.ws_intercept_in_scope.store(true, Ordering::SeqCst);
+    shared.ws.intercept_in_scope.store(true, Ordering::SeqCst);
     let mut st = WsStream::new(&None, 1, None);
     let out = ws_relay_chunk(
         &shared,

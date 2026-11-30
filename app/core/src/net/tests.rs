@@ -2818,7 +2818,7 @@ fn ws_intercept_off_relays_raw_bytes_and_control_frames_pass() {
     assert_eq!(out, ping, "control frames are never queued");
     assert!(st.buf.is_empty());
     assert!(shared.queue.lock().is_empty());
-    let h = shared.ws_history.with_rows(|r| r.to_vec());
+    let h = shared.ws.history.with_rows(|r| r.to_vec());
     let rows: Vec<(String, String, usize)> = h
         .iter()
         .map(|e| (e.direction.clone(), e.opcode.clone(), e.payload.len()))
@@ -2841,7 +2841,7 @@ fn ws_hold_follows_intercept_toggle_and_direction_flags() {
     assert!(!ws_should_hold(&shared, true), "Intercept off: never held");
     shared.intercept_on.store(true, Ordering::SeqCst);
     assert!(ws_should_hold(&shared, true) && ws_should_hold(&shared, false));
-    shared.ws_intercept_server.store(false, Ordering::SeqCst);
+    shared.ws.intercept_server.store(false, Ordering::SeqCst);
     assert!(ws_should_hold(&shared, true) && !ws_should_hold(&shared, false));
 }
 
@@ -2890,10 +2890,10 @@ fn ws_intercept_queues_edits_and_drops() {
     assert_eq!(out[0], 0x81, "the edited frame is still final");
     assert!(st.buf.is_empty());
     answerer.join().unwrap();
-    let h = shared.ws_history.with_rows(|r| r.to_vec());
+    let h = shared.ws.history.with_rows(|r| r.to_vec());
     assert_eq!(h.len(), 1, "the dropped frame is not recorded");
     assert_eq!(h[0].payload, "HELLO");
-    assert!(shared.ws_edited.lock().contains(&h[0].id));
+    assert!(shared.ws.edited.lock().contains(&h[0].id));
 }
 
 /// B-09 loopback: browser -> proxy -> WebSocket server on 127.0.0.1.
@@ -3003,7 +3003,7 @@ fn ws_messages_are_held_edited_and_forwarded_end_to_end() {
             InterceptKind::WebSocket { to_server: false },
         ]
     );
-    let h = shared.ws_history.with_rows(|r| r.to_vec());
+    let h = shared.ws.history.with_rows(|r| r.to_vec());
     let frames: Vec<(String, String)> = h
         .iter()
         .filter(|e| e.direction != "handshake")
@@ -3016,7 +3016,7 @@ fn ws_messages_are_held_edited_and_forwarded_end_to_end() {
             ("server -> client".to_string(), "echo:HELLO".to_string())
         ]
     );
-    let edited = shared.ws_edited.lock();
+    let edited = shared.ws.edited.lock();
     assert_eq!(
         h.iter().filter(|e| edited.contains(&e.id)).count(),
         1,
@@ -3151,7 +3151,7 @@ fn tls_ws_messages_are_held_edited_and_forwarded_end_to_end() {
             InterceptKind::WebSocket { to_server: false },
         ]
     );
-    let h = shared.ws_history.with_rows(|r| r.to_vec());
+    let h = shared.ws.history.with_rows(|r| r.to_vec());
     let frames: Vec<String> = h
         .iter()
         .filter(|e| e.direction != "handshake")

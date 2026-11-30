@@ -481,8 +481,8 @@ pub fn push_ws_in(
     opcode: &str,
     payload: &[u8],
 ) -> u64 {
-    let id = shared.next_ws_id.fetch_add(1, Ordering::SeqCst);
-    shared.ws_history.push(WsEntry {
+    let id = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
+    shared.ws.history.push(WsEntry {
         id,
         ts: util::now_secs(),
         host: host.to_string(),

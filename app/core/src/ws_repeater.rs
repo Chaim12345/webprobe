@@ -108,13 +108,13 @@ pub fn new_session(
     handshake: &str,
     attached: Option<u64>,
 ) -> Arc<WsSession> {
-    let state = if attached.is_some_and(|s| shared.ws_live.lock().contains_key(&s)) {
+    let state = if attached.is_some_and(|s| shared.ws.live.lock().contains_key(&s)) {
         WsRepState::Connected
     } else {
         WsRepState::Disconnected
     };
     let s = Arc::new(WsSession {
-        id: shared.next_ws_id.fetch_add(1, Ordering::SeqCst),
+        id: shared.ws.next_id.fetch_add(1, Ordering::SeqCst),
         host: host.to_string(),
         port,
         tls,
@@ -137,7 +137,7 @@ pub fn new_session(
 /// connection while that is live, else ready to open a new one with the
 /// connection's upgrade request.
 pub fn from_history(shared: &Shared, socket: u64, host: &str, tls_hint: bool) -> Arc<WsSession> {
-    let live = shared.ws_live.lock().get(&socket).cloned();
+    let live = shared.ws.live.lock().get(&socket).cloned();
     if let Some(live) = live {
         return new_session(
             shared,
@@ -148,7 +148,7 @@ pub fn from_history(shared: &Shared, socket: u64, host: &str, tls_hint: bool) ->
             Some(socket),
         );
     }
-    let handshake = shared.ws_history.with_rows(|rows| {
+    let handshake = shared.ws.history.with_rows(|rows| {
         rows.iter()
             .find(|e| {
                 e.socket == socket
@@ -353,7 +353,8 @@ pub fn send(
     match s.attached {
         Some(socket) => {
             let live = shared
-                .ws_live
+                .ws
+                .live
                 .lock()
                 .get(&socket)
                 .cloned()

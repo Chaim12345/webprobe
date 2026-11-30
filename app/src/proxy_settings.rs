@@ -681,17 +681,19 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new("Use these settings to automatically replace parts of WebSocket messages passing through the Proxy.").size(12.0).color(theme::ink_dim()));
     let mut in_scope = app
         .shared
-        .ws_rules_in_scope_only
+        .ws
+        .rules_in_scope_only
         .load(std::sync::atomic::Ordering::SeqCst);
     if ui
         .checkbox(&mut in_scope, "Only apply to in-scope items")
         .changed()
     {
         app.shared
-            .ws_rules_in_scope_only
+            .ws
+            .rules_in_scope_only
             .store(in_scope, std::sync::atomic::Ordering::SeqCst);
     }
-    let mut rules = app.shared.ws_rules.lock().rules().to_vec();
+    let mut rules = app.shared.ws.rules.lock().rules().to_vec();
     let before = rules.clone();
     let mut action: Option<(usize, i32)> = None;
     egui::Grid::new("ws_mr_rules")
@@ -762,7 +764,7 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
         }
     }
     if rules != before {
-        *app.shared.ws_rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
+        *app.shared.ws.rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
     }
 }
 

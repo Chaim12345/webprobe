@@ -733,12 +733,12 @@ fn attached_session_reaches_the_server_and_the_client_through_the_live_relay() {
         String::from_utf8_lossy(&inbox)
     );
     inbox.drain(..at);
-    eventually("the live connection", || !shared.ws_live.lock().is_empty());
-    let socket = *shared.ws_live.lock().keys().next().unwrap();
+    eventually("the live connection", || !shared.ws.live.lock().is_empty());
+    let socket = *shared.ws.live.lock().keys().next().unwrap();
 
     // Attach directly: `from_history` on a live connection is tested apart
     // (it deadlocks, see the ignored test below).
-    let live = shared.ws_live.lock().get(&socket).cloned().unwrap();
+    let live = shared.ws.live.lock().get(&socket).cloned().unwrap();
     let s = rep::new_session(
         &shared,
         &live.host,
@@ -798,7 +798,7 @@ fn attached_session_reaches_the_server_and_the_client_through_the_live_relay() {
     // Both ends gone: the live entry is removed and sends fail.
     drop(client);
     srv.hangup(0);
-    eventually("the live entry to go", || shared.ws_live.lock().is_empty());
+    eventually("the live entry to go", || shared.ws.live.lock().is_empty());
     assert!(rep::send(&shared, &s, true, false, b"late").is_err());
 }
 
@@ -806,7 +806,7 @@ fn attached_session_reaches_the_server_and_the_client_through_the_live_relay() {
 fn from_history_attaches_to_a_live_connection_without_deadlocking() {
     let shared = Shared::new();
     let (tx, _rx) = mpsc::channel();
-    shared.ws_live.lock().insert(
+    shared.ws.live.lock().insert(
         5,
         net::LiveWs {
             host: "127.0.0.1".into(),

@@ -1765,7 +1765,8 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .collect(),
         site_links: shared.site_links.lock().iter().cloned().collect(),
         websockets: shared
-            .ws_history
+            .ws
+            .history
             .with_rows(|rows| rows.iter().map(ProjectWebsocket::from_entry).collect()),
         cookie_jar: Some(ProjectCookieJar::from_jar(&shared.cookie_jar.lock())),
         ..Default::default()
@@ -2707,7 +2708,7 @@ mod tests {
             &shared,
             vec![crate::scan::mk("low", "Found", &entry(1, "/seen"), "d")],
         );
-        shared.ws_history.push(crate::ws_history::WsEntry {
+        shared.ws.history.push(crate::ws_history::WsEntry {
             id: 0,
             ts: 1,
             host: "h.test".into(),
