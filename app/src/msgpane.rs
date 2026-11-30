@@ -992,6 +992,8 @@ pub fn message_pane_ex(
 }
 
 fn search_row(ui: &mut Ui, id: &str, st: &mut PaneState, highlights: usize) {
+    // The pane this row closes: everything above it in the same column.
+    let pane = ui.max_rect();
     let r = ui
         .horizontal(|ui| {
             ui.set_height(28.0);
@@ -1025,7 +1027,14 @@ fn search_row(ui: &mut Ui, id: &str, st: &mut PaneState, highlights: usize) {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::SearchInput, true, "Search"));
             // Search hotkeys go to the pane whose editor or search box has
             // the keyboard.
-            let here = st.focused || resp.has_focus() || ui.memory(|m| m.has_focus(resp.id));
+            // A read-only pane has no text focus: with the keyboard nowhere,
+            // the pane under the pointer takes them.
+            let pointed = ui.memory(|m| m.focused().is_none())
+                && ui.rect_contains_pointer(pane);
+            let here = st.focused
+                || resp.has_focus()
+                || ui.memory(|m| m.has_focus(resp.id))
+                || pointed;
             match here.then(|| take_command(EditorCommand::is_search)).flatten() {
                 Some(EditorCommand::Search) => resp.request_focus(),
                 Some(EditorCommand::SearchPrevious) if highlights > 0 => {
