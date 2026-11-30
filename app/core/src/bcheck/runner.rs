@@ -317,21 +317,13 @@ fn apply_payload(
     // (headers and whole-body replacements are not parameter-encoded).
     match ip.kind {
         InsertionPointKind::Query => {
-            set_query_param(
-                req,
-                &ip.name,
-                &crate::scan::insertion::encode_url_param(combined),
-            );
+            set_query_param(req, &ip.name, &crate::util::encode_url_param(combined));
         }
         InsertionPointKind::Header => {
             set_header(req, &ip.name, combined);
         }
         InsertionPointKind::Cookie => {
-            set_cookie(
-                req,
-                &ip.name,
-                &crate::scan::insertion::encode_url_param(combined),
-            );
+            set_cookie(req, &ip.name, &crate::util::encode_url_param(combined));
         }
         InsertionPointKind::Body => {
             if ip.name.is_empty() {
@@ -339,7 +331,7 @@ fn apply_payload(
                 req.body = combined.to_string();
             } else {
                 // a named body (form) parameter
-                let combined = crate::scan::insertion::encode_url_param(combined);
+                let combined = crate::util::encode_url_param(combined);
                 let mut pairs: Vec<(String, String)> = req
                     .body
                     .split('&')

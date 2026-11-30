@@ -78,7 +78,7 @@ pub fn start_active_scan(
         );
         return;
     };
-    crate::bcheck::scan::reset_scan_state(&shared);
+    super::bcheck_checks::reset_scan_state(&shared);
     // The stored-input store lives for one scan run: this scan, or the
     // batch (task, crawl) it belongs to.
     if !shared.stored.in_batch() {

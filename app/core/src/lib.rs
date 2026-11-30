@@ -66,6 +66,7 @@ pub mod scan;
 pub mod scan_config;
 pub mod scan_library;
 pub mod scan_run;
+pub mod scan_send;
 pub mod send_group;
 pub mod setup_page;
 pub mod sitemap_compare;

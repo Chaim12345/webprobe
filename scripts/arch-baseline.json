@@ -1,12 +1,5 @@
 {
-  "cycles": [
-    [
-      "bcheck",
-      "crawl",
-      "host_probe_state",
-      "scan"
-    ]
-  ],
+  "cycles": [],
   "metrics": {
     "allow_attributes": 0,
     "app_fields": 168,

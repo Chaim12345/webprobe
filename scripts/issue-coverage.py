@@ -29,7 +29,7 @@ REGISTRIES = {os.path.join("scan_library.rs")}
 # listed fragment is still in the named file (non-test code).
 DYNAMIC = {
     # Not scanner checks: the type every issue from that source is filed under.
-    "BCheck generated issue": [("bcheck/scan.rs", 'issue_type_id("BCheck generated issue")')],
+    "BCheck generated issue": [("scan/bcheck_checks.rs", 'issue_type_id("BCheck generated issue")')],
     "Extension generated issue": [("ext_host.rs", 'issue_type_id("Extension generated issue")')],
     # Raised by hand from the editors' "Record an issue" menu (burp.Zp_6 / Zcxr.ZD).
     "Manually generated issue": [
