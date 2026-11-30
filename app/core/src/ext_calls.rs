@@ -316,15 +316,51 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
             if op == "scanner.audit-add" {
                 return audit_add(&shared, args).map_err(|e| e.to_string());
             }
-            dispatch(&shared, ext, op, args)
+            dispatch(&shared, ext, op, args).map_err(String::from)
         }),
     })
 }
 
 pub use crate::ext_host::issue_of;
 
+/// Why a call from an extension was not answered. The text goes back to the
+/// extension.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CallError {
+    #[error("no request")]
+    NoRequest,
+    #[error("no crawl id")]
+    NoCrawlId,
+    #[error("no socket")]
+    NoSocket,
+    #[error("no payload")]
+    NoPayload,
+    #[error("The proxied WebSocket has closed")]
+    WsClosed,
+    #[error(
+        "No Collaborator payload is available: configure a Collaborator server in WebProbe's Collaborator tab"
+    )]
+    NoCollaboratorPayload,
+    #[error("{0} is not supported by WebProbe")]
+    Unsupported(String),
+    /// Something WebProbe tried for the extension failed (its own words).
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<CallError> for String {
+    fn from(error: CallError) -> String {
+        error.to_string()
+    }
+}
+
 /// Answer one call from the extension `extension`.
-pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Result<Value, String> {
+pub fn dispatch(
+    shared: &Shared,
+    extension: &str,
+    op: &str,
+    args: &Value,
+) -> Result<Value, CallError> {
     match op {
         "proxy.history" => Ok(Value::Array(shared.history.with_rows(|rows| rows.iter().map(entry_json).collect()))),
         "proxy.ws-history" => Ok(Value::Array(
@@ -351,7 +387,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             Ok(Value::Array(v))
         }
         "sitemap.add" => {
-            let mut e = entry_of(args).ok_or("no request")?;
+            let mut e = entry_of(args).ok_or(CallError::NoRequest)?;
             e.id = shared.next_crawl_id.fetch_add(1, Ordering::SeqCst);
             shared.crawl_items.push(e);
             shared.wake();
@@ -371,7 +407,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             Ok(Value::Null)
         }
         "repeater.send" => {
-            let req = b64(args, "request").ok_or("no request")?;
+            let req = b64(args, "request").ok_or(CallError::NoRequest)?;
             let id = shared.rep.new_tab_id();
             let name = args["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| id.to_string());
             shared.repeaters.lock().push(crate::net::RepTab {
@@ -392,7 +428,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             Ok(Value::Null)
         }
         "intruder.send" => {
-            let req = b64(args, "request").ok_or("no request")?;
+            let req = b64(args, "request").ok_or(CallError::NoRequest)?;
             let (target, https) = origin(args);
             shared.tool_sends.lock().push(ToolSend::Intruder { request: String::from_utf8_lossy(&req).into_owned(), target, https });
             shared.wake();
@@ -409,7 +445,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             Ok(Value::Null)
         }
         "organizer.send" => {
-            let req = b64(args, "request").ok_or("no request")?;
+            let req = b64(args, "request").ok_or(CallError::NoRequest)?;
             let resp = b64(args, "response").unwrap_or_default();
             let parts = util::parse_http(&req);
             let name = format!("{} {}", parts.method, parts.path);
@@ -454,7 +490,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
         // Progress of a crawl an extension started; `delete` forgets it
         // (a crawl that is still running finishes on its own).
         "scanner.crawl-status" | "scanner.crawl-delete" => {
-            let id = args["id"].as_u64().ok_or("no crawl id")?;
+            let id = args["id"].as_u64().ok_or(CallError::NoCrawlId)?;
             let crawls: ExtensionCrawls = shared.tool_state.get_or_insert();
             let mut state = crawls.0.lock();
             if op == "scanner.crawl-delete" {
@@ -484,19 +520,19 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
                 .unwrap_or_default();
             let chosen = crate::burp_config::select_paths(&all, &paths);
-            Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| e.to_string())?))
+            Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
         }
         // A frame the extension sends over a proxied WebSocket, through the
         // channel WebSocket Repeater uses. A frame to the server is masked,
         // as a client's must be.
         "ws.send" => {
-            let socket = args["socket"].as_u64().ok_or("no socket")?;
+            let socket = args["socket"].as_u64().ok_or(CallError::NoSocket)?;
             let to_server = args["toServer"].as_bool().unwrap_or(true);
             let binary = args["binary"].as_bool().unwrap_or(false);
-            let payload = b64(args, "payload").ok_or("no payload")?;
-            let live = shared.ws_live.lock().get(&socket).cloned().ok_or("The proxied WebSocket has closed")?;
+            let payload = b64(args, "payload").ok_or(CallError::NoPayload)?;
+            let live = shared.ws_live.lock().get(&socket).cloned().ok_or(CallError::WsClosed)?;
             let frame = crate::net::ws_frame(if binary { 0x82 } else { 0x81 }, &payload, to_server);
-            live.inject.send((to_server, frame)).map_err(|_| "The proxied WebSocket has closed".to_string())?;
+            live.inject.send((to_server, frame)).map_err(|_| CallError::WsClosed)?;
             // Listed in WebSockets history like any other message of this
             // connection, as Burp lists what an extension sends.
             crate::net::ws_record(
@@ -511,7 +547,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
         }
         // Close both sides with a normal-closure frame each.
         "ws.close" => {
-            let socket = args["socket"].as_u64().ok_or("no socket")?;
+            let socket = args["socket"].as_u64().ok_or(CallError::NoSocket)?;
             // Already gone is not an error: close is idempotent.
             if let Some(live) = shared.ws_live.lock().get(&socket).cloned() {
                 let _ = live.inject.send((true, crate::net::ws_close_frame(1000, "", true)));
@@ -543,7 +579,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             shared.oob.want(true);
             let got = shared.oob.take(1, std::time::Duration::from_secs(5));
             let Some((id, payload)) = got.into_iter().next() else {
-                return Err("No Collaborator payload is available: configure a Collaborator server in WebProbe's Collaborator tab".into());
+                return Err(CallError::NoCollaboratorPayload);
             };
             let server = payload.split_once('.').map(|x| x.1.to_string()).unwrap_or_default();
             Ok(json!({"id": id, "payload": payload, "server": server}))
@@ -552,7 +588,7 @@ pub fn dispatch(shared: &Shared, extension: &str, op: &str, args: &Value) -> Res
             let ids: Vec<String> = args["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             Ok(Value::Array(shared.oob.observed_for(&ids).iter().map(interaction_json).collect()))
         }
-        _ => Err(format!("{op} is not supported by WebProbe")),
+        _ => Err(CallError::Unsupported(op.to_string())),
     }
 }
 
@@ -769,10 +805,29 @@ mod tests {
             dispatch(&shared, "x", "cookiejar.cookies", &json!({})).unwrap()[0]["domain"],
             "r.test"
         );
-        assert!(
-            dispatch(&shared, "x", "nope", &json!({}))
-                .unwrap_err()
-                .contains("not supported by WebProbe")
+        let error = dispatch(&shared, "x", "nope", &json!({})).unwrap_err();
+        assert_eq!(error, CallError::Unsupported("nope".into()));
+        assert_eq!(error.to_string(), "nope is not supported by WebProbe");
+        // #34: the other refusals are typed too, and read as they did.
+        let refused = |op: &str, args: Value| dispatch(&shared, "x", op, &args).unwrap_err();
+        assert_eq!(refused("sitemap.add", json!({})), CallError::NoRequest);
+        assert_eq!(refused("repeater.send", json!({})), CallError::NoRequest);
+        assert_eq!(refused("ws.send", json!({})), CallError::NoSocket);
+        assert_eq!(
+            refused("ws.send", json!({"socket": 424242})),
+            CallError::NoPayload
         );
+        assert_eq!(
+            refused("ws.send", json!({"socket": 424242, "payload": "eA=="})).to_string(),
+            "The proxied WebSocket has closed"
+        );
+        assert_eq!(String::from(CallError::NoCrawlId), "no crawl id");
+        assert_eq!(String::from(CallError::NoPayload), "no payload");
+        assert!(
+            CallError::NoCollaboratorPayload
+                .to_string()
+                .starts_with("No Collaborator payload is available: configure")
+        );
+        assert_eq!(CallError::Failed("x".into()).to_string(), "x");
     }
 }
