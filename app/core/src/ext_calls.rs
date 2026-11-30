@@ -26,6 +26,27 @@ pub fn payload_generators(shared: &Shared) -> Vec<String> {
     names
 }
 
+/// Why an Intruder payload set could not be filled or processed by an
+/// extension. The text is what the attack setup shows.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PayloadError {
+    #[error(transparent)]
+    Template(#[from] crate::intruder::IntruderError),
+    #[error("No loaded extension provides the payload generator {0}")]
+    NoGenerator(String),
+    #[error("No loaded extension provides the payload processor {0}")]
+    NoProcessor(String),
+    /// The extension's own failure (its text).
+    #[error("{0}")]
+    Extension(String),
+}
+
+impl From<PayloadError> for String {
+    fn from(error: PayloadError) -> String {
+        error.to_string()
+    }
+}
+
 /// Fetch the payloads of every "Extension-generated" set of an attack on
 /// `request` (Burp asks the generator when the attack starts; it gets the
 /// base value of the first position).
@@ -33,7 +54,7 @@ pub fn fill_extension_payloads(
     shared: &Shared,
     request: &str,
     sources: &mut [crate::intruder::PayloadSource],
-) -> Result<(), String> {
+) -> Result<(), PayloadError> {
     if !sources
         .iter()
         .any(|s| matches!(s, crate::intruder::PayloadSource::Extension { .. }))
@@ -57,10 +78,10 @@ pub fn fill_extension_payloads(
                 e.ui()
                     .is_some_and(|u| u.generators.iter().any(|g| g == provider))
             })
-            .ok_or_else(|| {
-                format!("No loaded extension provides the payload generator {provider}")
-            })?;
-        *payloads = ext.generate_payloads(provider, request.as_bytes(), &base)?;
+            .ok_or_else(|| PayloadError::NoGenerator(provider.clone()))?;
+        *payloads = ext
+            .generate_payloads(provider, request.as_bytes(), &base)
+            .map_err(PayloadError::Extension)?;
     }
     Ok(())
 }
@@ -76,7 +97,7 @@ pub fn apply_extension_processors(
     template: &crate::intruder::Template,
     specs: &mut [crate::intruder::SetSpec],
     processors: &[String],
-) -> Result<(), String> {
+) -> Result<(), PayloadError> {
     use crate::intruder::SetSpec;
     if processors.iter().all(String::is_empty) {
         return Ok(());
@@ -93,16 +114,18 @@ pub fn apply_extension_processors(
                 e.ui()
                     .is_some_and(|u| u.processors.iter().any(|p| p == name))
             })
-            .ok_or_else(|| format!("No loaded extension provides the payload processor {name}"))?;
+            .ok_or_else(|| PayloadError::NoProcessor(name.clone()))?;
         match spec {
             SetSpec::List(list) => {
-                *list =
-                    ext.process_payloads(name, list, bases.first().map_or("", String::as_str))?
+                *list = ext
+                    .process_payloads(name, list, bases.first().map_or("", String::as_str))
+                    .map_err(PayloadError::Extension)?
             }
             SetSpec::PerPosition(lists) => {
                 for (k, list) in lists.iter_mut().enumerate() {
-                    *list =
-                        ext.process_payloads(name, list, bases.get(k).map_or("", String::as_str))?;
+                    *list = ext
+                        .process_payloads(name, list, bases.get(k).map_or("", String::as_str))
+                        .map_err(PayloadError::Extension)?;
                 }
             }
             SetSpec::Copy(_) | SetSpec::Recursive { .. } => {}
