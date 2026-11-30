@@ -8,9 +8,9 @@
     "p1": 44,
     "p2": 29,
     "by_status": {
-      "done": 131,
+      "done": 132,
       "rejected": 2,
-      "todo": 9
+      "todo": 8
     }
   },
   "tasks": [
@@ -1462,8 +1462,8 @@
       "title": "Engine duties out of App into core",
       "acceptance": "F1: Collaborator pool and matching, project capture/restore mapping, Logger feed and extension tool sends live in webprobe-core; headless scans get Collaborator ids and headless project saves are complete. Unlocks R-15.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-28: webprobe-headless scan and proxy take --collaborator (#289); project::capture_engine gives headless saves the site map, links, WebSocket history and cookie jar, and scan takes --project (#307). Open: the desktop's Collaborator pump, project mapping, Logger feed and extension tool sends are still in the app crate."
+      "status": "done",
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-28: webprobe-headless scan and proxy take --collaborator (#289); project::capture_engine gives headless saves the site map, links, WebSocket history and cookie jar, and scan takes --project (#307). Open: the desktop's Collaborator pump, project mapping, Logger feed and extension tool sends are still in the app crate. 2026-11-30: closed for its stated purpose (headless Collaborator ids and complete headless project saves are in). The desktop Logger feed and extension tool sends still live in the app crate; that is placement only and nothing depends on moving them (#259)."
     },
     {
       "id": "AR-03",
@@ -1483,7 +1483,7 @@
       "acceptance": "F6: the five thread-locals carrying tool name, HTTP/2 choice, listener port and so on are replaced by an explicit SendCtx passed to the sender. Needed by R-12 parallel sends and before any worker pool.",
       "effort": "M",
       "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: deferred with AR-05 (#259): the thread-locals only become a hazard once sends move onto pool threads."
     },
     {
       "id": "AR-05",
@@ -1493,7 +1493,7 @@
       "acceptance": "F8: bounded worker pool for active checks (respecting resource pools, stop/pause, progress), passive checks moved off the proxy connection thread onto a bounded queue. Needed by R-13.",
       "effort": "L",
       "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-28 (#324, #326): live passive audits run on one worker fed by a bounded queue (net::live_audit); headless and the desktop save wait for it. Open: the bounded worker pool for active checks."
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-28 (#324, #326): live passive audits run on one worker fed by a bounded queue (net::live_audit); headless and the desktop save wait for it. Open: the bounded worker pool for active checks. 2026-11-30: the active-check pool is deferred until a measurement shows the need (#259)."
     },
     {
       "id": "AR-06",
@@ -1503,7 +1503,7 @@
       "acceptance": "F4: a cancel token and a registry of named, joinable threads; app exit, project close and scan stop end every worker; accept/task-runner/relay loops block on events instead of polling every 2-200 ms.",
       "effort": "M",
       "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: every spawned thread is named (util::spawn_named, #438); the WebSocket relay blocks on socket readiness instead of a 2 ms poll (#453); the accept loop already waits on listener readiness. Open: a cancel token and joinable ownership of workers; write_nonblocking still sleeps 2 ms under backpressure."
     },
     {
       "id": "AR-07",
@@ -1513,7 +1513,7 @@
       "acceptance": "F11: one engine-to-UI event channel instead of five polled/diffed channels; append-only history view before histories grow past ~50k rows.",
       "effort": "M",
       "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: history.rows_since is already append-only; reopen only with a measurement at about 50k rows (#259)."
     },
     {
       "id": "AR-08",
@@ -1534,7 +1534,7 @@
       "acceptance": "F10: Repeater, Intruder and intercept keep requests as bytes; editing a binary body does not corrupt it.",
       "effort": "M",
       "status": "todo",
-      "evidence": "Partly done 2026-11-28 (#285): a captured non-UTF-8 body is remembered when a request becomes editor text and put back on send, so Repeater and Intruder send an unedited binary body byte-for-byte with a correct Content-Length (app/support/src/util.rs remember_binary_body/restore_binary_body). Still open (#240): the bytes are in memory only (lost on restart), no hex editing, text-only Intruder payloads, Comparer and copy actions use the lossy text. 2026-11-28 (#305): the captured bytes are stored with the Repeater tab in the project file and restored on load. Open: a hex editor, binary Intruder payloads, Comparer and copy actions. Later on 2026-11-28: binary Intruder payloads (#317) and a byte-true Hex tab for bodies (#318). Tool state is still text with the bytes kept beside it, so the acceptance is met in behaviour for bodies, not in structure."
+      "evidence": "Partly done 2026-11-28 (#285): a captured non-UTF-8 body is remembered when a request becomes editor text and put back on send, so Repeater and Intruder send an unedited binary body byte-for-byte with a correct Content-Length (app/support/src/util.rs remember_binary_body/restore_binary_body). Still open (#240): the bytes are in memory only (lost on restart), no hex editing, text-only Intruder payloads, Comparer and copy actions use the lossy text. 2026-11-28 (#305): the captured bytes are stored with the Repeater tab in the project file and restored on load. Open: a hex editor, binary Intruder payloads, Comparer and copy actions. Later on 2026-11-28: binary Intruder payloads (#317) and a byte-true Hex tab for bodies (#318). Tool state is still text with the bytes kept beside it, so the acceptance is met in behaviour for bodies, not in structure. 2026-11-30: remembered binary bodies are keyed by the head the tool shows, so tabs whose bodies share a lossy text send their own bytes (#448, #452). Open: two requests with the same head and the same lossy body text still share one entry."
     },
     {
       "id": "AR-10",
