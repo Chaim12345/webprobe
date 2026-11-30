@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
+<title id="title">WebProbe formal verification workflow</title><desc id="desc">A workflow from implementation to an abstract TLA plus model, exhaustive model checking, invariant or counterexample, and a feedback loop, with an assurance ladder.</desc>
+<defs>
+ <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#07172c"/><stop offset="1" stop-color="#101d3d"/></linearGradient>
+ <linearGradient id="cyan" x2="1"><stop stop-color="#0d4263"/><stop offset="1" stop-color="#0b2d49"/></linearGradient>
+ <linearGradient id="purple" x2="1"><stop stop-color="#35265e"/><stop offset="1" stop-color="#1a2148"/></linearGradient>
+ <filter id="glow"><feGaussianBlur stdDeviation="7" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+ <marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#55b8ff"/></marker>
+</defs>
+<rect width="1600" height="900" rx="30" fill="url(#bg)"/>
+<circle cx="1450" cy="80" r="240" fill="#174a78" opacity=".12"/><circle cx="110" cy="800" r="260" fill="#0e8caa" opacity=".08"/>
+<text x="72" y="90" fill="#f3f7ff" font-family="Inter,Arial,sans-serif" font-size="48" font-weight="800">WebProbe × Formal Verification</text>
+<text x="75" y="137" fill="#9bb7d6" font-family="Inter,Arial,sans-serif" font-size="23">Model the promises. Explore every interleaving. Turn counterexamples into regression tests.</text>
+<g font-family="Inter,Arial,sans-serif">
+ <rect x="65" y="220" width="315" height="360" rx="22" fill="#0b2745" stroke="#2789d8" stroke-width="3"/>
+ <text x="222" y="270" text-anchor="middle" fill="#e9f5ff" font-size="28" font-weight="700">WebProbe code</text>
+ <text x="100" y="330" fill="#9bdcff" font-size="21">Rust components</text>
+ <g fill="#d8e8fa" font-size="21"><text x="110" y="385">• Scheduler / workers</text><text x="110" y="430">• Request budgets</text><text x="110" y="475">• Cancellation / retries</text><text x="110" y="520">• Auth &amp; session boundaries</text></g>
+ <text x="222" y="558" text-anchor="middle" fill="#84a8ca" font-size="17">Concrete implementation</text>
+ <path d="M390 400H465" stroke="#55b8ff" stroke-width="6" marker-end="url(#arr)"/>
+ <rect x="485" y="220" width="315" height="360" rx="22" fill="url(#cyan)" stroke="#22c6d2" stroke-width="3"/>
+ <text x="642" y="270" text-anchor="middle" fill="#e9ffff" font-size="28" font-weight="700">TLA+ specification</text>
+ <rect x="575" y="310" width="135" height="85" rx="12" fill="#09263b" stroke="#5adce5" stroke-width="2"/>
+ <text x="642" y="364" text-anchor="middle" fill="#d8fbff" font-size="34" font-weight="700">TLA+</text>
+ <g fill="#d4f7fb" font-size="21"><text x="525" y="445">• State variables</text><text x="525" y="490">• Actions / transitions</text><text x="525" y="535">• Invariants / properties</text></g>
+ <path d="M810 400H885" stroke="#55b8ff" stroke-width="6" marker-end="url(#arr)"/>
+ <rect x="905" y="220" width="315" height="360" rx="22" fill="url(#purple)" stroke="#9877ff" stroke-width="3"/>
+ <text x="1062" y="270" text-anchor="middle" fill="#f2ecff" font-size="28" font-weight="700">everystate</text>
+ <g stroke="#bba7ff" stroke-width="3" fill="#28205a"><path d="M1062 330L1005 390M1062 330L1119 390M1005 390L970 450M1005 390L1040 450M1119 390L1084 450M1119 390L1155 450"/></g>
+ <g fill="#bdaaff"><circle cx="1062" cy="330" r="12"/><circle cx="1005" cy="390" r="12"/><circle cx="1119" cy="390" r="12"/><circle cx="970" cy="450" r="12"/><circle cx="1040" cy="450" r="12"/><circle cx="1084" cy="450" r="12"/><circle cx="1155" cy="450" r="12"/></g>
+ <text x="1062" y="510" text-anchor="middle" fill="#e5ddff" font-size="20">Explore reachable states</text><text x="1062" y="542" text-anchor="middle" fill="#e5ddff" font-size="20">Find violating traces</text>
+ <path d="M1230 350H1280" stroke="#55b8ff" stroke-width="5" marker-end="url(#arr)"/>
+ <rect x="1300" y="235" width="240" height="135" rx="18" fill="#073c32" stroke="#30d99a" stroke-width="3"/>
+ <text x="1420" y="285" text-anchor="middle" fill="#a5ffd9" font-size="24" font-weight="700">Invariant holds</text><text x="1420" y="325" text-anchor="middle" fill="#d4ffed" font-size="18">within this model</text>
+ <rect x="1300" y="405" width="240" height="135" rx="18" fill="#461f2a" stroke="#ff6477" stroke-width="3"/>
+ <text x="1420" y="455" text-anchor="middle" fill="#ffb7c1" font-size="24" font-weight="700">Counterexample</text><text x="1420" y="495" text-anchor="middle" fill="#ffe0e4" font-size="18">Reproducible trace</text>
+ <path d="M1420 550V630H800V680" fill="none" stroke="#8cbce8" stroke-width="4" marker-end="url(#arr)"/>
+ <rect x="300" y="680" width="1000" height="130" rx="22" fill="#102b49" stroke="#3e8ec5" stroke-width="2"/>
+ <text x="800" y="730" text-anchor="middle" fill="#f2f8ff" font-size="28" font-weight="700">Refine the model • fix the design • add a regression test • repeat</text>
+ <text x="800" y="772" text-anchor="middle" fill="#9dbbd8" font-size="20">Then connect real executions to the specification with trace conformance.</text>
+ <rect x="65" y="835" width="1475" height="42" rx="12" fill="#392e13" stroke="#e6b84b"/>
+ <text x="800" y="864" text-anchor="middle" fill="#ffe6a3" font-size="19" font-weight="700">Important: a checked abstract model is not automatically a proof of the Rust implementation.</text>
+</g></svg>
