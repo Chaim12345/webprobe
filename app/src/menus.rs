@@ -268,6 +268,11 @@ pub fn help_menu(app: &mut App, ui: &mut Ui) {
     off(ui, "Report bug");
     ui.separator();
     if ui.button("Diagnostics").clicked() {
+        // What is running in the background right now (AR-06).
+        app.shared.log(&format!(
+            "Diagnostics: workers running: {}",
+            webprobe_core::util::live_workers_summary()
+        ));
         app.event_log_open = true;
         ui.close();
     }

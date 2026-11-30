@@ -745,17 +745,142 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
     }
 }
 
+/// The worker threads now running: every thread started through
+/// [`spawn_named`] is entered here and leaves when its closure returns or
+/// panics (AR-06). The condition variable is signalled on every exit.
+struct Workers {
+    live: std::sync::Mutex<Vec<(u64, String, std::time::Instant)>>,
+    left: std::sync::Condvar,
+}
+
+static WORKERS: Workers = Workers {
+    live: std::sync::Mutex::new(Vec::new()),
+    left: std::sync::Condvar::new(),
+};
+static NEXT_WORKER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Leaves the registry when dropped, so a panicking worker leaves too.
+struct WorkerEntry(u64);
+
+impl Drop for WorkerEntry {
+    fn drop(&mut self) {
+        WORKERS
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|w| w.0 != self.0);
+        WORKERS.left.notify_all();
+    }
+}
+
+/// The running workers as (name, time since it started), oldest first.
+pub fn live_workers() -> Vec<(String, std::time::Duration)> {
+    WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|(_, name, since)| (name.clone(), since.elapsed()))
+        .collect()
+}
+
+/// [`live_workers`] as one line, same-named workers counted together:
+/// "net x3, passive-audit, ui".
+pub fn live_workers_summary() -> String {
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for (name, _) in live_workers() {
+        *counts.entry(name).or_default() += 1;
+    }
+    let parts: Vec<String> = counts
+        .into_iter()
+        .map(|(name, n)| if n == 1 { name } else { format!("{name} x{n}") })
+        .collect();
+    if parts.is_empty() {
+        "none".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// Block until no running worker has a name `wanted` accepts, or `at_most`
+/// passes; true when they are all gone. This is the join of a worker whose
+/// handle was not kept: it waits on the exit signal, it does not poll.
+pub fn wait_for_workers(wanted: impl Fn(&str) -> bool, at_most: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + at_most;
+    let mut live = WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        if !live.iter().any(|w| wanted(&w.1)) {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        live = WORKERS
+            .left
+            .wait_timeout(live, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+}
+
 /// Spawn a thread with a name (visible in debuggers, panic messages and
-/// `ps -L`). Like `std::thread::spawn`, failing to create it panics.
+/// `ps -L`) and enter it in the worker registry ([`live_workers`]). Like
+/// `std::thread::spawn`, failing to create it panics.
 pub fn spawn_named<F, T>(name: &str, f: F) -> std::thread::JoinHandle<T>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
+    // Entered before the thread starts, so a caller that spawns and then
+    // waits cannot miss it.
+    let id = NEXT_WORKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((id, name.to_owned(), std::time::Instant::now()));
+    let entry = WorkerEntry(id);
     std::thread::Builder::new()
         .name(name.to_owned())
-        .spawn(f)
+        .spawn(move || {
+            let _entry = entry;
+            f()
+        })
         .expect("failed to spawn thread")
+}
+
+#[cfg(test)]
+mod worker_registry_tests {
+    use super::*;
+
+    /// AR-06: a spawned worker is listed while it runs, leaves when it
+    /// returns or panics, and can be waited for without its handle.
+    #[test]
+    fn workers_are_listed_while_running_and_can_be_waited_for() {
+        let name = "ar06-registry-test";
+        let mine = |n: &str| n == name;
+        let count = || live_workers().iter().filter(|w| w.0 == name).count();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let held = spawn_named(name, move || {
+            let _ = wait.recv();
+        });
+        let panics = spawn_named(name, || panic!("contained by the test"));
+        assert!(panics.join().is_err());
+        assert_eq!(count(), 1, "the panicked worker left, the held one runs");
+        assert!(live_workers_summary().contains(name));
+        assert!(!wait_for_workers(
+            mine,
+            std::time::Duration::from_millis(30)
+        ));
+        go.send(()).unwrap();
+        assert!(wait_for_workers(mine, std::time::Duration::from_secs(5)));
+        assert_eq!(count(), 0);
+        held.join().unwrap();
+    }
 }
 
 /// Spawn a worker thread that contains panics (panic policy "contain and
