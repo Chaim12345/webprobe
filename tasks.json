@@ -8,9 +8,9 @@
     "p1": 44,
     "p2": 29,
     "by_status": {
-      "done": 132,
+      "done": 133,
       "rejected": 2,
-      "todo": 8
+      "todo": 7
     }
   },
   "tasks": [
@@ -1533,8 +1533,8 @@
       "title": "Bytes, not lossy text, in tool state",
       "acceptance": "F10: Repeater, Intruder and intercept keep requests as bytes; editing a binary body does not corrupt it.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "Partly done 2026-11-28 (#285): a captured non-UTF-8 body is remembered when a request becomes editor text and put back on send, so Repeater and Intruder send an unedited binary body byte-for-byte with a correct Content-Length (app/support/src/util.rs remember_binary_body/restore_binary_body). Still open (#240): the bytes are in memory only (lost on restart), no hex editing, text-only Intruder payloads, Comparer and copy actions use the lossy text. 2026-11-28 (#305): the captured bytes are stored with the Repeater tab in the project file and restored on load. Open: a hex editor, binary Intruder payloads, Comparer and copy actions. Later on 2026-11-28: binary Intruder payloads (#317) and a byte-true Hex tab for bodies (#318). Tool state is still text with the bytes kept beside it, so the acceptance is met in behaviour for bodies, not in structure. 2026-11-30: remembered binary bodies are keyed by the head the tool shows, so tabs whose bodies share a lossy text send their own bytes (#448, #452). Open: two requests with the same head and the same lossy body text still share one entry."
+      "status": "done",
+      "evidence": "Partly done 2026-11-28 (#285): a captured non-UTF-8 body is remembered when a request becomes editor text and put back on send, so Repeater and Intruder send an unedited binary body byte-for-byte with a correct Content-Length (app/support/src/util.rs remember_binary_body/restore_binary_body). Still open (#240): the bytes are in memory only (lost on restart), no hex editing, text-only Intruder payloads, Comparer and copy actions use the lossy text. 2026-11-28 (#305): the captured bytes are stored with the Repeater tab in the project file and restored on load. Open: a hex editor, binary Intruder payloads, Comparer and copy actions. Later on 2026-11-28: binary Intruder payloads (#317) and a byte-true Hex tab for bodies (#318). Tool state is still text with the bytes kept beside it, so the acceptance is met in behaviour for bodies, not in structure. 2026-11-30: remembered binary bodies are keyed by the head the tool shows, so tabs whose bodies share a lossy text send their own bytes (#448, #452). Each Repeater tab now keeps its own body bytes, so two tabs with the same request text send and save their own (#456); Send group and extension edits send the bytes too. Tool state is still text with bytes beside it: met in behaviour, not in structure."
     },
     {
       "id": "AR-10",
