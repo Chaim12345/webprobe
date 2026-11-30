@@ -1639,6 +1639,12 @@ pub fn apply_tab_command(
 /// The Repeater tab strip: click selects, double-click renames in place,
 /// drag reorders, the cross closes, right-click opens Burp's tab menu, "+"
 /// adds a tab.
+/// The index of the selected Repeater tab among `len` tabs: the selection
+/// clamped into the list, `None` when there are no tabs.
+pub(crate) fn selected(sel: usize, len: usize) -> Option<usize> {
+    len.checked_sub(1).map(|last| sel.min(last))
+}
+
 pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
     let tabs: Vec<(u64, String)> = app
         .shared
@@ -1883,7 +1889,9 @@ pub fn load_redirect(app: &mut crate::App) -> bool {
         return false;
     };
     let mut reps = app.shared.repeaters.lock();
-    let i = app.repeater.sel.min(reps.len().saturating_sub(1));
+    let Some(i) = selected(app.repeater.sel, reps.len()) else {
+        return false;
+    };
     let t = &mut reps[i];
     t.request = next_req;
     t.host = next.host;
@@ -1988,9 +1996,10 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         }
         RepAction::ChangeMethod => {
             let mut reps = app.shared.repeaters.lock();
-            let i = app.repeater.sel.min(reps.len().saturating_sub(1));
-            let changed = toggle_request_method(&reps[i].request);
-            reps[i].request = changed;
+            if let Some(i) = selected(app.repeater.sel, reps.len()) {
+                let changed = toggle_request_method(&reps[i].request);
+                reps[i].request = changed;
+            }
         }
         RepAction::ChangeBodyEncoding => {
             // Burp-style boundary: WebKit prefix and 16 random characters.
@@ -2004,7 +2013,9 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 format!("----WebKitFormBoundary{tail}")
             };
             let mut reps = app.shared.repeaters.lock();
-            let i = app.repeater.sel.min(reps.len().saturating_sub(1));
+            let Some(i) = selected(app.repeater.sel, reps.len()) else {
+                return true;
+            };
             let changed = toggle_body_encoding(&reps[i].request, &boundary);
             if changed == reps[i].request {
                 toast(
@@ -2142,7 +2153,18 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
     match paste_url_as_request(&text, keep_alive) {
         Ok((svc, req)) => {
             let mut reps = app.shared.repeaters.lock();
-            let i = app.repeater.sel.min(reps.len().saturating_sub(1));
+            // No tab to paste into: the request opens as a new one.
+            let i = match selected(app.repeater.sel, reps.len()) {
+                Some(i) => i,
+                None => {
+                    drop(reps);
+                    let id = app.shared.rep.new_tab_id();
+                    let tab = new_tab(id, &svc.host, svc.port, svc.https, req);
+                    app.shared.repeaters.lock().push(tab);
+                    app.repeater.sel = 0;
+                    return;
+                }
+            };
             let t = &mut reps[i];
             t.request = req;
             t.host = svc.host;
