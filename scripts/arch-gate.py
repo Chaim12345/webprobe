@@ -97,7 +97,8 @@ def measure(app):
             "thread_locals": count([core, desktop], r"\bthread_local!"),
             "thread_spawns": count([core, desktop], r"\bthread::(?:spawn|Builder)\b"),
             "thread_sleeps": count([core, desktop], r"\bthread::sleep\b"),
-            "result_string_core": count([core], r"Result<[^<>;{}]*,\s*String>"),
+            # One level of nested generics is allowed (Result<Vec<T>, String>).
+            "result_string_core": count([core], r"Result<(?:[^<>;{}]|<[^<>;{}]*>)*,\s*String>"),
             "console_prints_core": count([core], r"\b(?:e?println|dbg)!"),
             "path_mounts_core": count([core], r"#\[path\s*="),
             "allow_attributes": count(crates, r"#!?\[(?:cfg_attr\([^\]]*,\s*)?allow\(", tests=True),
