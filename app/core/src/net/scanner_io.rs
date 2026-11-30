@@ -298,8 +298,71 @@ struct RawParser {
     chunk_end: Option<usize>,
     zero: bool,
 }
+/// Why a response read by the budgeted transport is not accepted as complete
+/// and well framed. The text is what the exchange's diagnostic shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum FramingError {
+    #[error("head limit")]
+    HeadLimit,
+    #[error("invalid header bytes")]
+    InvalidHeaderBytes,
+    #[error("bare LF")]
+    BareLf,
+    #[error("invalid status line")]
+    InvalidStatusLine,
+    #[error("invalid reason phrase")]
+    InvalidReasonPhrase,
+    #[error("invalid status")]
+    InvalidStatus,
+    #[error("unsupported interim/upgrade/invalid status")]
+    UnsupportedStatus,
+    #[error("invalid header")]
+    InvalidHeader,
+    #[error("invalid header syntax")]
+    InvalidHeaderSyntax,
+    #[error("streaming unsupported")]
+    StreamingUnsupported,
+    #[error("compressed response unsupported after bounded head read")]
+    CompressedUnsupported,
+    #[error("TE plus CL")]
+    TransferEncodingWithLength,
+    #[error("bad CL")]
+    BadContentLength,
+    #[error("CL overflow")]
+    ContentLengthOverflow,
+    #[error("conflicting CL")]
+    ConflictingContentLength,
+    #[error("unsupported TE chain")]
+    UnsupportedTransferEncoding,
+    #[error("204 illegal framing")]
+    IllegalNoContentFraming,
+    #[error("excess bodyless bytes")]
+    ExcessBodylessBytes,
+    #[error("excess response bytes")]
+    ExcessResponseBytes,
+    #[error("chunk terminator")]
+    ChunkTerminator,
+    #[error("trailers/excess unsupported")]
+    TrailersUnsupported,
+    #[error("chunk line limit")]
+    ChunkLineLimit,
+    #[error("strict chunk size/extensions rejected")]
+    ChunkSizeRejected,
+    #[error("chunk size")]
+    ChunkSize,
+    #[error("chunk overflow")]
+    ChunkOverflow,
+}
+
+/// The exchange reports its diagnostic as text.
+impl From<FramingError> for String {
+    fn from(error: FramingError) -> String {
+        error.to_string()
+    }
+}
+
 impl RawParser {
-    fn assess(&mut self, raw: &[u8], method: &str, eof: bool) -> Result<Assessment, String> {
+    fn assess(&mut self, raw: &[u8], method: &str, eof: bool) -> Result<Assessment, FramingError> {
         let head = if let Some(head) = self.head {
             head
         } else {
@@ -307,27 +370,28 @@ impl RawParser {
             let Some(found) = util::find_head_end(&raw[from..]) else {
                 self.searched = raw.len();
                 return if raw.len() > 65536 {
-                    Err("head limit".into())
+                    Err(FramingError::HeadLimit)
                 } else {
                     Ok(Assessment::Need)
                 };
             };
             let head = from + found;
             if head > 65536 {
-                return Err("head limit".into());
+                return Err(FramingError::HeadLimit);
             }
             self.head = Some(head);
             head
         };
         if self.kind.is_none() {
-            let text = std::str::from_utf8(&raw[..head]).map_err(|_| "invalid header bytes")?;
+            let text =
+                std::str::from_utf8(&raw[..head]).map_err(|_| FramingError::InvalidHeaderBytes)?;
             if text
                 .as_bytes()
                 .iter()
                 .enumerate()
                 .any(|(i, b)| *b == b'\n' && (i == 0 || text.as_bytes()[i - 1] != b'\r'))
             {
-                return Err("bare LF".into());
+                return Err(FramingError::BareLf);
             }
             let mut lines = text.split("\r\n");
             let status = lines.next().unwrap_or("");
@@ -340,14 +404,16 @@ impl RawParser {
                 || !code.bytes().all(|b| b.is_ascii_digit())
                 || reason.is_none()
             {
-                return Err("invalid status line".into());
+                return Err(FramingError::InvalidStatusLine);
             }
             if reason.unwrap_or("").bytes().any(|b| b < 32 || b == 127) {
-                return Err("invalid reason phrase".into());
+                return Err(FramingError::InvalidReasonPhrase);
             }
-            let code = code.parse::<u16>().map_err(|_| "invalid status")?;
+            let code = code
+                .parse::<u16>()
+                .map_err(|_| FramingError::InvalidStatus)?;
             if !(200..600).contains(&code) {
-                return Err("unsupported interim/upgrade/invalid status".into());
+                return Err(FramingError::UnsupportedStatus);
             }
             let mut encoding = false;
             let mut lengths = Vec::new();
@@ -356,14 +422,14 @@ impl RawParser {
                 if line.is_empty() {
                     continue;
                 }
-                let (name, value) = line.split_once(':').ok_or("invalid header")?;
+                let (name, value) = line.split_once(':').ok_or(FramingError::InvalidHeader)?;
                 if name.is_empty()
                     || !name
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
                     || value.bytes().any(|b| b < 32 && b != b'\t' || b == 127)
                 {
-                    return Err("invalid header syntax".into());
+                    return Err(FramingError::InvalidHeaderSyntax);
                 }
                 if name.eq_ignore_ascii_case("content-length") {
                     lengths.push(value.trim());
@@ -382,34 +448,36 @@ impl RawParser {
                         .to_ascii_lowercase()
                         .starts_with("text/event-stream")
                 {
-                    return Err("streaming unsupported".into());
+                    return Err(FramingError::StreamingUnsupported);
                 }
             }
             if encoding {
-                return Err("compressed response unsupported after bounded head read".into());
+                return Err(FramingError::CompressedUnsupported);
             }
             if !lengths.is_empty() && !transfers.is_empty() {
-                return Err("TE plus CL".into());
+                return Err(FramingError::TransferEncodingWithLength);
             }
             let mut length = None;
             for value in lengths.iter().flat_map(|v| v.split(',')) {
                 let value = value.trim();
                 if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err("bad CL".into());
+                    return Err(FramingError::BadContentLength);
                 }
-                let n = value.parse::<usize>().map_err(|_| "CL overflow")?;
+                let n = value
+                    .parse::<usize>()
+                    .map_err(|_| FramingError::ContentLengthOverflow)?;
                 if length.is_some_and(|old| old != n) {
-                    return Err("conflicting CL".into());
+                    return Err(FramingError::ConflictingContentLength);
                 }
                 length = Some(n);
             }
             if !transfers.is_empty()
                 && (transfers.len() != 1 || !transfers[0].eq_ignore_ascii_case("chunked"))
             {
-                return Err("unsupported TE chain".into());
+                return Err(FramingError::UnsupportedTransferEncoding);
             }
             if code == 204 && (!lengths.is_empty() || !transfers.is_empty()) {
-                return Err("204 illegal framing".into());
+                return Err(FramingError::IllegalNoContentFraming);
             }
             self.kind = Some(
                 if method.eq_ignore_ascii_case("HEAD") || code == 204 || code == 304 {
@@ -429,13 +497,13 @@ impl RawParser {
                 if body.is_empty() {
                     Ok(Assessment::Complete)
                 } else {
-                    Err("excess bodyless bytes".into())
+                    Err(FramingError::ExcessBodylessBytes)
                 }
             }
             crate::codec::BodyKind::Length(n) => match body.len().cmp(&n) {
                 std::cmp::Ordering::Less => Ok(Assessment::Need),
                 std::cmp::Ordering::Equal => Ok(Assessment::Complete),
-                _ => Err("excess response bytes".into()),
+                _ => Err(FramingError::ExcessResponseBytes),
             },
             crate::codec::BodyKind::UntilEof => Ok(if eof {
                 Assessment::Complete
@@ -448,7 +516,7 @@ impl RawParser {
                         return Ok(Assessment::Need);
                     }
                     if &body[end - 2..end] != b"\r\n" {
-                        return Err("chunk terminator".into());
+                        return Err(FramingError::ChunkTerminator);
                     }
                     self.chunk_at = end;
                     self.chunk_end = None;
@@ -459,24 +527,26 @@ impl RawParser {
                     } else if &body[self.chunk_at..] == b"\r\n" {
                         Ok(Assessment::Complete)
                     } else {
-                        Err("trailers/excess unsupported".into())
+                        Err(FramingError::TrailersUnsupported)
                     };
                 }
                 let at = self.chunk_at;
                 let Some(end) = body[at..].windows(2).position(|w| w == b"\r\n") else {
                     if body.len() - at > 32 {
-                        return Err("chunk line limit".into());
+                        return Err(FramingError::ChunkLineLimit);
                     }
                     return Ok(Assessment::Need);
                 };
                 let line = &body[at..at + end];
                 if line.is_empty() || line.len() > 32 || !line.iter().all(|b| b.is_ascii_hexdigit())
                 {
-                    return Err("strict chunk size/extensions rejected".into());
+                    return Err(FramingError::ChunkSizeRejected);
                 }
-                let n =
-                    usize::from_str_radix(std::str::from_utf8(line).map_err(|_| "chunk size")?, 16)
-                        .map_err(|_| "chunk overflow")?;
+                let n = usize::from_str_radix(
+                    std::str::from_utf8(line).map_err(|_| FramingError::ChunkSize)?,
+                    16,
+                )
+                .map_err(|_| FramingError::ChunkOverflow)?;
                 self.chunk_at = at + end + 2;
                 if n == 0 {
                     self.zero = true;
@@ -485,7 +555,7 @@ impl RawParser {
                         self.chunk_at
                             .checked_add(n)
                             .and_then(|n| n.checked_add(2))
-                            .ok_or("chunk overflow")?,
+                            .ok_or(FramingError::ChunkOverflow)?,
                     );
                 }
             },
@@ -493,7 +563,7 @@ impl RawParser {
     }
 }
 #[cfg(test)]
-fn assess(raw: &[u8], method: &str, eof: bool) -> Result<Assessment, String> {
+fn assess(raw: &[u8], method: &str, eof: bool) -> Result<Assessment, FramingError> {
     RawParser::default().assess(raw, method, eof)
 }
 
@@ -869,6 +939,55 @@ mod tests {
             Ok(Assessment::Complete)
         ));
     }
+    /// #34: a response the budgeted transport refuses says why with a typed
+    /// error, and its text is the diagnostic the exchange shows.
+    #[test]
+    fn framing_refusals_are_typed_and_keep_their_text() {
+        let refused = |raw: &[u8]| assess(raw, "GET", true).err().expect("refused");
+        let cases: [(&[u8], FramingError, &str); 6] = [
+            (
+                b"HTTP/1.1 200 OK\nX: 1\r\n\r\n",
+                FramingError::BareLf,
+                "bare LF",
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nx",
+                FramingError::ConflictingContentLength,
+                "conflicting CL",
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n",
+                FramingError::TransferEncodingWithLength,
+                "TE plus CL",
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n",
+                FramingError::BadContentLength,
+                "bad CL",
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nxx",
+                FramingError::ExcessResponseBytes,
+                "excess response bytes",
+            ),
+            (
+                b"HTTP/1.1 100 Continue\r\n\r\n",
+                FramingError::UnsupportedStatus,
+                "unsupported interim/upgrade/invalid status",
+            ),
+        ];
+        for (raw, error, text) in cases {
+            let got = refused(raw);
+            assert_eq!(got, error, "{}", String::from_utf8_lossy(raw));
+            assert_eq!(got.to_string(), text);
+            assert_eq!(String::from(got), text);
+        }
+        // An unterminated head past the limit.
+        let mut long = b"HTTP/1.1 200 OK\r\n".to_vec();
+        long.resize(70_000, b'a');
+        assert_eq!(refused(&long), FramingError::HeadLimit);
+    }
+
     #[test]
     fn budgeted_h1_expected_marker_both_drop_orders_and_depth_are_exact() {
         for reverse in [false, true] {
