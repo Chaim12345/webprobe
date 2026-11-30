@@ -80,15 +80,27 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         | "editor_html_encode_key_characters"
         | "editor_base64_decode"
         | "editor_base64_encode" => {
-            use crate::msgpane::Transform as T;
-            crate::msgpane::request_transform(Some(match def.id {
+            use crate::msgpane::{EditorCommand, Transform as T};
+            crate::msgpane::request_command(Some(EditorCommand::Convert(match def.id {
                 "editor_url_decode" => T::UrlDecode,
                 "editor_url_encode_key_characters" => T::UrlEncodeKey,
                 "editor_html_decode" => T::HtmlDecode,
                 "editor_html_encode_key_characters" => T::HtmlEncodeKey,
                 "editor_base64_decode" => T::Base64Decode,
                 _ => T::Base64Encode,
-            }));
+            })));
+        }
+        "editor_delete_line" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::DeleteLine))
+        }
+        "editor_search" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::Search))
+        }
+        "editor_go_to_previous_search_match" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::SearchPrevious))
+        }
+        "editor_go_to_next_search_match" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::SearchNext))
         }
         "switch_to_logger" => app.tab = Tab::Logger,
         "switch_to_organizer" => app.tab = Tab::Organizer,

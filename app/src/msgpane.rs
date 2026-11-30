@@ -117,23 +117,54 @@ pub enum Transform {
     Base64Encode,
 }
 
-/// The transform a hotkey asked for this frame. Hotkeys are handled before
-/// the tabs are drawn; the focused editor takes it when it is drawn.
-static PENDING_TRANSFORM: std::sync::Mutex<Option<Transform>> = std::sync::Mutex::new(None);
-
-/// Ask the focused editor to convert its selection (`None` drops a request
-/// no editor took).
-pub fn request_transform(t: Option<Transform>) {
-    *PENDING_TRANSFORM
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = t;
+/// What an editor hotkey asks of the message editor that has the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorCommand {
+    Convert(Transform),
+    DeleteLine,
+    /// Put the keyboard in the pane's search box.
+    Search,
+    SearchPrevious,
+    SearchNext,
 }
 
-fn take_transform() -> Option<Transform> {
-    PENDING_TRANSFORM
+impl EditorCommand {
+    fn is_search(self) -> bool {
+        matches!(self, Self::Search | Self::SearchPrevious | Self::SearchNext)
+    }
+}
+
+/// The command a hotkey asked for this frame. Hotkeys are handled before
+/// the tabs are drawn; the focused editor takes it when it is drawn.
+static PENDING_COMMAND: std::sync::Mutex<Option<EditorCommand>> = std::sync::Mutex::new(None);
+
+/// Ask the focused editor to run `command` (`None` drops a request no
+/// editor took).
+pub fn request_command(command: Option<EditorCommand>) {
+    *PENDING_COMMAND
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = command;
+}
+
+/// The pending command, if it is one `wanted` accepts.
+fn take_command(wanted: impl Fn(EditorCommand) -> bool) -> Option<EditorCommand> {
+    let mut pending = PENDING_COMMAND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match *pending {
+        Some(c) if wanted(c) => pending.take(),
+        _ => None,
+    }
+}
+
+/// Remove the line holding character `at` (with its line break); the
+/// character offset where that line began, for the cursor.
+pub fn delete_line(text: &mut String, at: usize) -> usize {
+    let at = byte_at(text, at);
+    let from = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let to = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+    text.replace_range(from..to, "");
+    text[..from].chars().count()
 }
 
 /// `selected` converted; None when it cannot be (Base64 that is not valid,
@@ -963,6 +994,21 @@ fn search_row(ui: &mut Ui, id: &str, st: &mut PaneState, highlights: usize) {
                     .desired_width(w),
             );
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::SearchInput, true, "Search"));
+            // Search hotkeys go to the pane whose editor or search box has
+            // the keyboard.
+            let here = st.focused || resp.has_focus() || ui.memory(|m| m.has_focus(resp.id));
+            match here.then(|| take_command(EditorCommand::is_search)).flatten() {
+                Some(EditorCommand::Search) => resp.request_focus(),
+                Some(EditorCommand::SearchPrevious) if highlights > 0 => {
+                    st.cur = if st.cur == 0 { highlights - 1 } else { st.cur - 1 };
+                    st.jump = true;
+                }
+                Some(EditorCommand::SearchNext) if highlights > 0 => {
+                    st.cur = (st.cur + 1) % highlights;
+                    st.jump = true;
+                }
+                _ => {}
+            }
             if resp.changed() {
                 st.cur = 0;
                 st.jump = true;
@@ -1139,7 +1185,18 @@ pub fn editable_pane_ex(
                             changed = true;
                         }
                         // A "convert selection" hotkey pressed this frame.
-                        if focused && let Some(t) = take_transform() {
+                        let command = if focused {
+                            take_command(|c| !c.is_search())
+                        } else {
+                            None
+                        };
+                        if let Some(EditorCommand::DeleteLine) = command {
+                            let at = delete_line(text, st.sel.map_or(0, |s| s.0));
+                            set_cursor(ui.ctx(), edit_id, at);
+                            st.sel = Some((at, at));
+                            changed = true;
+                        }
+                        if let Some(EditorCommand::Convert(t)) = command {
                             match st.sel.and_then(|sel| transform_selection(text, sel, t)) {
                                 Some((a, b)) => {
                                     let mut state = egui::TextEdit::load_state(ui.ctx(), edit_id)
@@ -2005,6 +2062,14 @@ mod tests {
         // Not Base64, or bytes that are not text: left alone.
         assert_eq!(transform_text(Transform::Base64Decode, "***"), None);
         assert_eq!(transform_text(Transform::Base64Decode, "//4="), None);
+        // Delete line: the line under the cursor goes, with its break.
+        let mut lines = "one\r\ntwo\r\nthree".to_string();
+        assert_eq!(delete_line(&mut lines, 6), 5);
+        assert_eq!(lines, "one\r\nthree");
+        assert_eq!(delete_line(&mut lines, 7), 5);
+        assert_eq!(lines, "one\r\n");
+        assert_eq!(delete_line(&mut lines, 0), 0);
+        assert_eq!(lines, "");
         let mut same = "abc".to_string();
         assert_eq!(
             transform_selection(&mut same, (1, 1), Transform::UrlDecode),
