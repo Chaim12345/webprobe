@@ -316,7 +316,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         let has = head.is_some();
         // Burp's split buttons: the arrow picks the mode, the button runs it.
-        let fwd_label = if app.intercept_fwd_all {
+        let fwd_label = if app.icpt.fwd_all {
             "Forward all"
         } else {
             "Forward"
@@ -334,23 +334,20 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
             forward = true;
         }
         ui.menu_button(RichText::new("\u{25BE}").size(12.0), |ui| {
-            if ui
-                .selectable_label(!app.intercept_fwd_all, "Forward")
-                .clicked()
-            {
-                app.intercept_fwd_all = false;
+            if ui.selectable_label(!app.icpt.fwd_all, "Forward").clicked() {
+                app.icpt.fwd_all = false;
                 ui.close();
             }
             if ui
-                .selectable_label(app.intercept_fwd_all, "Forward all")
+                .selectable_label(app.icpt.fwd_all, "Forward all")
                 .clicked()
             {
-                app.intercept_fwd_all = true;
+                app.icpt.fwd_all = true;
                 ui.close();
             }
         });
         ui.add_space(8.0);
-        let drop_label = if app.intercept_drop_all {
+        let drop_label = if app.icpt.drop_all {
             "Drop all"
         } else {
             "Drop"
@@ -366,18 +363,12 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
             drop = true;
         }
         ui.menu_button(RichText::new("\u{25BE}").size(12.0), |ui| {
-            if ui
-                .selectable_label(!app.intercept_drop_all, "Drop")
-                .clicked()
-            {
-                app.intercept_drop_all = false;
+            if ui.selectable_label(!app.icpt.drop_all, "Drop").clicked() {
+                app.icpt.drop_all = false;
                 ui.close();
             }
-            if ui
-                .selectable_label(app.intercept_drop_all, "Drop all")
-                .clicked()
-            {
-                app.intercept_drop_all = true;
+            if ui.selectable_label(app.icpt.drop_all, "Drop all").clicked() {
+                app.icpt.drop_all = true;
                 ui.close();
             }
         });
@@ -458,9 +449,9 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         });
         return;
     };
-    if app.intercept_cur != Some(id) {
+    if app.icpt.cur != Some(id) {
         // Switching rows keeps the edit made to the previous message.
-        if let Some(prev) = app.intercept_cur
+        if let Some(prev) = app.icpt.cur
             && let Some(item) = app
                 .shared
                 .intercept
@@ -469,10 +460,10 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                 .iter_mut()
                 .find(|i| i.id == prev)
         {
-            item.edited = app.intercept_text.clone();
+            item.edited = app.icpt.text.clone();
         }
-        app.intercept_cur = Some(id);
-        app.intercept_text = edited;
+        app.icpt.cur = Some(id);
+        app.icpt.text = edited;
     }
     let table_h = (rows.len() as f32 * 20.0 + 4.0).clamp(24.0, 140.0);
     crate::repeater_ops::intercept_table(ui, &mut app.rops, &rows, table_h);
@@ -505,7 +496,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
     });
     let h = ui.available_height();
     // A WebSocket payload is not an HTTP message: pasted LF stays LF.
-    app.intercept_pane.crlf_paste = matches!(
+    app.icpt.pane.crlf_paste = matches!(
         kind,
         net::InterceptKind::Request { .. } | net::InterceptKind::Response { .. }
     );
@@ -513,15 +504,15 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         ui,
         "intercept_edit",
         title,
-        &mut app.intercept_text,
-        &mut app.intercept_pane,
+        &mut app.icpt.text,
+        &mut app.icpt.pane,
         h,
     );
     if forward || drop {
         let all = if drop {
-            app.intercept_drop_all
+            app.icpt.drop_all
         } else {
-            app.intercept_fwd_all
+            app.icpt.fwd_all
         };
         if all {
             if let Some(item) = app
@@ -532,7 +523,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                 .iter_mut()
                 .find(|i| i.id == id)
             {
-                item.edited = app.intercept_text.clone();
+                item.edited = app.icpt.text.clone();
             }
             let n = net::intercept_release_all(&app.shared, drop);
             app.shared.log(&format!(
@@ -544,14 +535,14 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                 &app.shared,
                 id,
                 drop,
-                (!drop).then(|| app.intercept_text.clone()),
+                (!drop).then(|| app.icpt.text.clone()),
             );
             app.shared.log(&format!(
                 "{} {host} message",
                 if drop { "dropped" } else { "forwarded" }
             ));
         }
-        app.intercept_cur = None;
+        app.icpt.cur = None;
         app.rops.intercept_sel = None;
     }
 }
@@ -560,7 +551,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
 /// except for edits already made, as Burp forwards automatically while off.
 pub(crate) fn set_intercept(app: &mut App, on: bool) {
     if !on
-        && let Some(id) = app.intercept_cur.take()
+        && let Some(id) = app.icpt.cur.take()
         && let Some(item) = app
             .shared
             .intercept
@@ -569,7 +560,7 @@ pub(crate) fn set_intercept(app: &mut App, on: bool) {
             .iter_mut()
             .find(|i| i.id == id)
     {
-        item.edited = app.intercept_text.clone();
+        item.edited = app.icpt.text.clone();
     }
     net::set_intercept(&app.shared, on);
 }

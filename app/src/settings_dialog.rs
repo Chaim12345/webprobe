@@ -213,9 +213,9 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                 "Defaults for new attacks. They apply to the next attack you start.",
             );
             ui.add_space(6.0);
-            crate::intruder_ui::resource_pool_panel(ui, &mut app.intr_x);
+            crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x);
             ui.add_space(8.0);
-            crate::intruder_ui::settings_panel(ui, &mut app.intr_x);
+            crate::intruder_ui::settings_panel(ui, &mut app.intr.x);
         }
         SettingsPane::Repeater => {
             title(ui, "Repeater");

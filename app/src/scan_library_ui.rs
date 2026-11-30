@@ -167,7 +167,8 @@ impl LibraryState {
 
 /// The project's library entries as saved in the project file.
 pub fn project_entries(app: &App) -> Vec<webprobe_core::project::ProjectLibraryConfig> {
-    app.scan_lib
+    app.dash
+        .scan_lib
         .project
         .iter()
         .map(|c| webprobe_core::project::ProjectLibraryConfig {
@@ -184,14 +185,14 @@ pub fn load_project_entries(
     saved: &[webprobe_core::project::ProjectLibraryConfig],
     selection: &[String],
 ) {
-    app.scan_lib.project.clear();
+    app.dash.scan_lib.project.clear();
     for e in saved {
         match lib::parse_config(&e.name, e.config.to_string().as_bytes(), false) {
-            Ok(c) => app.scan_lib.project.push(c),
-            Err(err) => app.scan_lib.notes.push(err.to_string()),
+            Ok(c) => app.dash.scan_lib.project.push(c),
+            Err(err) => app.dash.scan_lib.notes.push(err.to_string()),
         }
     }
-    app.scan_lib.launch = selection.to_vec();
+    app.dash.scan_lib.launch = selection.to_vec();
 }
 
 fn current(app: &App) -> (webprobe_core::scan_config::ScanConfig, u8, u8) {
@@ -206,16 +207,17 @@ fn current(app: &App) -> (webprobe_core::scan_config::ScanConfig, u8, u8) {
 
 /// Settings > Configuration library.
 pub fn library_page(app: &mut App, ui: &mut Ui) {
-    app.scan_lib.ensure_loaded();
+    app.dash.scan_lib.ensure_loaded();
     ui.label(RichText::new("Scan configurations: Burp's built-in ones (read from your Burp install), your own (kept with WebProbe) and the project's (kept in the project file). Built-in entries are read-only; duplicate one to change it. Settings WebProbe has no engine for are kept and listed as not applied.").size(12.0).color(theme::ink_faint()));
-    for n in &app.scan_lib.notes {
+    for n in &app.dash.scan_lib.notes {
         ui.label(RichText::new(n).size(11.5).color(theme::c(theme::WARN)));
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let sel = app.scan_lib.selected.clone();
+        let sel = app.dash.scan_lib.selected.clone();
         let sel_entry = sel.as_ref().and_then(|(s, n)| {
-            app.scan_lib
+            app.dash
+                .scan_lib
                 .list(*s)
                 .iter()
                 .find(|c| &c.name == n)
@@ -225,8 +227,8 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
         if ui.button("New").clicked() {
             let (cur, speed, accuracy) = current(app);
             let start = webprobe_core::scan_config::config_to_tree(&cur, speed, accuracy);
-            let name = app.scan_lib.unique_name("New configuration");
-            app.scan_lib.editing = Some(Editing {
+            let name = app.dash.scan_lib.unique_name("New configuration");
+            app.dash.scan_lib.editing = Some(Editing {
                 source: Source::User,
                 original: None,
                 name,
@@ -247,7 +249,7 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
             .clicked()
             && let Some((s, c)) = &sel_entry
         {
-            app.scan_lib.editing = Some(editing_for(
+            app.dash.scan_lib.editing = Some(editing_for(
                 app,
                 *s,
                 Some(c.name.clone()),
@@ -260,7 +262,10 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
             .clicked()
             && let Some((s, c)) = &sel_entry
         {
-            let name = app.scan_lib.unique_name(&format!("Copy of {}", c.name));
+            let name = app
+                .dash
+                .scan_lib
+                .unique_name(&format!("Copy of {}", c.name));
             let target = if *s == Source::Project {
                 Source::Project
             } else {
@@ -269,12 +274,12 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
             let mut copy = c.clone();
             copy.name = name.clone();
             copy.built_in = false;
-            match app.scan_lib.store(target, None, copy) {
+            match app.dash.scan_lib.store(target, None, copy) {
                 Ok(()) => {
-                    app.scan_lib.status = format!("Duplicated as \"{name}\".");
-                    app.scan_lib.selected = Some((target, name));
+                    app.dash.scan_lib.status = format!("Duplicated as \"{name}\".");
+                    app.dash.scan_lib.selected = Some((target, name));
                 }
-                Err(e) => app.scan_lib.status = e,
+                Err(e) => app.dash.scan_lib.status = e,
             }
         }
         if ui
@@ -287,22 +292,22 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
             .clicked()
             && let Some((s, c)) = &sel_entry
         {
-            match app.scan_lib.remove(*s, &c.name) {
+            match app.dash.scan_lib.remove(*s, &c.name) {
                 Ok(()) => {
-                    app.scan_lib.status = format!("Deleted \"{}\".", c.name);
-                    app.scan_lib.selected = None;
+                    app.dash.scan_lib.status = format!("Deleted \"{}\".", c.name);
+                    app.dash.scan_lib.selected = None;
                 }
-                Err(e) => app.scan_lib.status = e,
+                Err(e) => app.dash.scan_lib.status = e,
             }
         }
         if ui.button("Reload").clicked() {
-            app.scan_lib.loaded = false;
+            app.dash.scan_lib.loaded = false;
         }
     });
     ui.horizontal(|ui| {
         ui.label("File");
         ui.add(
-            egui::TextEdit::singleline(&mut app.scan_lib.path)
+            egui::TextEdit::singleline(&mut app.dash.scan_lib.path)
                 .desired_width(330.0)
                 .font(egui::TextStyle::Monospace)
                 .hint_text("/path/to/config.json"),
@@ -312,20 +317,25 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
             .on_hover_text("Import a Burp scan configuration (JSON) into your library")
             .clicked()
         {
-            app.scan_lib.status = import(app);
+            app.dash.scan_lib.status = import(app);
         }
-        let sel = app.scan_lib.selected.clone();
-        let entry = sel
-            .as_ref()
-            .and_then(|(s, n)| app.scan_lib.list(*s).iter().find(|c| &c.name == n).cloned());
+        let sel = app.dash.scan_lib.selected.clone();
+        let entry = sel.as_ref().and_then(|(s, n)| {
+            app.dash
+                .scan_lib
+                .list(*s)
+                .iter()
+                .find(|c| &c.name == n)
+                .cloned()
+        });
         if ui
             .add_enabled(entry.is_some(), egui::Button::new("Export"))
             .on_hover_text("Write the selected configuration as Burp JSON")
             .clicked()
             && let Some(c) = entry
         {
-            let path = app.scan_lib.path.trim().to_string();
-            app.scan_lib.status = if path.is_empty() {
+            let path = app.dash.scan_lib.path.trim().to_string();
+            app.dash.scan_lib.status = if path.is_empty() {
                 "Enter a file path to export to.".into()
             } else {
                 match std::fs::write(&path, c.to_burp_json()) {
@@ -335,9 +345,9 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
             };
         }
     });
-    if !app.scan_lib.status.is_empty() {
+    if !app.dash.scan_lib.status.is_empty() {
         ui.label(
-            RichText::new(&app.scan_lib.status)
+            RichText::new(&app.dash.scan_lib.status)
                 .size(12.0)
                 .color(theme::ink_dim()),
         );
@@ -358,8 +368,9 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
                     }
                     ui.end_row();
                     for source in [Source::Project, Source::User, Source::BuiltIn] {
-                        for c in app.scan_lib.list(source) {
+                        for c in app.dash.scan_lib.list(source) {
                             let is_sel = app
+                                .dash
                                 .scan_lib
                                 .selected
                                 .as_ref()
@@ -390,7 +401,7 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
                 });
         });
     if clicked.is_some() {
-        app.scan_lib.selected = clicked;
+        app.dash.scan_lib.selected = clicked;
     }
     edit_window(app, ui.ctx());
 }
@@ -418,7 +429,7 @@ fn editing_for(
 }
 
 fn import(app: &mut App) -> String {
-    let path = app.scan_lib.path.trim().to_string();
+    let path = app.dash.scan_lib.path.trim().to_string();
     if path.is_empty() {
         return "Enter the path of a Burp scan configuration (JSON) to import.".into();
     }
@@ -436,11 +447,11 @@ fn import(app: &mut App) -> String {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Imported configuration".into());
-    let name = app.scan_lib.unique_name(&stem);
+    let name = app.dash.scan_lib.unique_name(&stem);
     match lib::parse_config(&name, &bytes, false) {
-        Ok(c) => match app.scan_lib.store(Source::User, None, c) {
+        Ok(c) => match app.dash.scan_lib.store(Source::User, None, c) {
             Ok(()) => {
-                app.scan_lib.selected = Some((Source::User, name.clone()));
+                app.dash.scan_lib.selected = Some((Source::User, name.clone()));
                 format!("Imported \"{name}\" into your library.")
             }
             Err(e) => format!("Import failed: {e}"),
@@ -450,7 +461,7 @@ fn import(app: &mut App) -> String {
 }
 
 fn edit_window(app: &mut App, ctx: &egui::Context) {
-    let Some(mut ed) = app.scan_lib.editing.take() else {
+    let Some(mut ed) = app.dash.scan_lib.editing.take() else {
         return;
     };
     let mut open = true;
@@ -527,15 +538,20 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
                 webprobe_core::scan_config::config_to_tree(&ed.config, ed.speed, ed.accuracy);
             let tree = lib::with_settings(&ed.tree, &edited, &ed.start);
             let name = ed.name.trim().to_string();
-            let clash = app.scan_lib.list(ed.source).iter().any(|c| c.name == name)
+            let clash = app
+                .dash
+                .scan_lib
+                .list(ed.source)
+                .iter()
+                .any(|c| c.name == name)
                 && ed.original.as_deref() != Some(name.as_str());
             if name.is_empty() || clash {
-                app.scan_lib.status = if name.is_empty() {
+                app.dash.scan_lib.status = if name.is_empty() {
                     "A configuration needs a name.".into()
                 } else {
                     format!("\"{name}\" already exists there.")
                 };
-                app.scan_lib.editing = Some(ed);
+                app.dash.scan_lib.editing = Some(ed);
                 return;
             }
             let cfg = LibraryConfig {
@@ -543,18 +559,22 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
                 tree,
                 built_in: false,
             };
-            match app.scan_lib.store(ed.source, ed.original.as_deref(), cfg) {
+            match app
+                .dash
+                .scan_lib
+                .store(ed.source, ed.original.as_deref(), cfg)
+            {
                 Ok(()) => {
-                    app.scan_lib.status = format!("Saved \"{name}\".");
-                    app.scan_lib.selected = Some((ed.source, name));
+                    app.dash.scan_lib.status = format!("Saved \"{name}\".");
+                    app.dash.scan_lib.selected = Some((ed.source, name));
                 }
                 Err(e) => {
-                    app.scan_lib.status = e;
-                    app.scan_lib.editing = Some(ed);
+                    app.dash.scan_lib.status = e;
+                    app.dash.scan_lib.editing = Some(ed);
                 }
             }
         }
-        (true, None) => app.scan_lib.editing = Some(ed),
+        (true, None) => app.dash.scan_lib.editing = Some(ed),
         _ => {}
     }
 }
@@ -562,16 +582,16 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
 /// New scan dialog: "Select from library", several configurations in
 /// order. Returns nothing; the choice is in `app.scan_lib.launch`.
 pub fn launch_picker(app: &mut App, ui: &mut Ui) {
-    app.scan_lib.ensure_loaded();
+    app.dash.scan_lib.ensure_loaded();
     ui.label(RichText::new("Scan configuration").strong().size(13.0));
     ui.label(RichText::new("Configurations are applied in order onto the current scan settings; where two set the same setting, the later one wins. The result becomes the current scan configuration (Settings > Scanner).").size(11.5).color(theme::ink_hint()));
     let mut remove = None;
     let mut swap = None;
-    let n = app.scan_lib.launch.len();
-    for (i, name) in app.scan_lib.launch.iter().enumerate() {
+    let n = app.dash.scan_lib.launch.len();
+    for (i, name) in app.dash.scan_lib.launch.iter().enumerate() {
         ui.horizontal(|ui| {
             ui.label(format!("{}. {name}", i + 1));
-            if app.scan_lib.find(name).is_none() {
+            if app.dash.scan_lib.find(name).is_none() {
                 ui.label(
                     RichText::new("(not in the library)")
                         .size(11.5)
@@ -596,42 +616,43 @@ pub fn launch_picker(app: &mut App, ui: &mut Ui) {
         });
     }
     if let Some((a, b)) = swap {
-        app.scan_lib.launch.swap(a, b);
+        app.dash.scan_lib.launch.swap(a, b);
     }
     if let Some(i) = remove {
-        app.scan_lib.launch.remove(i);
+        app.dash.scan_lib.launch.remove(i);
     }
     ui.horizontal(|ui| {
-        let names = app.scan_lib.names();
-        let shown = if app.scan_lib.launch_pick.is_empty() {
+        let names = app.dash.scan_lib.names();
+        let shown = if app.dash.scan_lib.launch_pick.is_empty() {
             "Select from library".to_string()
         } else {
-            app.scan_lib.launch_pick.clone()
+            app.dash.scan_lib.launch_pick.clone()
         };
         egui::ComboBox::from_id_salt("launch_pick")
             .selected_text(shown)
             .width(320.0)
             .show_ui(ui, |ui| {
                 for nm in names {
-                    ui.selectable_value(&mut app.scan_lib.launch_pick, nm.clone(), nm);
+                    ui.selectable_value(&mut app.dash.scan_lib.launch_pick, nm.clone(), nm);
                 }
             });
         if ui
             .add_enabled(
-                !app.scan_lib.launch_pick.is_empty(),
+                !app.dash.scan_lib.launch_pick.is_empty(),
                 egui::Button::new("Add"),
             )
             .clicked()
         {
-            let pick = std::mem::take(&mut app.scan_lib.launch_pick);
-            app.scan_lib.launch.push(pick);
+            let pick = std::mem::take(&mut app.dash.scan_lib.launch_pick);
+            app.dash.scan_lib.launch.push(pick);
         }
     });
     let chosen: Vec<&LibraryConfig> = app
+        .dash
         .scan_lib
         .launch
         .iter()
-        .filter_map(|n| app.scan_lib.find(n).map(|(_, c)| c))
+        .filter_map(|n| app.dash.scan_lib.find(n).map(|(_, c)| c))
         .collect();
     let na = lib::not_applied(&chosen);
     if !na.is_empty() {
@@ -649,10 +670,11 @@ pub fn launch_picker(app: &mut App, ui: &mut Ui) {
 /// starts). Returns the names applied.
 pub fn apply_launch(app: &mut App) -> Vec<String> {
     let chosen: Vec<LibraryConfig> = app
+        .dash
         .scan_lib
         .launch
         .iter()
-        .filter_map(|n| app.scan_lib.find(n).map(|(_, c)| c.clone()))
+        .filter_map(|n| app.dash.scan_lib.find(n).map(|(_, c)| c.clone()))
         .collect();
     if chosen.is_empty() {
         return Vec::new();

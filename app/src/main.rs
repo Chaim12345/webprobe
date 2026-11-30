@@ -7,6 +7,24 @@ use webprobe_core::analysis;
 use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
+mod intercept_view;
+use intercept_view::InterceptView;
+mod search_view;
+use search_view::SearchView;
+mod dash_view;
+use dash_view::DashView;
+mod hist_view;
+use hist_view::HistView;
+mod target_view;
+use target_view::TargetView;
+mod ext_view;
+use ext_view::ExtView;
+mod intruder_view;
+use intruder_view::IntruderView;
+mod org_view;
+use org_view::OrgView;
+mod log_view;
+use log_view::LogView;
 mod bambda_tables;
 mod bambda_ui;
 use webprobe_core::collaborator;
@@ -86,71 +104,24 @@ pub type SiteCache = (Vec<net::HistEntry>, Vec<(String, String)>, Vec<bool>);
 pub struct App {
     pub bambdas: bambda_ui::State,
     pub shared: Arc<net::Shared>,
-    /// Cross-tool HTTP Logger, mirrored from proxy history every frame.
-    pub logger: logger::Logger,
-    /// Filter driving the Logger view.
-    pub log_filter: logger::LogQuery,
-    /// Highest proxy history id already mirrored into `logger`.
-    pub log_seen: u64,
-    /// Logger mirror cursor into proxy history (row count, and the id of the
-    /// row before it), for the incremental [`App::sync_logger`].
-    pub log_cursor: usize,
-    pub log_cursor_id: u64,
     /// Proxied-message counter seen at the last frame: a change means live
     /// traffic, which keeps the periodic repaint at the busy cadence so the
     /// tail of a coalesced wake burst shows without waiting for the idle tick.
     pub last_messages: usize,
-    /// Selected Logger row.
-    pub log_sel: Option<u64>,
-    /// Selected Organizer item.
-    pub org_sel: Option<u64>,
-    /// Selected Organizer collection; 0 is the Inbox.
-    pub org_coll: u64,
-    /// Intruder sub-tab (0 = Positions, 1 = Payloads).
-    pub intr_sub: usize,
-    /// Intercept split buttons (burp.Zub8 / Zubj): true = "Forward all" /
-    /// "Drop all" mode, chosen from the button's dropdown.
-    pub intercept_fwd_all: bool,
-    pub intercept_drop_all: bool,
     /// Selected WebSocket history row.
     pub ws_sel: Option<u64>,
     pub tab: ui::Tab,
     pub proxy_sub: usize,
-    pub history_sel: Option<u64>,
-    /// Rows selected with Ctrl/Shift in Proxy > HTTP history.
-    pub history_multi: table::MultiSelect,
     /// Whether the engine's wake-up calls point at this window yet.
     pub waker_installed: bool,
     /// UI automation hook (no-op unless built with `--features mcp`).
     pub mcp: mcp_hook::Mcp,
     /// Height of the Proxy message pane, dragged by the splitter (B-05).
     pub split_detail: f32,
-    /// Site map tree's share of the Target width.
-    pub map_split: f32,
-    pub target_host_sel: Option<String>,
-    pub target_hosts: Vec<String>,
-    pub target_items: Vec<(String, String, String, u64)>, // host, method, path, hist id
-    pub map_cache_len: usize,
     /// Project autosave: when it last ran and the (history, issues,
     /// repeaters) counts it saw, so it only writes after a change.
     pub autosave_at: std::time::Instant,
     pub autosave_sig: (usize, usize, usize),
-    /// Shared table state for proxy history (sort, filter, columns).
-    pub hist_table: table::TableState,
-    /// Proxy HTTP history filter bar (B-01).
-    pub hist_filter: history_filter::HistoryFilter,
-    /// Cached filtered/sorted view of the history (N-02): recomputing it every
-    /// frame is a full scan of every entry, so it is keyed on the inputs.
-    pub hist_cache: Arc<Vec<net::HistEntry>>,
-    pub hist_cache_len: usize,
-    pub hist_cache_key: String,
-    pub hist_cache_truncated: bool,
-    /// Shared table state for the scanner issue list.
-    pub scan_table: table::TableState,
-    /// Shared table state for the intruder result list.
-    pub intr_table: table::TableState,
-    /// Shared table state for the target site map request list.
-    pub target_table: table::TableState,
     /// Transient toasts (M-04).
     pub toasts: feedback::Toasts,
     /// User hotkey bindings (M-06). Burp stores these as user settings, so they
@@ -167,7 +138,6 @@ pub struct App {
     pub settings_help: ui::SettingsPane,
     /// First-run setup panel dismissed for this session (M-07).
     pub onboarding_hidden: bool,
-    pub intercept_edit: String,
     pub detail_sub: usize,
     /// Burp message panes and Inspector under the Proxy history.
     pub req_pane: msgpane::PaneState,
@@ -185,129 +155,16 @@ pub struct App {
     /// History context-menu dialogs: browser URL, CSRF PoC, extra history window.
     pub browser_url: Option<(String, String)>,
     pub csrf_poc: Option<String>,
-    pub hist_window_open: bool,
-    pub hist_window_filter: String,
-    pub hist_window_table: table::TableState,
-    /// Extensions (Burp layout).
-    pub ext_sub: usize,
-    pub ext_sel: Option<usize>,
-    pub ext_table: table::TableState,
-    pub ext_detail: usize,
-    pub ext_add_open: bool,
-    pub ext_add_path: String,
-    /// Add dialog: Java (.jar) or WebProbe process extension.
-    pub ext_add_kind: webprobe_core::ext_store::Kind,
-    /// An extension is being loaded in the background.
-    pub ext_loading: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Set when a load from the Add dialog succeeded (closes the dialog).
-    pub ext_add_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// A tab refresh is in flight / when the last one started (UI time).
-    pub ext_tab_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Extensions > Custom scan checks: path of the BCheck file to load.
-    pub bcheck_load_path: String,
-    /// Extensions > Custom scan checks: cached parse summaries (R-14).
-    pub bcheck_ui_cache: crate::tools::BcheckUiCache,
-    pub ext_tab_at: f64,
-    /// Intercept: the held item being edited and its text.
-    pub intercept_cur: Option<u64>,
-    pub intercept_text: String,
-    pub intercept_pane: msgpane::PaneState,
-    /// Logger / Organizer (Burp layouts).
-    pub log_on: bool,
-    pub log_table: table::TableState,
-    pub log_req_pane: msgpane::PaneState,
-    pub log_resp_pane: msgpane::PaneState,
-    pub org_search: String,
-    pub org_table: table::TableState,
-    pub org_req_pane: msgpane::PaneState,
-    pub org_resp_pane: msgpane::PaneState,
-    /// Organizer right-pane tab (Inbox: 0 = Contents; custom: 0 = About,
-    /// 1 = Contents) and the collection it belongs to.
-    pub org_tab: usize,
-    pub org_tab_coll: u64,
-    /// Collection being renamed inline in the rail, with the edit buffer.
-    pub org_renaming: Option<u64>,
-    pub org_rename_buf: String,
-    /// Rename / delete-confirmation / share modal target collection.
-    pub org_rename_modal: Option<u64>,
-    pub org_delete_modal: Option<u64>,
-    pub org_share_modal: Option<u64>,
-    /// Intruder (Burp 2026 layout): target, Host update, editor pane, right
-    /// dock (0 Payloads, 1 Resource pool, 2 Settings, 3 closed), selected
-    /// payload set, add/load fields, results window.
-    pub intr_target: String,
-    pub intr_update_host: bool,
-    pub intr_pane: msgpane::PaneState,
-    pub intr_dock: usize,
-    pub intr_set_sel: usize,
-    pub intr_add: String,
-    pub intr_load_path: String,
-    pub intr_paste_pending: bool,
-    pub intr_results_open: bool,
-    pub intr_attack_no: usize,
-    pub intr_row_sel: Option<usize>,
-    pub intr_res_req_pane: msgpane::PaneState,
-    pub intr_res_resp_pane: msgpane::PaneState,
-    /// Intruder attack settings, running attack and results-window state (C-05..C-07).
-    pub intr_x: intruder_ui::IntruderExtra,
-    /// Target: sub-tab, URL/Crawl paths view, selected tree node and entry, panes.
-    pub target_sub: usize,
-    pub target_view: usize,
-    pub target_node: Option<(String, String)>,
-    /// Site map filter, and the filtered contents with the inputs they were
-    /// built from.
-    pub site_filter: site_map::SiteFilter,
-    pub site_cache: Arc<SiteCache>,
-    pub site_cache_key: String,
     /// The site map tree built from `site_cache`, and the key it was built for.
     pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
-    pub site_tree_key: String,
-    /// Indices into `site_cache` for the selected site map node.
-    pub site_rows: Arc<Vec<usize>>,
-    pub site_rows_key: String,
-    /// Selected site map row as (is_crawl, id).
-    pub target_entry: Option<(bool, u64)>,
-    pub site_req_pane: msgpane::PaneState,
-    pub site_resp_pane: msgpane::PaneState,
-    /// Dashboard: selected task (0 crawl, 1 live audit, 2 active scan), task
-    /// sub-tab, task search, New scan dialog, crawl capture switch.
-    pub dash_task: usize,
-    pub dash_sub: usize,
-    pub dash_search: String,
-    pub dash_items_table: table::TableState,
-    pub new_scan_open: bool,
-    pub new_scan_urls: String,
-    /// New scan type: 0 Crawl and audit (Burp's default), 1 Audit selected items.
-    pub new_scan_type: usize,
-    /// R-11: the scan configuration library and the New scan selection.
-    pub scan_lib: scan_library_ui::LibraryState,
-    /// Burp's Search window and Event log window.
-    pub search_open: bool,
     pub event_log_open: bool,
     pub event_log_table: table::TableState,
     /// Status-bar memory gauge cache (process MB, machine MB).
     pub mem: (f64, f64),
     pub mem_at: Option<std::time::Instant>,
     pub detail_view: usize,
-    pub scan_sel: Option<u64>,
-    pub intr_req: String,
-    pub intr_https: bool,
-    pub intr_payloads: String,
-    /// Which of the four attack types (C-01).
-    pub intr_attack: intruder::AttackType,
-    /// Raw payload text per position, one payload per line (C-03 UI side).
-    pub intr_sets: Vec<String>,
-    /// Payload type per set (Burp's "Payload type" dropdown). For "Simple
-    /// list" the text in `intr_sets` is the list; the others generate.
-    pub intr_sources: Vec<intruder::PayloadSource>,
-    /// Per payload set: the extension payload processor its payloads go
-    /// through (Montoya `registerPayloadProcessor`), "" for none.
-    pub intr_ext_proc: Vec<String>,
     pub scope_only: bool,
     pub comparer_state: analysis::ComparerState,
-    pub search_query: String,
-    pub search_case: bool,
-    pub search_results: Vec<analysis::SearchHit>,
     pub project_path: String,
     pub project_status: String,
     /// The start window / Project menu chooser.
@@ -337,6 +194,24 @@ pub struct App {
     pub comparer: tool_state::ComparerState,
     pub decoder: tool_state::DecoderState,
     pub sequencer: tool_state::SequencerState,
+    /// The Logger tab: the mirrored log, its filter, selection and panes.
+    pub log: LogView,
+    /// The Organizer tab: selection, collections, search, panes and the rename/delete/share dialogs.
+    pub org: OrgView,
+    /// The Intruder tab: target, request, payload sets, attack options, results and panes.
+    pub intr: IntruderView,
+    /// The Extensions tab: the list, details, the add dialog and BCheck loading.
+    pub ext: ExtView,
+    /// The Target tab: host list, site map tree and cache, selection and panes.
+    pub target: TargetView,
+    /// Proxy history: table, filter, cache, selection and the history window.
+    pub hist: HistView,
+    /// The Dashboard and scanner tab: tasks, search, new scan dialog, scan library and tables.
+    pub dash: DashView,
+    /// The Search window: query, options and results.
+    pub search: SearchView,
+    /// The Proxy intercept tab: held message, its editor and the forward/drop-all switches.
+    pub icpt: InterceptView,
 }
 
 /// One proxy history row flattened for mirroring: `(id, ts, method, host,
@@ -386,12 +261,12 @@ impl App {
     /// mutex (the proxy thread holds it while appending).
     fn sync_logger(&mut self) {
         // Logger's "Logging on" switch: while off, new traffic is not mirrored.
-        if !self.log_on {
+        if !self.log.on {
             let (len, last) = self.shared.history.stamp();
             if len > 0 {
-                self.log_cursor = len;
-                self.log_cursor_id = last;
-                self.log_seen = self.shared.history.max_id();
+                self.log.cursor = len;
+                self.log.cursor_id = last;
+                self.log.seen = self.shared.history.max_id();
             }
             return;
         }
@@ -403,13 +278,13 @@ impl App {
         let (entries, cursor, cursor_id, _resynced) = self
             .shared
             .history
-            .rows_since(self.log_cursor, self.log_cursor_id);
-        self.log_cursor = cursor;
-        self.log_cursor_id = cursor_id;
+            .rows_since(self.log.cursor, self.log.cursor_id);
+        self.log.cursor = cursor;
+        self.log.cursor_id = cursor_id;
         // Loading a project replaces history with ids that can be lower
         // than what was already mirrored; resync rather than go dark.
-        if self.shared.history.max_id() < self.log_seen {
-            self.log_seen = 0;
+        if self.shared.history.max_id() < self.log.seen {
+            self.log.seen = 0;
         }
         let mut rows: Vec<HistRow> = Vec::new();
         for e in &entries {
@@ -426,9 +301,9 @@ impl App {
                 response_mime(e),
             ));
         }
-        mirror_history(&mut self.logger, &mut self.log_seen, &rows);
+        mirror_history(&mut self.log.logger, &mut self.log.seen, &rows);
         let sent = std::mem::take(&mut *self.shared.tool_log.lock());
-        mirror_tool_log(&mut self.logger, sent);
+        mirror_tool_log(&mut self.log.logger, sent);
     }
 }
 
@@ -777,18 +652,7 @@ impl App {
         App {
             bambdas: bambda_ui::State::default(),
             shared,
-            logger: logger::Logger::new(5000),
-            log_filter: logger::LogQuery::default(),
-            log_seen: 0,
-            log_cursor: 0,
-            log_cursor_id: 0,
             last_messages: 0,
-            log_sel: None,
-            org_sel: None,
-            org_coll: 0,
-            intr_sub: 0,
-            intercept_fwd_all: false,
-            intercept_drop_all: false,
             ws_sel: None,
             tab: ui::Tab::Dashboard,
             proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
@@ -798,33 +662,10 @@ impl App {
                 .unwrap_or(1),
             // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
             // highlight can be inspected without a pointer.
-            history_sel: std::env::var("WEBPROBE_SELECT_ID")
-                .ok()
-                .and_then(|v| v.trim().parse().ok()),
-            history_multi: table::MultiSelect::default(),
             waker_installed: false,
             mcp: mcp_hook::Mcp::start(),
             split_detail: 260.0,
-            map_split: 0.24,
-            target_host_sel: None,
-            target_hosts: Vec::new(),
-            target_items: Vec::new(),
-            map_cache_len: usize::MAX,
             // Proxy history opens newest-first, like Burp's HTTP history.
-            hist_table: table::TableState {
-                sort_col: 0,
-                sort_asc: false,
-                sortable: true,
-                ..Default::default()
-            },
-            hist_filter: history_filter::HistoryFilter::default(),
-            hist_cache: Arc::new(Vec::new()),
-            hist_cache_len: 0,
-            hist_cache_key: String::new(),
-            hist_cache_truncated: false,
-            scan_table: table::TableState::sorted(),
-            intr_table: table::TableState::sorted(),
-            target_table: table::TableState::sorted(),
             toasts: feedback::Toasts::new(),
             shortcuts: shortcuts::Shortcuts::load(),
             palette: shortcuts::Palette {
@@ -837,7 +678,6 @@ impl App {
             settings_open: false,
             settings_help: ui::SettingsPane::Appearance,
             onboarding_hidden: false,
-            intercept_edit: String::new(),
             detail_sub: 0,
             req_pane: msgpane::PaneState::default(),
             resp_pane: msgpane::PaneState::default(),
@@ -849,107 +689,17 @@ impl App {
             ai: ai::AiChat::default(),
             browser_url: None,
             csrf_poc: None,
-            hist_window_open: false,
-            hist_window_filter: String::new(),
-            hist_window_table: table::TableState::default(),
             // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
             // start (scripted runs and screenshots, like WEBPROBE_TAB).
-            ext_sub: std::env::var("WEBPROBE_EXT_PAGE")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .filter(|n| *n < 6)
-                .unwrap_or(0),
-            ext_sel: None,
-            ext_table: table::TableState::sorted(),
-            ext_detail: 0,
-            ext_add_open: false,
-            ext_add_path: String::new(),
-            ext_add_kind: webprobe_core::ext_store::Kind::Process,
-            ext_loading: Default::default(),
-            ext_add_done: Default::default(),
-            ext_tab_busy: Default::default(),
-            bcheck_load_path: String::new(),
-            bcheck_ui_cache: Default::default(),
-            ext_tab_at: 0.0,
-            intercept_cur: None,
-            intercept_text: String::new(),
-            intercept_pane: msgpane::PaneState {
-                view: 1,
-                ..Default::default()
-            },
-            log_on: true,
-            log_table: table::TableState::sorted(),
-            log_req_pane: msgpane::PaneState::default(),
-            log_resp_pane: msgpane::PaneState::default(),
-            org_search: String::new(),
-            org_table: table::TableState::sorted(),
-            org_req_pane: msgpane::PaneState::default(),
-            org_resp_pane: msgpane::PaneState::default(),
-            org_tab: 0,
-            org_tab_coll: u64::MAX,
-            org_renaming: None,
-            org_rename_buf: String::new(),
-            org_rename_modal: None,
-            org_delete_modal: None,
-            org_share_modal: None,
-            intr_target: String::new(),
-            intr_update_host: true,
-            intr_pane: msgpane::PaneState {
-                view: 1,
-                ..Default::default()
-            },
-            intr_dock: 0,
-            intr_set_sel: 0,
-            intr_add: String::new(),
-            intr_load_path: String::new(),
-            intr_paste_pending: false,
-            intr_results_open: false,
-            intr_attack_no: 0,
-            intr_row_sel: None,
-            intr_res_req_pane: msgpane::PaneState::default(),
-            intr_res_resp_pane: msgpane::PaneState::default(),
-            intr_x: intruder_ui::IntruderExtra::default(),
-            target_sub: 0,
-            target_view: 0,
-            target_node: None,
-            site_filter: site_map::SiteFilter::default(),
-            site_cache: Arc::new((Vec::new(), Vec::new(), Vec::new())),
-            site_cache_key: String::new(),
             site_tree: Default::default(),
-            site_tree_key: String::new(),
-            site_rows: Default::default(),
-            site_rows_key: String::new(),
-            target_entry: None,
-            site_req_pane: msgpane::PaneState::default(),
-            site_resp_pane: msgpane::PaneState::default(),
-            dash_task: 1,
-            dash_sub: 0,
-            dash_search: String::new(),
-            dash_items_table: table::TableState::sorted(),
-            new_scan_open: false,
-            new_scan_urls: String::new(),
-            new_scan_type: 0,
-            scan_lib: Default::default(),
-            search_open: false,
             event_log_open: false,
             event_log_table: table::TableState::default(),
             mem: (0.0, 0.0),
             mem_at: None,
             detail_view: 0,
-            scan_sel: None,
             // Burp starts with no Intruder request (its "To get started" state).
-            intr_req: String::new(),
-            intr_https: false,
-            intr_payloads: "admin\n' OR 1=1--\ntest".to_string(),
-            intr_attack: intruder::AttackType::Sniper,
-            intr_sets: vec![String::new()],
-            intr_sources: Vec::new(),
-            intr_ext_proc: Vec::new(),
             scope_only: false,
             comparer_state: analysis::ComparerState::default(),
-            search_query: String::new(),
-            search_case: false,
-            search_results: Vec::new(),
             project_path: "webprobe-project.json".to_string(),
             project_status: String::new(),
             chooser: project_start::Chooser::default(),
@@ -975,6 +725,15 @@ impl App {
             comparer: tool_state::ComparerState::default(),
             decoder: tool_state::DecoderState::default(),
             sequencer: tool_state::SequencerState::default(),
+            log: LogView::default(),
+            org: OrgView::default(),
+            intr: IntruderView::default(),
+            ext: ExtView::default(),
+            target: TargetView::default(),
+            hist: HistView::default(),
+            dash: DashView::default(),
+            search: SearchView::default(),
+            icpt: InterceptView::default(),
         }
     }
 }

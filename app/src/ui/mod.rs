@@ -194,7 +194,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
                     if ui.button("Search").clicked() {
-                        app.search_open = true;
+                        app.search.open = true;
                         ui.close();
                     }
                     if ui.button("Settings").clicked() {
@@ -446,7 +446,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.settings_open = true;
                     }
                     if icon_btn(ui, theme::icon::MAGNIFYING_GLASS, "Search") {
-                        app.search_open = true;
+                        app.search.open = true;
                     }
                     if icon_btn(ui, theme::icon::TERMINAL, "Command palette (Ctrl+K)") {
                         app.palette.open = true;

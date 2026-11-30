@@ -43,7 +43,7 @@ pub(crate) fn facts(ui: &mut Ui, rows: &[(&str, &str)]) {
 /// Burp's message area under the history table: Request over Response on the
 /// left, the Inspector (or Notes) panel and the vertical dock on the right.
 pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
-    let entry = app.history_sel.and_then(|id| app.shared.history.get(id));
+    let entry = app.hist.sel.and_then(|id| app.shared.history.get(id));
     // Burp shows the request in origin form even when the browser sent it to
     // the proxy in absolute form.
     let req = entry.as_ref().map(|e| util::origin_form(&e.req_raw));
@@ -159,7 +159,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                     h.note = if note.is_empty() { None } else { Some(note) }
                                 });
                                 // The filtered rows are cached copies: refresh the Notes column now.
-                                app.hist_cache_key.clear();
+                                app.hist.cache_key.clear();
                             }
                         }
                     }
@@ -291,7 +291,7 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
         })
         .size(13.0);
         if !busy && ui.button(btn).clicked() {
-            if let Some(id) = app.history_sel {
+            if let Some(id) = app.hist.sel {
                 let e = app.shared.history.get(id);
                 if let Some(e) = e {
                     run_active_scan_on(app, &e);
@@ -352,7 +352,7 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
         .collect();
     // With an issue selected the table keeps the upper part and the advisory
     // and evidence tabs get the rest, as in Burp's issue activity view.
-    let table_h = if app.scan_sel.is_some() {
+    let table_h = if app.dash.scan_sel.is_some() {
         (ui.available_height() * 0.4).max(140.0)
     } else {
         ui.available_height() - 10.0
@@ -364,16 +364,16 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
         table::Column::new("Host", 180.0),
         table::Column::new("Path", 260.0),
     ];
-    let mut selected = app.scan_sel;
+    let mut selected = app.dash.scan_sel;
     let filter_default = app.issue_filter.is_default();
-    let filtered = table::filter_rows(&issues, &app.scan_table, |i| {
+    let filtered = table::filter_rows(&issues, &app.dash.scan_table, |i| {
         format!("{} {} {} {}", i.sev, i.name, i.host, i.path)
     });
     let mut sortable: Vec<(String, String, String, scan::ScanIssue)> = filtered
         .iter()
         .map(|i| (i.sev.clone(), i.name.clone(), i.host.clone(), i.clone()))
         .collect();
-    table::sort_rows(&mut sortable, &app.scan_table, |row, col| match col {
+    table::sort_rows(&mut sortable, &app.dash.scan_table, |row, col| match col {
         0 => row.0.clone(),
         1 => row.3.confidence.clone(),
         2 => row.1.clone(),
@@ -422,7 +422,7 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
     } else {
         egui::ScrollArea::vertical().max_height(table_h.max(140.0)).show(ui, |ui| {
         let row_h = theme::appearance().1.row_height();
-        table::data_table(ui, "scan_issues", &columns, &rows, &mut app.scan_table, row_h, |iss, ui| {
+        table::data_table(ui, "scan_issues", &columns, &rows, &mut app.dash.scan_table, row_h, |iss, ui| {
             if selected == Some(iss.id) {
                 let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), row_h));
                 ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
@@ -457,7 +457,7 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
         }
     });
     }
-    app.scan_sel = selected;
+    app.dash.scan_sel = selected;
     if let Some((id, action)) = issue_action {
         if action == crate::issue_view::IssueAction::CopyUrl {
             if let Some(i) = issues.iter().find(|i| i.id == id) {
@@ -478,15 +478,15 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
                 report_ids = Some(ids);
             }
         }
-        if action == crate::issue_view::IssueAction::Delete && app.scan_sel == Some(id) {
-            app.scan_sel = None;
+        if action == crate::issue_view::IssueAction::Delete && app.dash.scan_sel == Some(id) {
+            app.dash.scan_sel = None;
         }
     }
     if let Some(ids) = report_ids.take() {
         app.eng.report.open_for(ids);
     }
 
-    if let Some(id) = app.scan_sel
+    if let Some(id) = app.dash.scan_sel
         && let Some(issue) = issues.iter().find(|i| i.id == id).cloned()
     {
         ui.add_space(4.0);

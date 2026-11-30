@@ -508,7 +508,7 @@ pub fn generated_note(src: &PayloadSource) -> String {
 
 /// The payload sources the attack uses (`intruder::effective_sources`).
 pub fn effective_sources(app: &App) -> Vec<PayloadSource> {
-    intruder::effective_sources(&app.intr_sets, &app.intr_sources)
+    intruder::effective_sources(&app.intr.sets, &app.intr.sources)
 }
 
 /// "Request count:" for the Payloads dock (`intruder::request_count_fast`
@@ -516,7 +516,7 @@ pub fn effective_sources(app: &App) -> Vec<PayloadSource> {
 pub fn request_count_text(app: &App) -> String {
     let sources = effective_sources(app);
     // Fast path (runs every frame): plain lists count from `len()`.
-    if let Some(text) = intruder::request_count_fast(&app.intr_req, app.intr_attack, &sources) {
+    if let Some(text) = intruder::request_count_fast(&app.intr.req, app.intr.attack, &sources) {
         return text;
     }
     // Slow path: resolving regenerates every set (a brute forcer can be
@@ -524,11 +524,11 @@ pub fn request_count_text(app: &App) -> String {
     thread_local! {
         static LAST: std::cell::RefCell<Option<(u64, String)>> = const { std::cell::RefCell::new(None) };
     }
-    let kind = app.intr_attack;
+    let kind = app.intr.attack;
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        app.intr_req.hash(&mut h);
+        app.intr.req.hash(&mut h);
         format!("{kind:?}{sources:?}").hash(&mut h);
         h.finish()
     };
@@ -540,20 +540,20 @@ pub fn request_count_text(app: &App) -> String {
     }) {
         return hit;
     }
-    let text = intruder::request_count_resolved(&app.intr_req, kind, &sources);
+    let text = intruder::request_count_resolved(&app.intr.req, kind, &sources);
     LAST.with(|l| *l.borrow_mut() = Some((key, text.clone())));
     text
 }
 
 pub fn is_running(app: &App) -> bool {
-    app.intr_x.preparing.is_some() || app.intr_x.run.as_ref().is_some_and(|r| r.is_running())
+    app.intr.x.preparing.is_some() || app.intr.x.run.as_ref().is_some_and(|r| r.is_running())
 }
 
 pub fn stop(app: &mut App) {
-    if let Some((_, cancel)) = app.intr_x.preparing.take() {
+    if let Some((_, cancel)) = app.intr.x.preparing.take() {
         cancel.store(true, Ordering::SeqCst);
     }
-    if let Some(r) = &app.intr_x.run {
+    if let Some(r) = &app.intr.x.run {
         r.stop.store(true, Ordering::SeqCst);
         r.paused.store(false, Ordering::SeqCst);
     }
@@ -566,13 +566,13 @@ pub fn stop(app: &mut App) {
 pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
     let template = intruder::Template::parse(request)?;
     let sources = effective_sources(app);
-    let target = run::parse_target(&app.intr_target)
+    let target = run::parse_target(&app.intr.target)
         .ok_or_else(|| "Enter a target such as https://example.com".to_string())?;
     let (shared, kind, settings, procs) = (
         app.shared.clone(),
-        app.intr_attack,
-        app.intr_x.settings.clone(),
-        app.intr_ext_proc.clone(),
+        app.intr.attack,
+        app.intr.x.settings.clone(),
+        app.intr.ext_proc.clone(),
     );
     let request = request.to_string();
     let prepare = move || -> Result<Arc<RunState>, String> {
@@ -597,7 +597,7 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
             s,
             PayloadSource::Extension { .. } | PayloadSource::CollaboratorPayloads { .. }
         )
-    }) || app.intr_ext_proc.iter().any(|p| !p.is_empty());
+    }) || app.intr.ext_proc.iter().any(|p| !p.is_empty());
     if !uses_extension {
         install_attack(app, prepare()?);
         return Ok(());
@@ -618,27 +618,27 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         let _ = tx.send(result);
         shared.wake();
     });
-    app.intr_x.preparing = Some((rx, cancel));
+    app.intr.x.preparing = Some((rx, cancel));
     Ok(())
 }
 
 /// Install an attack whose extension payloads were made off the UI thread
 /// (every frame; a failure is shown as a toast).
 pub fn poll_preparing(app: &mut App) {
-    let Some((rx, _)) = &app.intr_x.preparing else {
+    let Some((rx, _)) = &app.intr.x.preparing else {
         return;
     };
     match rx.try_recv() {
         Ok(Ok(state)) => {
-            app.intr_x.preparing = None;
+            app.intr.x.preparing = None;
             install_attack(app, state);
         }
         Ok(Err(e)) => {
-            app.intr_x.preparing = None;
+            app.intr.x.preparing = None;
             crate::feedback::toast(crate::feedback::Level::Error, e);
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => {}
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => app.intr_x.preparing = None,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => app.intr.x.preparing = None,
     }
 }
 
@@ -646,12 +646,12 @@ fn install_attack(app: &mut App, state: Arc<RunState>) {
     // The column set depends on the attack's sets and grep settings: drop
     // dragged widths, hidden columns and the sort when it changes shape.
     let columns = |r: &RunState| run::result_columns(r.sets, &r.settings);
-    if app.intr_x.run.as_deref().map(columns) != Some(columns(&state)) {
-        app.intr_table = crate::table::TableState::sorted();
+    if app.intr.x.run.as_deref().map(columns) != Some(columns(&state)) {
+        app.intr.table = crate::table::TableState::sorted();
     }
-    app.intr_x.run = Some(state);
-    app.intr_x.order_key = (usize::MAX, usize::MAX, false);
-    app.intr_row_sel = None;
+    app.intr.x.run = Some(state);
+    app.intr.x.order_key = (usize::MAX, usize::MAX, false);
+    app.intr.row_sel = None;
 }
 
 /// Resource pool dock (burp.Zhwk labels; defaults from the default pool).
@@ -907,15 +907,15 @@ fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(String, u16, boo
 /// the results table with grep columns, a row menu (Repeater, Comparer, curl)
 /// and the request / response of the selected row.
 pub fn results_window(app: &mut App, ctx: &egui::Context) {
-    if !app.intr_results_open {
+    if !app.intr.results_open {
         return;
     }
-    let Some(state) = app.intr_x.run.clone() else {
-        app.intr_results_open = false;
+    let Some(state) = app.intr.x.run.clone() else {
+        app.intr.results_open = false;
         return;
     };
     let mut open = true;
-    let target_text = app.intr_target.clone();
+    let target_text = app.intr.target.clone();
     let screen = ctx.content_rect();
     let size = egui::vec2(
         980.0f32.min(screen.width() - 40.0),
@@ -923,7 +923,7 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
     );
     egui::Window::new(format!(
         "{}. Intruder attack of {target_text}",
-        app.intr_attack_no.max(1)
+        app.intr.attack_no.max(1)
     ))
     .id(egui::Id::unique("intr_results_window"))
     .open(&mut open)
@@ -968,7 +968,7 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
                         } else {
                             run::results_csv(&sorted, state.sets, &state.settings)
                         };
-                        let path = app.intr_x.csv_path.trim().to_string();
+                        let path = app.intr.x.csv_path.trim().to_string();
                         match std::fs::write(&path, text) {
                             Ok(()) => crate::feedback::toast(
                                 crate::feedback::Level::Success,
@@ -981,7 +981,7 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
                         }
                     }
                 }
-                ui.add(egui::TextEdit::singleline(&mut app.intr_x.csv_path).desired_width(220.0));
+                ui.add(egui::TextEdit::singleline(&mut app.intr.x.csv_path).desired_width(220.0));
             });
         });
         if let Some(t) = total {
@@ -1005,37 +1005,38 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
                 crate::table::Column::new(intern(l), w)
             })
             .collect();
-        let mut st = app.intr_table.clone();
+        let mut st = app.intr.table.clone();
         let key = (rows.len(), st.sort_col, st.sort_asc);
         let recent = app
-            .intr_x
+            .intr
+            .x
             .order_at
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500));
-        match intruder::order_step(app.intr_x.order_key, key, recent, app.intr_x.order_dirty) {
+        match intruder::order_step(app.intr.x.order_key, key, recent, app.intr.x.order_dirty) {
             intruder::OrderStep::Keep => {}
             intruder::OrderStep::Append(range) => {
                 // Sorted view while rows arrive: append now, sort soon.
-                app.intr_x.order.extend(range);
-                app.intr_x.order_dirty = true;
-                app.intr_x.order_key = key;
+                app.intr.x.order.extend(range);
+                app.intr.x.order_dirty = true;
+                app.intr.x.order_key = key;
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(500));
             }
             intruder::OrderStep::Rebuild => {
-                app.intr_x.order_dirty = false;
-                app.intr_x.order = if st.sort_col == usize::MAX {
+                app.intr.x.order_dirty = false;
+                app.intr.x.order = if st.sort_col == usize::MAX {
                     let mut o: Vec<usize> = (0..rows.len()).collect();
                     o.sort_by_key(|&i| rows[i].number);
                     o
                 } else {
                     run::sort_order(&rows, state.sets, &state.settings, st.sort_col, st.sort_asc)
                 };
-                app.intr_x.order_at = Some(std::time::Instant::now());
-                app.intr_x.order_key = key;
+                app.intr.x.order_at = Some(std::time::Instant::now());
+                app.intr.x.order_key = key;
             }
         }
-        let order = app.intr_x.order.clone();
-        let sel = app.intr_row_sel;
+        let order = app.intr.x.order.clone();
+        let sel = app.intr.row_sel;
         let mut pick = None;
         let mut action: Option<(usize, u8)> = None;
         crate::table::table_body(
@@ -1091,9 +1092,9 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
                 });
             },
         );
-        app.intr_table = st;
+        app.intr.table = st;
         if pick.is_some() {
-            app.intr_row_sel = pick;
+            app.intr.row_sel = pick;
         }
         if let Some((i, code)) = action
             && let Some(r) = rows.get(i).cloned()
@@ -1122,7 +1123,8 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
             }
         }
         let chosen = app
-            .intr_row_sel
+            .intr
+            .row_sel
             .and_then(|n| rows.iter().find(|r| r.number == n).cloned());
         let h = (ui.available_height() - 8.0).clamp(160.0, (screen.height() - 420.0).max(160.0));
         egui_extras::StripBuilder::new(ui)
@@ -1135,7 +1137,7 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
                         "intr_res_req",
                         "Request",
                         chosen.as_ref().map(|r| r.request.as_slice()),
-                        &mut app.intr_res_req_pane,
+                        &mut app.intr.res_req_pane,
                         false,
                         h,
                     )
@@ -1146,7 +1148,7 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
                         "intr_res_resp",
                         "Response",
                         chosen.as_ref().and_then(|r| r.response.as_deref()),
-                        &mut app.intr_res_resp_pane,
+                        &mut app.intr.res_resp_pane,
                         true,
                         h,
                     )
@@ -1155,12 +1157,12 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
     });
     // Escape closes the window, as it closes the command palette, unless the
     // key belongs to something on top of it (#393).
-    let on_top = app.settings_open || app.palette.open || app.search_open;
+    let on_top = app.settings_open || app.palette.open || app.search.open;
     if !on_top && escape_closes_window(ctx) {
         open = false;
     }
     if !open {
-        app.intr_results_open = false;
+        app.intr.results_open = false;
     }
 }
 

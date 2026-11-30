@@ -684,7 +684,7 @@ mod logger_menu_tests {
         assert_eq!(app.shared.repeaters.lock().len(), reps_before + 1);
         assert!(app.tab == Tab::Repeater);
         logger_command(&mut app, &e, "intruder");
-        assert!(app.intr_req.starts_with("GET /a?x=1"));
+        assert!(app.intr.req.starts_with("GET /a?x=1"));
         assert!(app.tab == Tab::Intruder);
         logger_command(&mut app, &e, "cmp_resp");
         assert!(app.comparer.items.last().unwrap().ends_with("hi"));
@@ -1137,7 +1137,7 @@ mod logger_menu_tests {
     #[test]
     fn right_click_on_logger_row_opens_the_menu() {
         let mut app = App::new(net::Shared::in_memory());
-        app.logger.push(tool_row());
+        app.log.logger.push(tool_row());
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
         let mut texts = String::new();
@@ -1194,11 +1194,11 @@ mod logger_menu_tests {
             assert!(
                 texts.contains("Send to Organizer"),
                 "right-click opens the Logger menu; sel {:?}",
-                app.log_sel
+                app.log.sel
             );
         }
         assert!(texts.contains("Send to Repeater"));
         assert!(texts.contains("Copy URL"));
-        assert_eq!(app.log_sel, Some(1), "right-click selects the row");
+        assert_eq!(app.log.sel, Some(1), "right-click selects the row");
     }
 }

@@ -121,11 +121,11 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
             app.csrf_poc = None;
         }
     }
-    if app.hist_window_open {
+    if app.hist.window_open {
         let mut open = true;
         egui::Window::new("HTTP history").default_pos(crate::theme::window_pos(ctx)).open(&mut open).default_size(egui::vec2(900.0, 420.0)).show(ctx, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut app.hist_window_filter).hint_text("Search").desired_width(260.0));
-            let q = app.hist_window_filter.to_ascii_lowercase();
+            ui.add(egui::TextEdit::singleline(&mut app.hist.window_filter).hint_text("Search").desired_width(260.0));
+            let q = app.hist.window_filter.to_ascii_lowercase();
             // Rebuilt only when the history or the filter changes: filtering
             // and copying every entry under the history lock on every frame
             // held up the proxy threads that record traffic.
@@ -148,7 +148,7 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                 c.1.clone()
             });
             let cols = [table::Column::new("#", 50.0), table::Column::new("Host", 180.0), table::Column::new("Method", 60.0), table::Column::new("URL", 300.0), table::Column::new("Status code", 80.0), table::Column::new("Length", 70.0)];
-            let mut st = app.hist_window_table.clone();
+            let mut st = app.hist.window_table.clone();
             let mut pick = None;
             let h = ui.available_height();
             table::table_body(ui, "hist_window", &cols, &rows[..], &mut st, 19.0, h, &mut |e, ui| {
@@ -166,13 +166,13 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                     pick = Some(e.id);
                 }
             });
-            app.hist_window_table = st;
+            app.hist.window_table = st;
             if pick.is_some() {
-                app.history_sel = pick;
+                app.hist.sel = pick;
             }
         });
         if !open {
-            app.hist_window_open = false;
+            app.hist.window_open = false;
         }
     }
 }
@@ -327,7 +327,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
         }
         "repeater" => {
             for e in entries {
-                app.history_sel = Some(e.id);
+                app.hist.sel = Some(e.id);
                 send_history_to_repeater(app);
             }
             app.tab = Tab::Repeater;
@@ -368,7 +368,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
         }
         "delete" => {
             app.shared.history.retain(|h| !ids.contains(&h.id));
-            app.hist_cache_key.clear();
+            app.hist.cache_key.clear();
             feedback::toast(feedback::Level::Success, format!("Deleted {n} item(s)"));
         }
         "save_item" => {
@@ -400,7 +400,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             app.shared
                 .history
                 .update_where(|h| ids.contains(&h.id), |h| h.highlight = k);
-            app.hist_cache_key.clear();
+            app.hist.cache_key.clear();
         }
         _ => {}
     }
@@ -424,21 +424,21 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     // (R-16), so its run version is part of the key.
     let key = format!(
         "{}|{}|{}|{}|{}",
-        app.hist_filter.key(),
-        app.hist_table.sort_col,
-        app.hist_table.sort_asc,
+        app.hist.filter.key(),
+        app.hist.table.sort_col,
+        app.hist.table.sort_asc,
         app.bambdas.tables.history.filter_version(),
         // Sorting by the custom column depends on its values, so a new run of
         // it is a change too.
         app.bambdas.tables.history.column_version()
     );
-    let newest_first = (app.hist_table.sort_col == 0 && !app.hist_table.sort_asc)
-        || app.hist_table.sort_col == usize::MAX;
-    if key != app.hist_cache_key
-        || total < app.hist_cache_len
-        || (total > app.hist_cache_len && !newest_first)
+    let newest_first = (app.hist.table.sort_col == 0 && !app.hist.table.sort_asc)
+        || app.hist.table.sort_col == usize::MAX;
+    if key != app.hist.cache_key
+        || total < app.hist.cache_len
+        || (total > app.hist.cache_len && !newest_first)
     {
-        let filter = app.hist_filter.compile(&app.shared);
+        let filter = app.hist.filter.compile(&app.shared);
         let bambda_column = app.bambdas.tables.history.column_run();
         let custom_column = |e: &net::HistEntry| {
             crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(e.id)))
@@ -448,35 +448,35 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 history_view(
                     history,
                     |e| filter.matches(e) && app.bambdas.tables.history.keeps(e.id),
-                    &app.hist_table,
+                    &app.hist.table,
                     Some(&custom_column),
                 )
             })
         };
-        app.hist_cache = std::sync::Arc::new(rows);
-        app.hist_cache_truncated = truncated;
-        app.hist_cache_key = key;
-        app.hist_cache_len = total;
-    } else if total > app.hist_cache_len {
-        let filter = app.hist_filter.compile(&app.shared);
+        app.hist.cache = std::sync::Arc::new(rows);
+        app.hist.cache_truncated = truncated;
+        app.hist.cache_key = key;
+        app.hist.cache_len = total;
+    } else if total > app.hist.cache_len {
+        let filter = app.hist.filter.compile(&app.shared);
         let fresh = {
             app.shared.history.with_rows(|history| {
-                history_new_rows(history, app.hist_cache_len, |e| {
+                history_new_rows(history, app.hist.cache_len, |e| {
                     filter.matches(e) && app.bambdas.tables.history.keeps(e.id)
                 })
             })
         };
-        let old = std::mem::take(std::sync::Arc::make_mut(&mut app.hist_cache));
+        let old = std::mem::take(std::sync::Arc::make_mut(&mut app.hist.cache));
         let mut rows = fresh;
         rows.extend(old);
-        app.hist_cache = std::sync::Arc::new(rows);
-        app.hist_cache_len = total;
+        app.hist.cache = std::sync::Arc::new(rows);
+        app.hist.cache_len = total;
     }
-    let (rows, truncated) = (app.hist_cache.clone(), app.hist_cache_truncated);
+    let (rows, truncated) = (app.hist.cache.clone(), app.hist.cache_truncated);
 
     // B-01 filter bar, between the sub-tabs and the table. An edit is picked up
     // by the cache key on the next frame (the app repaints continuously).
-    let regex_broken = app.hist_filter.ui(ui, &app.shared, rows.len(), total);
+    let regex_broken = app.hist.filter.ui(ui, &app.shared, rows.len(), total);
     if regex_broken {
         ui.label(
             RichText::new("That is not a valid regular expression.")
@@ -541,13 +541,13 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         }
         None => None,
     };
-    if app.hist_table.hidden.len() < columns.len() {
+    if app.hist.table.hidden.len() < columns.len() {
         let mut v = vec![true; columns.len()];
         v[17] = false;
-        for (i, x) in app.hist_table.hidden.iter().enumerate() {
+        for (i, x) in app.hist.table.hidden.iter().enumerate() {
             v[i] = *x;
         }
-        app.hist_table.hidden = v;
+        app.hist.table.hidden = v;
     }
     if truncated {
         ui.label(
@@ -567,36 +567,38 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         });
         if up || down {
             let pos = app
-                .history_sel
+                .hist
+                .sel
                 .and_then(|id| rows.iter().position(|r| r.id == id));
             let next = match (pos, down) {
                 (None, _) => 0,
                 (Some(p), true) => (p + 1).min(rows.len() - 1),
                 (Some(p), false) => p.saturating_sub(1),
             };
-            app.history_sel = Some(rows[next].id);
+            app.hist.sel = Some(rows[next].id);
         }
     }
 
     // A row the filter or search no longer shows cannot stay selected: its
     // messages would sit in the panes below with no row to account for them.
     if app
-        .history_sel
+        .hist
+        .sel
         .is_some_and(|id| !rows.iter().any(|r| r.id == id))
     {
-        app.history_sel = None;
+        app.hist.sel = None;
     }
     let order: Vec<u64> = rows.iter().map(|r| r.id).collect();
-    app.history_multi.retain_visible(&order);
+    app.hist.multi.retain_visible(&order);
     // Ctrl+A selects every visible row while no text field has the keyboard.
     if !ui.ctx().egui_wants_keyboard_input()
         && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A))
     {
-        app.history_multi.select_all(&order);
+        app.hist.multi.select_all(&order);
     }
-    let multi = app.history_multi.clone();
+    let multi = app.hist.multi.clone();
     let mut click: Option<(u64, bool, bool)> = None;
-    let mut selected = app.history_sel;
+    let mut selected = app.hist.sel;
     // Burp's JTable rows are ~16 px; keep a little air for egui's text.
     let row_height = 19.0;
     // Leave room for the message pane underneath, like Burp's split view; the
@@ -610,8 +612,8 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     let table_h = (pane_h - app.split_detail.min(pane_h * 0.75)).max(120.0);
     // The column visibility is read inside the row closure, so it is snapshotted
     // here rather than borrowed from the table state the body mutably holds.
-    let visible = app.hist_table.hidden.clone();
-    let widths = app.hist_table.widths.clone();
+    let visible = app.hist.table.hidden.clone();
+    let widths = app.hist.table.widths.clone();
     let col_state = table::TableState {
         hidden: visible,
         widths,
@@ -629,7 +631,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         "proxy_history",
         &columns,
         &rows,
-        &mut app.hist_table,
+        &mut app.hist.table,
         row_height,
         table_h,
         &mut |e, ui| {
@@ -849,12 +851,12 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         },
     );
     if let Some((id, ctrl, shift)) = click {
-        app.history_multi.click(&order, id, ctrl, shift);
+        app.hist.multi.click(&order, id, ctrl, shift);
     }
     // Commands that act on every selected row when the clicked row is part of
     // a multi-row selection (Burp applies them to the whole selection).
     if let Some((e, cmd)) = &pending_menu {
-        let ids = app.history_multi.targets(&order, e.id);
+        let ids = app.hist.multi.targets(&order, e.id);
         if ids.len() > 1
             && matches!(
                 *cmd,
@@ -878,7 +880,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
             bulk_history_command(app, &entries, cmd);
             if *cmd == "delete" {
                 selected = None;
-                app.history_multi = table::MultiSelect::default();
+                app.hist.multi = table::MultiSelect::default();
             }
             pending_menu = None;
         }
@@ -895,12 +897,12 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
             }
             "scan" => run_active_scan_on(app, &e),
             "intruder" => {
-                app.history_sel = Some(e.id);
+                app.hist.sel = Some(e.id);
                 send_history_to_intruder(app);
                 app.tab = Tab::Intruder;
             }
             "repeater" => {
-                app.history_sel = Some(e.id);
+                app.hist.sel = Some(e.id);
                 send_history_to_repeater(app);
                 app.tab = Tab::Repeater;
             }
@@ -947,7 +949,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                     format!("http://webprobe/repeat/{}", e.id),
                 ))
             }
-            "hist_window" => app.hist_window_open = true,
+            "hist_window" => app.hist.window_open = true,
             "docs" => app.tab = Tab::Discover,
             "save_item" => {
                 let dir = std::env::current_dir()
@@ -971,18 +973,18 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 }
             }
             "find_refs" => {
-                app.search_query = history_url(&e);
-                app.search_open = true;
+                app.search.query = history_url(&e);
+                app.search.open = true;
             }
             "csrf_poc" => app.csrf_poc = Some(csrf_poc_html(&e)),
             "sequencer" => {
-                app.history_sel = Some(e.id);
+                app.hist.sel = Some(e.id);
                 app.sequencer.requests.push(e.clone());
                 app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
                 app.tab = Tab::Sequencer;
             }
             "notes" => {
-                app.history_sel = Some(e.id);
+                app.hist.sel = Some(e.id);
                 app.dock_sel = 1;
             }
             cmd if cmd.starts_with("hl_") => {
@@ -991,7 +993,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                     .position(|c| *c == cmd)
                     .map(|k| k as u8);
                 app.shared.history.update(e.id, |h| h.highlight = k);
-                app.hist_cache_key.clear();
+                app.hist.cache_key.clear();
             }
             "delete" => {
                 app.shared.history.retain(|h| h.id != e.id);
@@ -1005,7 +1007,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
             _ => {}
         }
     }
-    app.history_sel = selected;
+    app.hist.sel = selected;
     // Extension hotkeys of the proxy history table: on the selected row,
     // while no text field has the keyboard.
     if let Some(id) = selected

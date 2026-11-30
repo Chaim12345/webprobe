@@ -780,7 +780,7 @@ fn add_new_to_site_map(app: &mut crate::App) {
     }
     app.eng.discovery.added = found.len();
     app.shared.add_crawl_items(items);
-    app.map_cache_len = usize::MAX;
+    app.target.map_cache_len = usize::MAX;
 }
 
 /// The "Discover content" window: configuration, Start/Stop, results table.

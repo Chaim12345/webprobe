@@ -488,7 +488,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             .links
             .lock()
             .retain(|(o, p)| !(o == origin && p.starts_with(branch)));
-        app.hist_cache_key.clear();
+        app.hist.cache_key.clear();
         crate::feedback::toast(
             crate::feedback::Level::Success,
             format!("Deleted {removed} item(s)"),

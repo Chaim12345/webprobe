@@ -1,0 +1,57 @@
+//! The Target tab: host list, site map tree and cache, selection and panes.
+//! Owned as one value of `App`.
+
+use crate::*;
+
+pub struct TargetView {
+    /// Site map filter, and the filtered contents with the inputs they were
+    /// built from.
+    pub site_filter: site_map::SiteFilter,
+    pub site_cache: Arc<SiteCache>,
+    pub site_cache_key: String,
+    pub site_tree_key: String,
+    /// Indices into `site_cache` for the selected site map node.
+    pub site_rows: Arc<Vec<usize>>,
+    pub site_rows_key: String,
+    pub site_req_pane: msgpane::PaneState,
+    pub site_resp_pane: msgpane::PaneState,
+    /// Target: sub-tab, URL/Crawl paths view, selected tree node and entry, panes.
+    pub sub: usize,
+    pub view: usize,
+    pub node: Option<(String, String)>,
+    /// Selected site map row as (is_crawl, id).
+    pub entry: Option<(bool, u64)>,
+    pub host_sel: Option<String>,
+    pub hosts: Vec<String>,
+    pub items: Vec<(String, String, String, u64)>, // host, method, path, hist id
+    /// Shared table state for the target site map request list.
+    pub table: table::TableState,
+    /// Site map tree's share of the Target width.
+    pub map_split: f32,
+    pub map_cache_len: usize,
+}
+
+impl Default for TargetView {
+    fn default() -> Self {
+        TargetView {
+            site_filter: site_map::SiteFilter::default(),
+            site_cache: Arc::new((Vec::new(), Vec::new(), Vec::new())),
+            site_cache_key: String::new(),
+            site_tree_key: String::new(),
+            site_rows: Default::default(),
+            site_rows_key: String::new(),
+            site_req_pane: msgpane::PaneState::default(),
+            site_resp_pane: msgpane::PaneState::default(),
+            sub: 0,
+            view: 0,
+            node: None,
+            entry: None,
+            host_sel: None,
+            hosts: Vec::new(),
+            items: Vec::new(),
+            table: table::TableState::sorted(),
+            map_split: 0.24,
+            map_cache_len: usize::MAX,
+        }
+    }
+}
