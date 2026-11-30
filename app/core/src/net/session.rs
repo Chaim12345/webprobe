@@ -3,6 +3,13 @@
 
 use super::*;
 
+tool_slot!(
+    /// The final response of the macro that ran most recently: session rules
+    /// fill `{name}` placeholders in their values from it (a bearer token out
+    /// of a JSON login response, for instance).
+    pub MacroLastResponse(Mutex<Vec<u8>>)
+);
+
 /// Session rule actions, as offered in the rule editor (Burp's list: set a
 /// header, set a cookie value, use the cookie jar, run a macro, check the
 /// session is valid, run a post-request macro). "use cookie" is WebProbe's
@@ -195,7 +202,10 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
         }
     }
     if let Some(resp) = results.last().and_then(|r| r.response.clone()) {
-        *shared.macro_last_response.lock() = resp;
+        *shared
+            .tool_state
+            .get_or_insert::<MacroLastResponse>()
+            .lock() = resp;
     }
     results
 }
@@ -207,7 +217,11 @@ pub fn expand_placeholders(shared: &Shared, value: &str) -> String {
     if !value.contains('{') {
         return value.to_string();
     }
-    let last = shared.macro_last_response.lock().clone();
+    let last = shared
+        .tool_state
+        .get_or_insert::<MacroLastResponse>()
+        .lock()
+        .clone();
     let mut out = String::new();
     let mut rest = value;
     while let Some(open) = rest.find('{') {

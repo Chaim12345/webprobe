@@ -3,6 +3,12 @@
 
 use super::*;
 
+tool_slot!(
+    /// (host, reason) pairs already reported as skipped for a streaming
+    /// response: the Event log says it once per host and reason.
+    StreamSkips(Mutex<std::collections::HashSet<(String, &'static str)>>)
+);
+
 /// The embedded browser's own listener. Burp's browser does not use the
 /// user's proxy listener: it gets a private one on a random loopback port
 /// (its process runs with --proxy-server=localhost:<random>), so it works
@@ -952,11 +958,8 @@ pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], 
         reasons.push("extension response handlers");
     }
     for reason in reasons {
-        if shared
-            .stream_skips
-            .lock()
-            .insert((host.to_string(), reason))
-        {
+        let skips: StreamSkips = shared.tool_state.get_or_insert();
+        if skips.lock().insert((host.to_string(), reason)) {
             shared.log(&format!("Streaming responses from {host} pass straight through: {reason} did not apply to them"));
         }
     }

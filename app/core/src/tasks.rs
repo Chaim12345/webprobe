@@ -4,7 +4,7 @@
 //! queued again when it is opened.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use std::any::Any;
@@ -182,9 +182,15 @@ pub fn wait_while_paused(shared: &Shared) {
     }
 }
 
+crate::net::tool_slot!(
+    /// Set once the runner thread has been started for this `Shared`.
+    RunnerStarted(AtomicBool)
+);
+
 /// Start the runner thread once per `Shared`.
 pub fn ensure_runner(shared: &Arc<Shared>) {
-    if shared.task_runner.swap(true, Ordering::SeqCst) {
+    let started: RunnerStarted = shared.tool_state.get_or_insert();
+    if started.swap(true, Ordering::SeqCst) {
         return;
     }
     let shared = shared.clone();

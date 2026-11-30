@@ -6,7 +6,7 @@
     "console_prints_core": 0,
     "path_mounts_core": 8,
     "result_string_core": 41,
-    "shared_fields": 89,
+    "shared_fields": 84,
     "test_ca_default_shared": 0,
     "thread_locals": 12,
     "thread_sleeps": 28,

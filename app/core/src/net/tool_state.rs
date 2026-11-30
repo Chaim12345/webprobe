@@ -7,6 +7,26 @@ use std::collections::HashMap;
 
 use crate::sync::Mutex;
 
+/// Declare a tool-state slot: a type that holds `$ty` behind an `Arc`, so
+/// `Shared::tool_state.get_or_insert::<Name>()` hands out a shared handle that
+/// derefs to the value (made with `Default`). One type per piece of state,
+/// declared next to the code that owns it.
+macro_rules! tool_slot {
+    ($(#[$meta:meta])* $vis:vis $name:ident($ty:ty)) => {
+        $(#[$meta])*
+        #[derive(Clone, Default)]
+        $vis struct $name(::std::sync::Arc<$ty>);
+
+        impl ::std::ops::Deref for $name {
+            type Target = $ty;
+            fn deref(&self) -> &$ty {
+                &self.0
+            }
+        }
+    };
+}
+pub(crate) use tool_slot;
+
 /// A bag of tool-owned states, one value per tool state type.
 pub struct ToolState {
     map: Mutex<HashMap<TypeId, Box<dyn Any + Send + Sync>>>,
