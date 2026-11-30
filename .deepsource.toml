@@ -1,7 +1,8 @@
 version = 1
 
 # Not this project's code: vendored crates, reverse-engineering notes and
-# decompiler output, generated graphs, and QA evidence captured from runs.
+# decompiler output, generated graphs, and QA evidence captured from runs,
+# including the UAR acceptance harness that drives the desktop app.
 # Findings there cannot be acted on and count against every pull request.
 exclude_patterns = [
   "vendor/**",
@@ -11,7 +12,8 @@ exclude_patterns = [
   "docs/**",
   "app/target/**",
   "app/shots/**",
-  "app/extensions/examples/**"
+  "app/extensions/examples/**",
+  "scripts/uar/**"
 ]
 
 # Test code is still analysed, with the rules that only fit production code
