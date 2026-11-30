@@ -712,7 +712,15 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         );
                         app.dash.items_table = st;
                     }
-                    2 => scanner(app, ui),
+                    2 => {
+                        // The task's own findings, like its card.
+                        let own: std::collections::HashSet<u64> = all_issues
+                            .iter()
+                            .filter(|i| card_owns(app.dash.task, i.id))
+                            .map(|i| i.id)
+                            .collect();
+                        scanner_of(app, ui, Some(&own))
+                    }
                     3 | 5 => {
                         let events: Vec<String> =
                             app.shared.events.lock().iter().rev().cloned().collect();
