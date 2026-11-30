@@ -4,6 +4,11 @@
 use super::*;
 
 tool_slot!(
+    /// The embedded browser's private listener port; 0 until it is started.
+    BrowserPort(std::sync::atomic::AtomicU16)
+);
+
+tool_slot!(
     /// (host, reason) pairs already reported as skipped for a streaming
     /// response: the Event log says it once per host and reason.
     StreamSkips(Mutex<std::collections::HashSet<(String, &'static str)>>)
@@ -16,7 +21,8 @@ tool_slot!(
 /// otherwise reach that tool instead. Traffic takes the same path as the main
 /// listener (history, interception, scanner).
 pub fn browser_listener(shared: &Arc<Shared>) -> Result<u16, NetError> {
-    let p = shared.browser_port.load(Ordering::SeqCst);
+    let browser_port: BrowserPort = shared.tool_state.get_or_insert();
+    let p = browser_port.load(Ordering::SeqCst);
     if p != 0 {
         return Ok(p);
     }
@@ -27,9 +33,7 @@ pub fn browser_listener(shared: &Arc<Shared>) -> Result<u16, NetError> {
         .map_err(|source| NetError::BrowserListenerAddr { source })?
         .port();
     if let Err(existing) =
-        shared
-            .browser_port
-            .compare_exchange(0, port, Ordering::SeqCst, Ordering::SeqCst)
+        browser_port.compare_exchange(0, port, Ordering::SeqCst, Ordering::SeqCst)
     {
         return Ok(existing);
     }

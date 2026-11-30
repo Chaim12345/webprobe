@@ -502,7 +502,9 @@ fn proxy(mut args: Vec<String>) {
         match rest_api::start(&shared, &api, defs) {
             Ok(api_address) => {
                 eprintln!("REST API listening on {api_address}");
-                shared.api_started.store(true, Ordering::SeqCst);
+                webprobe_core::burp_config::api_state(&shared)
+                    .started
+                    .store(true, Ordering::SeqCst);
             }
             Err(e) => {
                 eprintln!("{e}");
@@ -510,7 +512,7 @@ fn proxy(mut args: Vec<String>) {
             }
         }
     }
-    *shared.api_config.lock() = api;
+    *webprobe_core::burp_config::api_state(&shared).config.lock() = api;
     shared.proxy_port.store(port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
     let started = Instant::now();

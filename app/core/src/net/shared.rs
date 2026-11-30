@@ -40,7 +40,6 @@ pub struct Shared {
     pub next_ws_id: AtomicU64,
     pub proxy_port: std::sync::atomic::AtomicU16,
     /// The private listener of the embedded browser (0 until first opened).
-    pub browser_port: std::sync::atomic::AtomicU16,
     /// Browsers opened from WebProbe (main pid, profile dir), closed on exit.
     pub browsers: Mutex<Vec<(u32, String)>>,
     pub issues: Mutex<Vec<webprobe_support::issues::ScanIssue>>,
@@ -91,10 +90,6 @@ pub struct Shared {
     /// Burp scan configuration "Audit accuracy" (burp.Zgnf): 0 minimise false
     /// negatives, 1 normal, 2 minimise false positives.
     pub scan_accuracy: AtomicU8,
-    /// The REST API settings (user_options.misc.api, R-15) and whether the
-    /// server was started.
-    pub api_config: Mutex<crate::burp_config::ApiConfig>,
-    pub api_started: AtomicBool,
     /// unique locations already passively audited (CrawlDefaults.json max 1500)
     pub scan_locations: Mutex<std::collections::BTreeSet<String>>,
     /// Match and replace rule lists (Proxy options; separate request/response sets)
@@ -279,7 +274,6 @@ impl Shared {
             next_crawl_id: AtomicU64::new(1),
             next_ws_id: AtomicU64::new(1),
             proxy_port: std::sync::atomic::AtomicU16::new(8080),
-            browser_port: std::sync::atomic::AtomicU16::new(0),
             browsers: Mutex::new(Vec::new()),
             issues: Mutex::new(Vec::new()),
             listener_http2: AtomicBool::new(true),
@@ -303,8 +297,6 @@ impl Shared {
             // AuditDefaults.json: scan_speed / scan_accuracy "normal"
             scan_speed: AtomicU8::new(1),
             scan_accuracy: AtomicU8::new(1),
-            api_config: Mutex::new(crate::burp_config::ApiConfig::default()),
-            api_started: AtomicBool::new(false),
             scan_locations: Mutex::new(std::collections::BTreeSet::new()),
             mr_request: Mutex::new(Arc::new(crate::rules::CompiledMrRules::default())),
             mr_response: Mutex::new(Arc::new(crate::rules::CompiledMrRules::default())),
