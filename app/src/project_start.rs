@@ -406,6 +406,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// AR-06: switching project ends what the old session was running
+    /// outside the scan queue; a settings-only apply leaves it alone.
+    #[test]
+    fn switching_project_stops_sequencer_capture_and_discovery() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (mut app, dir) = session_with_traffic("switch-stops");
+        let arm = |app: &mut App| {
+            let capture = std::sync::Arc::new(AtomicBool::new(false));
+            let discovery = std::sync::Arc::new(crate::discovery::Progress::default());
+            app.sequencer.live_stop = Some(capture.clone());
+            app.eng.discovery.run = Some(discovery.clone());
+            app.intr.results_open = true;
+            (capture, discovery)
+        };
+        let (capture, discovery) = arm(&mut app);
+        crate::project_io::apply_project(&mut app, &project::ProjectData::default(), false);
+        assert!(
+            !capture.load(Ordering::SeqCst),
+            "settings import: capture runs on"
+        );
+        assert!(!discovery.stop.load(Ordering::SeqCst));
+        assert!(app.intr.results_open);
+
+        new_project(&mut app, None).unwrap();
+        assert!(capture.load(Ordering::SeqCst), "live capture was stopped");
+        assert!(
+            discovery.stop.load(Ordering::SeqCst),
+            "discovery was stopped"
+        );
+        assert!(app.sequencer.live_stop.is_none());
+        assert!(!app.intr.results_open && app.intr.x.run.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A path `save` cannot write: its parent is a regular file, so the
     /// temporary file cannot be created.
     fn unsaveable_path(dir: &std::path::Path) -> String {
