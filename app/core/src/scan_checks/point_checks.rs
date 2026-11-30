@@ -526,6 +526,10 @@ pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
             .filter(|f| f.contains('%'))
             .map(|f| lowercase_escapes(f)),
     );
+    // Inside a JSON string: quotes and backslashes escaped.
+    if let Ok(json) = serde_json::to_string(payload) {
+        forms.push(json[1..json.len() - 1].to_string());
+    }
     // HTML escapers differ on quotes: &#39; / &#x27; / &apos; and
     // &quot; / &#34; / &#x22;.
     let html = util::html_encode(payload);
