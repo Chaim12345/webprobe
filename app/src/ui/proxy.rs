@@ -91,8 +91,8 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
         if ui.button("Restart listener").clicked()
             && let Ok(p) = app.port_txt.trim().parse::<u16>()
         {
-            app.shared.proxy_port.store(p, Ordering::SeqCst);
-            app.shared.listener_restart.store(true, Ordering::SeqCst);
+            app.shared.listen.proxy_port.store(p, Ordering::SeqCst);
+            app.shared.listen.restart.store(true, Ordering::SeqCst);
             app.shared
                 .log(&format!("Restarting listener on 127.0.0.1:{p}"));
         }

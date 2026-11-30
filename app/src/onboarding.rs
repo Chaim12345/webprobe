@@ -57,11 +57,13 @@ pub fn real_https_count(history: &[net::HistEntry]) -> usize {
 pub fn checks(app: &App) -> Vec<Check> {
     let port = app
         .shared
+        .listen
         .proxy_port
         .load(std::sync::atomic::Ordering::SeqCst);
     let listening = app
         .shared
-        .listener_running
+        .listen
+        .running
         .load(std::sync::atomic::Ordering::SeqCst);
     let history: Vec<net::HistEntry> = app.shared.history.snapshot();
     let https = real_https_count(&history);
@@ -179,6 +181,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
     ui.add_space(6.0);
     let port = app
         .shared
+        .listen
         .proxy_port
         .load(std::sync::atomic::Ordering::SeqCst);
     ui.label(
@@ -237,7 +240,10 @@ pub fn sample_traffic(shared: &std::sync::Arc<net::Shared>) {
 /// The sample request, sent through the listener to `host` (tests use a local
 /// upstream so they never depend on, or send traffic to, the internet).
 pub fn sample_traffic_to(shared: &std::sync::Arc<net::Shared>, host: &str) {
-    let port = shared.proxy_port.load(std::sync::atomic::Ordering::SeqCst);
+    let port = shared
+        .listen
+        .proxy_port
+        .load(std::sync::atomic::Ordering::SeqCst);
     let request = format!(
         "GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\nUser-Agent: WebProbe/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
     );
@@ -334,16 +340,16 @@ mod tests {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
-        shared.proxy_port.store(port, Ordering::SeqCst);
+        shared.listen.proxy_port.store(port, Ordering::SeqCst);
         net::start_proxy(shared.clone());
         for _ in 0..100 {
-            if shared.listener_running.load(Ordering::SeqCst) {
+            if shared.listen.running.load(Ordering::SeqCst) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(
-            shared.listener_running.load(Ordering::SeqCst),
+            shared.listen.running.load(Ordering::SeqCst),
             "listener never started"
         );
 

@@ -89,8 +89,8 @@ struct Origin {
 impl Origin {
     fn new(tls: bool, reply: Reply) -> Self {
         let mut shared = Shared::new();
-        shared.keep_alive.store(true, Ordering::SeqCst);
-        shared.h2c_upgrade.store(false, Ordering::SeqCst);
+        shared.conn.keep_alive.store(true, Ordering::SeqCst);
+        shared.conn.h2c_upgrade.store(false, Ordering::SeqCst);
         let server_config = shared.mitm.server_config("localhost").unwrap();
         if tls {
             let mut roots = RootCertStore::empty();
@@ -193,7 +193,7 @@ impl Origin {
             "origin (accepted connections, received request heads, committed POST effects)"
         );
         assert_eq!(
-            self.shared.conns_opened.load(Ordering::SeqCst),
+            self.shared.conn.opened.load(Ordering::SeqCst),
             connections,
             "client opened connections"
         );
@@ -269,14 +269,14 @@ fn fresh_and_ordinary_reused_posts_still_complete() {
         assert!(origin.send(POST).unwrap().ends_with(b"ok"));
         origin.finish();
         origin.assert_counts(1, 2, 2);
-        assert_eq!(origin.shared.pool_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(origin.shared.conn.pool_hits.load(Ordering::SeqCst), 1);
     }
 }
 
 #[test]
 fn h2c_post_effect_then_lost_response_is_never_replayed_plainly() {
     let mut origin = Origin::new(false, Reply::Close);
-    origin.shared.h2c_upgrade.store(true, Ordering::SeqCst);
+    origin.shared.conn.h2c_upgrade.store(true, Ordering::SeqCst);
     let outcome = origin.send(POST);
     origin.finish();
     origin.assert_counts(1, 1, 1);

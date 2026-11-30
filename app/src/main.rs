@@ -612,7 +612,7 @@ impl eframe::App for App {
         if !self.selftest_done && self.frames >= 5 {
             self.selftest_done = true;
             if let Ok(url) = std::env::var("WEBPROBE_SELFTEST") {
-                let port = self.shared.proxy_port.load(Ordering::SeqCst);
+                let port = self.shared.listen.proxy_port.load(Ordering::SeqCst);
                 let sh = self.shared.clone();
                 webprobe_core::util::spawn_contained("main", move || {
                     // absolute-form request through the proxy; the Host header carries the authority
@@ -773,7 +773,7 @@ impl App {
     /// project path, Collaborator ports, QA hooks) afterwards; tests build
     /// an `App` the same way.
     pub fn new(shared: Arc<net::Shared>) -> Self {
-        let port_txt = shared.proxy_port.load(Ordering::SeqCst).to_string();
+        let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
         App {
             bambdas: bambda_ui::State::default(),
             shared,
@@ -1227,7 +1227,7 @@ fn main() {
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok())
     {
-        shared.proxy_port.store(p, Ordering::SeqCst);
+        shared.listen.proxy_port.store(p, Ordering::SeqCst);
     }
     if std::env::var("WEBPROBE_INTERCEPT").as_deref() == Ok("1") {
         shared.intercept_on.store(true, Ordering::SeqCst);
@@ -1236,7 +1236,10 @@ fn main() {
     // explicit source). A disabled listener only notes itself: the desktop
     // listener toggle is the UI for it.
     if !config_files.is_empty() {
-        shared.proxy_port.store(listener.port, Ordering::SeqCst);
+        shared
+            .listen
+            .proxy_port
+            .store(listener.port, Ordering::SeqCst);
         webprobe_core::scan_config::shared_config(&shared)
             .lock()
             .http
@@ -1388,7 +1391,7 @@ fn main() {
         options
     };
 
-    let port_txt = shared.proxy_port.load(Ordering::SeqCst).to_string();
+    let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
     let tab = match std::env::var("WEBPROBE_TAB")
         .unwrap_or_default()
         .to_ascii_lowercase()

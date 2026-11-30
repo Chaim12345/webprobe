@@ -1174,6 +1174,7 @@ fn forced_http2_send_is_not_pooled() {
     let (port, _log) = hidden_h2_lab(vec![], true);
     let shared = crate::net::Shared::new();
     shared
+        .conn
         .keep_alive
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");

@@ -194,7 +194,7 @@ pub fn send_inner(
     let config = shared.upstream_for(host);
     let req = util::origin_form(req);
     let routed = crate::upstream::absolute_form_request(&config, &req, host, port);
-    let keep_alive = shared.keep_alive.load(Ordering::SeqCst);
+    let keep_alive = shared.conn.keep_alive.load(Ordering::SeqCst);
     let routed = if keep_alive {
         set_connection(&routed, "keep-alive")
     } else {
@@ -217,7 +217,7 @@ pub fn send_inner(
         None => {
             #[cfg(test)]
             scanner_send_admission(shared)?;
-            shared.conns_opened.fetch_add(1, Ordering::SeqCst);
+            shared.conn.opened.fetch_add(1, Ordering::SeqCst);
             let tcp = crate::upstream::connect_target(&config, host, port)?;
             tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
                 .ok();
@@ -229,7 +229,7 @@ pub fn send_inner(
     // http module drop the socket on an unhandled `Upgrade: h2c`, so it is
     // opt-in (WEBPROBE_H2C=1). Any answer other than 101 is handed back as the
     // ordinary HTTP/1.1 response.
-    let h2c = shared.h2c_upgrade.load(Ordering::SeqCst);
+    let h2c = shared.conn.h2c_upgrade.load(Ordering::SeqCst);
     if h2c && !reused && config.kind == crate::upstream::UpstreamKind::None {
         #[cfg(test)]
         scanner_send_admission(shared)?;
@@ -260,7 +260,7 @@ pub fn send_inner(
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
         shared.pool.lock().insert(key, stream);
         if reused {
-            shared.pool_hits.fetch_add(1, Ordering::SeqCst);
+            shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
     Ok(resp)
@@ -371,7 +371,7 @@ pub fn send_tls_inner(
 
     let config = shared.upstream_for(host);
     let req = util::origin_form(req);
-    let keep_alive = shared.keep_alive.load(Ordering::SeqCst);
+    let keep_alive = shared.conn.keep_alive.load(Ordering::SeqCst);
     let req = if keep_alive {
         set_connection(&req, "keep-alive")
     } else {
@@ -415,7 +415,7 @@ pub fn send_tls_inner(
         scanner_send_admission(shared)?;
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
-                shared.pool_hits.fetch_add(1, Ordering::SeqCst);
+                shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
                 if keep_alive && conn.idle() {
                     shared.h2_pool.lock().insert(h2key, conn);
                 }
@@ -452,7 +452,7 @@ pub fn send_tls_inner(
         None => {
             #[cfg(test)]
             scanner_send_admission(shared)?;
-            shared.conns_opened.fetch_add(1, Ordering::SeqCst);
+            shared.conn.opened.fetch_add(1, Ordering::SeqCst);
             let tcp = crate::upstream::connect_tls_target(&config, host, port)?;
             tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
                 .ok();
@@ -512,7 +512,7 @@ pub fn send_tls_inner(
                 // REFUSED_STREAM), so one retry on a fresh connection is safe.
                 #[cfg(test)]
                 scanner_send_admission(shared)?;
-                shared.conns_opened.fetch_add(1, Ordering::SeqCst);
+                shared.conn.opened.fetch_add(1, Ordering::SeqCst);
                 let fresh = new_tls_conn(&policy, &config, host, port)?;
                 let retried = match fresh {
                     UpstreamConn::Tls(mut tls) => {
@@ -552,7 +552,7 @@ pub fn send_tls_inner(
     if keep_alive && reusable && !custom_sni && response_headers_allow_reuse(&result) {
         shared.tls_pool.lock().insert(key, stream);
         if reused {
-            shared.pool_hits.fetch_add(1, Ordering::SeqCst);
+            shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
     Ok(result)

@@ -120,7 +120,7 @@ mod tests {
     #[test]
     fn custom_sni_uses_its_own_unpooled_connection() {
         let shared = Shared::new();
-        shared.keep_alive.store(true, Ordering::SeqCst);
+        shared.conn.keep_alive.store(true, Ordering::SeqCst);
         let (port, log) = tls_sni_lab(&shared);
         let get = |path: &str, host: &str| format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
         let a = send_tls_raw(

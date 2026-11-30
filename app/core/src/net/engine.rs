@@ -54,8 +54,11 @@ pub fn start_proxy(shared: Arc<Shared>) {
     start_extra_listeners(shared.clone());
     crate::util::spawn_contained("net", move || {
         loop {
-            shared.listener_restart.store(false, Ordering::SeqCst);
-            let addr = format!("127.0.0.1:{}", shared.proxy_port.load(Ordering::SeqCst));
+            shared.listen.restart.store(false, Ordering::SeqCst);
+            let addr = format!(
+                "127.0.0.1:{}",
+                shared.listen.proxy_port.load(Ordering::SeqCst)
+            );
             let listener = TcpListener::bind(&addr);
             match listener {
                 Ok(l) => {
@@ -64,12 +67,15 @@ pub fn start_proxy(shared: Arc<Shared>) {
                     // so whoever reads `proxy_port` reaches this listener.
                     let addr = match l.local_addr() {
                         Ok(bound) => {
-                            shared.proxy_port.store(bound.port(), Ordering::SeqCst);
+                            shared
+                                .listen
+                                .proxy_port
+                                .store(bound.port(), Ordering::SeqCst);
                             bound.to_string()
                         }
                         Err(_) => addr,
                     };
-                    shared.listener_running.store(true, Ordering::SeqCst);
+                    shared.listen.running.store(true, Ordering::SeqCst);
                     shared.log(&format!(
                         "Proxy listener started on {addr}, intercept is {}",
                         {
@@ -89,7 +95,7 @@ pub fn start_proxy(shared: Arc<Shared>) {
                         shared.log("Proxy readiness unavailable; using polling fallback");
                     }
                     loop {
-                        if shared.listener_restart.load(Ordering::SeqCst) {
+                        if shared.listen.restart.load(Ordering::SeqCst) {
                             break;
                         }
                         match l.accept() {
@@ -115,12 +121,12 @@ pub fn start_proxy(shared: Arc<Shared>) {
                             Err(_) => continue,
                         }
                     }
-                    shared.listener_running.store(false, Ordering::SeqCst);
+                    shared.listen.running.store(false, Ordering::SeqCst);
                     shared.log("Proxy listener stopped for restart");
                     // fall through and rebind below (flag cleared at loop top via check)
                 }
                 Err(e) => {
-                    shared.listener_running.store(false, Ordering::SeqCst);
+                    shared.listen.running.store(false, Ordering::SeqCst);
                     shared.log(&format!(
                         "Proxy listener bind failed on {addr}: {e}; waiting for restart command"
                     ));
@@ -133,7 +139,7 @@ pub fn start_proxy(shared: Arc<Shared>) {
                         ),
                     );
                     // wait for a restart command instead of exiting
-                    while !shared.listener_restart.load(Ordering::SeqCst) {
+                    while !shared.listen.restart.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(500));
                     }
                 }
@@ -163,13 +169,13 @@ pub fn set_listeners(shared: &Arc<Shared>, specs: Vec<ListenerSpec>) -> Result<(
             });
         }
     }
-    *shared.listeners.lock() = specs
+    *shared.listen.all.lock() = specs
         .into_iter()
         .map(|s| Arc::new(ListenerState::new(s)))
         .collect();
     // Bump the generation so the supervisor spawns workers for the new set and
     // the old workers exit. History and in-flight connections are untouched.
-    shared.listener_generation.fetch_add(1, Ordering::SeqCst);
+    shared.listen.generation.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
 
@@ -177,7 +183,8 @@ pub fn set_listeners(shared: &Arc<Shared>, specs: Vec<ListenerSpec>) -> Result<(
 /// `set_listeners`.
 pub fn listener_specs(shared: &Arc<Shared>) -> Vec<ListenerSpec> {
     shared
-        .listeners
+        .listen
+        .all
         .lock()
         .iter()
         .map(|l| ListenerSpec {
@@ -192,21 +199,22 @@ pub fn listener_specs(shared: &Arc<Shared>) -> Vec<ListenerSpec> {
 pub fn listener_supports_http2(shared: &Shared, port: Option<u16>) -> bool {
     let extra = port.and_then(|p| {
         shared
-            .listeners
+            .listen
+            .all
             .lock()
             .iter()
             .find(|l| l.spec.port == p)
             .map(|l| l.http2.load(Ordering::SeqCst))
     });
-    extra.unwrap_or_else(|| shared.listener_http2.load(Ordering::SeqCst))
+    extra.unwrap_or_else(|| shared.listen.http2.load(Ordering::SeqCst))
 }
 
 /// Set "Support HTTP/2" of the listener shown at `row` of the listener
 /// table (0 = primary, 1.. = extra listeners).
 pub fn set_listener_http2(shared: &Shared, row: usize, on: bool) {
     if row == 0 {
-        shared.listener_http2.store(on, Ordering::SeqCst);
-    } else if let Some(l) = shared.listeners.lock().get(row - 1) {
+        shared.listen.http2.store(on, Ordering::SeqCst);
+    } else if let Some(l) = shared.listen.all.lock().get(row - 1) {
         l.http2.store(on, Ordering::SeqCst);
     }
 }
@@ -215,11 +223,14 @@ pub fn set_listener_http2(shared: &Shared, row: usize, on: bool) {
 /// (address, running, last error).
 pub fn listener_status(shared: &Arc<Shared>) -> Vec<(String, bool, Option<String>)> {
     let mut out = vec![(
-        format!("127.0.0.1:{}", shared.proxy_port.load(Ordering::SeqCst)),
-        shared.listener_running.load(Ordering::SeqCst),
+        format!(
+            "127.0.0.1:{}",
+            shared.listen.proxy_port.load(Ordering::SeqCst)
+        ),
+        shared.listen.running.load(Ordering::SeqCst),
         None,
     )];
-    for l in shared.listeners.lock().iter() {
+    for l in shared.listen.all.lock().iter() {
         out.push((
             format!("{}:{}", l.spec.bind, l.spec.port),
             l.running.load(Ordering::SeqCst),
@@ -231,7 +242,7 @@ pub fn listener_status(shared: &Arc<Shared>) -> Vec<(String, bool, Option<String
 
 pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u64) {
     loop {
-        if shared.listener_generation.load(Ordering::SeqCst) != r#gen {
+        if shared.listen.generation.load(Ordering::SeqCst) != r#gen {
             break;
         }
         let addr = format!("{}:{}", state.spec.bind, state.spec.port);
@@ -242,7 +253,7 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                 *state.error.lock() = None;
                 shared.log(&format!("Proxy listener started on {addr}"));
                 loop {
-                    if shared.listener_generation.load(Ordering::SeqCst) != r#gen {
+                    if shared.listen.generation.load(Ordering::SeqCst) != r#gen {
                         break;
                     }
                     match l.accept() {
@@ -271,7 +282,7 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                     format!("Listener {addr} failed: {e}"),
                 );
                 // Wait for a configuration change before retrying.
-                while shared.listener_generation.load(Ordering::SeqCst) == r#gen {
+                while shared.listen.generation.load(Ordering::SeqCst) == r#gen {
                     std::thread::sleep(Duration::from_millis(500));
                 }
             }
@@ -286,10 +297,10 @@ pub fn start_extra_listeners(shared: Arc<Shared>) {
     crate::util::spawn_contained("net", move || {
         let mut spawned_gen = u64::MAX;
         loop {
-            let r#gen = shared.listener_generation.load(Ordering::SeqCst);
+            let r#gen = shared.listen.generation.load(Ordering::SeqCst);
             if r#gen != spawned_gen {
                 spawned_gen = r#gen;
-                let specs: Vec<Arc<ListenerState>> = shared.listeners.lock().clone();
+                let specs: Vec<Arc<ListenerState>> = shared.listen.all.lock().clone();
                 for st in specs {
                     let sh = shared.clone();
                     crate::util::spawn_contained("net", move || listener_worker(sh, st, r#gen));
@@ -313,9 +324,9 @@ pub fn spawn_connection(shared: Arc<Shared>, mut stream: TcpStream) {
 
 /// Reserve a connection slot; on refusal answer 503 and say so.
 pub fn stream_limit_check(shared: &Shared, stream: &mut TcpStream, limit: usize) -> bool {
-    let taken = shared.active_connections.fetch_add(1, Ordering::SeqCst);
+    let taken = shared.conn.active.fetch_add(1, Ordering::SeqCst);
     if taken >= limit {
-        shared.active_connections.fetch_sub(1, Ordering::SeqCst);
+        shared.conn.active.fetch_sub(1, Ordering::SeqCst);
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
         let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 39\r\n\r\nWebProbe: too many connections at once");
         return false;
@@ -333,7 +344,7 @@ pub fn spawn_connection_limited(shared: Arc<Shared>, admitted: bool, stream: Tcp
     struct Slot(Arc<Shared>);
     impl Drop for Slot {
         fn drop(&mut self) {
-            self.0.active_connections.fetch_sub(1, Ordering::SeqCst);
+            self.0.conn.active.fetch_sub(1, Ordering::SeqCst);
         }
     }
     let counter = shared.clone();
@@ -345,7 +356,7 @@ pub fn spawn_connection_limited(shared: Arc<Shared>, admitted: bool, stream: Tcp
         });
     if spawned.is_err() {
         // The closure (and its slot) was never run.
-        counter.active_connections.fetch_sub(1, Ordering::SeqCst);
+        counter.conn.active.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -356,13 +367,13 @@ pub fn spawn_connection_limited(shared: Arc<Shared>, admitted: bool, stream: Tcp
 pub fn listener_port(shared: &Shared) -> u16 {
     LISTENER_PORT
         .with(|p| p.get())
-        .unwrap_or_else(|| shared.proxy_port.load(Ordering::SeqCst))
+        .unwrap_or_else(|| shared.listen.proxy_port.load(Ordering::SeqCst))
 }
 
 pub fn upstream_target(shared: &Shared, host: &str, port: u16) -> (String, u16) {
     LISTENER_PORT
         .with(|p| p.get())
-        .and_then(|lp| shared.listener_redirects.lock().get(&lp).cloned())
+        .and_then(|lp| shared.listen.redirects.lock().get(&lp).cloned())
         .unwrap_or_else(|| (host.to_string(), port))
 }
 
@@ -1029,7 +1040,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     if let Some(resp) = crate::setup_page::local_response(
         &host,
         &path_of(&parts),
-        shared.proxy_port.load(Ordering::SeqCst),
+        shared.listen.proxy_port.load(Ordering::SeqCst),
         shared.mitm.ca_pem(),
         &shared.mitm.ca_der(),
     ) {

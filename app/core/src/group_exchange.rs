@@ -99,7 +99,7 @@ pub(crate) fn open_conn(
     http2: bool,
 ) -> Result<UpstreamConn, ConnectError> {
     let config = shared.upstream_for(host);
-    shared.conns_opened.fetch_add(1, Ordering::SeqCst);
+    shared.conn.opened.fetch_add(1, Ordering::SeqCst);
     let tcp = if https {
         crate::upstream::connect_tls_target(&config, host, port)?
     } else {

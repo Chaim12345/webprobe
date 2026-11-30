@@ -82,7 +82,7 @@ fn source_http_proxy_uses_absolute_form_without_connect_for_both_h1_modes() {
                 .unwrap()
                 .starts_with(b"GET http://target.invalid:8081/resource HTTP/1.1\r\n")
         );
-        assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+        assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
     }
 }
 
@@ -232,7 +232,7 @@ fn source_cancel_before_first_item_has_no_connection_or_callback() {
             )),
             SequenceEnd::Cancelled(0)
         );
-        assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 0);
+        assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 0);
     }
 }
 
@@ -343,7 +343,7 @@ fn source_session_failure_is_not_silently_replaced_by_original_request() {
             .contains("session validation")
     );
     // Only the failed session probe opened a socket, not a second original send.
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -463,7 +463,7 @@ fn exchange_error_retires_group_socket_without_second_send_or_reconnect() {
                 .unwrap()
                 .contains("closed the group's connection")
         );
-        assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+        assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
         server.join().unwrap();
     }
 }
@@ -525,6 +525,6 @@ fn timed_out_partial_response_poisons_socket_and_next_item_cannot_write_or_recon
     assert!(connection.as_ref().unwrap().is_err());
     let second = exchange_single(&mut connection, &shared, &item, &wire).unwrap_err();
     assert!(second.contains("unavailable after an exchange error"));
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
     server.join().unwrap();
 }

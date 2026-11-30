@@ -11,10 +11,10 @@ fn main() {
         let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = reservation.local_addr().unwrap().port();
         drop(reservation);
-        shared.proxy_port.store(port, Ordering::SeqCst);
+        shared.listen.proxy_port.store(port, Ordering::SeqCst);
         net::start_proxy(shared.clone());
         let start = std::time::Instant::now();
-        while !shared.listener_running.load(Ordering::SeqCst) {
+        while !shared.listen.running.load(Ordering::SeqCst) {
             assert!(start.elapsed().as_secs() < 5, "proxy start timed out");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }

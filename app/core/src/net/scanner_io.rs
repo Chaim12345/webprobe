@@ -60,7 +60,7 @@ pub(crate) fn permit(_shared: &Shared) -> Option<BudgetedExecution> {
 pub(crate) fn supported(shared: &Shared, host: &str, sink: bool) -> Result<(), BudgetError> {
     if sink
         || shared.upstream_for(host).kind != crate::upstream::UpstreamKind::None
-        || shared.h2c_upgrade.load(Ordering::SeqCst)
+        || shared.conn.h2c_upgrade.load(Ordering::SeqCst)
         || H2_CHOICE.with(|c| c.get().is_some_and(|c| c.want_h2 == Some(true)))
         || !shared.streaming.lock().urls.is_empty()
         || !shared.cookie_jar.lock().cookies.is_empty()
@@ -187,7 +187,7 @@ pub(crate) fn exchange(
                 .ledger()
                 .remaining(Duration::from_millis(CONNECT_TIMEOUT_MS))
                 .map_err(|e| format!("connect time: {e:?}"))?;
-            shared.conns_opened.fetch_add(1, Ordering::SeqCst);
+            shared.conn.opened.fetch_add(1, Ordering::SeqCst);
             if let Ok(stream) = TcpStream::connect_timeout(&address, left) {
                 connected = Some(stream);
                 break;
@@ -875,7 +875,7 @@ mod tests {
                             );
                         }
                         2 => {
-                            shared.h2c_upgrade.store(true, Ordering::SeqCst);
+                            shared.conn.h2c_upgrade.store(true, Ordering::SeqCst);
                             let _ = send_raw(
                                 &shared,
                                 "127.0.0.1",

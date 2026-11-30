@@ -17,11 +17,11 @@ fn proxy() -> Arc<Shared> {
     // Port 0: the listener takes a free port itself and publishes it.
     // Picking one here and releasing it for the listener to bind later
     // let another process take it in between ("proxy did not start").
-    shared.proxy_port.store(0, Ordering::SeqCst);
+    shared.listen.proxy_port.store(0, Ordering::SeqCst);
     crate::net::start_proxy(shared.clone());
     for _ in 0..500 {
-        if shared.listener_running.load(Ordering::SeqCst) {
-            assert_ne!(shared.proxy_port.load(Ordering::SeqCst), 0);
+        if shared.listen.running.load(Ordering::SeqCst) {
+            assert_ne!(shared.listen.proxy_port.load(Ordering::SeqCst), 0);
             return shared;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -86,7 +86,7 @@ fn server(
 
 fn client(shared: &Shared, port: u16, path: &str) -> BufReader<TcpStream> {
     let mut c =
-        TcpStream::connect(("127.0.0.1", shared.proxy_port.load(Ordering::SeqCst))).unwrap();
+        TcpStream::connect(("127.0.0.1", shared.listen.proxy_port.load(Ordering::SeqCst))).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     write!(
         c,

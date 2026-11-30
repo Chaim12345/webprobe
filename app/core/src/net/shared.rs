@@ -12,9 +12,6 @@ pub struct Shared {
     pub queue: Mutex<Vec<InterceptItem>>,
     pub history: crate::history::ProxyHistory,
     pub events: Mutex<Vec<String>>,
-    /// Attempt an h2c upgrade on direct cleartext connections. Off by default:
-    /// Burp never does it and Node servers drop the socket (WEBPROBE_H2C=1).
-    pub h2c_upgrade: AtomicBool,
     /// Dashboard task 1, "Live passive crawl from Proxy": while on, links in
     /// proxied responses are added to the site map as unrequested items.
     pub crawl_capture: AtomicBool,
@@ -36,15 +33,10 @@ pub struct Shared {
     /// Crawler / site-map-only items: they are not Proxy history rows, so they
     /// number on their own. The Target site map keys rows by (kind, id).
     pub next_crawl_id: AtomicU64,
-    pub proxy_port: std::sync::atomic::AtomicU16,
     /// The private listener of the embedded browser (0 until first opened).
     /// Browsers opened from WebProbe (main pid, profile dir), closed on exit.
     pub browsers: Mutex<Vec<(u32, String)>>,
     pub issues: Mutex<Vec<webprobe_support::issues::ScanIssue>>,
-    /// The primary listener's "Support HTTP/2" (ProjectDefaults.json
-    /// request_listeners[].enable_http2, default on): ALPN offers h2 to
-    /// HTTPS clients. Extra listeners have their own (`ListenerState`).
-    pub listener_http2: AtomicBool,
     /// Streaming responses (Settings > Network > HTTP; R-06).
     pub streaming: Mutex<crate::streaming::StreamSettings>,
     /// The Organizer's items (shared, so extensions can add and read them).
@@ -66,8 +58,6 @@ pub struct Shared {
     pub passive: crate::passive_state::PassiveState,
     /// Repeater: send in flight, its generation, status line, tab ids.
     pub rep: crate::repeater_run::RepeaterRun,
-    /// Client connections being handled right now (see `MAX_CONNECTIONS`).
-    pub active_connections: AtomicUsize,
     /// The scan task queue (`tasks.rs`).
     pub tasks: Mutex<Vec<webprobe_support::tasks::ScanTask>>,
     pub next_task_id: AtomicU64,
@@ -105,6 +95,10 @@ pub struct Shared {
     /// each tool stores its own state type here (keeps `Shared` free of
     /// tool-module types).
     pub tool_state: ToolState,
+    /// Upstream connection behaviour and counters: keep-alive, h2c upgrade, open and pooled connections.
+    pub conn: ConnState,
+    /// The proxy listeners: their specs, running and restart flags, and the default port.
+    pub listen: ListenState,
     /// WebSocket history, rules, interception switches and live sockets.
     pub ws: WsState,
     /// Diff-count state for the history table ("Diff count", burp.Zxwu.java:56).
@@ -127,21 +121,12 @@ pub struct Shared {
     /// Which requests the Intercept tab holds (Burp's request interception
     /// rules table).
     pub intercept_rules: Mutex<crate::intercept_rules::CompiledInterceptRules>,
-    /// Burp's listener "Redirect to host / port": requests arriving on the
-    /// listener with this port all go to the given host and port, whatever
-    /// host they name.
-    pub listener_redirects: Mutex<std::collections::HashMap<u16, (String, u16)>>,
     /// Monotonic counter of proxied messages, for the status bar's activity read.
     pub messages: std::sync::atomic::AtomicUsize,
     /// Upstream direct/HTTP/SOCKS routing configuration.
     pub upstream: Mutex<crate::upstream::UpstreamConfig>,
     /// Per-destination upstream proxy rules, checked before `upstream`.
     pub upstream_rules: Mutex<Vec<crate::upstream::UpstreamRule>>,
-    pub listener_running: AtomicBool,
-    pub listener_restart: AtomicBool,
-    /// `http.http1.enable_keep_alive` (ProjectDefaults.json): off by default,
-    /// matching the original's outgoing suite requests.
-    pub keep_alive: AtomicBool,
     /// Hosts whose HTTPS traffic is passed through without MITM (SSL pass-through).
     /// Exact names or `*.example.com` wildcards.
     pub tls_bypass: Mutex<Vec<String>>,
@@ -157,12 +142,6 @@ pub struct Shared {
     pub(crate) h2_pool: Mutex<
         std::collections::HashMap<super::conn_reuse::H2PoolKey, crate::h2::Conn<UpstreamConn>>,
     >,
-    /// Extra proxy listeners beyond the primary one (bind address + port).
-    pub listeners: Mutex<Vec<Arc<ListenerState>>>,
-    /// Bumped whenever the listener set changes; workers watch it.
-    pub listener_generation: AtomicU64,
-    pub conns_opened: AtomicUsize,
-    pub pool_hits: AtomicUsize,
 }
 
 /// Minimum gap between front-end wake-ups (see [`Shared::wake`]).
@@ -217,11 +196,6 @@ impl Shared {
             crawl_capture: AtomicBool::new(true),
             site_links: Mutex::new(std::collections::BTreeSet::new()),
             crawl_items: Default::default(),
-            h2c_upgrade: AtomicBool::new(
-                std::env::var("WEBPROBE_H2C")
-                    .map(|v| v == "1")
-                    .unwrap_or(false),
-            ),
             repeaters: Mutex::new(vec![RepTab {
                 id: 1,
                 name: "1".into(),
@@ -252,10 +226,8 @@ impl Shared {
             next_issue_id: AtomicU64::new(1),
             next_queue_id: AtomicU64::new(1),
             next_crawl_id: AtomicU64::new(1),
-            proxy_port: std::sync::atomic::AtomicU16::new(8080),
             browsers: Mutex::new(Vec::new()),
             issues: Mutex::new(Vec::new()),
-            listener_http2: AtomicBool::new(true),
             streaming: Mutex::new(crate::streaming::StreamSettings::default()),
             organizer: Mutex::new(crate::organizer::Organizer::new()),
             tool_sends: Mutex::new(Vec::new()),
@@ -266,7 +238,6 @@ impl Shared {
             passive: Default::default(),
             rep: Default::default(),
             scan_enabled: AtomicBool::new(true),
-            active_connections: AtomicUsize::new(0),
             tasks: Mutex::new(Vec::new()),
             next_task_id: AtomicU64::new(1),
             waker: Mutex::new(None),
@@ -284,6 +255,8 @@ impl Shared {
             browser_recovery: BrowserRecovery::default(),
             macros: Mutex::new(Vec::new()),
             ws: WsState::default(),
+            listen: ListenState::default(),
+            conn: ConnState::default(),
             tool_state: ToolState::new(),
             diff_tracker: Mutex::new(DiffTracker::default()),
             ext_hooks: Mutex::new(Box::new(NoExtHooks)),
@@ -293,12 +266,8 @@ impl Shared {
             intercept_rules: Mutex::new(crate::intercept_rules::CompiledInterceptRules::new(
                 crate::intercept_rules::defaults(),
             )),
-            listener_redirects: Mutex::new(std::collections::HashMap::new()),
             upstream: Mutex::new(crate::upstream::UpstreamConfig::default()),
             upstream_rules: Mutex::new(Vec::new()),
-            listener_running: AtomicBool::new(false),
-            listener_restart: AtomicBool::new(false),
-            keep_alive: AtomicBool::new(false),
             tls_bypass: Mutex::new(Vec::new()),
             client_certs: Mutex::new(Vec::new()),
             tls_roots: Mutex::new(rustls::RootCertStore::from_iter(
@@ -307,10 +276,6 @@ impl Shared {
             pool: Mutex::new(std::collections::HashMap::new()),
             tls_pool: Mutex::new(std::collections::HashMap::new()),
             h2_pool: Mutex::new(std::collections::HashMap::new()),
-            listeners: Mutex::new(Vec::new()),
-            listener_generation: AtomicU64::new(0),
-            conns_opened: AtomicUsize::new(0),
-            pool_hits: AtomicUsize::new(0),
         })
     }
 

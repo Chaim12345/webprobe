@@ -513,10 +513,10 @@ fn proxy(mut args: Vec<String>) {
         }
     }
     *webprobe_core::burp_config::api_state(&shared).config.lock() = api;
-    shared.proxy_port.store(port, Ordering::SeqCst);
+    shared.listen.proxy_port.store(port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
     let started = Instant::now();
-    while !shared.listener_running.load(Ordering::SeqCst) {
+    while !shared.listen.running.load(Ordering::SeqCst) {
         if started.elapsed() > Duration::from_secs(5) {
             eprintln!("could not listen on 127.0.0.1:{port}");
             std::process::exit(1);

@@ -3044,7 +3044,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         redirects: {
             let mut v: Vec<(u16, String, u16)> = app
                 .shared
-                .listener_redirects
+                .listen
+                .redirects
                 .lock()
                 .iter()
                 .map(|(lp, (h, p))| (*lp, h.clone(), *p))
@@ -3055,7 +3056,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         response_rules: Some(app.shared.response_rules.lock().rules().clone()),
         tls_pass_through: app.shared.tls_bypass.lock().clone(),
         streaming_responses: app.shared.streaming.lock().clone(),
-        listener_http2: app.shared.listener_http2.load(Ordering::SeqCst),
+        listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
         http2_enabled: webprobe_core::scan_config::shared_config(&app.shared)
             .lock()
             .http
@@ -3091,7 +3092,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         websockets: locked_websockets,
         upstream: locked_upstream,
         upstream_rules: locked_upstream_rules,
-        listener_port: app.shared.proxy_port.load(Ordering::SeqCst),
+        listener_port: app.shared.listen.proxy_port.load(Ordering::SeqCst),
         appearance: {
             let (palette, density, font_scale) = crate::theme::appearance();
             project::Appearance {
@@ -3368,12 +3369,13 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     // An explicit WEBPROBE_PORT (QA runs, a second instance) wins
     // over the port saved in the project.
     if std::env::var_os("WEBPROBE_PORT").is_none()
-        && data.listener_port != app.shared.proxy_port.load(Ordering::SeqCst)
+        && data.listener_port != app.shared.listen.proxy_port.load(Ordering::SeqCst)
     {
         app.shared
+            .listen
             .proxy_port
             .store(data.listener_port, Ordering::SeqCst);
-        app.shared.listener_restart.store(true, Ordering::SeqCst);
+        app.shared.listen.restart.store(true, Ordering::SeqCst);
     }
     // M-05: apply the persisted appearance.
     crate::theme::set_appearance(
@@ -3502,7 +3504,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .store(data.proxy.ws_intercept_client, Ordering::SeqCst);
     *app.shared.streaming.lock() = data.proxy.streaming_responses.clone();
     app.shared
-        .listener_http2
+        .listen
+        .http2
         .store(data.proxy.listener_http2, Ordering::SeqCst);
     webprobe_core::scan_config::shared_config(&app.shared)
         .lock()
@@ -3530,7 +3533,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         data.proxy.response_rules.clone().unwrap_or_default(),
     );
     *app.shared.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
-    *app.shared.listener_redirects.lock() = data
+    *app.shared.listen.redirects.lock() = data
         .proxy
         .redirects
         .iter()
@@ -3764,8 +3767,8 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if ui.button("Save project options").clicked() {
             let listener = webprobe_core::burp_config::ProxyListener {
-                port: app.shared.proxy_port.load(Ordering::SeqCst),
-                running: app.shared.listener_running.load(Ordering::SeqCst),
+                port: app.shared.listen.proxy_port.load(Ordering::SeqCst),
+                running: app.shared.listen.running.load(Ordering::SeqCst),
                 ..Default::default()
             };
             let http = webprobe_core::burp_config::HttpOptions {
@@ -3805,7 +3808,7 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         &mut http,
                         &mut notes,
                     );
-                    app.shared.proxy_port.store(listener.port, Ordering::SeqCst);
+                    app.shared.listen.proxy_port.store(listener.port, Ordering::SeqCst);
                     webprobe_core::scan_config::shared_config(&app.shared)
                         .lock()
                         .http

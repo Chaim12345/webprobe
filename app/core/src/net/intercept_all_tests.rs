@@ -120,11 +120,11 @@ fn matching_responses_are_held_and_forwarded_edited() {
         .local_addr()
         .unwrap()
         .port();
-    shared.proxy_port.store(pport, Ordering::SeqCst);
+    shared.listen.proxy_port.store(pport, Ordering::SeqCst);
     shared.intercept_on.store(true, Ordering::SeqCst);
     shared.response_rules.lock().update(|r| r.enabled = true);
     start_proxy(shared.clone());
-    while !shared.listener_running.load(Ordering::SeqCst) {
+    while !shared.listen.running.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(10));
     }
     let client = std::thread::spawn(move || {

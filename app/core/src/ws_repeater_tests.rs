@@ -682,10 +682,10 @@ fn proxy() -> Arc<Shared> {
         .local_addr()
         .unwrap()
         .port();
-    shared.proxy_port.store(port, Ordering::SeqCst);
+    shared.listen.proxy_port.store(port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
     eventually("the proxy listener", || {
-        shared.listener_running.load(Ordering::SeqCst)
+        shared.listen.running.load(Ordering::SeqCst)
     });
     shared
 }
@@ -695,7 +695,7 @@ fn attached_session_reaches_the_server_and_the_client_through_the_live_relay() {
     let srv = ws_server(101, vec![]);
     let shared = proxy();
     let mut client =
-        TcpStream::connect(("127.0.0.1", shared.proxy_port.load(Ordering::SeqCst))).unwrap();
+        TcpStream::connect(("127.0.0.1", shared.listen.proxy_port.load(Ordering::SeqCst))).unwrap();
     client
         .set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
