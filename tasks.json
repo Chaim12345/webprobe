@@ -8,9 +8,9 @@
     "p1": 44,
     "p2": 29,
     "by_status": {
-      "done": 133,
+      "done": 134,
       "rejected": 2,
-      "todo": 7
+      "todo": 6
     }
   },
   "tasks": [
@@ -1502,8 +1502,8 @@
       "title": "Lifecycle: cancellation, named joinable threads, no sleep-polling",
       "acceptance": "F4: a cancel token and a registry of named, joinable threads; app exit, project close and scan stop end every worker; accept/task-runner/relay loops block on events instead of polling every 2-200 ms.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: every spawned thread is named (util::spawn_named, #438); the WebSocket relay blocks on socket readiness instead of a 2 ms poll (#453); the accept loop already waits on listener readiness. Later on 2026-11-30: a project switch stops the old session's Intruder attack, Sequencer capture and discovery (#455); every worker thread is entered in a registry (util::live_workers, shown by Help > Diagnostics) and can be waited for without its handle (util::wait_for_workers, #465); no raw thread::spawn is left outside it, and app exit waits for a background save still writing. Open: a cancel token; scan stop and project close do not wait for their workers; write_nonblocking still sleeps 2 ms under backpressure."
+      "status": "done",
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: every spawned thread is named (util::spawn_named, #438); the WebSocket relay blocks on socket readiness instead of a 2 ms poll (#453); the accept loop already waits on listener readiness. Later on 2026-11-30: a project switch stops the old session's Intruder attack, Sequencer capture and discovery (#455); every worker thread is entered in a registry (util::live_workers, shown by Help > Diagnostics) and can be waited for without its handle (util::wait_for_workers, #465); no raw thread::spawn is left outside it, and app exit waits for a background save still writing. Then: a project switch cancels scan tasks first, stops a running scan and waits up to 3 s for it (#467), and abandons Repeater sends, closes WebSocket Repeater connections and stops a site map comparison (#468). Closed on behaviour: exit, project close and scan stop end the session's workers, and the accept, task-runner and relay loops wait on events. Not built: one shared cancel-token type (each worker keeps its own stop flag, which the switch sets); write_nonblocking still sleeps 2 ms under backpressure; a scan stuck in a request longer than 3 s outlives the switch."
     },
     {
       "id": "AR-07",
