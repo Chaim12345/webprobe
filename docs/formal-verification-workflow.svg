@@ -1,43 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
-<title id="title">WebProbe formal verification workflow</title><desc id="desc">A workflow from implementation to an abstract TLA plus model, exhaustive model checking, invariant or counterexample, and a feedback loop, with an assurance ladder.</desc>
-<defs>
- <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#07172c"/><stop offset="1" stop-color="#101d3d"/></linearGradient>
- <linearGradient id="cyan" x2="1"><stop stop-color="#0d4263"/><stop offset="1" stop-color="#0b2d49"/></linearGradient>
- <linearGradient id="purple" x2="1"><stop stop-color="#35265e"/><stop offset="1" stop-color="#1a2148"/></linearGradient>
- <filter id="glow"><feGaussianBlur stdDeviation="7" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
- <marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#55b8ff"/></marker>
-</defs>
-<rect width="1600" height="900" rx="30" fill="url(#bg)"/>
-<circle cx="1450" cy="80" r="240" fill="#174a78" opacity=".12"/><circle cx="110" cy="800" r="260" fill="#0e8caa" opacity=".08"/>
-<text x="72" y="90" fill="#f3f7ff" font-family="Inter,Arial,sans-serif" font-size="48" font-weight="800">WebProbe × Formal Verification</text>
-<text x="75" y="137" fill="#9bb7d6" font-family="Inter,Arial,sans-serif" font-size="23">Model the promises. Explore every interleaving. Turn counterexamples into regression tests.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="t d">
+<title id="t">WebProbe: prove the behavior, compete on parity</title><desc id="d">Burp feature workflows are compared against WebProbe, tested in labs, modeled where stateful, and protected with CI.</desc>
+<defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#071629"/><stop offset="1" stop-color="#17274b"/></linearGradient><linearGradient id="b" x2="1"><stop stop-color="#123c60"/><stop offset="1" stop-color="#0d2945"/></linearGradient><marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#66c8ff"/></marker></defs>
+<rect width="1600" height="900" rx="28" fill="url(#bg)"/><circle cx="1440" cy="70" r="260" fill="#2478b7" opacity=".10"/>
 <g font-family="Inter,Arial,sans-serif">
- <rect x="65" y="220" width="315" height="360" rx="22" fill="#0b2745" stroke="#2789d8" stroke-width="3"/>
- <text x="222" y="270" text-anchor="middle" fill="#e9f5ff" font-size="28" font-weight="700">WebProbe code</text>
- <text x="100" y="330" fill="#9bdcff" font-size="21">Rust components</text>
- <g fill="#d8e8fa" font-size="21"><text x="110" y="385">• Scheduler / workers</text><text x="110" y="430">• Request budgets</text><text x="110" y="475">• Cancellation / retries</text><text x="110" y="520">• Auth &amp; session boundaries</text></g>
- <text x="222" y="558" text-anchor="middle" fill="#84a8ca" font-size="17">Concrete implementation</text>
- <path d="M390 400H465" stroke="#55b8ff" stroke-width="6" marker-end="url(#arr)"/>
- <rect x="485" y="220" width="315" height="360" rx="22" fill="url(#cyan)" stroke="#22c6d2" stroke-width="3"/>
- <text x="642" y="270" text-anchor="middle" fill="#e9ffff" font-size="28" font-weight="700">TLA+ specification</text>
- <rect x="575" y="310" width="135" height="85" rx="12" fill="#09263b" stroke="#5adce5" stroke-width="2"/>
- <text x="642" y="364" text-anchor="middle" fill="#d8fbff" font-size="34" font-weight="700">TLA+</text>
- <g fill="#d4f7fb" font-size="21"><text x="525" y="445">• State variables</text><text x="525" y="490">• Actions / transitions</text><text x="525" y="535">• Invariants / properties</text></g>
- <path d="M810 400H885" stroke="#55b8ff" stroke-width="6" marker-end="url(#arr)"/>
- <rect x="905" y="220" width="315" height="360" rx="22" fill="url(#purple)" stroke="#9877ff" stroke-width="3"/>
- <text x="1062" y="270" text-anchor="middle" fill="#f2ecff" font-size="28" font-weight="700">everystate</text>
- <g stroke="#bba7ff" stroke-width="3" fill="#28205a"><path d="M1062 330L1005 390M1062 330L1119 390M1005 390L970 450M1005 390L1040 450M1119 390L1084 450M1119 390L1155 450"/></g>
- <g fill="#bdaaff"><circle cx="1062" cy="330" r="12"/><circle cx="1005" cy="390" r="12"/><circle cx="1119" cy="390" r="12"/><circle cx="970" cy="450" r="12"/><circle cx="1040" cy="450" r="12"/><circle cx="1084" cy="450" r="12"/><circle cx="1155" cy="450" r="12"/></g>
- <text x="1062" y="510" text-anchor="middle" fill="#e5ddff" font-size="20">Explore reachable states</text><text x="1062" y="542" text-anchor="middle" fill="#e5ddff" font-size="20">Find violating traces</text>
- <path d="M1230 350H1280" stroke="#55b8ff" stroke-width="5" marker-end="url(#arr)"/>
- <rect x="1300" y="235" width="240" height="135" rx="18" fill="#073c32" stroke="#30d99a" stroke-width="3"/>
- <text x="1420" y="285" text-anchor="middle" fill="#a5ffd9" font-size="24" font-weight="700">Invariant holds</text><text x="1420" y="325" text-anchor="middle" fill="#d4ffed" font-size="18">within this model</text>
- <rect x="1300" y="405" width="240" height="135" rx="18" fill="#461f2a" stroke="#ff6477" stroke-width="3"/>
- <text x="1420" y="455" text-anchor="middle" fill="#ffb7c1" font-size="24" font-weight="700">Counterexample</text><text x="1420" y="495" text-anchor="middle" fill="#ffe0e4" font-size="18">Reproducible trace</text>
- <path d="M1420 550V630H800V680" fill="none" stroke="#8cbce8" stroke-width="4" marker-end="url(#arr)"/>
- <rect x="300" y="680" width="1000" height="130" rx="22" fill="#102b49" stroke="#3e8ec5" stroke-width="2"/>
- <text x="800" y="730" text-anchor="middle" fill="#f2f8ff" font-size="28" font-weight="700">Refine the model • fix the design • add a regression test • repeat</text>
- <text x="800" y="772" text-anchor="middle" fill="#9dbbd8" font-size="20">Then connect real executions to the specification with trace conformance.</text>
- <rect x="65" y="835" width="1475" height="42" rx="12" fill="#392e13" stroke="#e6b84b"/>
- <text x="800" y="864" text-anchor="middle" fill="#ffe6a3" font-size="19" font-weight="700">Important: a checked abstract model is not automatically a proof of the Rust implementation.</text>
+<text x="72" y="88" fill="#f3f7ff" font-size="49" font-weight="800">WebProbe: prove the behavior. Compete on parity.</text>
+<text x="75" y="132" fill="#a7c1df" font-size="23">A practical assurance strategy for becoming a credible Burp alternative</text>
+<rect x="65" y="205" width="340" height="390" rx="22" fill="url(#b)" stroke="#3c9be0" stroke-width="3"/>
+<text x="235" y="255" text-anchor="middle" fill="#eff8ff" font-size="29" font-weight="700">Burp workflows</text>
+<g fill="#d9edff" font-size="22"><text x="105" y="315">01  Scanner</text><text x="105" y="362">02  Proxy / HTTP history</text><text x="105" y="409">03  Repeater / Intruder</text><text x="105" y="456">04  Sequencer / OAST</text><text x="105" y="503">05  Montoya / BChecks</text><text x="105" y="550">06  Projects / reporting</text></g>
+<path d="M415 400H475" stroke="#66c8ff" stroke-width="5" marker-end="url(#a)"/>
+<rect x="495" y="205" width="320" height="390" rx="22" fill="#10394b" stroke="#29c6c9" stroke-width="3"/>
+<text x="655" y="255" text-anchor="middle" fill="#e9ffff" font-size="29" font-weight="700">Differential QA</text>
+<g fill="#d7f9fa" font-size="21"><text x="540" y="325">• Pinned Burp version</text><text x="540" y="375">• Same loopback fixture</text><text x="540" y="425">• Request / response diff</text><text x="540" y="475">• Evidence + reproduction</text><text x="540" y="525">• Capability scorecard</text></g>
+<path d="M825 400H885" stroke="#66c8ff" stroke-width="5" marker-end="url(#a)"/>
+<rect x="905" y="205" width="300" height="390" rx="22" fill="#302752" stroke="#a18aff" stroke-width="3"/>
+<text x="1055" y="255" text-anchor="middle" fill="#f4edff" font-size="29" font-weight="700">Formal assurance</text>
+<g fill="#e6dcff" font-size="21"><text x="950" y="325">• TLA+ state machines</text><text x="950" y="375">• everystate exploration</text><text x="950" y="425">• Safety / liveness</text><text x="950" y="475">• Counterexample traces</text><text x="950" y="525">• Trace conformance</text></g>
+<path d="M1215 400H1270" stroke="#66c8ff" stroke-width="5" marker-end="url(#a)"/>
+<rect x="1290" y="245" width="245" height="140" rx="18" fill="#0b4438" stroke="#39d7a0" stroke-width="3"/>
+<text x="1412" y="300" text-anchor="middle" fill="#b2ffe1" font-size="25" font-weight="700">CI protected</text><text x="1412" y="340" text-anchor="middle" fill="#e0fff1" font-size="19">Regression gates</text>
+<rect x="1290" y="420" width="245" height="140" rx="18" fill="#49232e" stroke="#ff7387" stroke-width="3"/>
+<text x="1412" y="475" text-anchor="middle" fill="#ffc2cc" font-size="24" font-weight="700">Gap found</text><text x="1412" y="515" text-anchor="middle" fill="#ffe8ec" font-size="19">Fix + retest</text>
+<path d="M1412 570V655H800V690" fill="none" stroke="#8abde9" stroke-width="4" marker-end="url(#a)"/>
+<rect x="240" y="690" width="1120" height="112" rx="20" fill="#102d4b" stroke="#438fca" stroke-width="2"/>
+<text x="800" y="738" text-anchor="middle" fill="#f2f8ff" font-size="27" font-weight="700">Implement → compare → model critical state → regress → publish evidence</text>
+<text x="800" y="777" text-anchor="middle" fill="#a7c2df" font-size="20">Parity proves the workflow matches. Formal methods prove selected state guarantees.</text>
+<rect x="65" y="830" width="1470" height="43" rx="10" fill="#3d3218" stroke="#e7bd56"/>
+<text x="800" y="859" text-anchor="middle" fill="#ffe8a8" font-size="19" font-weight="700">A checked model is not proof of the Rust implementation — and is never a substitute for Burp differential tests.</text>
 </g></svg>
