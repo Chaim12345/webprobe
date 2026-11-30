@@ -59,6 +59,7 @@ use webprobe_core::organizer;
 use webprobe_core::project;
 use webprobe_core::project_files;
 use webprobe_core::rest_api;
+mod project_io;
 mod project_start;
 mod proxy_settings;
 mod recovery;
@@ -406,7 +407,7 @@ impl eframe::App for App {
         webprobe_core::net::intercept_release_all(&self.shared, false);
         tools::close_launched_browsers(&self.shared);
         if autosave_enabled() && autosave_signature(self) != (0, 0, 0) {
-            let _ = tools::save_project(self, true);
+            let _ = project_io::save_project(self, true);
         }
         recovery::shutdown(self);
     }
@@ -426,10 +427,10 @@ impl eframe::App for App {
             let sig = autosave_signature(self);
             if sig != self.autosave_sig {
                 self.autosave_sig = sig;
-                tools::autosave_project(self);
+                project_io::autosave_project(self);
             }
         }
-        tools::drain_save_results(self);
+        project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
         feedback::drain(&mut self.toasts);
@@ -1225,7 +1226,7 @@ fn main() {
     // Repeater tabs and rules come back after a restart.
     // J-02: an unclean previous exit asks first (recovery::startup).
     if autosave_enabled() && recovery::startup(&mut app) {
-        tools::restore_project(&mut app, true);
+        project_io::restore_project(&mut app, true);
         // The command line is the later, explicit source: it wins over the
         // setting the project was saved with.
         if http_explicit {

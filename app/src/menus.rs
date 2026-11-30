@@ -41,7 +41,7 @@ pub fn save_project_copy(app: &mut App) {
     let original = app.project_path.clone();
     app.project_path = copy_path(&original);
     let target = app.project_path.clone();
-    let _ = crate::tools::save_project(app, true);
+    let _ = crate::project_io::save_project(app, true);
     app.project_path = original;
     if std::path::Path::new(&target).exists() {
         feedback::toast(Level::Success, format!("Project copy saved to {target}"));
@@ -64,7 +64,7 @@ pub fn project_window(app: &mut App, ctx: &egui::Context) {
     egui::Window::new("Project file").default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.label(RichText::new("Save the project to a file, or load (import) a project file into this session.").size(12.5).color(theme::ink_dim()));
         ui.add_space(4.0);
-        crate::tools::project_controls(app, ui);
+        crate::project_io::project_controls(app, ui);
     });
     ctx.data_mut(|d| d.insert_temp(id, open));
 }

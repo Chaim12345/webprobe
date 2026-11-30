@@ -11,7 +11,7 @@
 //! another WebProbe instance and is left alone.
 //!
 //! While the prompt is open quiet saves are redirected (`State::
-//! suppress_autosave`, tools::save_project) to a per-process temporary file,
+//! suppress_autosave`, project_io::save_project) to a per-process temporary file,
 //! so the minute timer and `on_exit` cannot overwrite the crashed project
 //! before the user chooses, and the new session is not lost either.
 //!
@@ -227,7 +227,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
         1 => {
             app.eng.recovery = None;
             app.eng.suppress_autosave = false;
-            crate::tools::restore_project(app, false);
+            crate::project_io::restore_project(app, false);
         }
         2 => {
             app.eng.recovery = None;

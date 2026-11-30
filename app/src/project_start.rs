@@ -35,7 +35,7 @@ fn save_current(app: &mut App) -> Result<(), String> {
     if std::env::var_os("WEBPROBE_NO_AUTOSAVE").is_some() {
         return Ok(());
     }
-    crate::tools::save_project(app, true)
+    crate::project_io::save_project(app, true)
         .map_err(|e| format!("the current project could not be saved ({e})"))
 }
 
@@ -51,7 +51,7 @@ pub fn open(app: &mut App, path: &str) -> Result<(), String> {
     save_current(app)?;
     let data = webprobe_core::project::load(p).map_err(|e| format!("{path}: {e}"))?;
     app.project_path = path.to_string();
-    crate::tools::apply_project(app, &data, true);
+    crate::project_io::apply_project(app, &data, true);
     after_switch(app, path, "Opened project");
     Ok(())
 }
@@ -133,14 +133,14 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
     };
     // A new project replaces the session, unlike settings import/defaults,
     // which deliberately keep traffic and tool contents.
-    crate::tools::apply_project(app, &webprobe_core::project::ProjectData::default(), true);
+    crate::project_io::apply_project(app, &webprobe_core::project::ProjectData::default(), true);
     // Cross-response passive state (password tracking) is per project.
     app.shared.passive.clear();
     app.project_path = target.clone();
     if path.is_some() {
         // The switch has happened, so a failed first save can only be
         // reported, not aborted.
-        let _ = crate::tools::save_project(app, true);
+        let _ = crate::project_io::save_project(app, true);
         after_switch(app, &target, "New project");
     } else {
         app.hist.cache_key.clear();

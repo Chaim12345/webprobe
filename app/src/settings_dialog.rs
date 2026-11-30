@@ -313,7 +313,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                 "The project is saved automatically every minute and on exit. Save it elsewhere or restore a saved file here.",
             );
             ui.add_space(4.0);
-            crate::tools::project_controls(app, ui);
+            crate::project_io::project_controls(app, ui);
         }
         SettingsPane::Extensions => crate::tools::extensions(app, ui),
         SettingsPane::ConfigurationLibrary => {
@@ -325,14 +325,14 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
 
 /// The project as data, built in memory by the same code that saves it.
 pub(crate) fn snapshot(app: &mut App) -> Result<crate::project::ProjectData, String> {
-    Ok(crate::tools::project_snapshot(app))
+    Ok(crate::project_io::project_snapshot(app))
 }
 
 /// Apply the settings in `data` to the running app through the same code that
 /// loads a project. Recorded traffic, issues, Repeater tabs and scan tasks
 /// are left alone, so nothing that arrived meanwhile is lost.
 pub(crate) fn install(app: &mut App, data: &crate::project::ProjectData) -> Result<(), String> {
-    crate::tools::apply_project(app, data, false);
+    crate::project_io::apply_project(app, data, false);
     Ok(())
 }
 
