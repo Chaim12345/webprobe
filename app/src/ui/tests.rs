@@ -1349,3 +1349,93 @@ fn organizer_and_assistant_hotkeys_take_the_history_selection() {
         app.ai.input
     );
 }
+
+/// AR-07 measurement (run by hand: `cargo test --release -p webprobe --bin
+/// webprobe history_view_cost -- --ignored --nocapture`).
+#[test]
+#[ignore = "a measurement, not a check"]
+fn history_view_cost_at_50k_rows() {
+    let rows: Vec<net::HistEntry> = (0..50_000u64)
+        .map(|i| net::HistEntry {
+            id: i + 1,
+            method: "GET".into(),
+            host: format!("host{}.example", i % 40),
+            port: 443,
+            https: true,
+            path: format!("/api/v1/items/{}?page={}", i * 7919 % 10007, i % 13),
+            status: if i % 9 == 0 { "404" } else { "200" }.into(),
+            resp_len: (i * 31 % 90_000) as usize,
+            req_raw: b"GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_vec().into(),
+            ..Default::default()
+        })
+        .collect();
+    let time = |label: &str, state: &crate::table::TableState| {
+        let t = std::time::Instant::now();
+        let (view, _) = history_view(&rows, |_| true, state, None);
+        println!("{label}: {:?} ({} rows)", t.elapsed(), view.len());
+    };
+    time(
+        "newest first (no sort)",
+        &crate::table::TableState::sorted(),
+    );
+    for (label, col) in [
+        ("sort by URL", 3),
+        ("sort by Length", 7),
+        ("sort by Host", 1),
+    ] {
+        let mut st = crate::table::TableState::sorted();
+        st.sort_col = col;
+        st.sort_asc = true;
+        time(label, &st);
+    }
+    // One new row into the table sorted by URL: what a request arriving
+    // costs while a column is sorted.
+    let mut st = crate::table::TableState::sorted();
+    st.sort_col = 3;
+    st.sort_asc = true;
+    let (view, _) = history_view(&rows[..49_999], |_| true, &st, None);
+    let t = std::time::Instant::now();
+    let merged = crate::table::merge_sorted_rows(view, vec![rows[49_999].clone()], &st, |e, c| {
+        history_sort_key(e, c, None)
+    });
+    println!("merge one row, sorted by URL: {:?}", t.elapsed());
+    let (full, _) = history_view(&rows, |_| true, &st, None);
+    assert!(merged.iter().map(|e| e.id).eq(full.iter().map(|e| e.id)));
+}
+
+/// AR-07: new traffic merged into a sorted history view gives the rows a
+/// full rebuild gives, in the same order (ties: newest first).
+#[test]
+fn new_history_rows_merge_into_a_sorted_view_like_a_rebuild() {
+    let rows: Vec<net::HistEntry> = (0..300u64)
+        .map(|i| net::HistEntry {
+            id: i + 1,
+            path: format!("/p{}", i * 37 % 11),
+            status: if i % 4 == 0 { "404" } else { "200" }.into(),
+            resp_len: (i * 13 % 5) as usize,
+            ..Default::default()
+        })
+        .collect();
+    let ids = |v: &[net::HistEntry]| v.iter().map(|e| e.id).collect::<Vec<_>>();
+    for (col, asc) in [
+        (3, true),
+        (3, false),
+        (6, true),
+        (7, false),
+        (0, false),
+        (0, true),
+    ] {
+        let mut st = crate::table::TableState::sorted();
+        st.sort_col = col;
+        st.sort_asc = asc;
+        let (mut view, _) = history_view(&rows[..250], |_| true, &st, None);
+        for upto in [251, 260, 300] {
+            let fresh = history_new_rows(&rows[..upto], view.len(), |_| true);
+            view = crate::table::merge_sorted_rows(view, fresh, &st, |e, c| {
+                history_sort_key(e, c, None)
+            });
+            let (full, _) = history_view(&rows[..upto], |_| true, &st, None);
+            assert_eq!(ids(&view), ids(&full), "col {col} asc {asc} at {upto}");
+        }
+    }
+}
