@@ -118,20 +118,56 @@ pub fn parse_interaction(json: &str) -> Option<RemoteInteraction> {
     Some(it)
 }
 
+/// Why a poll's interactions could not be decrypted.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DecryptError {
+    #[error("aes_key base64: {0}")]
+    KeyBase64(String),
+    #[error("aes_key unwrap: {0}")]
+    KeyUnwrap(String),
+    #[error("unsupported AES key length {0}")]
+    KeyLength(usize),
+}
+
+/// Why a poll of the interactsh server failed. The text is what the
+/// Collaborator tab shows.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PollError {
+    /// The request did not complete (connect, TLS or HTTP framing; its text).
+    #[error("{0}")]
+    Transport(String),
+    #[error("poll on {server} failed: HTTP {status} {body}")]
+    Status {
+        server: String,
+        status: u16,
+        body: String,
+    },
+    #[error("poll json: {0}")]
+    Json(String),
+    #[error(transparent)]
+    Decrypt(#[from] DecryptError),
+}
+
+impl From<PollError> for String {
+    fn from(error: PollError) -> String {
+        error.to_string()
+    }
+}
+
 /// Unwrap the AES key (RSA-OAEP-SHA256) and decrypt each `iv || AES-CTR`
 /// message. Messages that fail to decode are skipped.
 pub fn decrypt_messages(
     key: &rsa::PrivateKey,
     aes_key_b64: &str,
     data: &[String],
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, DecryptError> {
     use ctr::cipher::{KeyIvInit, StreamCipher};
     let wrapped = B64
         .decode(aes_key_b64.trim())
-        .map_err(|e| format!("aes_key base64: {e}"))?;
+        .map_err(|e| DecryptError::KeyBase64(e.to_string()))?;
     let aes_key = key
         .oaep_decrypt::<rsa::sha2::Sha256>(&wrapped)
-        .map_err(|e| format!("aes_key unwrap: {e}"))?;
+        .map_err(|e| DecryptError::KeyUnwrap(e.to_string()))?;
     let mut out = Vec::new();
     for item in data {
         let Ok(raw) = B64.decode(item.trim()) else {
@@ -152,7 +188,7 @@ pub fn decrypt_messages(
             16 => ctr::Ctr128BE::<aes::Aes128>::new_from_slices(&aes_key, iv)
                 .map(|mut c| c.apply_keystream(&mut buf))
                 .is_ok(),
-            n => return Err(format!("unsupported AES key length {n}")),
+            n => return Err(DecryptError::KeyLength(n)),
         };
         if ok {
             out.push(String::from_utf8_lossy(&buf).into_owned());
@@ -393,22 +429,24 @@ impl Session {
     }
 
     /// Fetch and decrypt pending interactions.
-    pub fn poll(&self) -> Result<Vec<RemoteInteraction>, String> {
+    pub fn poll(&self) -> Result<Vec<RemoteInteraction>, PollError> {
         let path = format!("/poll?id={}&secret={}", self.cid, self.secret);
-        let (status, resp) = self.request("GET", &path, None)?;
+        let (status, resp) = self
+            .request("GET", &path, None)
+            .map_err(PollError::Transport)?;
         if status != 200 {
-            return Err(format!(
-                "poll on {} failed: HTTP {status} {}",
-                self.server,
-                String::from_utf8_lossy(&resp)
-            ));
+            return Err(PollError::Status {
+                server: self.server.clone(),
+                status,
+                body: String::from_utf8_lossy(&resp).into_owned(),
+            });
         }
         if std::env::var_os("WB_INTERACTSH_DEBUG").is_some() {
             tracing::debug!(target: "webprobe", event_code = "oast.poll.received",
                 status, response_bytes = resp.len(), "Collaborator poll received (body omitted)");
         }
         let v: serde_json::Value =
-            serde_json::from_slice(&resp).map_err(|e| format!("poll json: {e}"))?;
+            serde_json::from_slice(&resp).map_err(|e| PollError::Json(e.to_string()))?;
         let data: Vec<String> = v
             .get("data")
             .and_then(|d| d.as_array())
@@ -499,13 +537,13 @@ mod tests {
         // A full-size block of zeros cannot carry a valid OAEP encoding.
         let garbage = B64.encode(vec![0u8; key.size()]);
         let err = decrypt_messages(&key, &garbage, &[]).unwrap_err();
-        assert!(err.starts_with("aes_key unwrap:"), "{err}");
+        assert!(err.to_string().starts_with("aes_key unwrap:"), "{err}");
         // A block longer than the modulus fails the size check first.
         let oversized = B64.encode(vec![0u8; key.size() + 1]);
         assert!(decrypt_messages(&key, &oversized, &[]).is_err());
         // The key field itself still reports its own base64 errors.
         let err = decrypt_messages(&key, "not base64!", &[]).unwrap_err();
-        assert!(err.starts_with("aes_key base64:"), "{err}");
+        assert!(err.to_string().starts_with("aes_key base64:"), "{err}");
     }
 
     /// Live round trip against a public server (network; run with

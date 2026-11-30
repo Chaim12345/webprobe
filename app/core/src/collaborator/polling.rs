@@ -11,6 +11,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
 
+/// Why a scheduled poll produced no result. The text is what the
+/// Collaborator tab shows.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(super) enum PollFailure<E: std::fmt::Display> {
+    /// The poll itself failed.
+    #[error("{0}")]
+    Failed(E),
+    /// The poll did not answer in time (the limit in ms).
+    #[error("Collaborator poll timed out after {0} ms")]
+    TimedOut(u128),
+    /// The blocking worker panicked or was cancelled.
+    #[error("Collaborator poll worker failed: {0}")]
+    Worker(String),
+}
+
 pub(super) struct PollTask {
     task: tokio::task::JoinHandle<()>,
     stop: Arc<AtomicBool>,
@@ -21,18 +36,19 @@ pub(super) struct PollTask {
 }
 
 impl PollTask {
-    pub(super) fn start<T, P, F, C, D>(period: D, poll: P, publish: F, cleanup: C) -> Self
+    pub(super) fn start<T, E, P, F, C, D>(period: D, poll: P, publish: F, cleanup: C) -> Self
     where
         T: Send + 'static,
-        P: Fn() -> Result<T, String> + Send + Sync + 'static,
-        F: Fn(Result<T, String>) + Send + 'static,
+        E: std::fmt::Display + Send + 'static,
+        P: Fn() -> Result<T, E> + Send + Sync + 'static,
+        F: Fn(Result<T, PollFailure<E>>) + Send + 'static,
         C: FnOnce() + Send + 'static,
         D: Fn() -> Duration + Send + 'static,
     {
         Self::with_timeout(period, poll, publish, cleanup, Duration::from_secs(30))
     }
 
-    fn with_timeout<T, P, F, C, D>(
+    fn with_timeout<T, E, P, F, C, D>(
         period: D,
         poll: P,
         publish: F,
@@ -41,8 +57,9 @@ impl PollTask {
     ) -> Self
     where
         T: Send + 'static,
-        P: Fn() -> Result<T, String> + Send + Sync + 'static,
-        F: Fn(Result<T, String>) + Send + 'static,
+        E: std::fmt::Display + Send + 'static,
+        P: Fn() -> Result<T, E> + Send + Sync + 'static,
+        F: Fn(Result<T, PollFailure<E>>) + Send + 'static,
         C: FnOnce() + Send + 'static,
         D: Fn() -> Duration + Send + 'static,
     {
@@ -75,17 +92,14 @@ impl PollTask {
                     if stop.load(Ordering::SeqCst) {
                         return None;
                     }
-                    Some(poll())
+                    Some(poll().map_err(PollFailure::Failed))
                 });
                 // Timeout reports a stalled poll, but do not detach it and
                 // launch another. An in-progress blocking call is not abortable.
                 let outcome = match tokio::time::timeout(timeout, &mut request).await {
                     Ok(result) => result,
                     Err(_) => {
-                        publish(Err(format!(
-                            "Collaborator poll timed out after {} ms",
-                            timeout.as_millis()
-                        )));
+                        publish(Err(PollFailure::TimedOut(timeout.as_millis())));
                         request.await
                     }
                 };
@@ -95,7 +109,7 @@ impl PollTask {
                 match outcome {
                     Ok(Some(result)) => publish(result),
                     Ok(None) => break,
-                    Err(error) => publish(Err(format!("Collaborator poll worker failed: {error}"))),
+                    Err(error) => publish(Err(PollFailure::Worker(error.to_string()))),
                 }
                 // Keep the old completion-relative spacing; do not catch up
                 // missed ticks after a slow server or a manual request.
@@ -153,7 +167,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let task = PollTask::start(
             move || Duration::from_millis(p.load(Ordering::SeqCst) as u64),
-            || Ok(()),
+            || Ok::<_, String>(()),
             move |r| {
                 r.unwrap();
                 tx.send(()).unwrap();
@@ -183,7 +197,7 @@ mod tests {
                     .lock()
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap();
-                Ok(())
+                Ok::<_, String>(())
             },
             move |r| {
                 published_tx.send(r).unwrap();
@@ -217,7 +231,7 @@ mod tests {
                 if calls.fetch_add(1, Ordering::SeqCst) == 0 {
                     Err("refused".into())
                 } else {
-                    Ok(7)
+                    Ok::<_, String>(7)
                 }
             },
             move |result| {
@@ -228,7 +242,8 @@ mod tests {
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2))
                 .unwrap()
-                .unwrap_err(),
+                .unwrap_err()
+                .to_string(),
             "refused"
         );
         task.poll_now();
@@ -248,7 +263,7 @@ mod tests {
                     .lock()
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap();
-                Ok(())
+                Ok::<_, String>(())
             },
             move |r| {
                 result_tx.send(r).unwrap();
@@ -264,7 +279,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .unwrap()
             .unwrap_err();
-        assert!(error.contains("timed out"));
+        assert!(error.to_string().contains("timed out"));
         assert!(started_rx.recv_timeout(Duration::from_millis(100)).is_err());
         // Complete the timed-out operation; an active session retains its data.
         release_tx.send(()).unwrap();
@@ -285,7 +300,7 @@ mod tests {
             || Duration::from_secs(3600),
             || {
                 std::thread::sleep(Duration::from_millis(80));
-                Ok(vec![42])
+                Ok::<_, String>(vec![42])
             },
             move |r| {
                 tx.send(r).unwrap();
@@ -297,6 +312,7 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2))
                 .unwrap()
                 .unwrap_err()
+                .to_string()
                 .contains("timed out")
         );
         assert_eq!(
@@ -313,7 +329,7 @@ mod tests {
             || Duration::from_secs(3600),
             move || {
                 poll_tx.send(()).unwrap();
-                Ok(())
+                Ok::<_, String>(())
             },
             |_| {},
             move || {
@@ -346,7 +362,7 @@ mod tests {
                         .recv_timeout(Duration::from_secs(5))
                         .unwrap();
                 }
-                Ok(())
+                Ok::<_, String>(())
             },
             |_| {},
             || {},
@@ -371,7 +387,7 @@ mod tests {
                 if calls.fetch_add(1, Ordering::SeqCst) == 0 {
                     panic!("poll worker test failure");
                 }
-                Ok(42)
+                Ok::<_, String>(42)
             },
             move |result| {
                 tx.send(result).unwrap();
@@ -382,6 +398,7 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2))
                 .unwrap()
                 .unwrap_err()
+                .to_string()
                 .contains("worker failed")
         );
         task.poll_now();
