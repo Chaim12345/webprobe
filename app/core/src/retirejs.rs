@@ -70,15 +70,42 @@ fn strings(v: &serde_json::Value) -> Vec<String> {
     }
 }
 
+/// Why the retire.js repository is not available. The text is what the
+/// Settings check list shows.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RepositoryError {
+    /// No repository file was found (the resolver's account of where it
+    /// looked).
+    #[error("{0}")]
+    NotFound(String),
+    /// The file could not be read.
+    #[error("{path}: {reason}")]
+    Unreadable { path: String, reason: String },
+    /// The file is not JSON.
+    #[error("Unable to parse JSON: {0}")]
+    NotJson(String),
+    /// The JSON is not an object of libraries.
+    #[error("Unable to parse JSON: not an object")]
+    NotAnObject,
+    /// A library has no extractors (burp.Zc_o.Zf makes that invalid).
+    #[error("No extractors found in library {0}: each library should have at least one extractor")]
+    NoExtractors(String),
+    /// Any of the above, for the file at `path`.
+    #[error("{path}: {source}")]
+    InFile {
+        path: String,
+        #[source]
+        source: Box<RepositoryError>,
+    },
+}
+
 impl Repository {
     /// burp.Zc_o.Zf: libraries without vulnerabilities are left out; a
     /// library without extractors makes the repository invalid.
-    pub(crate) fn parse(json: &str, dead: BTreeSet<String>) -> Result<Self, String> {
+    pub(crate) fn parse(json: &str, dead: BTreeSet<String>) -> Result<Self, RepositoryError> {
         let root: serde_json::Value =
-            serde_json::from_str(json).map_err(|e| format!("Unable to parse JSON: {e}"))?;
-        let obj = root
-            .as_object()
-            .ok_or("Unable to parse JSON: not an object")?;
+            serde_json::from_str(json).map_err(|e| RepositoryError::NotJson(e.to_string()))?;
+        let obj = root.as_object().ok_or(RepositoryError::NotAnObject)?;
         let mut libs = Vec::new();
         let mut skipped = Vec::new();
         for (name, lib) in obj {
@@ -105,7 +132,10 @@ impl Repository {
                         .unwrap_or_default(),
                 })
                 .collect();
-            let ex = lib.get("extractors").and_then(|x| x.as_object()).ok_or_else(|| format!("No extractors found in library {name}: each library should have at least one extractor"))?;
+            let ex = lib
+                .get("extractors")
+                .and_then(|x| x.as_object())
+                .ok_or_else(|| RepositoryError::NoExtractors(name.clone()))?;
             let mut compiled = |kind: &str| -> Vec<Extractor> {
                 ex.get(kind)
                     .map(strings)
@@ -140,9 +170,12 @@ impl Repository {
         })
     }
 
-    pub(crate) fn load(path: &std::path::Path) -> Result<Self, String> {
+    pub(crate) fn load(path: &std::path::Path) -> Result<Self, RepositoryError> {
         let json = crate::util::read_text_file_capped(path, crate::util::MAX_TEXT_FILE_BYTES)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| RepositoryError::Unreadable {
+                path: path.display().to_string(),
+                reason: e.to_string(),
+            })?;
         let dead = path
             .parent()
             .map(|d| d.join("deadlinks.txt"))
@@ -151,7 +184,10 @@ impl Repository {
             })
             .map(|s| s.lines().map(str::to_string).collect())
             .unwrap_or_default();
-        Self::parse(&json, dead).map_err(|e| format!("{}: {e}", path.display()))
+        Self::parse(&json, dead).map_err(|e| RepositoryError::InFile {
+            path: path.display().to_string(),
+            source: Box::new(e),
+        })
     }
 }
 
@@ -237,16 +273,16 @@ fn jquery_tail(rest: &str) -> bool {
     false
 }
 
-static REPOSITORY: RwLock<Option<Result<Arc<Repository>, String>>> = RwLock::new(None);
+static REPOSITORY: RwLock<Option<Result<Arc<Repository>, RepositoryError>>> = RwLock::new(None);
 
 /// The repository, loaded once through the resource resolver. The error
 /// says what is missing (or what is wrong with the file).
-pub(crate) fn repository() -> Result<Arc<Repository>, String> {
+pub(crate) fn repository() -> Result<Arc<Repository>, RepositoryError> {
     if let Some(r) = REPOSITORY.read().as_ref() {
         return r.clone();
     }
     let loaded = crate::paths::retirejs_repository()
-        .map_err(|m| m.to_string())
+        .map_err(|m| RepositoryError::NotFound(m.to_string()))
         .and_then(|p| Repository::load(&p))
         .map(Arc::new);
     if loaded.is_err() {
@@ -607,5 +643,52 @@ mod tests {
             Extractor::compile(r"(?<=x)y").is_none(),
             "other look-around stays unsupported"
         );
+    }
+
+    /// #34: the repository's failures are typed, and read as they always did.
+    #[test]
+    fn repository_errors_are_typed_and_keep_their_messages() {
+        let parse = |json: &str| Repository::parse(json, BTreeSet::new()).err();
+        let not_json = parse("{").expect("not JSON");
+        assert!(matches!(not_json, RepositoryError::NotJson(_)));
+        assert!(not_json.to_string().starts_with("Unable to parse JSON: "));
+        assert_eq!(parse("[]"), Some(RepositoryError::NotAnObject));
+        assert_eq!(
+            parse("[]").unwrap().to_string(),
+            "Unable to parse JSON: not an object"
+        );
+        let none = parse(r#"{"lib": {"vulnerabilities": [{"below": "1"}]}}"#);
+        assert_eq!(none, Some(RepositoryError::NoExtractors("lib".into())));
+        assert_eq!(
+            none.unwrap().to_string(),
+            "No extractors found in library lib: each library should have at least one extractor"
+        );
+        // A file: the path leads, and the cause stays reachable.
+        let missing = std::env::temp_dir().join("webprobe-no-such-retirejs.json");
+        let error = Repository::load(&missing).err().expect("no file");
+        assert!(
+            matches!(error, RepositoryError::Unreadable { .. }),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("{}: ", missing.display())),
+            "{error}"
+        );
+        let dir = std::env::temp_dir().join(format!("wp-retire-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("repo.json");
+        std::fs::write(&bad, "[]").unwrap();
+        let error = Repository::load(&bad).err().expect("not an object");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            matches!(&error, RepositoryError::InFile { source, .. } if **source == RepositoryError::NotAnObject)
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("{}: Unable to parse JSON: not an object", bad.display())
+        );
+        assert!(std::error::Error::source(&error).is_some());
     }
 }
