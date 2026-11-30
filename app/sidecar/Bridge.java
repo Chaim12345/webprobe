@@ -148,6 +148,13 @@ final class Bridge {
                     for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
                     return String.valueOf(Wire.call("suite.project-options", paths.append("]}").toString()));
                 })
+                // Applies what WebProbe models (the HTTP/2 switch); proxy
+                // listener changes and every other setting are reported in
+                // the event log and left as they are. Invalid JSON throws.
+                .on("importProjectOptionsFromJson", a -> {
+                    Wire.call("suite.import-project-options", "{\"json\":" + Wire.Json.esc(String.valueOf(a[0])) + "}");
+                    return null;
+                })
                 .on("taskExecutionEngine", a -> engine)
                 .as(BurpSuite.class);
     }

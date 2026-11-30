@@ -522,6 +522,32 @@ pub fn dispatch(
             let chosen = crate::burp_config::select_paths(&all, &paths);
             Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
         }
+        // The extension imports project options JSON. The HTTP/2 switch is
+        // applied; a proxy listener change, which would rebind the proxy
+        // for an extension, and every setting WebProbe does not model are
+        // reported in the event log and left alone.
+        "suite.import-project-options" => {
+            let text = args["json"].as_str().unwrap_or_default();
+            let tree: Value = serde_json::from_str(text)
+                .map_err(|e| CallError::Failed(format!("project options are not valid JSON: {e}")))?;
+            let current_listener = crate::burp_config::ProxyListener {
+                port: shared.proxy_port.load(Ordering::SeqCst),
+                running: shared.listener_running.load(Ordering::SeqCst),
+                ..Default::default()
+            };
+            let mut listener = current_listener.clone();
+            let slot = crate::scan_config::shared_config(shared);
+            let mut http = slot.lock().http.clone();
+            let mut notes: Vec<String> = Vec::new();
+            crate::burp_config::apply_project_options(&tree, &mut listener, &mut http, &mut notes);
+            if listener.port != current_listener.port || listener.running != current_listener.running {
+                notes.push("proxy listener settings are not changed by an extension".to_string());
+            }
+            slot.lock().http.http2_enabled = http.http2_enabled;
+            let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            Ok(Value::Null)
+        }
         // A frame the extension sends over a proxied WebSocket, through the
         // channel WebSocket Repeater uses. A frame to the server is masked,
         // as a client's must be.
@@ -723,6 +749,49 @@ mod tests {
         let part: Value = serde_json::from_str(part.as_str().unwrap()).unwrap();
         assert!(part.get("http").is_none());
         assert_eq!(part["proxy"]["request_listeners"][0]["listener_port"], 8089);
+    }
+
+    /// R-20: an extension's project options import applies the HTTP/2
+    /// switch, leaves the proxy listener and unknown settings alone, says so
+    /// in the event log, and refuses text that is not JSON.
+    #[test]
+    fn project_options_import_applies_only_what_is_safe() {
+        let shared = crate::net::Shared::new();
+        shared.proxy_port.store(8089, Ordering::SeqCst);
+        let http2 = |shared: &Shared| {
+            crate::scan_config::shared_config(shared)
+                .lock()
+                .http
+                .http2_enabled
+        };
+        assert!(http2(&shared));
+        let import = |json: &str| {
+            dispatch(
+                &shared,
+                "Param",
+                "suite.import-project-options",
+                &json!({"json": json}),
+            )
+        };
+        import(r#"{"http":{"http2":{"enable_http2":false}}}"#).unwrap();
+        assert!(!http2(&shared), "HTTP/2 is switched off");
+        import(r#"{"http":{"http2":{"enable_http2":true}}}"#).unwrap();
+        assert!(http2(&shared));
+        // A listener change is not applied, and the log says so.
+        import(r#"{"proxy":{"request_listeners":[{"listener_port":9}]},"made_up":{}}"#).unwrap();
+        assert_eq!(shared.proxy_port.load(Ordering::SeqCst), 8089);
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("Extension Param imported project options")
+                && log.contains("proxy listener settings are not changed by an extension")
+                && log.contains("unsupported section `made_up` ignored"),
+            "{log}"
+        );
+        let error = import("not json").unwrap_err();
+        assert!(
+            matches!(&error, CallError::Failed(m) if m.starts_with("project options are not valid JSON")),
+            "{error:?}"
+        );
     }
 
     #[test]
