@@ -913,6 +913,77 @@ mod save_restore_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Sequencer's requests and token location are in the project; the
+    /// tokens captured from them are not.
+    #[test]
+    fn sequencer_requests_and_token_location_round_trip() {
+        let dir = std::env::temp_dir().join(format!("wp-seq-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.json").to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut app = crate::App::new(net::Shared::in_memory());
+            app.proj.path = path;
+            app.sequencer.requests = vec![net::HistEntry {
+                id: 4,
+                method: "GET".into(),
+                host: "seq.test".into(),
+                port: 443,
+                https: true,
+                path: "/login".into(),
+                req_raw: b"GET /login HTTP/1.1\r\nHost: seq.test\r\n\r\n"
+                    .to_vec()
+                    .into(),
+                resp_raw: Some(
+                    b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=abc\r\n\r\n"
+                        .to_vec()
+                        .into(),
+                ),
+                ..Default::default()
+            }];
+            app.sequencer.req_sel = Some(0);
+            app.sequencer.loc = 2;
+            app.sequencer.custom = "token=(\\w+)".into();
+            app.sequencer.samples = vec![b"abc".to_vec()];
+            save_project(&mut app, true).expect("project saves");
+            let mut fresh = crate::App::new(net::Shared::in_memory());
+            fresh.proj.path = app.proj.path.clone();
+            restore_project(&mut fresh, true);
+            let seq = &fresh.sequencer;
+            let _ = tx.send((
+                seq.requests
+                    .iter()
+                    .map(|e| {
+                        (
+                            e.host.clone(),
+                            e.path.clone(),
+                            e.https,
+                            e.resp_raw.is_some(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+                seq.req_sel,
+                seq.loc,
+                seq.custom.clone(),
+                seq.samples.len(),
+                fresh.proj.status.clone(),
+            ));
+        });
+        let (requests, sel, loc, custom, samples, status) = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("save/restore finished");
+        assert_eq!(
+            requests,
+            [("seq.test".to_string(), "/login".to_string(), true, true)],
+            "{status}"
+        );
+        assert_eq!(
+            (sel, loc, custom.as_str(), samples),
+            (Some(0), 2, "token=(\\w+)", 0)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Organizer collections and their items survive a save/restore round
     /// trip (review finding: no round-trip test covered them).
     #[test]

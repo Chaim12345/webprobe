@@ -1046,6 +1046,26 @@ pub struct ProjectLayout {
     pub repeater_tab: Option<usize>,
 }
 
+/// Sequencer's "Select live capture request" list and "Token location
+/// within response". Captured tokens and their analysis are not saved.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ProjectSequencer {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<ProjectHistory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<usize>,
+    /// 0 cookie, 1 form field, 2 custom location.
+    #[serde(default)]
+    pub location: usize,
+    /// The cookie or form field name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub selector: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub field: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub custom: String,
+}
+
 /// Editor buffers not covered by the Repeater / Intruder / Decoder sections.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectEditors {
@@ -1208,6 +1228,9 @@ pub struct ProjectData {
     pub layout: ProjectLayout,
     #[serde(default)]
     pub editors: ProjectEditors,
+    /// Sequencer: the requests sent to it and where the token is.
+    #[serde(default)]
+    pub sequencer: ProjectSequencer,
     /// The CA that intercepted this project's HTTPS traffic (its SHA-256
     /// fingerprint). The CA itself is per user, as in Burp; the project only
     /// records which one it was, so opening it under another CA is noticed.
@@ -1225,6 +1248,7 @@ fn default_listener_port() -> u16 {
 impl Default for ProjectData {
     fn default() -> Self {
         Self {
+            sequencer: ProjectSequencer::default(),
             extension_data: Default::default(),
             version: PROJECT_VERSION,
             saved_at: 0,
@@ -2182,6 +2206,7 @@ mod tests {
 
     fn sample() -> ProjectData {
         ProjectData {
+            sequencer: ProjectSequencer::default(),
             extension_data: [(
                 "/opt/ext/demo.jar".to_string(),
                 serde_json::json!({"String": {"k": "v"}}),
