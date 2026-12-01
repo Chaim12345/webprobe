@@ -944,40 +944,17 @@ impl RunState {
 
     /// A finished attack rebuilt from a project file's saved results
     /// (issue #508): not running, its rows are the saved ones, the status
-    /// line reads "Finished". Fails when the saved request template no
-    /// longer parses, as a start would.
+    /// line reads "Finished". The caller parses the saved request template
+    /// first and decides what to do when it no longer parses.
     pub fn restored(
-        template_text: &str,
+        template: Template,
         kind: AttackType,
         target: (String, u16, bool),
         settings: AttackSettings,
-        results: Vec<crate::project::ProjectIntruderResult>,
-    ) -> Result<Arc<RunState>, String> {
-        let template = Template::parse(template_text)?;
-        let b64 = |t: &str| {
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, t)
-                .unwrap_or_default()
-        };
-        let rows: Vec<Arc<ResultRow>> = results
-            .iter()
-            .map(|r| {
-                Arc::new(ResultRow {
-                    number: r.number,
-                    payloads: r.payloads.clone(),
-                    status: r.status.clone(),
-                    length: r.length,
-                    ms: r.ms as u128,
-                    error: r.error,
-                    attempts: r.attempts,
-                    request: b64(&r.request_b64),
-                    response: r.response_b64.as_deref().map(b64),
-                    matches: r.matches.clone(),
-                    extracts: r.extracts.clone(),
-                    reflected: r.reflected.clone(),
-                })
-            })
-            .collect();
-        Ok(Arc::new(RunState {
+        rows: Vec<ResultRow>,
+    ) -> Arc<RunState> {
+        let rows: Vec<Arc<ResultRow>> = rows.into_iter().map(Arc::new).collect();
+        Arc::new(RunState {
             running: AtomicBool::new(false),
             blocking: AtomicUsize::new(0),
             paused: AtomicBool::new(false),
@@ -993,7 +970,7 @@ impl RunState {
             target,
             error: Mutex::new(None),
             template,
-        }))
+        })
     }
 }
 

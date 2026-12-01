@@ -1018,14 +1018,39 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         && !data.intruder.results.is_empty()
         && let Some(target) = webprobe_core::intruder_run::parse_target(&ed.intruder_target)
     {
-        match webprobe_core::intruder_run::RunState::restored(
-            &data.intruder.base_request,
-            app.intr.attack,
-            target,
-            app.intr.x.settings.clone(),
-            data.intruder.results.clone(),
-        ) {
-            Ok(state) => app.intr.x.run = Some(state),
+        match webprobe_core::intruder::Template::parse(&data.intruder.base_request) {
+            Ok(template) => {
+                let b64 = |t: &str| {
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, t)
+                        .unwrap_or_default()
+                };
+                let rows = data
+                    .intruder
+                    .results
+                    .iter()
+                    .map(|r| webprobe_core::intruder_run::ResultRow {
+                        number: r.number,
+                        payloads: r.payloads.clone(),
+                        status: r.status.clone(),
+                        length: r.length,
+                        ms: r.ms as u128,
+                        error: r.error,
+                        attempts: r.attempts,
+                        request: b64(&r.request_b64),
+                        response: r.response_b64.as_deref().map(b64),
+                        matches: r.matches.clone(),
+                        extracts: r.extracts.clone(),
+                        reflected: r.reflected.clone(),
+                    })
+                    .collect();
+                app.intr.x.run = Some(webprobe_core::intruder_run::RunState::restored(
+                    template,
+                    app.intr.attack,
+                    target,
+                    app.intr.x.settings.clone(),
+                    rows,
+                ));
+            }
             Err(e) => app
                 .shared
                 .log(&format!("Saved Intruder results not restored: {e}")),

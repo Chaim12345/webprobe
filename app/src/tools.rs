@@ -1036,13 +1036,12 @@ mod save_restore_tests {
         app.decoder.chain = vec![("b".into(), true), ("c".into(), false)];
         // A finished attack's one row, as the results window would show it.
         let run = webprobe_core::intruder_run::RunState::restored(
-            "GET /?p=§1§ HTTP/1.1\r\n\r\n",
+            webprobe_core::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\n\r\n").unwrap(),
             AttackType::Sniper,
             ("h.test".into(), 80, false),
             Default::default(),
             Vec::new(),
-        )
-        .unwrap();
+        );
         run.rows
             .lock()
             .push(Arc::new(webprobe_core::intruder_run::ResultRow {
