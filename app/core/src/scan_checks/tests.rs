@@ -4814,6 +4814,22 @@ fn os_command_output_is_found_and_an_echo_is_not() {
     assert!(payload.starts_with("localhost$(echo "), "{payload}");
     assert!(String::from_utf8_lossy(&response).contains("pinging localhost"));
 
+    // What `cmd /c "echo pinging <value>"` prints: `&` starts a new
+    // command and the caret escape is dropped.
+    let cmd = |value: &str| {
+        let out: String = value
+            .split('&')
+            .map(|part| part.replace('^', ""))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        Some((value.as_bytes().to_vec(), page(&format!("pinging {out}"))))
+    };
+    let (payload, _, _) = os_cmd_output_hit("localhost", cmd).expect("found on cmd.exe");
+    assert!(
+        payload.contains("&echo ") && payload.contains('^'),
+        "{payload}"
+    );
+
     let echo = |value: &str| Some((value.as_bytes().to_vec(), page(&format!("pinging {value}"))));
     assert!(
         os_cmd_output_hit("localhost", echo).is_none(),

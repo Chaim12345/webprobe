@@ -1056,7 +1056,8 @@ impl PointCheck for OsCommandInjection {
 /// the application's command line. The request carries `A$(echo B)`; only a
 /// shell that ran it answers `AB`, so finding `AB` in the response is proof
 /// and an echo of the payload is not. `send` gets the value to inject and
-/// returns the request sent and the response. Unix shells only.
+/// returns the request sent and the response. Unix shells, then cmd.exe
+/// (`echo A^B`, where the caret is dropped).
 pub(crate) fn os_cmd_output_hit(
     value: &str,
     mut send: impl FnMut(&str) -> Option<(Vec<u8>, Vec<u8>)>,
@@ -1075,6 +1076,11 @@ pub(crate) fn os_cmd_output_hit(
         format!("{value}\n{run}\n"),
         // Out of a single-quoted argument first.
         format!("{value}';{run};'"),
+        // Windows cmd.exe: the caret is its escape character and is dropped,
+        // so `A^B` prints AB. A Unix shell prints the caret, which is no hit.
+        format!("{value}&echo {a}^{b}&"),
+        format!("{value}|echo {a}^{b}"),
+        format!("{value}\"&echo {a}^{b}&\""),
     ];
     for payload in payloads {
         let (request, response) = send(&payload)?;
