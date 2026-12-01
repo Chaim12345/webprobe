@@ -19,11 +19,34 @@ pub trait ResponseRead: Read {
     fn set_open_ended_timeout(&self) -> std::io::Result<()> {
         self.set_read_timeout_ms(OPEN_ENDED_RESPONSE_TIMEOUT_MS)
     }
+    /// Ask the kernel to acknowledge what arrives next at once, where it
+    /// can ([`quick_ack`]). Nothing by default.
+    fn quick_ack(&self) {}
+}
+
+/// Acknowledge incoming segments immediately for now (Linux `TCP_QUICKACK`;
+/// nothing elsewhere). A server that writes a response head and body as two
+/// small segments holds the second until the first is acknowledged, and a
+/// connection past its first exchanges delays that acknowledgement by about
+/// 40 ms. Asked for before each response is read, since the kernel drops
+/// the mode again by itself.
+pub fn quick_ack(socket: &TcpStream) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let _ = rustix::net::sockopt::set_tcp_quickack(socket, true);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = socket;
+    }
 }
 
 impl ResponseRead for TcpStream {
     fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
         self.set_read_timeout(Some(Duration::from_millis(ms)))
+    }
+    fn quick_ack(&self) {
+        quick_ack(self)
     }
 }
 
@@ -31,6 +54,9 @@ impl ResponseRead for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
         self.get_ref()
             .set_read_timeout(Some(Duration::from_millis(ms)))
+    }
+    fn quick_ack(&self) {
+        quick_ack(self.get_ref())
     }
 }
 

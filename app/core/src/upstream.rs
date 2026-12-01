@@ -107,6 +107,10 @@ fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
         }
     }
     let stream = connected.ok_or_else(|| UpstreamError::Connect(errors.join("; ")))?;
+    // No Nagle delay: a request written in more than one piece (head, then
+    // body; TLS records) otherwise waits for the peer's delayed ACK, about
+    // 40 ms a time, which a reused connection pays on every request.
+    let _ = stream.set_nodelay(true);
     stream
         .set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
         .map_err(|e| UpstreamError::Connect(format!("set read timeout: {e}")))?;
