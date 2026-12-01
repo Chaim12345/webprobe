@@ -339,6 +339,18 @@ mod tests {
         app.log.seen = 77;
         app.decoder.input = "previous secret".into();
         app.hist.sel = Some(77);
+        // Tools the project file does not hold.
+        app.sequencer.requests.push(net::HistEntry {
+            id: 77,
+            host: "previous-project.test".into(),
+            ..Default::default()
+        });
+        app.sequencer.samples.push(b"previous-token".to_vec());
+        app.ai.input = "explain the previous project's request".into();
+        app.ai.messages.lock().push(webprobe_core::ai::ChatMsg {
+            role: "user".into(),
+            text: "previous conversation".into(),
+        });
         (app, dir)
     }
 
@@ -364,6 +376,15 @@ mod tests {
             "project inherited editor contents"
         );
         assert!(app.hist.sel.is_none());
+        assert!(
+            app.sequencer.requests.is_empty() && app.sequencer.samples.is_empty(),
+            "project inherited Sequencer requests or tokens"
+        );
+        assert!(
+            app.ai.messages.lock().is_empty() && app.ai.input.is_empty(),
+            "project inherited the assistant's conversation"
+        );
+        assert!(app.search.results.is_empty());
     }
 
     #[test]
