@@ -136,10 +136,93 @@ fn fetch(
     let raw = format!(
         "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: */*\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
     );
-    let up = if https {
-        net::send_tls_raw(shared, host, port, raw.as_bytes())
+    fetch_raw(shared, https, host, port, "GET", path, raw.into_bytes(), id)
+}
+
+/// Why a request file cannot be sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadRequestFile {
+    NoRequestLine,
+    NoHost,
+}
+
+impl std::fmt::Display for BadRequestFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoRequestLine => "no request line",
+            Self::NoHost => "no Host header",
+        })
+    }
+}
+
+/// A request read from a file ("scan --request"): sent once as written, so
+/// a POST, a JSON body or a request carrying a session can be audited. Line
+/// endings of the head are normalised and Content-Length follows the body.
+pub fn fetch_request(
+    shared: &Arc<Shared>,
+    https: bool,
+    raw: &[u8],
+) -> Result<HistEntry, BadRequestFile> {
+    let raw = normalise_request(raw);
+    let p = util::parse_http(&raw);
+    let mut first = p.first.split_whitespace();
+    let (Some(method), Some(target)) = (first.next(), first.next()) else {
+        return Err(BadRequestFile::NoRequestLine);
+    };
+    let authority = util::get_header(&p.headers, "host").ok_or(BadRequestFile::NoHost)?;
+    let (host, port) = net::split_h_p(&authority, if https { 443 } else { 80 });
+    // An absolute-form target ("GET http://host/path") keeps only its path.
+    let path = match target.split_once("://") {
+        Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
+        None => target,
+    };
+    let (method, path) = (method.to_string(), path.to_string());
+    let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
+    Ok(fetch_raw(
+        shared, https, &host, port, &method, &path, raw, id,
+    ))
+}
+
+/// CRLF line endings in the head of a request saved by an editor with bare
+/// LF, and a Content-Length that matches the body.
+fn normalise_request(raw: &[u8]) -> Vec<u8> {
+    let raw = if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+        raw.to_vec()
     } else {
-        net::send_raw(shared, host, port, raw.as_bytes())
+        let (head, body) = match raw.windows(2).position(|w| w == b"\n\n") {
+            Some(i) => (&raw[..i], &raw[i + 2..]),
+            None => (raw.strip_suffix(b"\n").unwrap_or(raw), &raw[raw.len()..]),
+        };
+        let mut out = Vec::with_capacity(raw.len() + 32);
+        for line in head.split(|b| *b == b'\n') {
+            out.extend_from_slice(line.strip_suffix(b"\r").unwrap_or(line));
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(body);
+        out
+    };
+    util::update_content_length(&raw)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one exchange: where, what and its id"
+)]
+fn fetch_raw(
+    shared: &Arc<Shared>,
+    https: bool,
+    host: &str,
+    port: u16,
+    method: &str,
+    path: &str,
+    raw: Vec<u8>,
+    id: u64,
+) -> HistEntry {
+    let up = if https {
+        net::send_tls_raw(shared, host, port, &raw)
+    } else {
+        net::send_raw(shared, host, port, &raw)
     };
     let status = up
         .resp
@@ -156,13 +239,13 @@ fn fetch(
     let mut e = HistEntry {
         id,
         ts: util::now_secs(),
-        method: "GET".into(),
+        method: method.into(),
         host: host.to_string(),
         port,
         https,
         path: path.to_string(),
         status,
-        req_raw: raw.into_bytes().into(),
+        req_raw: raw.into(),
         resp_len: up.resp.as_ref().map(|r| r.len()).unwrap_or(0),
         resp_raw: up.resp.map(Into::into),
         note: up.error,
@@ -3709,5 +3792,69 @@ mod cdp_error_tests {
             String::from(CdpError::Timeout("Page.navigate".into())),
             "Page.navigate: timeout"
         );
+    }
+}
+
+#[cfg(test)]
+mod request_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_saved_with_bare_newlines_is_sent_with_crlf_and_its_real_length() {
+        let raw = b"POST /login HTTP/1.1\nHost: example.test\nContent-Length: 3\n\nuser=a&pass=b";
+        let out = normalise_request(raw);
+        assert_eq!(
+            out,
+            b"POST /login HTTP/1.1\r\nHost: example.test\r\nContent-Length: 13\r\n\r\nuser=a&pass=b"
+        );
+    }
+
+    #[test]
+    fn a_crlf_request_keeps_its_body_bytes() {
+        let raw = b"POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\na\nb\n";
+        assert_eq!(normalise_request(raw), raw);
+    }
+
+    #[test]
+    fn a_get_without_a_blank_line_gets_one() {
+        let out = normalise_request(b"GET /x HTTP/1.1\nHost: h\n");
+        assert_eq!(out, b"GET /x HTTP/1.1\r\nHost: h\r\n\r\n");
+    }
+
+    #[test]
+    fn a_request_without_a_host_header_is_refused() {
+        let shared = Arc::new(Shared::in_memory());
+        let err = fetch_request(&shared, false, b"GET / HTTP/1.1\r\n\r\n").err();
+        assert_eq!(err, Some(BadRequestFile::NoHost));
+    }
+
+    #[test]
+    fn a_posted_body_reaches_the_server_and_the_entry_keeps_the_method() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let shared = Arc::new(Shared::in_memory());
+        let raw = format!(
+            "POST /api/items?x=1 HTTP/1.1\nHost: 127.0.0.1:{port}\nContent-Type: application/json\n\n{{\"name\":\"a\"}}"
+        );
+        let Ok(e) = fetch_request(&shared, false, raw.as_bytes()) else {
+            panic!("refused");
+        };
+        let seen = server.join().unwrap();
+        assert!(seen.ends_with("\r\n\r\n{\"name\":\"a\"}"), "{seen}");
+        assert!(seen.contains("Content-Length: 12\r\n"), "{seen}");
+        assert_eq!(
+            (e.method.as_str(), e.path.as_str(), e.port),
+            ("POST", "/api/items?x=1", port)
+        );
+        assert_eq!(e.status, "200");
     }
 }

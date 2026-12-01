@@ -1054,6 +1054,20 @@ fn missing_scripts(
     out
 }
 
+/// Collaborator payloads are wanted while this lives.
+struct OobWanted<'a>(&'a Shared);
+impl<'a> OobWanted<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        shared.oob.want(true);
+        Self(shared)
+    }
+}
+impl Drop for OobWanted<'_> {
+    fn drop(&mut self) {
+        self.0.oob.want(false);
+    }
+}
+
 pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool) {
     // Started outside the task queue (the REST API, headless): a stop left
     // by an earlier cancelled scan must not end this one before it starts.
@@ -1062,14 +1076,7 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
     let _tool = crate::net::tool_scope("Scanner");
     // Ask the UI thread for Collaborator payloads for the whole run, so the
     // out-of-band checks work here as they do for a scan started on one item.
-    struct Wanted<'a>(&'a Shared);
-    impl Drop for Wanted<'_> {
-        fn drop(&mut self) {
-            self.0.oob.want(false);
-        }
-    }
-    shared.oob.want(true);
-    let _wanted = Wanted(shared);
+    let _wanted = OobWanted::new(shared);
     // Scope and dedup publication is atomic at batch admission above.
     for url in start_urls {
         let mut items = if audit_only {
@@ -1175,51 +1182,8 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
                 ),
             }
         }
-        shared.event(
-            Level::Info,
-            "crawl.finished",
-            "Crawl finished",
-            &[Field::Count("items", items.len() as u64)],
-        );
-        shared.add_crawl_items(items.iter().cloned());
-        if let Some(step) = post_scan() {
-            step(shared, &items);
-        }
-        let static_refs = crate::crawl::static_reference_corpus(&items);
-        // S-04: with static JavaScript analysis on, the same-origin scripts
-        // of the scanned pages that the crawl did not bring are fetched and
-        // analysed too (Burp's "request missing dependencies").
-        let known: std::collections::HashSet<(String, u16, String)> = items
-            .iter()
-            .map(|e| (e.host.clone(), e.port, e.path.clone()))
-            .collect();
-        let mut fetched = known.clone();
-        for e in items.into_iter().filter(|e| {
-            crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs)
-        }) {
-            if shared.scan.stop.load(Ordering::SeqCst) {
-                return;
-            }
-            // S-04: the page's external scripts first, so the page is
-            // analysed with them.
-            let mut passive = Vec::new();
-            for script in missing_scripts(shared, &e, &mut fetched) {
-                passive.extend(passive_check_for(shared, &script));
-                shared.add_crawl_items(std::iter::once(script));
-            }
-            passive.extend(passive_check_for(shared, &e));
-            // The same visibility rule add_passive_issues applies.
-            if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
-                passive.retain(|i| {
-                    is_burp_issue(&i.name) || i.detail.contains("<p>Reported by the extension ")
-                });
-            }
-            shared.scan.collect(&passive);
-            add_passive_issues(shared, passive);
-            let oob = pooled_oob(shared, &e.req_raw);
-            start_active_scan(shared.clone(), e, &oob, &[]);
-            // start_active_scan claims the scanner before it returns.
-            shared.scan.wait_idle(None);
+        if !audit_items(shared, items) {
+            return;
         }
     }
     shared.event(
@@ -1228,6 +1192,69 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
         "Crawl and audit finished",
         &[],
     );
+}
+
+/// Passive checks, then the active audit, of each crawled item in turn.
+/// False when the scan was stopped before the last item.
+fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>) -> bool {
+    shared.event(
+        Level::Info,
+        "crawl.finished",
+        "Crawl finished",
+        &[Field::Count("items", items.len() as u64)],
+    );
+    shared.add_crawl_items(items.iter().cloned());
+    if let Some(step) = post_scan() {
+        step(shared, &items);
+    }
+    let static_refs = crate::crawl::static_reference_corpus(&items);
+    // S-04: with static JavaScript analysis on, the same-origin scripts
+    // of the scanned pages that the crawl did not bring are fetched and
+    // analysed too (Burp's "request missing dependencies").
+    let known: std::collections::HashSet<(String, u16, String)> = items
+        .iter()
+        .map(|e| (e.host.clone(), e.port, e.path.clone()))
+        .collect();
+    let mut fetched = known.clone();
+    for e in items
+        .into_iter()
+        .filter(|e| crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs))
+    {
+        if shared.scan.stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        // S-04: the page's external scripts first, so the page is
+        // analysed with them.
+        let mut passive = Vec::new();
+        for script in missing_scripts(shared, &e, &mut fetched) {
+            passive.extend(passive_check_for(shared, &script));
+            shared.add_crawl_items(std::iter::once(script));
+        }
+        passive.extend(passive_check_for(shared, &e));
+        // The same visibility rule add_passive_issues applies.
+        if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
+            passive.retain(|i| {
+                is_burp_issue(&i.name) || i.detail.contains("<p>Reported by the extension ")
+            });
+        }
+        shared.scan.collect(&passive);
+        add_passive_issues(shared, passive);
+        let oob = pooled_oob(shared, &e.req_raw);
+        start_active_scan(shared.clone(), e, &oob, &[]);
+        // start_active_scan claims the scanner before it returns.
+        shared.scan.wait_idle(None);
+    }
+    true
+}
+
+/// Audit requests given whole ("scan --request FILE"): each is sent once
+/// as written and that exchange is audited like a crawled item.
+pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
+    shared.scan.clear_stale_stop();
+    let _stored = StoredBatch::open_with(shared, true);
+    let _tool = crate::net::tool_scope("Scanner");
+    let _wanted = OobWanted::new(shared);
+    audit_items(shared, items);
 }
 
 #[cfg(test)]

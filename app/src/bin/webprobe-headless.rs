@@ -41,7 +41,7 @@ use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -652,9 +652,25 @@ fn scan_urls(mut args: Vec<String>) {
         Some("thorough") => 2,
         Some(_) => usage(),
     };
-    if let Some(problem) = leftover_problem(&args, true) {
+    // Whole requests to audit as written (a POST, a JSON body, a session
+    // cookie), beside or instead of URLs. --https sends them over TLS.
+    let mut request_files = Vec::new();
+    while let Some(path) = take_opt(&mut args, "--request") {
+        request_files.push(path);
+    }
+    let request_https = take_flag(&mut args, "--https");
+    if let Some(problem) = leftover_problem(&args, request_files.is_empty()) {
         usage_because(&problem);
     }
+    let requests: Vec<Vec<u8>> = request_files
+        .iter()
+        .map(|path| {
+            std::fs::read(path).unwrap_or_else(|e| {
+                eprintln!("could not read {path}: {e}");
+                std::process::exit(1);
+            })
+        })
+        .collect();
     let shared = net::Shared::new();
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -673,6 +689,19 @@ fn scan_urls(mut args: Vec<String>) {
     }
     let pump = collaborator.map(|server| start_collaborator(&shared, &server));
     let started = Instant::now();
+    let mut sent = Vec::new();
+    for (path, raw) in request_files.iter().zip(&requests) {
+        match webprobe_core::crawl::fetch_request(&shared, request_https, raw) {
+            Ok(e) => sent.push(e),
+            Err(why) => {
+                eprintln!("{path}: {why}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if !sent.is_empty() {
+        scan::audit_requests(&shared, sent);
+    }
     scan::crawl_and_audit(&shared, &args, !crawl);
     // crawl_and_audit returns once the last item's audit has finished.
     shared.scan.wait_idle(None);
