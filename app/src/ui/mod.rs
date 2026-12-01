@@ -87,6 +87,11 @@ const TABS: [(&str, Tab); 13] = [
     ("Discover", Tab::Discover),
 ];
 
+/// The tool tabs' names in Burp's order: what a saved tab order names.
+pub fn tab_names() -> Vec<&'static str> {
+    TABS.iter().map(|(name, _)| *name).collect()
+}
+
 /// Width the right-hand utilities of the tool bar take (the AI pill, four
 /// icon buttons, their gaps and margins), reserved before tabs are laid out.
 const UTILITIES_WIDTH: f32 = 290.0;
@@ -293,6 +298,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     // alphabetically (theme lives in Settings > Appearance).
                     if ui.button("Restore default tab layout").clicked() {
                         app.tab = Tab::Dashboard;
+                        app.shell.tab_order.reset();
+                        app.shell.tab_order.save(&tab_names());
                         ui.close();
                     }
                     ui.separator();
@@ -350,7 +357,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // Tabs that do not fit beside the utilities go to a "»"
                 // menu (#379): measured first, so the utilities never
                 // overlap them.
-                let galleys: Vec<_> = TABS
+                // In the user's order: a tab is dragged to a new place.
+                let order = app.shell.tab_order.indices(TABS.len());
+                let ordered: Vec<(&str, Tab)> = order.iter().map(|i| TABS[*i]).collect();
+                let mut rects = Vec::with_capacity(ordered.len());
+                let galleys: Vec<_> = ordered
                     .iter()
                     .map(|(name, _)| {
                         ui.painter().layout_no_wrap(
@@ -362,11 +373,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .collect();
                 let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 22.0).collect();
                 let shown = tabs_that_fit(&widths, ui.available_width() - UTILITIES_WIDTH);
-                for (index, (name, tab)) in TABS.iter().enumerate().take(shown) {
+                for (index, (name, tab)) in ordered.iter().enumerate().take(shown) {
                     let sel = app.tab == *tab;
                     let galley = galleys[index].clone();
-                    let (rect, resp) = ui
-                        .allocate_exact_size(egui::vec2(widths[index], 38.0), egui::Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(widths[index], 38.0),
+                        egui::Sense::click_and_drag(),
+                    );
+                    rects.push(rect);
+                    if resp.drag_started() {
+                        app.shell.tab_order.drag_from = Some(index);
+                    }
                     // Painted by hand, so name it for accessibility / UI automation.
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, sel, *name)
@@ -392,8 +409,32 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.tab = *tab;
                     }
                 }
-                if shown < TABS.len() {
-                    let hidden_selected = TABS[shown..].iter().any(|(_, t)| app.tab == *t);
+                // Drop on another tab's slot: a line marks where it lands.
+                if let Some(from) = app.shell.tab_order.drag_from {
+                    let pointer = ui.input(|i| i.pointer.hover_pos());
+                    let target = pointer
+                        .and_then(|p| rects.iter().position(|r| r.x_range().contains(p.x)))
+                        .filter(|t| *t != from);
+                    if let Some(t) = target {
+                        let r = rects[t];
+                        let x = if t > from { r.right() } else { r.left() };
+                        ui.painter().vline(
+                            x,
+                            r.y_range(),
+                            egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
+                        );
+                    }
+                    if ui.input(|i| i.pointer.any_released()) {
+                        app.shell.tab_order.drag_from = None;
+                        if let Some(t) = target
+                            && app.shell.tab_order.move_tab(from, t)
+                        {
+                            app.shell.tab_order.save(&tab_names());
+                        }
+                    }
+                }
+                if shown < ordered.len() {
+                    let hidden_selected = ordered[shown..].iter().any(|(_, t)| app.tab == *t);
                     let more = ui
                         .menu_button(
                             RichText::new("\u{bb}")
@@ -401,7 +442,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 .strong()
                                 .color(theme::ink()),
                             |ui| {
-                                for (name, tab) in &TABS[shown..] {
+                                for (name, tab) in &ordered[shown..] {
                                     if ui.selectable_label(app.tab == *tab, *name).clicked() {
                                         app.tab = *tab;
                                         ui.close();

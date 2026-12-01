@@ -145,12 +145,14 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
 
 /// Burp's Ctrl+Minus / Ctrl+Equals walk the tab strip in its own order.
 pub(crate) fn cycle_tab(app: &mut App, delta: i32) {
-    let Some(pos) = TABS.iter().position(|(_, t)| *t == app.tab) else {
+    // Next and previous follow the bar as the user ordered it.
+    let order = app.shell.tab_order.indices(TABS.len());
+    let Some(pos) = order.iter().position(|i| TABS[*i].1 == app.tab) else {
         return;
     };
     let n = TABS.len() as i32;
     let next = (pos as i32 + delta).rem_euclid(n) as usize;
-    app.tab = TABS[next].1;
+    app.tab = TABS[order[next]].1;
 }
 
 /// A context-menu item rendered as a full-width button: closes the menu on

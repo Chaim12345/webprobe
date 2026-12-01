@@ -20,6 +20,8 @@ pub struct ShellState {
     pub settings_help: ui::SettingsPane,
     /// First-run setup panel dismissed for this session (M-07).
     pub onboarding_hidden: bool,
+    /// The user's order of the top-level tool tabs (drag to reorder).
+    pub tab_order: crate::tab_order::TabOrder,
 }
 
 impl Default for ShellState {
@@ -37,6 +39,7 @@ impl Default for ShellState {
             settings_open: false,
             settings_help: ui::SettingsPane::Appearance,
             onboarding_hidden: false,
+            tab_order: crate::tab_order::TabOrder::load(&ui::tab_names()),
         }
     }
 }
