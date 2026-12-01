@@ -303,9 +303,7 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
             // cancelled scan leaves set until the next scan starts. With no
             // scan running that is a stale flag: the crawl would fetch
             // robots.txt and the sitemap and then stop, without a page.
-            if !shared.scan.is_busy() {
-                shared.scan.stop.store(false, Ordering::SeqCst);
-            }
+            shared.scan.clear_stale_stop();
             let items = crate::crawl::crawl(&shared, url);
             if let Some(entry) = crawls.0.lock().crawls.get_mut(&id) {
                 entry.items += items.len();

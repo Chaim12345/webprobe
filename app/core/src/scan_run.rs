@@ -89,6 +89,18 @@ impl ScanRun {
         *self.busy.lock()
     }
 
+    /// Clear a stop left over from a cancelled scan. Cancelling sets the
+    /// stop flag and only the next scan start clears it, so work that
+    /// honours the flag without being a scan task (a crawl an extension or
+    /// the REST API starts) would otherwise stop before it began. Nothing
+    /// is cleared while a task or a scan is running: then the flag is
+    /// theirs.
+    pub fn clear_stale_stop(&self) {
+        if self.running_task.load(Ordering::SeqCst) == 0 && !self.is_busy() {
+            self.stop.store(false, Ordering::SeqCst);
+        }
+    }
+
     /// Block until no scan runs, or until `timeout` passes. True when idle.
     pub fn wait_idle(&self, timeout: Option<Duration>) -> bool {
         let deadline = timeout.map(|t| Instant::now() + t);
@@ -179,5 +191,33 @@ mod tests {
         })
         .join();
         assert!(!scan.is_busy());
+    }
+}
+
+#[cfg(test)]
+mod stale_stop_tests {
+    use super::*;
+
+    /// A stop left by a cancelled scan is cleared for work that starts with
+    /// nothing running, and left alone while a task or a scan runs.
+    #[test]
+    fn a_stale_stop_is_cleared_only_when_nothing_is_running() {
+        let scan = Arc::new(ScanRun::default());
+        scan.stop.store(true, Ordering::SeqCst);
+        scan.clear_stale_stop();
+        assert!(!scan.stop.load(Ordering::SeqCst), "stale: cleared");
+
+        scan.stop.store(true, Ordering::SeqCst);
+        scan.running_task.store(4, Ordering::SeqCst);
+        scan.clear_stale_stop();
+        assert!(scan.stop.load(Ordering::SeqCst), "a task is running");
+        scan.running_task.store(0, Ordering::SeqCst);
+
+        let guard = try_claim(&scan).unwrap();
+        scan.clear_stale_stop();
+        assert!(scan.stop.load(Ordering::SeqCst), "a scan is running");
+        drop(guard);
+        scan.clear_stale_stop();
+        assert!(!scan.stop.load(Ordering::SeqCst));
     }
 }

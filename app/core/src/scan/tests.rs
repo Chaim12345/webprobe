@@ -5287,3 +5287,49 @@ fn url_encoded_echo_of_a_boolean_payload_is_not_xpath_injection() {
     );
     assert!(found.is_none(), "an echo was reported as XPath injection");
 }
+
+/// A scan started outside the task queue (the REST API, headless) runs even
+/// when an earlier cancelled scan left the stop flag set.
+#[test]
+fn crawl_and_audit_runs_after_a_cancelled_scan_left_the_stop_flag_set() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { break };
+            let mut buf = [0u8; 8192];
+            let _ = s.read(&mut buf);
+            let body = "<html><body>page</body></html>";
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let shared = Arc::new(net::Shared::in_memory());
+    shared.scan.stop.store(true, Ordering::SeqCst);
+    crawl_and_audit(
+        &shared,
+        &[format!("http://127.0.0.1:{port}/page?id=1")],
+        true,
+    );
+    assert!(
+        shared
+            .scan
+            .wait_idle(Some(std::time::Duration::from_secs(60)))
+    );
+    let paths: Vec<String> = shared
+        .tool_log
+        .lock()
+        .iter()
+        .map(|e| e.path.clone())
+        .collect();
+    assert!(
+        paths.iter().filter(|p| p.starts_with("/page")).count() > 1,
+        "the page was not audited: {paths:?}"
+    );
+}
