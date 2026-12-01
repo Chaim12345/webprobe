@@ -50,7 +50,9 @@ impl Default for EgressState {
 /// points together): with one slot per host every worker but one opened a
 /// new connection for each request and dropped it afterwards.
 #[derive(Default)]
-pub(crate) struct IdleConns(std::collections::HashMap<IdleKey, Vec<UpstreamConn>>);
+pub(crate) struct IdleConns(
+    std::collections::HashMap<IdleKey, Vec<(UpstreamConn, std::time::Instant)>>,
+);
 
 /// What an idle HTTP/1 connection may be reused for: the target host and
 /// port, the route it was opened over (direct, or an upstream proxy with
@@ -63,13 +65,26 @@ pub(crate) type IdleKey = (String, u16, String, u64);
 impl IdleConns {
     /// Idle connections kept per host; one more is closed instead.
     pub(crate) const PER_HOST: usize = 16;
+    /// An idle connection older than this is closed, not reused: servers
+    /// and middleboxes drop quiet connections, and one stranded by a
+    /// settings change should not stay open for the rest of the session.
+    pub(crate) const MAX_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Close everything that has been idle longer than `max_idle`.
+    fn prune(&mut self, max_idle: std::time::Duration) {
+        self.0.retain(|_, idle| {
+            idle.retain(|(_, since)| since.elapsed() <= max_idle);
+            !idle.is_empty()
+        });
+    }
 
     /// The most recently used idle connection to `key` that is still
     /// usable: the peer has neither closed it nor sent anything unasked.
     pub(crate) fn take(&mut self, key: &IdleKey) -> Option<UpstreamConn> {
+        self.prune(Self::MAX_IDLE);
         let idle = self.0.get_mut(key)?;
         let mut found = None;
-        while let Some(mut conn) = idle.pop() {
+        while let Some((mut conn, _)) = idle.pop() {
             if conn.writable() {
                 found = Some(conn);
                 break;
@@ -83,8 +98,11 @@ impl IdleConns {
 
     /// Keep `conn` for the next request to `key`.
     pub(crate) fn put(&mut self, key: IdleKey, conn: UpstreamConn) {
+        // Every pool use prunes, so hosts no longer visited are cleaned up
+        // by the traffic to the others.
+        self.prune(Self::MAX_IDLE);
         let idle = self.0.entry(key).or_default();
-        idle.push(conn);
+        idle.push((conn, std::time::Instant::now()));
         if idle.len() > Self::PER_HOST {
             idle.remove(0);
         }
@@ -101,7 +119,7 @@ impl IdleConns {
         self.0
             .iter_mut()
             .find(|(k, _)| k.0 == host && k.1 == port)
-            .and_then(|(_, idle)| idle.last_mut())
+            .and_then(|(_, idle)| idle.last_mut().map(|(conn, _)| conn))
     }
 
     /// How many connections to `key` are idle.
@@ -154,5 +172,10 @@ mod idle_conns_tests {
             pool.put(key.clone(), conn);
         }
         assert_eq!(pool.idle(&key), IdleConns::PER_HOST);
+        // Connections idle past the limit are closed, whichever host a
+        // later use is for.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        pool.prune(std::time::Duration::from_millis(10));
+        assert!(pool.is_empty());
     }
 }
