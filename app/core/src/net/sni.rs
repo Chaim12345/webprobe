@@ -25,6 +25,11 @@ pub fn sni_scope(sni: &str) -> SniScope {
     SniScope(TLS_SNI.with(|s| s.borrow_mut().replace(sni.to_string())))
 }
 
+/// [`sni_scope`] for an override that may be absent (a captured context).
+pub(crate) fn sni_scope_opt(sni: Option<String>) -> SniScope {
+    SniScope(TLS_SNI.with(|s| std::mem::replace(&mut *s.borrow_mut(), sni)))
+}
+
 pub(crate) fn sni_override() -> Option<String> {
     TLS_SNI.with(|s| s.borrow().clone())
 }

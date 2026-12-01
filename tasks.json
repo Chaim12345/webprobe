@@ -1483,7 +1483,7 @@
       "acceptance": "F6: the five thread-locals carrying tool name, HTTP/2 choice, listener port and so on are replaced by an explicit SendCtx passed to the sender. Needed by R-12 parallel sends and before any worker pool.",
       "effort": "M",
       "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: deferred with AR-05 (#259): the thread-locals only become a hazard once sends move onto pool threads."
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: deferred with AR-05 (#259): the thread-locals only become a hazard once sends move onto pool threads. 2026-12-01: sends did move onto pool threads (AR-05, #470), so the first slice is in: net::SendContext captures the sending thread's tool, HTTP/2 choice, SNI override and session flag, and a worker installs it (#493); the scanner's workers use it. Open: the senders still read thread-locals; passing the context to them explicitly, and the listener port, are not done."
     },
     {
       "id": "AR-05",
