@@ -1439,3 +1439,40 @@ fn new_history_rows_merge_into_a_sorted_view_like_a_rebuild() {
         }
     }
 }
+
+/// AR-07 measurement for the Logger view (run by hand with `--ignored
+/// --nocapture`): what one frame costs at the default 5,000-row cap.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn logger_view_cost_at_the_row_cap() {
+    let mut logger = crate::logger::Logger::new(crate::logger::DEFAULT_CAP);
+    for i in 0..crate::logger::DEFAULT_CAP as u64 {
+        logger.push(crate::logger::LogEntry {
+            ts: i,
+            tool: "Proxy".into(),
+            method: "GET".into(),
+            host: format!("host{}.example", i % 40),
+            port: 443,
+            https: true,
+            path: format!("/api/v1/items/{}?page={}", i * 7919 % 10007, i % 13),
+            status: "200".into(),
+            mime: "JSON".into(),
+            ..Default::default()
+        });
+    }
+    let query = crate::logger::LogQuery::default();
+    let frame = |sorted: bool| {
+        let t = std::time::Instant::now();
+        let mut rows: Vec<crate::logger::LogEntry> =
+            logger.filter(&query).into_iter().rev().cloned().collect();
+        if sorted {
+            let mut st = crate::table::TableState::sorted();
+            st.sort_col = 5;
+            st.sort_asc = true;
+            crate::table::sort_rows(&mut rows, &st, |e, _| e.path.clone());
+        }
+        (t.elapsed(), rows.len())
+    };
+    println!("unsorted frame: {:?}", frame(false));
+    println!("sorted by path frame: {:?}", frame(true));
+}
