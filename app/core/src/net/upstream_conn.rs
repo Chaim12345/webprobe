@@ -42,6 +42,12 @@ impl ResponseRead for UpstreamConn {
                 .set_read_timeout(Some(Duration::from_millis(ms))),
         }
     }
+    fn quick_ack(&self) {
+        match self {
+            UpstreamConn::Plain(s) => webprobe_support::io_traits::quick_ack(s),
+            UpstreamConn::Tls(s) => webprobe_support::io_traits::quick_ack(s.get_ref()),
+        }
+    }
 }
 
 impl UpstreamConn {

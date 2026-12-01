@@ -608,6 +608,8 @@ pub fn exchange<S: Read + Write + ResponseRead>(
     }
     stream.write_all(req).map_err(|e| format!("write: {e}"))?;
     stream.flush().ok();
+    // A reused connection otherwise delays its ACKs (see `quick_ack`).
+    stream.quick_ack();
     let method = req
         .split(|&b| b == b' ')
         .next()
