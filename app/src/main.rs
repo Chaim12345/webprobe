@@ -894,6 +894,10 @@ fn main() {
     // Whether a --config-file named http.http2.enable_http2: only then does
     // it override the value a restored project saved.
     let mut http_explicit = false;
+    // --config-file's client TLS certificates, resolved now (a file that
+    // cannot be used notes itself and is skipped, like the other config
+    // keys) and put in front of the project's after the restore.
+    let mut config_client_certs: Vec<net::ClientCertRule> = Vec::new();
     for f in &config_files {
         let text = read_config(f);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -905,6 +909,20 @@ fn main() {
         burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
         for n in notes {
             eprintln!("{f}: {n}");
+        }
+        for cf in burp_config::client_cert_files(&json) {
+            for host in &cf.hosts {
+                match net::ClientCertRule::from_files(
+                    host,
+                    &cf.certificate_file,
+                    &cf.private_key_file,
+                ) {
+                    Ok(rule) => config_client_certs.push(rule),
+                    Err(e) => {
+                        eprintln!("{f}: client certificate for {host} not imported: {e}")
+                    }
+                }
+            }
         }
         match webprobe_core::scan_library::parse_config(f, text.as_bytes(), false) {
             Ok(mut c) => {
@@ -1180,6 +1198,15 @@ fn main() {
             webprobe_core::scan_config::apply_http_options(&app.shared, &http);
         }
         app.proj.autosave_sig = autosave_signature(&app);
+    }
+    // --config-file's client certificates go in front of the project's: the
+    // later, explicit source wins, and the restore above replaced the list.
+    if !config_client_certs.is_empty() {
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .splice(0..0, config_client_certs);
     }
     // Burp opens on its project chooser. Not when a recovery prompt is
     // already up, nor in scripted runs (no autosave, a fixed tab, or

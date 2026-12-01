@@ -1083,6 +1083,48 @@ mod save_restore_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Issue #506: the Settings page's client TLS certificate list survives
+    /// a save/restore round trip, order and PEMs intact.
+    #[test]
+    fn client_certificate_list_round_trips() {
+        use webprobe_core::net::ClientCertRule;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        *app.shared.egress.client_certs.lock() = vec![
+            ClientCertRule {
+                host_pattern: "*.mtls.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+            },
+            ClientCertRule {
+                host_pattern: "exact.mtls.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: String::new(),
+            },
+        ];
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        let certs = fresh.shared.egress.client_certs.lock().clone();
+        assert_eq!(certs.len(), 2);
+        assert_eq!(certs[0].host_pattern, "*.mtls.test");
+        assert_eq!(certs[0].cert_pem, cert_pem);
+        assert_eq!(certs[0].key_pem, key_pem);
+        assert_eq!(certs[1].host_pattern, "exact.mtls.test");
+        assert!(certs[1].key_pem.is_empty(), "no key file: key in the cert");
+        // And a settings-only restore clears the list with the page's own
+        // defaults (Network section owns the certificates).
+        let mut app2 = crate::App::new(net::Shared::in_memory());
+        app2.shared.egress.client_certs.lock().push(ClientCertRule {
+            host_pattern: "x.test".into(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
+        });
+        let snap = crate::settings_dialog::snapshot(&mut app2).unwrap();
+        let defaults = project::with_section_defaults(&snap, project::SettingsSection::Network);
+        assert!(defaults.proxy.client_certificates.is_empty());
+    }
+
     /// Organizer collections and their items survive a save/restore round
     /// trip (review finding: no round-trip test covered them).
     #[test]

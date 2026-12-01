@@ -33,6 +33,56 @@ fn get_usize(v: &Map<String, Value>, key: &str) -> Option<usize> {
     v.get(key).and_then(Value::as_u64).map(|n| n as usize)
 }
 
+fn get_str(v: &Map<String, Value>, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(|s| s.to_string())
+}
+
+/// A client TLS certificate as Burp's project options name it
+/// (`project_options.ssl.client_certificates`): file paths, resolved to
+/// [`net::ClientCertRule`]s by the caller (issue #505's follow-up, #506).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientCertFile {
+    /// `destination_hosts`: every host gets its own rule.
+    pub hosts: Vec<String>,
+    /// `certificate_file`; the key comes from it when no key file is named.
+    pub certificate_file: String,
+    /// `private_key_file`; empty in Burp's JSON when the key is embedded.
+    pub private_key_file: String,
+}
+
+/// The client TLS certificates of Burp's
+/// `project_options.ssl.client_certificates`. Entries without a host list
+/// or without a certificate file are skipped: neither can be used.
+pub fn client_cert_files(json: &Value) -> Vec<ClientCertFile> {
+    json.pointer("/project_options/ssl/client_certificates")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|e| {
+                    let e = e.as_object()?;
+                    let hosts: Vec<String> = e
+                        .get("destination_hosts")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })?;
+                    let certificate_file = get_str(e, "certificate_file")?;
+                    (!hosts.is_empty() && !certificate_file.trim().is_empty()).then(|| {
+                        ClientCertFile {
+                            hosts,
+                            certificate_file,
+                            private_key_file: get_str(e, "private_key_file").unwrap_or_default(),
+                        }
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The proxy listener: Burp's project options `proxy.request_listeners`
 /// (Burp > Project options > Save project options).
 #[derive(Clone, Debug, PartialEq)]
@@ -484,6 +534,53 @@ mod tests {
         assert_eq!(listener.port, 9090);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("target"));
+    }
+
+    /// Issue #506: Burp's `project_options.ssl.client_certificates` is
+    /// read, one rule per destination host, with the key file optional
+    /// (the key then comes from the certificate file). Entries that cannot
+    /// be used are skipped; a file without the section yields none.
+    #[test]
+    fn client_certificates_are_read_from_project_options() {
+        let json = json!({
+            "project_options": {
+                "ssl": {
+                    "client_certificates": [
+                        {
+                            "destination_hosts": ["api.example.com", "*.mtls.example"],
+                            "certificate_file": "/p/client.pem",
+                            "private_key_file": "/p/client.key",
+                        },
+                        {
+                            "destination_hosts": ["embedded.example"],
+                            "certificate_file": "/p/embedded.pem",
+                        },
+                        {"certificate_file": "/p/no-hosts.pem"},
+                        {"destination_hosts": ["/p/no-file.pem"]},
+                    ]
+                }
+            }
+        });
+        let files = client_cert_files(&json);
+        assert_eq!(
+            files,
+            vec![
+                ClientCertFile {
+                    hosts: vec!["api.example.com".into(), "*.mtls.example".into()],
+                    certificate_file: "/p/client.pem".into(),
+                    private_key_file: "/p/client.key".into(),
+                },
+                ClientCertFile {
+                    hosts: vec!["embedded.example".into()],
+                    certificate_file: "/p/embedded.pem".into(),
+                    private_key_file: String::new(),
+                },
+            ],
+            "entries without a host list or a certificate file are skipped"
+        );
+        // No ssl section, or an empty one: none.
+        assert!(client_cert_files(&json!({})).is_empty());
+        assert!(client_cert_files(&json!({"project_options": {"ssl": {}}})).is_empty());
     }
 
     /// With several listener entries the last one wins, like repeated

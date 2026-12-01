@@ -132,6 +132,9 @@ fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
 /// R-11's model (`scan_library`): each --config-file is one library entry,
 /// overlaid in order (Burp: last wins per key). Notes name files and
 /// sections only; API keys are never logged (pinned by burp_config tests).
+/// Also the client TLS certificates of
+/// `project_options.ssl.client_certificates`, resolved from their files in
+/// file order; a file that cannot be used notes itself and is skipped.
 fn load_burp_configs(
     flags: &BurpFlags,
 ) -> (
@@ -139,11 +142,13 @@ fn load_burp_configs(
     burp_config::HttpOptions,
     burp_config::ApiConfig,
     Vec<scan_library::LibraryConfig>,
+    Vec<net::ClientCertRule>,
 ) {
     let mut listener = burp_config::ProxyListener::default();
     let mut http = burp_config::HttpOptions::default();
     let mut api = burp_config::ApiConfig::default();
     let mut configs = Vec::new();
+    let mut client_certs = Vec::new();
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -160,6 +165,20 @@ fn load_burp_configs(
         burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
         for n in notes {
             eprintln!("{f}: {n}");
+        }
+        for cf in burp_config::client_cert_files(&json) {
+            for host in &cf.hosts {
+                match net::ClientCertRule::from_files(
+                    host,
+                    &cf.certificate_file,
+                    &cf.private_key_file,
+                ) {
+                    Ok(rule) => client_certs.push(rule),
+                    Err(e) => {
+                        eprintln!("{f}: client certificate for {host} not imported: {e}");
+                    }
+                }
+            }
         }
         match scan_library::parse_config(f, text.as_bytes(), false) {
             Ok(mut c) => {
@@ -182,7 +201,7 @@ fn load_burp_configs(
             eprintln!("{f}: {n}");
         }
     }
-    (listener, http, api, configs)
+    (listener, http, api, configs, client_certs)
 }
 
 /// Overlay the loaded scan configurations on the shared scan settings
@@ -530,7 +549,7 @@ impl BambdaPrint {
 
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (listener, http, api, scan_configs) = load_burp_configs(&flags);
+    let (listener, http, api, scan_configs, config_certs) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
     let default_port = if flags.config_files.is_empty() {
@@ -569,6 +588,10 @@ fn proxy(mut args: Vec<String>) {
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let opened = open_project(&shared, project_file.as_deref());
+    // --config-file's certificates sit between the project's and the
+    // --client-cert ones: the later, explicit source wins, so splicing the
+    // command line last leaves it first.
+    add_client_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -703,7 +726,7 @@ fn start_collaborator(shared: &Arc<net::Shared>, server: &str) -> webprobe_core:
 
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (_listener, http, _api, scan_configs) = load_burp_configs(&flags);
+    let (_listener, http, _api, scan_configs, config_certs) = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
     // AR-02: out-of-band checks need Collaborator payloads, which only the
@@ -748,6 +771,10 @@ fn scan_urls(mut args: Vec<String>) {
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let opened = open_project(&shared, project_file.as_deref());
+    // --config-file's certificates sit between the project's and the
+    // --client-cert ones: the later, explicit source wins, so splicing the
+    // command line last leaves it first.
+    add_client_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -1009,7 +1036,7 @@ mod tests {
         .unwrap();
         let mut args = strings(&["--config-file", f.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
-        let (listener, _http, _api, configs) = load_burp_configs(&flags);
+        let (listener, _http, _api, configs, _certs) = load_burp_configs(&flags);
         assert_eq!(listener.port, 9091);
         assert_eq!(configs.len(), 1);
         assert!(configs[0].tree.get("proxy").is_none());
