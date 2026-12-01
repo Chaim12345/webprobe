@@ -984,6 +984,130 @@ mod save_restore_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Issue #508: a save/restore round trip keeps the Repeater tab's
+    /// < > history, the Logger rows' tool and history link, the Decoder's
+    /// conversion stages, the Intruder attack's rows and Repeater's send
+    /// options.
+    #[test]
+    fn repeater_history_logger_source_decoder_and_intruder_rows_round_trip() {
+        use std::sync::Arc;
+        use webprobe_core::intruder::AttackType;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.shared.repeaters.lock().clear();
+        app.shared.repeaters.lock().push(net::RepTab {
+            id: 1,
+            name: "tab".into(),
+            host: "h.test".into(),
+            port: 80,
+            https: false,
+            request: "GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+            result_line: "200 OK".into(),
+            history: vec![
+                (
+                    "GET /1 HTTP/1.1\r\n\r\n".into(),
+                    Some(b"HTTP/1.1 200\r\n\r\n".to_vec()),
+                    "200".into(),
+                ),
+                ("GET /2 HTTP/1.1\r\n\r\n".into(), None, "000".into()),
+            ],
+            hist_pos: 2,
+            response_sources: Vec::new(),
+            ws: None,
+        });
+        app.shared.push_history(net::HistEntry {
+            id: 5,
+            host: "h.test".into(),
+            ..Default::default()
+        });
+        app.log.logger.push(crate::logger::LogEntry {
+            tool: "Proxy".into(),
+            source: "proxy".into(),
+            hist_id: Some(5),
+            host: "h.test".into(),
+            ..Default::default()
+        });
+        app.log.logger.push(crate::logger::LogEntry {
+            tool: "Repeater".into(),
+            host: "h.test".into(),
+            ..Default::default()
+        });
+        app.decoder.input = "a".into();
+        app.decoder.chain = vec![("b".into(), true), ("c".into(), false)];
+        // A finished attack's one row, as the results window would show it.
+        let run = webprobe_core::intruder_run::RunState::restored(
+            "GET /?p=§1§ HTTP/1.1\r\n\r\n",
+            AttackType::Sniper,
+            ("h.test".into(), 80, false),
+            Default::default(),
+            Vec::new(),
+        )
+        .unwrap();
+        run.rows
+            .lock()
+            .push(Arc::new(webprobe_core::intruder_run::ResultRow {
+                number: 1,
+                payloads: vec![Some("x".into())],
+                status: "200".into(),
+                length: 21,
+                ms: 5,
+                error: false,
+                attempts: 1,
+                request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                matches: vec![true],
+                extracts: vec![None],
+                reflected: vec![false],
+            }));
+        app.intr.x.run = Some(run);
+        app.intr.target = "http://h.test:80".into();
+        app.repeater.update_cl = false;
+        app.rops.follow = crate::repeater_ops::FollowMode::Always;
+        app.rops.process_cookies = true;
+
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+
+        let reps = fresh.shared.repeaters.lock();
+        assert_eq!(reps.len(), 1);
+        assert_eq!(reps[0].history.len(), 2, "tab history restored");
+        assert_eq!(reps[0].hist_pos, 2, "the live item is shown");
+        assert_eq!(reps[0].history[0].0, "GET /1 HTTP/1.1\r\n\r\n");
+        assert_eq!(
+            reps[0].history[0].1.as_deref(),
+            Some(&b"HTTP/1.1 200\r\n\r\n"[..])
+        );
+        assert!(reps[0].history[1].1.is_none());
+        drop(reps);
+        let logger = &fresh.log.logger.entries;
+        assert_eq!(logger[0].source, "proxy");
+        assert_eq!(logger[0].hist_id, Some(5));
+        assert_eq!(logger[1].source, "repeater", "derived from the tool");
+        assert_eq!(
+            fresh.decoder.chain,
+            vec![("b".into(), true), ("c".into(), false)]
+        );
+        let run = fresh
+            .intr
+            .x
+            .run
+            .as_ref()
+            .expect("saved attack results restored");
+        assert!(!run.is_running(), "the restored attack is finished");
+        let rows = run.snapshot_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].payload_text(), "x");
+        assert_eq!(rows[0].status, "200");
+        assert_eq!(
+            rows[0].response.as_deref(),
+            Some(&b"HTTP/1.1 200 OK\r\n\r\n"[..])
+        );
+        assert!(!fresh.repeater.update_cl);
+        assert_eq!(fresh.rops.follow, crate::repeater_ops::FollowMode::Always);
+        assert!(fresh.rops.process_cookies);
+    }
+
     /// Organizer collections and their items survive a save/restore round
     /// trip (review finding: no round-trip test covered them).
     #[test]

@@ -941,6 +941,60 @@ impl RunState {
         self.drain_rows();
         self.rows.lock().clone()
     }
+
+    /// A finished attack rebuilt from a project file's saved results
+    /// (issue #508): not running, its rows are the saved ones, the status
+    /// line reads "Finished". Fails when the saved request template no
+    /// longer parses, as a start would.
+    pub fn restored(
+        template_text: &str,
+        kind: AttackType,
+        target: (String, u16, bool),
+        settings: AttackSettings,
+        results: Vec<crate::project::ProjectIntruderResult>,
+    ) -> Result<Arc<RunState>, String> {
+        let template = Template::parse(template_text)?;
+        let b64 = |t: &str| {
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, t)
+                .unwrap_or_default()
+        };
+        let rows: Vec<Arc<ResultRow>> = results
+            .iter()
+            .map(|r| {
+                Arc::new(ResultRow {
+                    number: r.number,
+                    payloads: r.payloads.clone(),
+                    status: r.status.clone(),
+                    length: r.length,
+                    ms: r.ms as u128,
+                    error: r.error,
+                    attempts: r.attempts,
+                    request: b64(&r.request_b64),
+                    response: r.response_b64.as_deref().map(b64),
+                    matches: r.matches.clone(),
+                    extracts: r.extracts.clone(),
+                    reflected: r.reflected.clone(),
+                })
+            })
+            .collect();
+        Ok(Arc::new(RunState {
+            running: AtomicBool::new(false),
+            blocking: AtomicUsize::new(0),
+            paused: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            done: AtomicUsize::new(rows.len()),
+            total: Some(rows.len()),
+            rows: Mutex::new(rows),
+            row_rx: Mutex::new(None),
+            settings: settings.clone(),
+            grep: CompiledGrep::new(&settings.grep_match, &settings.grep_extract),
+            sets: kind.sets_needed(template.positions()),
+            kind,
+            target,
+            error: Mutex::new(None),
+            template,
+        }))
+    }
 }
 
 /// The attack's request source: a precomputed matrix or a recursive walk.
