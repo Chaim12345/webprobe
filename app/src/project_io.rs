@@ -402,6 +402,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             base_request: app.intr.req.clone(),
             payload_sets: app.intr.sets.clone(),
             results: Vec::new(),
+            sources: app.intr.sources.clone(),
+            settings: Some(app.intr.x.settings.clone()),
+            extension_processors: app.intr.ext_proc.clone(),
+            update_host: Some(app.intr.update_host),
         },
         decoder: project::ProjectDecoder {
             input: app.decoder.input.clone(),
@@ -878,6 +882,11 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         data.intruder.payload_sets.clone()
     };
     app.intr.set_sel = 0;
+    // Payload types and attack settings (older files: simple lists, defaults).
+    app.intr.sources = data.intruder.sources.clone();
+    app.intr.x.settings = data.intruder.settings.clone().unwrap_or_default();
+    app.intr.ext_proc = data.intruder.extension_processors.clone();
+    app.intr.update_host = data.intruder.update_host.unwrap_or(true);
     app.decoder.input = data.decoder.input.clone();
     app.decoder.output = data.decoder.output.clone();
     // Organizer.

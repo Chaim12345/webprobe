@@ -32,7 +32,8 @@ use crate::net;
 // ---------- settings ----------
 
 /// Burp's resource pool (one per attack in WebProbe).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PoolConfig {
     pub max_concurrent: usize,
     pub delay_enabled: bool,
@@ -59,7 +60,8 @@ impl Default for PoolConfig {
 
 /// Legacy retry settings, retained for project compatibility. Automatic
 /// retries are disabled because transport errors have unknown outcomes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RetryConfig {
     pub retries: u32,
     pub pause_ms: u64,
@@ -99,7 +101,8 @@ pub const DEFAULT_MATCH_ITEMS: [(&str, &str); 20] = [
     ("111111", "111111"),
 ];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GrepMatch {
     pub enabled: bool,
     pub items: Vec<String>,
@@ -124,20 +127,21 @@ impl Default for GrepMatch {
 }
 
 /// Where an extract item starts.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ExtractStart {
     After(String),
     Offset(usize),
 }
 
 /// Where an extract item ends.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ExtractEnd {
     Delimiter(String),
     Length(usize),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ExtractItem {
     pub start: ExtractStart,
     pub end: ExtractEnd,
@@ -179,7 +183,8 @@ impl ExtractItem {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GrepExtract {
     pub enabled: bool,
     pub items: Vec<ExtractItem>,
@@ -196,7 +201,8 @@ impl Default for GrepExtract {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GrepPayloads {
     pub enabled: bool,
     pub case_sensitive: bool,
@@ -217,7 +223,8 @@ impl Default for GrepPayloads {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AttackSettings {
     pub pool: PoolConfig,
     pub retry: RetryConfig,
@@ -231,7 +238,8 @@ pub struct AttackSettings {
 /// URL-encoded before it is placed (burp.Zg3x / Zr71: on by default,
 /// ` ./\=<>?+&*;:"{}|^`#`). Without it a payload with a space or `&` broke
 /// the request line or split the parameter.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PayloadEncoding {
     pub enabled: bool,
     pub chars: String,

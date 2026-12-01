@@ -457,7 +457,7 @@ pub fn auto_mark(request: &str) -> String {
 /// cannot exhaust memory before the request limit ever sees it.
 pub const MAX_PAYLOADS: usize = 1_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NumberBase {
     Decimal,
     Hex,
@@ -474,7 +474,7 @@ impl NumberBase {
 
 /// Where a payload set comes from. `generate` is deterministic: the same source
 /// always yields the same list, in the same order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PayloadSource {
     /// Payloads from a Montoya extension's generator (registered with
     /// `intruder().registerPayloadGeneratorProvider`): `payloads` are
