@@ -433,6 +433,23 @@ fn issue_json(i: &scan::ScanIssue) -> Value {
 /// GET /v0.1/knowledge_base/issue_definitions: Burp returns one entry per
 /// issue type. Sorted by name for a stable response.
 fn issue_definitions(defs: &[IssueDefinition]) -> Value {
+    // Without Burp's knowledge base on this machine there are no
+    // descriptions to give, but the issue types WebProbe reports are
+    // known: name and type index, so a client can still list them.
+    let built_in: Vec<IssueDefinition>;
+    let defs = if defs.is_empty() {
+        built_in = webprobe_support::issues::KB_ISSUE_TYPES
+            .iter()
+            .map(|(name, type_index)| IssueDefinition {
+                type_index: *type_index,
+                name: (*name).to_string(),
+                ..Default::default()
+            })
+            .collect();
+        &built_in[..]
+    } else {
+        defs
+    };
     let mut entries: Vec<&IssueDefinition> = defs.iter().collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     Value::Array(
@@ -773,6 +790,23 @@ mod tests {
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0]["name"], "SQL injection");
         assert_eq!(defs[0]["type_index"], json!(0x0010_0200u64));
+    }
+
+    /// Without Burp's knowledge base the list is WebProbe's own issue
+    /// types: every name with its type index, no descriptions.
+    #[test]
+    fn issue_definitions_fall_back_to_the_built_in_types() {
+        let listed = issue_definitions(&[]);
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), webprobe_support::issues::KB_ISSUE_TYPES.len());
+        let sqli = listed
+            .iter()
+            .find(|d| d["name"] == "SQL injection")
+            .expect("SQL injection is a built-in type");
+        assert_eq!(sqli["type_index"], json!(0x0010_0200u64));
+        assert!(sqli["description"].is_null());
+        let names: Vec<&str> = listed.iter().filter_map(|d| d["name"].as_str()).collect();
+        assert!(names.windows(2).all(|w| w[0] <= w[1]), "sorted by name");
     }
 
     /// POST /v0.1/scan against a loopback lab: 201 with a task id, the
