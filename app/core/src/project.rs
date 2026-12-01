@@ -685,6 +685,20 @@ pub struct ProjectIntruder {
     pub payload_sets: Vec<String>,
     #[serde(default)]
     pub results: Vec<ProjectIntruderResult>,
+    /// Each payload set's type and its options (numbers, brute forcer, ...).
+    /// Empty in older files: the sets are then simple lists, as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<crate::intruder::PayloadSource>,
+    /// Resource pool, retries, the Grep settings and payload encoding.
+    /// None in older files: the attack settings keep their defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<crate::intruder_run::AttackSettings>,
+    /// Extension payload processors applied, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extension_processors: Vec<String>,
+    /// "Update Host header to match target". None in older files (on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_host: Option<bool>,
 }
 
 impl Default for ProjectIntruder {
@@ -697,6 +711,10 @@ impl Default for ProjectIntruder {
             base_request: String::new(),
             payload_sets: Vec::new(),
             results: Vec::new(),
+            sources: Vec::new(),
+            settings: None,
+            extension_processors: Vec::new(),
+            update_host: None,
         }
     }
 }
@@ -2353,6 +2371,7 @@ mod tests {
                     request: "GET /?a=x&b=1 HTTP/1.1\r\n\r\n".into(),
                     response: Some("HTTP/1.1 200 OK\r\n\r\n".into()),
                 }],
+                ..Default::default()
             },
             decoder: ProjectDecoder {
                 input: "aGVsbG8=".into(),
@@ -3601,5 +3620,78 @@ mod rule_scope_tests {
         let mut rule = ProjectRule::from_rule("request", &MrRule::new(MrScope::RequestBody));
         rule.scope = "Response body".into();
         assert_eq!(rule.to_rule().scope, MrScope::RequestHeader);
+    }
+}
+
+#[cfg(test)]
+mod intruder_settings_tests {
+    use super::*;
+    use crate::intruder::{NumberBase, PayloadSource};
+    use crate::intruder_run::{AttackSettings, ExtractEnd, ExtractItem, ExtractStart};
+
+    #[test]
+    fn payload_types_and_attack_settings_survive_a_save_and_load() {
+        let mut settings = AttackSettings::default();
+        settings.pool.max_concurrent = 3;
+        settings.pool.delay_enabled = true;
+        settings.pool.delay_ms = 250;
+        settings.retry.retries = 2;
+        settings.grep_match.enabled = true;
+        settings.grep_match.items = vec!["Welcome".into()];
+        settings.grep_extract.enabled = true;
+        settings.grep_extract.items = vec![ExtractItem {
+            start: ExtractStart::After("token=".into()),
+            end: ExtractEnd::Length(8),
+            ..Default::default()
+        }];
+        settings.encoding.enabled = false;
+        let sources = vec![
+            PayloadSource::Numbers {
+                from: 1,
+                to: 50,
+                step: 1,
+                base: NumberBase::Hex,
+                min_digits: 2,
+                fraction_digits: 0,
+            },
+            PayloadSource::BruteForcer {
+                charset: "ab".into(),
+                min_len: 1,
+                max_len: 2,
+            },
+        ];
+        let data = ProjectData {
+            intruder: ProjectIntruder {
+                sources: sources.clone(),
+                settings: Some(settings.clone()),
+                extension_processors: vec!["proc".into()],
+                update_host: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let text = export_json(&data).unwrap_or_else(|e| panic!("{e}"));
+        let back = import_json(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(back.intruder.sources, sources);
+        assert_eq!(back.intruder.settings, Some(settings));
+        assert_eq!(back.intruder.extension_processors, ["proc"]);
+        assert_eq!(back.intruder.update_host, Some(false));
+    }
+
+    #[test]
+    fn an_older_file_without_them_keeps_simple_lists_and_default_settings() {
+        let old =
+            r#"{"attack":"sniper","host":"","port":443,"base_request":"","payload_sets":["a"]}"#;
+        let i: ProjectIntruder = serde_json::from_str(old).unwrap_or_else(|e| panic!("{e}"));
+        assert!(i.sources.is_empty() && i.settings.is_none() && i.update_host.is_none());
+    }
+
+    #[test]
+    fn a_settings_block_missing_a_newer_field_still_loads() {
+        let partial = r#"{"pool":{"max_concurrent":4}}"#;
+        let s: AttackSettings = serde_json::from_str(partial).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(s.pool.max_concurrent, 4);
+        assert_eq!(s.pool.delay_ms, AttackSettings::default().pool.delay_ms);
+        assert_eq!(s.grep_match, AttackSettings::default().grep_match);
     }
 }

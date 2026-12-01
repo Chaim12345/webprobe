@@ -855,6 +855,64 @@ mod save_restore_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Intruder's payload types and attack settings, and a match and
+    /// replace rule's type, come back as they were saved.
+    #[test]
+    fn intruder_settings_and_rule_types_round_trip() {
+        use webprobe_core::intruder::PayloadSource;
+        use webprobe_core::rules::{CompiledMrRules, MrRule, MrScope};
+        let dir = std::env::temp_dir().join(format!("wp-intr-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.json").to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut app = crate::App::new(net::Shared::in_memory());
+            app.proj.path = path;
+            app.intr.sets = vec![String::new()];
+            app.intr.sources = vec![PayloadSource::NullPayloads { count: 7 }];
+            app.intr.x.settings.pool.max_concurrent = 2;
+            app.intr.x.settings.grep_match.enabled = true;
+            app.intr.update_host = false;
+            let rule = MrRule {
+                match_: "a".into(),
+                replacement: "b".into(),
+                ..MrRule::new(MrScope::RequestBody)
+            };
+            *app.shared.mr_request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
+            save_project(&mut app, true).expect("project saves");
+            let mut fresh = crate::App::new(net::Shared::in_memory());
+            fresh.proj.path = app.proj.path.clone();
+            restore_project(&mut fresh, true);
+            let scope = fresh
+                .shared
+                .mr_request
+                .lock()
+                .rules()
+                .first()
+                .map(|r| r.scope);
+            let _ = tx.send((
+                fresh.intr.sources.clone(),
+                fresh.intr.x.settings.clone(),
+                fresh.intr.update_host,
+                scope,
+                fresh.proj.status.clone(),
+            ));
+        });
+        let (sources, settings, update_host, scope, status) = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("save/restore finished");
+        assert_eq!(
+            sources,
+            [PayloadSource::NullPayloads { count: 7 }],
+            "{status}"
+        );
+        assert_eq!(settings.pool.max_concurrent, 2);
+        assert!(settings.grep_match.enabled);
+        assert!(!update_host);
+        assert_eq!(scope, Some(MrScope::RequestBody));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Organizer collections and their items survive a save/restore round
     /// trip (review finding: no round-trip test covered them).
     #[test]
