@@ -119,12 +119,16 @@ pub struct HttpOptions {
     /// `http.http2.enable_http2` (Burp's default: on). With it off the
     /// Hidden HTTP/2 check does not run.
     pub http2_enabled: bool,
+    /// `http.http1.enable_keep_alive` (Burp's default: off). With it on,
+    /// tools reuse an HTTP/1 connection for the next request to the host.
+    pub keep_alive: bool,
 }
 
 impl Default for HttpOptions {
     fn default() -> Self {
         Self {
             http2_enabled: true,
+            keep_alive: false,
         }
     }
 }
@@ -148,10 +152,16 @@ pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> V
         ),
         (
             "http",
-            obj(vec![(
-                "http2",
-                obj(vec![("enable_http2", Value::Bool(http.http2_enabled))]),
-            )]),
+            obj(vec![
+                (
+                    "http1",
+                    obj(vec![("enable_keep_alive", Value::Bool(http.keep_alive))]),
+                ),
+                (
+                    "http2",
+                    obj(vec![("enable_http2", Value::Bool(http.http2_enabled))]),
+                ),
+            ]),
         ),
     ])
 }
@@ -211,18 +221,33 @@ pub fn apply_project_options(
         return;
     };
     for section in root.keys() {
-        if !matches!(section.as_str(), "proxy" | "scanner" | "crawler" | "http") {
+        if !matches!(
+            section.as_str(),
+            "proxy" | "scanner" | "crawler" | "http" | "project_options"
+        ) {
             notes.push(format!("unsupported section `{section}` ignored"));
         }
     }
-    if let Some(enable) = root
+    // `http` at the top level (what WebProbe writes) or under
+    // `project_options` (where the settings' own names put it:
+    // project_options.http.http2.enable_http2).
+    let http_section = root
         .get("http")
-        .and_then(Value::as_object)
+        .or_else(|| root.get("project_options").and_then(|p| p.get("http")))
+        .and_then(Value::as_object);
+    if let Some(enable) = http_section
         .and_then(|h| h.get("http2"))
         .and_then(Value::as_object)
         .and_then(|h2| get_bool(h2, "enable_http2"))
     {
         http.http2_enabled = enable;
+    }
+    if let Some(enable) = http_section
+        .and_then(|h| h.get("http1"))
+        .and_then(Value::as_object)
+        .and_then(|h1| get_bool(h1, "enable_keep_alive"))
+    {
+        http.keep_alive = enable;
     }
     let Some(proxy) = root.get("proxy").and_then(Value::as_object) else {
         return;
@@ -394,6 +419,7 @@ mod tests {
         };
         let http = HttpOptions {
             http2_enabled: false,
+            keep_alive: true,
         };
         let json = export_project_options(&listener, &http);
         assert_eq!(
@@ -405,6 +431,10 @@ mod tests {
             Value::Bool(false)
         );
         assert_eq!(json["http"]["http2"]["enable_http2"], Value::Bool(false));
+        assert_eq!(
+            json["http"]["http1"]["enable_keep_alive"],
+            Value::Bool(true)
+        );
         let mut back = ProxyListener::default();
         let mut back_http = HttpOptions::default();
         let mut notes = Vec::new();
@@ -534,5 +564,61 @@ mod tests {
             export_user_options(&api)["user_options"]["misc"]["api"]["keys"],
             json!(["secret-key-1"])
         );
+    }
+}
+
+#[cfg(test)]
+mod keep_alive_setting_tests {
+    use super::*;
+
+    /// `http.http1.enable_keep_alive` reaches the engine from a config file
+    /// and reads back from it; a file without the key leaves it off.
+    #[test]
+    fn keep_alive_is_applied_to_and_read_from_the_engine() {
+        let shared = crate::net::Shared::in_memory();
+        assert!(
+            !crate::scan_config::http_options(&shared).keep_alive,
+            "off by default"
+        );
+        let mut listener = ProxyListener::default();
+        let mut http = HttpOptions::default();
+        let mut notes = Vec::new();
+        apply_project_options(
+            &json!({"http": {"http1": {"enable_keep_alive": true}}}),
+            &mut listener,
+            &mut http,
+            &mut notes,
+        );
+        assert!(http.keep_alive && http.http2_enabled);
+        crate::scan_config::apply_http_options(&shared, &http);
+        assert!(
+            shared
+                .conn
+                .keep_alive
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert_eq!(crate::scan_config::http_options(&shared), http);
+        let mut other = HttpOptions::default();
+        apply_project_options(
+            &json!({"http": {"http2": {"enable_http2": true}}}),
+            &mut listener,
+            &mut other,
+            &mut notes,
+        );
+        assert!(!other.keep_alive);
+        // The same keys under `project_options` are read too.
+        let mut nested = HttpOptions::default();
+        let mut notes = Vec::new();
+        apply_project_options(
+            &json!({"project_options": {"http": {
+                "http1": {"enable_keep_alive": true},
+                "http2": {"enable_http2": false}
+            }}}),
+            &mut listener,
+            &mut nested,
+            &mut notes,
+        );
+        assert!(nested.keep_alive && !nested.http2_enabled);
+        assert!(notes.is_empty(), "{notes:?}");
     }
 }

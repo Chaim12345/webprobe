@@ -823,6 +823,10 @@ pub struct ProjectProxy {
     /// default on). With it off the Hidden HTTP/2 check does not run.
     #[serde(default = "yes")]
     pub http2_enabled: bool,
+    /// HTTP/1 keep-alive for the tools' own requests (Burp's
+    /// project_options.http.http1.enable_keep_alive, default off).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub http1_keep_alive: bool,
     /// WebSocket match and replace (Burp's proxy.ws_match_replace_rules).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ws_match_replace_rules: Vec<crate::ws_rules::WsRule>,
@@ -848,6 +852,7 @@ impl Default for ProjectProxy {
             streaming_responses: crate::streaming::StreamSettings::default(),
             listener_http2: true,
             http2_enabled: true,
+            http1_keep_alive: false,
             ws_match_replace_rules: Vec::new(),
             ws_match_replace_disable_out_of_scope: false,
             ws_intercept_in_scope_only: false,
@@ -2218,6 +2223,7 @@ mod tests {
                     store: false,
                     strip_chunked: true,
                 },
+                http1_keep_alive: true,
                 listener_http2: false,
                 http2_enabled: false,
                 ws_match_replace_rules: vec![crate::ws_rules::WsRule::new(true, "a", "b")],

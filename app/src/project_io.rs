@@ -325,6 +325,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .lock()
             .http
             .http2_enabled,
+        http1_keep_alive: app.shared.conn.keep_alive.load(Ordering::SeqCst),
         ws_match_replace_rules: app.shared.ws.rules.lock().rules().to_vec(),
         ws_match_replace_disable_out_of_scope: app
             .shared
@@ -888,6 +889,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .lock()
         .http
         .http2_enabled = data.proxy.http2_enabled;
+    app.shared
+        .conn
+        .keep_alive
+        .store(data.proxy.http1_keep_alive, Ordering::SeqCst);
     *app.shared.ws.rules.lock() =
         webprobe_core::ws_rules::CompiledWsRules::new(data.proxy.ws_match_replace_rules.clone());
     app.shared.ws.rules_in_scope_only.store(

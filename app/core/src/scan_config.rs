@@ -504,3 +504,23 @@ mod concurrency_setting_tests {
         assert_eq!(settings.concurrency(), 1, "never below one");
     }
 }
+
+/// The HTTP options in force on `shared` (HTTP/2, HTTP/1 keep-alive).
+pub fn http_options(shared: &crate::net::Shared) -> crate::burp_config::HttpOptions {
+    crate::burp_config::HttpOptions {
+        http2_enabled: shared_config(shared).lock().http.http2_enabled,
+        keep_alive: shared
+            .conn
+            .keep_alive
+            .load(std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+/// Put `http` in force on `shared`.
+pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config::HttpOptions) {
+    shared_config(shared).lock().http.http2_enabled = http.http2_enabled;
+    shared
+        .conn
+        .keep_alive
+        .store(http.keep_alive, std::sync::atomic::Ordering::SeqCst);
+}
