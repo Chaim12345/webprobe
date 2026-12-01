@@ -295,6 +295,17 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
         // as no tool at all.
         let _tool = crate::net::tool_scope("Scanner");
         for url in &urls {
+            // `delete` on the crawl: no further seed is started.
+            if !crawls.0.lock().crawls.contains_key(&id) {
+                break;
+            }
+            // The crawler stops on the scanner's stop flag, which a
+            // cancelled scan leaves set until the next scan starts. With no
+            // scan running that is a stale flag: the crawl would fetch
+            // robots.txt and the sitemap and then stop, without a page.
+            if !shared.scan.is_busy() {
+                shared.scan.stop.store(false, Ordering::SeqCst);
+            }
             let items = crate::crawl::crawl(&shared, url);
             if let Some(entry) = crawls.0.lock().crawls.get_mut(&id) {
                 entry.items += items.len();
@@ -515,8 +526,9 @@ pub fn dispatch(
                 "known": mine.len(),
             }))
         }
-        // Progress of a crawl an extension started; `delete` forgets it
-        // (a crawl that is still running finishes on its own).
+        // Progress of a crawl an extension started; `delete` forgets it. A
+        // crawl that is still running finishes the seed it is on and does
+        // not start the next.
         "scanner.crawl-status" | "scanner.crawl-delete" => {
             let id = args["id"].as_u64().ok_or(CallError::NoCrawlId)?;
             let crawls: ExtensionCrawls = shared.tool_state.get_or_insert();
@@ -947,7 +959,12 @@ mod extension_crawl_tests {
                 let Ok(mut s) = stream else { break };
                 let mut buf = [0u8; 4096];
                 let _ = s.read(&mut buf);
-                let body = "<html><body>home</body></html>";
+                let request = String::from_utf8_lossy(&buf).into_owned();
+                let body = if request.starts_with("GET /next") {
+                    "<html><body>next</body></html>"
+                } else {
+                    "<html><body><a href=\"/next\">next</a></body></html>"
+                };
                 let _ = s.write_all(
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -958,6 +975,9 @@ mod extension_crawl_tests {
             }
         });
         let shared = std::sync::Arc::new(Shared::in_memory());
+        // A scan cancelled earlier leaves the stop flag set; the crawl
+        // must still run.
+        shared.scan.stop.store(true, Ordering::SeqCst);
         start_crawl(
             &shared,
             &serde_json::json!({"urls": [format!("http://127.0.0.1:{port}/")]}),
@@ -968,15 +988,20 @@ mod extension_crawl_tests {
                 .tool_log
                 .lock()
                 .iter()
-                .map(|e| e.tool)
+                .map(|e| (e.tool, e.path.clone()))
                 .collect::<Vec<_>>()
         };
+        let followed = |log: &[(&str, String)]| log.iter().any(|(_, path)| path == "/next");
         let t0 = std::time::Instant::now();
-        while logged().is_empty() && t0.elapsed() < std::time::Duration::from_secs(20) {
+        while !followed(&logged()) && t0.elapsed() < std::time::Duration::from_secs(20) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let tools = logged();
-        assert!(!tools.is_empty(), "the crawl's requests were not logged");
-        assert!(tools.iter().all(|t| *t == "Scanner"), "{tools:?}");
+        let log = logged();
+        assert!(!log.is_empty(), "the crawl's requests were not logged");
+        assert!(log.iter().all(|(tool, _)| *tool == "Scanner"), "{log:?}");
+        assert!(
+            followed(&log),
+            "the crawl stopped after its seed (a stale stop flag): {log:?}"
+        );
     }
 }
