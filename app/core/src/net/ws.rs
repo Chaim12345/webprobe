@@ -302,7 +302,7 @@ impl WsWatch {
         if exts.is_empty() {
             return None;
         }
-        let socket = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
+        let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
         let svc = webprobe_support::ext::HttpService::new(host, port, secure);
         let hooks: Vec<_> = exts
             .into_iter()
@@ -776,9 +776,9 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
     if client.write_all(&response).is_err() {
         return;
     }
-    let socket = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
-    push_ws_in(&shared, socket, &host, "handshake", "request", &req_out);
-    push_ws_in(&shared, socket, &host, "handshake", "response", &response);
+    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    push_ws_handshake(&shared, socket, &host, "request", &req_out);
+    push_ws_handshake(&shared, socket, &host, "response", &response);
     record(
         &shared,
         &req_out,
@@ -1012,9 +1012,9 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     if client.write_all(&response).is_err() {
         return;
     }
-    let socket = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
-    push_ws_in(shared, socket, &host, "handshake", "request", &req_out);
-    push_ws_in(shared, socket, &host, "handshake", "response", &response);
+    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    push_ws_handshake(shared, socket, &host, "request", &req_out);
+    push_ws_handshake(shared, socket, &host, "response", &response);
     record(
         shared,
         &req_out,

@@ -4125,6 +4125,71 @@ pub fn http2_choice(req: &str, alpn_override: bool, strip_connection: bool) -> n
     }
 }
 
+/// Burp's Intercept "Edit target": point the held request at another host
+/// and port. The proxy connects to the Host header after the edit, so the
+/// port is always written (the listener port must not stand in for it).
+/// An absolute-form request line keeps its scheme and path.
+pub fn retarget_request(raw: &str, host: &str, port: u16) -> String {
+    let host = host.trim().trim_matches(['[', ']']);
+    if host.is_empty() || port == 0 {
+        return raw.to_string();
+    }
+    let shown = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let authority = format!("{shown}:{port}");
+    let sep = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let (head, body) = raw.split_once(&format!("{sep}{sep}")).unwrap_or((raw, ""));
+    let mut lines: Vec<String> = head.split(sep).map(str::to_string).collect();
+    if lines.is_empty() {
+        return raw.to_string();
+    }
+    let mut words = lines[0].split_whitespace();
+    let method = words.next().unwrap_or("GET");
+    let target = words.next().unwrap_or("/");
+    let version = words.next().unwrap_or("HTTP/1.1");
+    let target = retarget_line(target, &authority);
+    lines[0] = format!("{method} {target} {version}");
+    let host_line = format!("Host: {authority}");
+    if let Some(line) = lines.iter_mut().skip(1).find(|line| {
+        line.split(':')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("host"))
+    }) {
+        *line = host_line;
+    } else {
+        lines.insert(1, host_line);
+    }
+    let mut out = lines.join(sep);
+    out.push_str(sep);
+    out.push_str(sep);
+    out.push_str(body);
+    out
+}
+
+fn retarget_line(target: &str, authority: &str) -> String {
+    let Some(scheme) = target
+        .strip_prefix("https://")
+        .map(|_| "https")
+        .or_else(|| target.strip_prefix("http://").map(|_| "http"))
+    else {
+        return target.to_string();
+    };
+    let rest = &target[scheme.len() + 3..];
+    let path_at = rest.find(['/', '?']).unwrap_or(rest.len());
+    let path = &rest[path_at..];
+    let path = if path.is_empty() {
+        "/".to_string()
+    } else if path.starts_with('?') {
+        format!("/{path}")
+    } else {
+        path.to_string()
+    };
+    format!("{scheme}://{authority}{path}")
+}
+
 #[cfg(test)]
 mod protocol_tests {
     use super::*;
@@ -4139,5 +4204,28 @@ mod protocol_tests {
         assert_eq!(http2_choice(&h2, false, true).want_h2, Some(true));
         assert_eq!(http2_choice(r, false, true).want_h2, Some(false));
         assert_eq!(http2_choice(r, true, true).want_h2, None);
+    }
+
+    #[test]
+    fn edit_target_rewrites_the_host_header_and_an_absolute_url() {
+        let origin = retarget_request(
+            "GET /a?q=1 HTTP/1.1\r\nHost: old.test\r\n\r\n",
+            "new.test",
+            8443,
+        );
+        assert!(origin.starts_with("GET /a?q=1 HTTP/1.1\r\nHost: new.test:8443\r\n\r\n"));
+        let absolute = retarget_request(
+            "GET http://old.test/a HTTP/1.1\nHost: old.test\n\n",
+            "new.test",
+            80,
+        );
+        assert_eq!(
+            absolute,
+            "GET http://new.test:80/a HTTP/1.1\nHost: new.test:80\n\n"
+        );
+        assert_eq!(
+            retarget_request("GET / HTTP/1.1\r\n\r\n", "  ", 80),
+            "GET / HTTP/1.1\r\n\r\n"
+        );
     }
 }

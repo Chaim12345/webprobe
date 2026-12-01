@@ -868,19 +868,39 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
             });
             strip.cell(|ui| {
                 let live = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
+                let selected = {
+                    let id = app.dash.task;
+                    if id >= 1000 {
+                        app.shared
+                            .tasks
+                            .lock()
+                            .iter()
+                            .find(|t| t.id as usize + 1000 == id)
+                            .cloned()
+                    } else {
+                        None
+                    }
+                };
+                let cfg = crate::dash_view::task_configuration(app.dash.task, selected.as_ref());
                 card(ui, "Task configuration", theme::icon::GEAR, &mut |ui| {
                     egui::Grid::new("dash_cfg").num_columns(2).spacing([40.0, 8.0]).show(ui, |ui| {
-                        for (k, v) in [("Task type:", "Live audit"), ("Scope:", "Proxy (all traffic)"), ("Configuration:", "Audit checks - passive")] {
+                        for (k, v) in [
+                            ("Task type:", cfg.task_type),
+                            ("Scope:", cfg.scope.as_str()),
+                            ("Configuration:", cfg.configuration.as_str()),
+                        ] {
                             ui.label(RichText::new(k).strong().size(12.5).color(theme::ink()));
                             ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
                             ui.end_row();
                         }
-                        ui.label(RichText::new("Capturing").strong().size(12.5).color(theme::ink()));
-                        let mut on = live;
-                        if ui.add(crate::history_filter::toggle(&mut on)).changed() {
-                            app.shared.scan_cfg.enabled.store(on, Ordering::SeqCst);
+                        if cfg.show_capturing {
+                            ui.label(RichText::new("Capturing").strong().size(12.5).color(theme::ink()));
+                            let mut on = live;
+                            if ui.add(crate::history_filter::toggle(&mut on)).changed() {
+                                app.shared.scan_cfg.enabled.store(on, Ordering::SeqCst);
+                            }
+                            ui.end_row();
                         }
-                        ui.end_row();
                     });
                 });
                 let total = app.shared.history.len();

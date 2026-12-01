@@ -53,21 +53,85 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                     if ui.add_sized([200.0, 22.0], egui::Button::new(RichText::new("Smart decode").strong())).clicked() {
                         apply = Some((k, Op::SmartDecode));
                     }
+                    if ui.add_sized([200.0, 22.0], egui::Button::new("Clear")).on_hover_text(if k == 0 { "Clear the input and every stage below it" } else { "Remove this stage and the ones below it" }).clicked() {
+                        clear_stage(&mut app.decoder, k);
+                    }
                 });
             });
             ui.add_space(8.0);
         }
+        if !app.decoder.error.is_empty() {
+            ui.label(RichText::new(&app.decoder.error).size(12.5).color(theme::issue_colour("high")));
+        }
     });
     if let Some((k, op)) = apply {
-        let src = if k == 0 {
-            app.decoder.input.clone()
-        } else {
-            app.decoder.chain[k - 1].0.clone()
+        push_stage(&mut app.decoder, k, op);
+    }
+}
+
+/// Drop a decoder stage. Stage 0 clears the input and the whole chain.
+pub(crate) fn clear_stage(state: &mut crate::tool_state::DecoderState, stage: usize) {
+    if stage == 0 {
+        state.input.clear();
+        state.chain.clear();
+        state.output.clear();
+    } else {
+        state.chain.truncate(stage.saturating_sub(1));
+        state.output = state
+            .chain
+            .last()
+            .map(|(text, _)| text.clone())
+            .unwrap_or_else(|| state.input.clone());
+    }
+    state.error.clear();
+}
+
+/// Apply one transform under stage `k`. A failure stays in `error` and leaves
+/// the chain as it was.
+pub(crate) fn push_stage(
+    state: &mut crate::tool_state::DecoderState,
+    stage: usize,
+    op: crate::decoder_ops::Op,
+) {
+    let src = if stage == 0 {
+        state.input.clone()
+    } else {
+        state
+            .chain
+            .get(stage - 1)
+            .map(|(text, _)| text.clone())
+            .unwrap_or_default()
+    };
+    match crate::decoder_ops::apply(op, &src) {
+        Ok(out) => {
+            state.error.clear();
+            state.chain.truncate(stage);
+            state.chain.push((out.clone(), false));
+            state.output = out;
+        }
+        Err(e) => state.error = e,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_removes_the_chain_and_a_failed_decode_does_not_become_a_stage() {
+        let mut state = crate::tool_state::DecoderState {
+            input: "hello".into(),
+            chain: vec![("aGVsbG8=".into(), false)],
+            output: "aGVsbG8=".into(),
+            ..Default::default()
         };
-        let out = crate::decoder_ops::apply(op, &src).unwrap_or_else(|e| format!("<error: {e}>"));
-        app.decoder.chain.truncate(k);
-        app.decoder.chain.push((out.clone(), false));
-        app.decoder.output = out;
+        clear_stage(&mut state, 1);
+        assert!(state.chain.is_empty());
+        assert_eq!(state.output, "hello");
+        push_stage(&mut state, 0, crate::decoder_ops::Op::Base64Decode);
+        assert!(state.chain.is_empty(), "hello is not base64");
+        assert!(!state.error.is_empty());
+        assert_eq!(state.input, "hello");
     }
 }
 

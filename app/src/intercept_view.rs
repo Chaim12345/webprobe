@@ -13,6 +13,10 @@ pub struct InterceptView {
     pub cur: Option<u64>,
     pub text: String,
     pub pane: msgpane::PaneState,
+    /// Edit target dialog for the held request.
+    pub target_open: bool,
+    pub target_host: String,
+    pub target_port: String,
 }
 
 impl Default for InterceptView {
@@ -23,6 +27,9 @@ impl Default for InterceptView {
             edit: String::new(),
             cur: None,
             text: String::new(),
+            target_open: false,
+            target_host: String::new(),
+            target_port: String::new(),
             pane: msgpane::PaneState {
                 view: 1,
                 ..Default::default()
