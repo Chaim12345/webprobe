@@ -521,9 +521,10 @@ fn stop_session_work(app: &mut App) {
     if let Some(stop) = app.sequencer.live_stop.take() {
         stop.store(true, Ordering::SeqCst);
     }
-    if let Some(run) = &app.eng.discovery.run {
+    if let Some(run) = app.eng.discovery.run.take() {
         run.stop.store(true, Ordering::SeqCst);
     }
+    clear_session_tools(app);
     // Repeater: a send or a group send in flight is abandoned (a late
     // response is dropped), and WebSocket Repeater's connections, whose
     // tabs are about to go, are closed.
@@ -555,6 +556,32 @@ fn stop_session_work(app: &mut App) {
                 .log("Project switch: a scan was still stopping when the project was replaced");
         }
     }
+}
+
+/// What the outgoing session left in tools the project file does not hold:
+/// it belongs to that project's traffic and must not show up in the next.
+/// Tool settings (capture limit, the assistant's endpoint) stay.
+fn clear_session_tools(app: &mut App) {
+    // Sequencer: the requests sent to it, the captured tokens, the analysis.
+    let seq = &mut app.sequencer;
+    seq.requests.clear();
+    seq.req_sel = None;
+    seq.live_buf = None;
+    seq.samples.clear();
+    seq.stats = None;
+    seq.report = None;
+    seq.bits = None;
+    seq.status.clear();
+    seq.field.clear();
+    seq.custom.clear();
+    // The assistant: the conversation and a prompt built from a message.
+    app.ai.messages.lock().clear();
+    app.ai.input.clear();
+    // Search results point into the old history.
+    app.search.results.clear();
+    // A site map comparison is of the old site map: stopped, then gone.
+    app.eng.compare.stop();
+    app.eng.compare = Default::default();
 }
 
 /// How long a project switch waits for a running scan to stop. The window
