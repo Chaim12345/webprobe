@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::sync::atomic::Ordering;
 
 use super::*;
 
@@ -973,16 +974,19 @@ impl PointCheck for OsCommandInjection {
     }
     fn run(&self, cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun) {
         let (idx, ip) = (pt.idx, pt.ip);
-        // Output first: a command whose output comes back in the response
-        // needs no Collaborator and no timing.
-        if let Some((payload, new_req, resp)) = os_cmd_output_hit(&ip.value, |value| {
-            if cx.stopped() {
-                return None;
-            }
-            let new_req = inject_payload(&cx.req, ip, value);
-            let resp = cx.send(new_req.as_bytes())?;
-            Some((new_req.into_bytes(), resp))
-        }) {
+        // WebProbe's own payloads, not Burp's Collaborator nslookup below.
+        // They run only with "WebProbe extra checks" on. A command whose
+        // output comes back needs no Collaborator and no timing.
+        if cx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst)
+            && let Some((payload, new_req, resp)) = os_cmd_output_hit(&ip.value, |value| {
+                if cx.stopped() {
+                    return None;
+                }
+                let new_req = inject_payload(&cx.req, ip, value);
+                let resp = cx.send(new_req.as_bytes())?;
+                Some((new_req.into_bytes(), resp))
+            })
+        {
             cx.report(vec![
                 mk_point(
                     "OS command injection",
@@ -1051,13 +1055,15 @@ impl PointCheck for OsCommandInjection {
     }
 }
 
-/// Command injection whose output is returned. Each payload runs
-/// `echo A$(echo B)` (or the back-quote form) behind a different way out of
-/// the application's command line. The request carries `A$(echo B)`; only a
-/// shell that ran it answers `AB`, so finding `AB` in the response is proof
-/// and an echo of the payload is not. `send` gets the value to inject and
-/// returns the request sent and the response. Unix shells, then cmd.exe
-/// (`echo A^B`, where the caret is dropped).
+/// Command injection whose output is returned. WebProbe's own payloads,
+/// not ported from Burp: [`OsCommandInjection::run`] sends them only when
+/// "WebProbe extra checks" is on. Each payload runs `echo A$(echo B)` (or
+/// the back-quote form) behind a different way out of the application's
+/// command line. The request carries `A$(echo B)`; only a shell that ran it
+/// answers `AB`, so finding `AB` in the response is proof and an echo of the
+/// payload is not. `send` gets the value to inject and returns the request
+/// sent and the response. Unix shells, then cmd.exe (`echo A^B`, where the
+/// caret is dropped).
 pub(crate) fn os_cmd_output_hit(
     value: &str,
     mut send: impl FnMut(&str) -> Option<(Vec<u8>, Vec<u8>)>,
