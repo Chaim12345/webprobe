@@ -739,8 +739,6 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
     }
 }
 
-/// A client config that presents a client certificate (mTLS) to upstream
-/// servers, trusting the given roots.
 pub fn pem_armor(der: &[u8], label: &str) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut b64 = String::new();
@@ -769,58 +767,89 @@ pub fn pem_armor(der: &[u8], label: &str) -> String {
     out
 }
 
+/// A client config that presents a client certificate (mTLS) to upstream
+/// servers.
 pub fn client_auth_config(
     cert_pem: &str,
     key_pem: &str,
     roots: RootCertStore,
 ) -> Result<Arc<ClientConfig>, String> {
-    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-    fn pem_to_der(pem: &str) -> Result<Vec<u8>, String> {
-        let normalized = pem.replace("\\n", "\n");
-        let body: String = normalized
-            .lines()
-            .filter(|l| !l.starts_with("-----"))
-            .collect::<Vec<_>>()
-            .join("");
-        data_encoding_decode(&body)
-    }
-    // Minimal PEM-armour decode (base64 body between BEGIN/END lines).
-    fn data_encoding_decode(body: &str) -> Result<Vec<u8>, String> {
-        const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut lut = [255u8; 256];
-        for (i, &c) in TBL.iter().enumerate() {
-            lut[c as usize] = i as u8;
-        }
-        let mut out = Vec::new();
-        let mut buf = 0u32;
-        let mut bits = 0u32;
-        for c in body.bytes() {
-            if c == b'=' || c.is_ascii_whitespace() {
-                continue;
-            }
-            let v = lut[c as usize];
-            if v == 255 {
-                return Err("invalid base64 in PEM body".into());
-            }
-            buf = (buf << 6) | v as u32;
-            bits += 6;
-            if bits >= 8 {
-                bits -= 8;
-                out.push((buf >> bits) as u8);
-            }
-        }
-        Ok(out)
-    }
-    let cert_der = pem_to_der(cert_pem)?;
-    let key_der = pem_to_der(key_pem)?;
-    let key: rustls::pki_types::PrivateKeyDer<'static> =
-        rustls::pki_types::PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_client_auth_cert(vec![CertificateDer::from(cert_der)], key)
+    let (chain, key) = client_identity(cert_pem, key_pem)?;
+    // The server is accepted on the same terms as without a client
+    // certificate (`upstream_config`): a host that asks for one is usually
+    // behind a private CA, and checking it against the public roots made
+    // every such handshake fail with "UnknownIssuer". `roots` still tells
+    // one policy from another for connection reuse.
+    let _ = roots;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("TLS versions: {e}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert(provider)))
+        .with_client_auth_cert(chain, key)
         .map_err(|e| format!("configure client certificate: {e}"))?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
+}
+
+/// A client certificate and its key from PEM text. The certificate text may
+/// hold a chain (leaf first). The key is PKCS#8, PKCS#1 (RSA) or SEC1 (EC),
+/// and may sit in the certificate text when no separate key is given.
+pub fn client_identity(
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<
+    (
+        Vec<rustls::pki_types::CertificateDer<'static>>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+    ),
+    String,
+> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    // A PEM pasted into JSON arrives with its line breaks escaped.
+    let cert_pem = cert_pem.replace("\\n", "\n");
+    let key_pem = key_pem.replace("\\n", "\n");
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("certificate: {e}"))?;
+    if chain.is_empty() {
+        return Err("no certificate found (a PEM \"BEGIN CERTIFICATE\" block is needed)".into());
+    }
+    let key_text = if key_pem.trim().is_empty() {
+        &cert_pem
+    } else {
+        &key_pem
+    };
+    let key = PrivateKeyDer::from_pem_slice(key_text.as_bytes())
+        .map_err(|e| format!("private key: {e} (a PEM PKCS#8, RSA or EC private key is needed)"))?;
+    Ok((chain, key))
+}
+
+/// The subject common name and SHA-256 fingerprint of the first certificate
+/// in PEM text, for listing a configured client certificate.
+pub fn describe_certificate(cert_pem: &str) -> Option<(String, String)> {
+    use rustls::pki_types::pem::PemObject;
+    use sha2::Digest;
+    let pem = cert_pem.replace("\\n", "\n");
+    let der = rustls::pki_types::CertificateDer::pem_slice_iter(pem.as_bytes())
+        .next()?
+        .ok()?;
+    let (_, cert) = x509_parser::parse_x509_certificate(der.as_ref()).ok()?;
+    let name = cert
+        .subject()
+        .iter_common_name()
+        .next()
+        .and_then(|cn| cn.as_str().ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| cert.subject().to_string());
+    let fingerprint = sha2::Sha256::digest(der.as_ref())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    Some((name, fingerprint))
 }
 
 #[cfg(test)]
@@ -1109,5 +1138,63 @@ mod tests {
     fn ca_not_before_uses_original_year_clamp() {
         assert_eq!(ca_not_before_year(2026), CA_NOT_BEFORE_YEAR);
         assert_eq!(ca_not_before_year(2013), 2013);
+    }
+
+    fn client_pair() -> (String, String) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["client.test".into()]).unwrap();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "client one");
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    #[test]
+    fn a_client_certificate_loads_from_separate_files_or_one_combined_file() {
+        let (cert, key) = client_pair();
+        let (chain, _) = super::client_identity(&cert, &key).unwrap();
+        assert_eq!(chain.len(), 1);
+        let combined = format!("{key}{cert}");
+        let (chain, _) = super::client_identity(&combined, "").unwrap();
+        assert_eq!(chain.len(), 1);
+        assert!(super::client_auth_config(&cert, &key, rustls::RootCertStore::empty()).is_ok());
+    }
+
+    #[test]
+    fn a_certificate_chain_is_sent_whole() {
+        let (leaf, key) = client_pair();
+        let (issuer, _) = client_pair();
+        let (chain, _) = super::client_identity(&format!("{leaf}{issuer}"), &key).unwrap();
+        assert_eq!(chain.len(), 2);
+    }
+
+    #[test]
+    fn a_missing_certificate_or_key_says_which() {
+        let (cert, key) = client_pair();
+        assert!(
+            super::client_identity(&key, &key)
+                .unwrap_err()
+                .contains("no certificate")
+        );
+        assert!(
+            super::client_identity(&cert, "")
+                .unwrap_err()
+                .starts_with("private key")
+        );
+        assert!(
+            super::client_identity(&cert, "garbage")
+                .unwrap_err()
+                .starts_with("private key")
+        );
+    }
+
+    #[test]
+    fn a_configured_certificate_is_listed_by_its_common_name() {
+        let (cert, _) = client_pair();
+        let (name, fingerprint) = super::describe_certificate(&cert).unwrap();
+        assert_eq!(name, "client one");
+        assert_eq!(fingerprint.len(), 32 * 3 - 1);
+        assert!(super::describe_certificate("nothing").is_none());
     }
 }

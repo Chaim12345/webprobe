@@ -97,7 +97,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Connections",
         pane: SettingsPane::Network,
         kind: Kind::Project,
-        keywords: "upstream proxy socks platform authentication timeouts hostname resolution",
+        keywords: "upstream proxy socks platform authentication timeouts hostname resolution tls client certificate certificates mtls mutual pem",
     },
     PageDef {
         group: "User interface",
@@ -305,6 +305,9 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Network => {
             title(ui, "Connections");
             crate::tools::upstream_options(app, ui);
+            ui.add_space(14.0);
+            title(ui, "TLS");
+            crate::tools::client_certificates(app, ui);
         }
         SettingsPane::Suite => {
             title(ui, "Project file");
