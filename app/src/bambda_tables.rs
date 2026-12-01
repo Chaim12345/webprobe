@@ -323,6 +323,18 @@ pub struct Tables {
     pub websocket: TableApply,
 }
 
+impl Tables {
+    /// Forget every applied filter and column. Their verdicts are keyed by
+    /// row id, and a project switch gives those ids to other rows: a filter
+    /// from the old project would hide rows of the new one.
+    pub fn reset_all(&mut self) {
+        for table in [&mut self.history, &mut self.logger, &mut self.websocket] {
+            table.filter.reset();
+            table.column.reset();
+        }
+    }
+}
+
 /// The one-line Bambda control under a table's own filter bar. `snapshot` is
 /// called only when the user presses Apply.
 pub fn bar(
@@ -610,6 +622,19 @@ mod tests {
         assert!(slot.applied().is_none());
         assert!(slot.error.is_none());
         assert!(!slot.busy());
+    }
+
+    /// A project switch resets every table: a verdict for row 1 of the old
+    /// project must not hide row 1 of the new one.
+    #[test]
+    fn resetting_all_tables_stops_old_verdicts_hiding_new_rows() {
+        let mut tables = Tables::default();
+        tables.history.filter.applied = Some(Arc::new(filter_run(&[1], &[], 2)));
+        tables.websocket.filter.applied = Some(Arc::new(filter_run(&[1], &[], 2)));
+        assert!(!tables.history.keeps(1));
+        tables.reset_all();
+        assert!(tables.history.keeps(1) && tables.websocket.keeps(1));
+        assert_eq!(tables.history.filter_version(), 0);
     }
 
     #[test]

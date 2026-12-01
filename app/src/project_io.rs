@@ -577,6 +577,8 @@ fn clear_session_tools(app: &mut App) {
     // The assistant: the conversation and a prompt built from a message.
     app.ai.messages.lock().clear();
     app.ai.input.clear();
+    // Applied Bambda filters and columns are verdicts on the old rows.
+    app.bambdas.tables.reset_all();
     // Search results point into the old history.
     app.search.results.clear();
     // A site map comparison is of the old site map: stopped, then gone.
