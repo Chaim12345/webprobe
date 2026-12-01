@@ -200,7 +200,7 @@ pub fn send_inner(
     } else {
         set_connection(&routed, "close")
     };
-    let key = (host.to_string(), port);
+    let key = (host.to_string(), port, format!("{config:?}"), 0);
     let pooled = if keep_alive {
         shared.egress.pool.lock().take(&key)
     } else {
@@ -372,7 +372,6 @@ pub fn send_tls_inner(
     } else {
         set_connection(&req, "close")
     };
-    let key = (host.to_string(), port);
     let choice = sender_choice();
     let want_h2 = choice.and_then(|c| c.want_h2);
     // A forced send speaks HTTP/2 on a connection of its own (Http2Choice).
@@ -385,6 +384,13 @@ pub fn send_tls_inner(
     // connection's TLS config below come from the same snapshot.
     let policy = EffectiveTlsPolicy::capture(shared, host);
     let h2key = h2_pool_key(&policy, host, port, &config, want_h2);
+    // The HTTP/1 pool discriminates the same way (route and TLS policy).
+    let key = (
+        host.to_string(),
+        port,
+        format!("{config:?}"),
+        policy.key_identity(),
+    );
     // A pooled HTTP/2 connection answers on its next odd stream. Pooling is
     // off entirely when keep-alive is disabled or the sender pinned HTTP/1;
     // a dead socket, a GOAWAY connection or a retired connection is dropped.

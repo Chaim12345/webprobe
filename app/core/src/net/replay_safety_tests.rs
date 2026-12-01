@@ -168,14 +168,15 @@ impl Origin {
                 .unwrap()
                 .ends_with(b"ok")
         );
-        let key = ("localhost".to_string(), self.port);
         let pool = if self.tls {
             &self.shared.egress.tls_pool
         } else {
             &self.shared.egress.pool
         };
         let mut pool = pool.lock();
-        let conn = pool.newest_mut(&key).expect("warm response must be pooled");
+        let conn = pool
+            .newest_mut("localhost", self.port)
+            .expect("warm response must be pooled");
         conn.set_read_timeout_ms(100).unwrap();
     }
     fn finish(&mut self) {
