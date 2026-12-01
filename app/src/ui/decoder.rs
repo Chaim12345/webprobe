@@ -113,28 +113,6 @@ pub(crate) fn push_stage(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clear_removes_the_chain_and_a_failed_decode_does_not_become_a_stage() {
-        let mut state = crate::tool_state::DecoderState {
-            input: "hello".into(),
-            chain: vec![("aGVsbG8=".into(), false)],
-            output: "aGVsbG8=".into(),
-            ..Default::default()
-        };
-        clear_stage(&mut state, 1);
-        assert!(state.chain.is_empty());
-        assert_eq!(state.output, "hello");
-        push_stage(&mut state, 0, crate::decoder_ops::Op::Base64Decode);
-        assert!(state.chain.is_empty(), "hello is not base64");
-        assert!(!state.error.is_empty());
-        assert_eq!(state.input, "hello");
-    }
-}
-
 pub(crate) fn op_label(op: crate::decoder_ops::Op) -> &'static str {
     use crate::decoder_ops::Op::*;
     match op {
@@ -161,5 +139,27 @@ pub(crate) fn op_label(op: crate::decoder_ops::Op) -> &'static str {
         Sha512 => "SHA-512",
         Hash(spec) => spec.label,
         SmartDecode => "Smart decode",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_removes_the_chain_and_a_failed_decode_does_not_become_a_stage() {
+        let mut state = crate::tool_state::DecoderState {
+            input: "hello".into(),
+            chain: vec![("aGVsbG8=".into(), false)],
+            output: "aGVsbG8=".into(),
+            ..Default::default()
+        };
+        clear_stage(&mut state, 1);
+        assert!(state.chain.is_empty());
+        assert_eq!(state.output, "hello");
+        push_stage(&mut state, 0, crate::decoder_ops::Op::Base64Decode);
+        assert!(state.chain.is_empty(), "hello is not base64");
+        assert!(!state.error.is_empty());
+        assert_eq!(state.input, "hello");
     }
 }

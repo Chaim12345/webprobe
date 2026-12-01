@@ -380,12 +380,11 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
             .add_enabled(request_held, egui::Button::new("Edit target"))
             .on_hover_text("Send this request to a different host and port")
             .clicked()
+            && let Some((_, host, port, _, _, _)) = &head
         {
-            if let Some((_, host, port, _, _, _)) = &head {
-                app.icpt.target_host = host.clone();
-                app.icpt.target_port = port.to_string();
-                app.icpt.target_open = true;
-            }
+            app.icpt.target_host = host.clone();
+            app.icpt.target_port = port.to_string();
+            app.icpt.target_open = true;
         }
         if let Some((_, _, _, _, _, n)) = &head {
             ui.add_space(10.0);
