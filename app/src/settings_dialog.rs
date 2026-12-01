@@ -34,7 +34,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Proxy",
         pane: SettingsPane::Proxy,
         kind: Kind::Project,
-        keywords: "listeners interception intercept websockets match replace tls pass through certificate ca",
+        keywords: "listeners interception intercept websockets match replace tls pass through certificate ca http/2 http/1 keep-alive streaming responses",
     },
     PageDef {
         group: "Tools",
@@ -83,7 +83,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Tasks",
         pane: SettingsPane::Tasks,
         kind: Kind::Project,
-        keywords: "scan speed accuracy live passive audit crawl",
+        keywords: "scan speed accuracy live passive audit crawl scanner concurrency",
     },
     PageDef {
         group: "Sessions",
