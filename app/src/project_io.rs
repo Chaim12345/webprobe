@@ -1020,10 +1020,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     {
         match webprobe_core::intruder::Template::parse(&data.intruder.base_request) {
             Ok(template) => {
-                let b64 = |t: &str| {
-                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, t)
-                        .unwrap_or_default()
-                };
+                let b64 = |t: &str| webprobe_core::util::b64_decode(t).unwrap_or_default();
                 let rows = data
                     .intruder
                     .results
