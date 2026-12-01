@@ -526,6 +526,8 @@ pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
             .filter(|f| f.contains('%'))
             .map(|f| lowercase_escapes(f)),
     );
+    // With the quotes gone: a shell, or a filter, that drops them.
+    forms.push(payload.replace(['\'', '"'], ""));
     // Inside a JSON string: quotes and backslashes escaped.
     if let Ok(json) = serde_json::to_string(payload) {
         forms.push(json[1..json.len() - 1].to_string());
@@ -676,7 +678,11 @@ impl PointCheck for XPathInjection {
                 break;
             }
         }
-        if !reported && !cx.stopped() {
+        // The boolean test tells "the condition was evaluated" from two
+        // different responses. On a point already shown to take SQL or
+        // shell input that difference has another cause, so it is not run:
+        // one issue per point names the injection that was proven.
+        if !reported && !cx.stopped() && !pt.sqli_reported && !pt.cmd_reported {
             let accuracy = cx.settings.accuracy;
             let rec = Recorder::default();
             let send = |payload: &str| {

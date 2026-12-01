@@ -314,6 +314,7 @@ pub(crate) fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
                 idx,
                 ip,
                 sqli_reported: false,
+                cmd_reported: false,
             };
             for check in POINT_CHECKS {
                 if check_applies(*check, ip, &config) && cx.runs(check.issue()) {

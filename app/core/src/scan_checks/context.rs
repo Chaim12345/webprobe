@@ -241,4 +241,8 @@ pub(crate) struct PointRun<'a> {
     /// One SQL injection issue per insertion point: once the error-based
     /// test reports, the boolean test is not run.
     pub sqli_reported: bool,
+    /// OS command injection was shown on this point: the boolean XPath test
+    /// is not run (a shell rewrites its payloads, which reads as a
+    /// difference).
+    pub cmd_reported: bool,
 }
