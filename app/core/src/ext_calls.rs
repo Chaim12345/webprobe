@@ -289,6 +289,11 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
     };
     let (shared, crawls) = (shared.clone(), crawls.clone());
     crate::util::spawn_contained("extension-crawl", move || {
+        // A crawl an extension starts is a Scanner crawl, like one started
+        // from the Dashboard: its requests are logged, and session handling
+        // rules for the Scanner apply to them. Without this the worker sent
+        // as no tool at all.
+        let _tool = crate::net::tool_scope("Scanner");
         for url in &urls {
             let items = crate::crawl::crawl(&shared, url);
             if let Some(entry) = crawls.0.lock().crawls.get_mut(&id) {
@@ -923,5 +928,55 @@ mod tests {
                 .starts_with("No Collaborator payload is available: configure")
         );
         assert_eq!(CallError::Failed("x".into()).to_string(), "x");
+    }
+}
+
+#[cfg(test)]
+mod extension_crawl_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// `Scanner.startCrawl` from an extension sends as the Scanner: its
+    /// requests are in the tool log (the Logger's source).
+    #[test]
+    fn an_extension_crawl_sends_as_the_scanner() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let body = "<html><body>home</body></html>";
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let shared = std::sync::Arc::new(Shared::in_memory());
+        start_crawl(
+            &shared,
+            &serde_json::json!({"urls": [format!("http://127.0.0.1:{port}/")]}),
+        )
+        .unwrap();
+        let logged = || {
+            shared
+                .tool_log
+                .lock()
+                .iter()
+                .map(|e| e.tool)
+                .collect::<Vec<_>>()
+        };
+        let t0 = std::time::Instant::now();
+        while logged().is_empty() && t0.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let tools = logged();
+        assert!(!tools.is_empty(), "the crawl's requests were not logged");
+        assert!(tools.iter().all(|t| *t == "Scanner"), "{tools:?}");
     }
 }
