@@ -13,7 +13,7 @@ so WebProbe does not ship it.
 |---|---|---|
 | ai | partial | `isEnabled` returns false; `prompt` unsupported |
 | bambda | unsupported | |
-| burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener and the HTTP/2 switch (other paths come back empty); `importProjectOptionsFromJson` applies the HTTP/2 switch only: a proxy listener change (an extension would rebind the proxy) and every other setting are reported in the event log and left alone, and text that is not JSON throws; import of user options and `shutdown` are unsupported; setting the task engine state is recorded only |
+| burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener, the HTTP/2 switch and HTTP/1 keep-alive (other paths come back empty); `importProjectOptionsFromJson` applies the HTTP/2 switch and HTTP/1 keep-alive only, read at the top level or under `project_options`: a proxy listener change (an extension would rebind the proxy) and every other setting are reported in the event log and left alone, and text that is not JSON throws; import of user options and `shutdown` are unsupported; setting the task engine state is recorded only |
 | collaborator | full | custom-data payloads |
 | comparer | full | |
 | decoder | full | |
@@ -26,7 +26,7 @@ so WebProbe does not ship it.
 | project | partial | `name` is fixed and `id` is new for each session: the sidecar is not told which project is open |
 | proxy | full | a message an extension sends over a proxied WebSocket is written as given and listed in WebSockets history; it is not shown to message handlers or the intercept |
 | repeater | full | |
-| scanner | partial | `bChecks`; `startAudit` queues each added request as an active-scan task under WebProbe's own scan settings (the built-in configuration and the ranges of `addRequest(request, ranges)` are ignored; request count is audited items; error and insertion-point counts are 0); `startCrawl` crawls without auditing, reports items found as its request count, never reports errors, and `delete` forgets the task without stopping a running crawl; `generateReport` writes the issues it is given without their requests and responses; an audit issue handler hears of a new issue within about a second (the issue list is polled) |
+| scanner | partial | `bChecks`; `startAudit` queues each added request as an active-scan task under WebProbe's own scan settings (the built-in configuration and the ranges of `addRequest(request, ranges)` are ignored; request count is audited items; error and insertion-point counts are 0); `startCrawl` crawls without auditing (its requests are sent and logged as the Scanner's), reports items found as its request count, never reports errors, and `delete` forgets the task without stopping a running crawl; `generateReport` writes the issues it is given without their requests and responses; an audit issue handler hears of a new issue within about a second (the issue list is polled) |
 | scope | full | the change handler fires only for changes made through the API |
 | siteMap | full | |
 | userInterface | partial | `registerHotKeyHandler` hotkeys fire in the Repeater request editor (`HTTP_MESSAGE_EDITOR`, while its text has the keyboard) and on the selected Proxy history row (`PROXY_HTTP_HISTORY`); other contexts (Intruder results, Organizer, site map, other editors) are accepted but never fire, and key names WebProbe does not know are ignored; WebSocket message editors are accepted but not shown; Swing shows in the extension's own window, not inside WebProbe's |
