@@ -4784,3 +4784,41 @@ fn a_server_that_echoes_the_path_has_no_backup_file() {
         "{got:?}"
     );
 }
+
+/// Command injection with the output returned: a server that runs the value
+/// in a shell is found from its response alone; one that only echoes the
+/// value, or ignores it, is not.
+#[test]
+fn os_command_output_is_found_and_an_echo_is_not() {
+    let page = |text: &str| {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{text}",
+            text.len()
+        )
+        .into_bytes()
+    };
+    // What `sh -c "echo pinging <value>"` prints, for the substitution
+    // payload: the inner echo's output replaces `$(...)`.
+    let shell = |value: &str| {
+        let out = match (value.find("$(echo "), value.rfind("$(echo ")) {
+            (Some(outer), Some(inner)) if outer != inner => {
+                let a = &value[outer + 7..inner];
+                let b = value[inner + 7..].trim_end_matches(')');
+                format!("{}{a}{b}", &value[..outer])
+            }
+            _ => value.to_string(),
+        };
+        Some((value.as_bytes().to_vec(), page(&format!("pinging {out}"))))
+    };
+    let (payload, _, response) = os_cmd_output_hit("localhost", shell).expect("found");
+    assert!(payload.starts_with("localhost$(echo "), "{payload}");
+    assert!(String::from_utf8_lossy(&response).contains("pinging localhost"));
+
+    let echo = |value: &str| Some((value.as_bytes().to_vec(), page(&format!("pinging {value}"))));
+    assert!(
+        os_cmd_output_hit("localhost", echo).is_none(),
+        "an echo is not execution"
+    );
+    let ignore = |value: &str| Some((value.as_bytes().to_vec(), page("ok")));
+    assert!(os_cmd_output_hit("localhost", ignore).is_none());
+}

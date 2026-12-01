@@ -973,6 +973,34 @@ impl PointCheck for OsCommandInjection {
     }
     fn run(&self, cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun) {
         let (idx, ip) = (pt.idx, pt.ip);
+        // Output first: a command whose output comes back in the response
+        // needs no Collaborator and no timing.
+        if let Some((payload, new_req, resp)) = os_cmd_output_hit(&ip.value, |value| {
+            if cx.stopped() {
+                return None;
+            }
+            let new_req = inject_payload(&cx.req, ip, value);
+            let resp = cx.send(new_req.as_bytes())?;
+            Some((new_req.into_bytes(), resp))
+        }) {
+            cx.report(vec![
+                mk_point(
+                    "OS command injection",
+                    "high",
+                    "Certain",
+                    &cx.entry,
+                    ip,
+                    format!(
+                        "The payload {payload} was submitted in the {}. The response contains the output of the injected command: two strings the payload keeps apart were joined, which only a shell running it does.",
+                        ip.describe()
+                    ),
+                )
+                .with_evidence(vec![ScanEvidence::new(&new_req, Some(&resp))]),
+            ]);
+            pt.cmd_reported = true;
+            cx.progress();
+            return;
+        }
         let mut ids = std::collections::HashMap::new();
         let payloads = active_checks::os_cmd_payloads(cx.settings.speed, |slot| {
             let (_, token, domain) = oob_slot(&cx.oob, idx, &ip.name, slot, &mut st.oob_used)?;
@@ -1021,6 +1049,42 @@ impl PointCheck for OsCommandInjection {
             cx.pace(50);
         }
     }
+}
+
+/// Command injection whose output is returned. Each payload runs
+/// `echo A$(echo B)` (or the back-quote form) behind a different way out of
+/// the application's command line. The request carries `A$(echo B)`; only a
+/// shell that ran it answers `AB`, so finding `AB` in the response is proof
+/// and an echo of the payload is not. `send` gets the value to inject and
+/// returns the request sent and the response. Unix shells only.
+pub(crate) fn os_cmd_output_hit(
+    value: &str,
+    mut send: impl FnMut(&str) -> Option<(Vec<u8>, Vec<u8>)>,
+) -> Option<(String, Vec<u8>, Vec<u8>)> {
+    let (a, b) = (rnd_letters(8), rnd_letters(8));
+    let joined = format!("{a}{b}");
+    let run = format!("echo {a}$(echo {b})");
+    let payloads = [
+        // Substituted where the value stands, also inside double quotes.
+        format!("{value}$({run})"),
+        format!("{value}`echo {a}``echo {b}`"),
+        // A new command after the application's own.
+        format!("{value};{run};"),
+        format!("{value}|{run}"),
+        format!("{value}&&{run}"),
+        format!("{value}\n{run}\n"),
+        // Out of a single-quoted argument first.
+        format!("{value}';{run};'"),
+    ];
+    for payload in payloads {
+        let (request, response) = send(&payload)?;
+        let parts = util::parse_http(&response);
+        let body = &response[parts.head_len.min(response.len())..];
+        if body.windows(joined.len()).any(|w| w == joined.as_bytes()) {
+            return Some((payload, request, response));
+        }
+    }
+    None
 }
 
 /// FILE_PATH_TRAVERSAL, Burp's own flow (burp.Zp3a).
@@ -2341,6 +2405,7 @@ impl PointCheck for SqlBooleanInjection {
                 ),
             )
             .with_evidence(evidence([rec.last(&hit.positive), rec.last(&hit.negative)]))]);
+            pt.sqli_reported = true;
         }
         cx.progress();
     }
