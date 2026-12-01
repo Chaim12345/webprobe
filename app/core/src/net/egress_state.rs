@@ -50,7 +50,15 @@ impl Default for EgressState {
 /// points together): with one slot per host every worker but one opened a
 /// new connection for each request and dropped it afterwards.
 #[derive(Default)]
-pub(crate) struct IdleConns(std::collections::HashMap<(String, u16), Vec<UpstreamConn>>);
+pub(crate) struct IdleConns(std::collections::HashMap<IdleKey, Vec<UpstreamConn>>);
+
+/// What an idle HTTP/1 connection may be reused for: the target host and
+/// port, the route it was opened over (direct, or an upstream proxy with
+/// its settings), and for TLS the policy it was negotiated under (0 for
+/// plain). A connection opened directly must not carry a request after an
+/// upstream proxy is configured, nor one made without a client certificate
+/// after a certificate rule is added. The HTTP/2 pool keys the same way.
+pub(crate) type IdleKey = (String, u16, String, u64);
 
 impl IdleConns {
     /// Idle connections kept per host; one more is closed instead.
@@ -58,7 +66,7 @@ impl IdleConns {
 
     /// The most recently used idle connection to `key` that is still
     /// usable: the peer has neither closed it nor sent anything unasked.
-    pub(crate) fn take(&mut self, key: &(String, u16)) -> Option<UpstreamConn> {
+    pub(crate) fn take(&mut self, key: &IdleKey) -> Option<UpstreamConn> {
         let idle = self.0.get_mut(key)?;
         let mut found = None;
         while let Some(mut conn) = idle.pop() {
@@ -74,7 +82,7 @@ impl IdleConns {
     }
 
     /// Keep `conn` for the next request to `key`.
-    pub(crate) fn put(&mut self, key: (String, u16), conn: UpstreamConn) {
+    pub(crate) fn put(&mut self, key: IdleKey, conn: UpstreamConn) {
         let idle = self.0.entry(key).or_default();
         idle.push(conn);
         if idle.len() > Self::PER_HOST {
@@ -87,15 +95,18 @@ impl IdleConns {
         self.0.is_empty()
     }
 
-    /// The connection [`Self::take`] would try first.
+    /// The newest idle connection to `host:port`, over any route.
     #[cfg(test)]
-    pub(crate) fn newest_mut(&mut self, key: &(String, u16)) -> Option<&mut UpstreamConn> {
-        self.0.get_mut(key)?.last_mut()
+    pub(crate) fn newest_mut(&mut self, host: &str, port: u16) -> Option<&mut UpstreamConn> {
+        self.0
+            .iter_mut()
+            .find(|(k, _)| k.0 == host && k.1 == port)
+            .and_then(|(_, idle)| idle.last_mut())
     }
 
     /// How many connections to `key` are idle.
     #[cfg(test)]
-    pub(crate) fn idle(&self, key: &(String, u16)) -> usize {
+    pub(crate) fn idle(&self, key: &IdleKey) -> usize {
         self.0.get(key).map_or(0, Vec::len)
     }
 }
@@ -111,7 +122,8 @@ mod idle_conns_tests {
     fn several_idle_connections_per_host_are_kept_and_stale_ones_skipped() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let key = ("127.0.0.1".to_string(), addr.port());
+        let key: IdleKey = ("127.0.0.1".to_string(), addr.port(), "direct".into(), 0);
+        let proxied: IdleKey = (key.0.clone(), key.1, "via proxy".into(), 0);
         let pair = || {
             let client = TcpStream::connect(addr).unwrap();
             let (server, _) = listener.accept().unwrap();
@@ -126,6 +138,9 @@ mod idle_conns_tests {
         }
         assert_eq!(pool.idle(&key), 3);
         // Newest first: c. Then b, whose peer has gone, is skipped for a.
+        // A connection opened over one route is not offered for another.
+        assert!(pool.take(&proxied).is_none());
+        assert_eq!(pool.idle(&key), 3);
         assert!(pool.take(&key).is_some());
         drop(close_b);
         std::thread::sleep(std::time::Duration::from_millis(50));

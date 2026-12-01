@@ -4656,3 +4656,78 @@ fn inherited_net_refused_h2_retry_retains_old_cancelled_context_after_reset() {
     );
     assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
 }
+
+/// A connection pooled while requests went out directly is not reused once
+/// an upstream proxy is configured: the next request goes to the proxy.
+#[test]
+fn a_direct_keep_alive_connection_is_not_reused_after_an_upstream_proxy_is_set() {
+    let shared = Shared::in_memory();
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let (direct_hits, hits) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let counted = direct_hits.clone();
+    let origin_thread = std::thread::spawn(move || {
+        // One connection, as many requests as arrive on it.
+        let (mut s, _) = origin.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(1500)))
+            .unwrap();
+        loop {
+            let req = read_request_head(&mut s);
+            if req.is_empty() {
+                break;
+            }
+            counted.fetch_add(1, Ordering::SeqCst);
+            if s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\ndirect")
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let via = hits.clone();
+    let proxy_thread = std::thread::spawn(move || {
+        let (mut s, _) = proxy.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(1500)))
+            .unwrap();
+        let req = read_request_head(&mut s);
+        assert!(
+            String::from_utf8_lossy(&req).starts_with("GET http://127.0.0.1:"),
+            "the proxy gets an absolute-form request: {}",
+            String::from_utf8_lossy(&req)
+        );
+        via.fetch_add(1, Ordering::SeqCst);
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy")
+            .unwrap();
+    });
+
+    let request = b"GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let first = send_raw(&shared, "127.0.0.1", port, request);
+    assert!(first.resp.as_ref().unwrap().ends_with(b"direct"));
+    *shared.egress.upstream.lock() = crate::upstream::UpstreamConfig {
+        kind: crate::upstream::UpstreamKind::Http,
+        host: "127.0.0.1".into(),
+        port: proxy_port.to_string(),
+        ..Default::default()
+    };
+    let second = send_raw(&shared, "127.0.0.1", port, request);
+    assert!(
+        second.resp.as_ref().is_some_and(|r| r.ends_with(b"proxy")),
+        "the second request must go through the proxy: {:?} {:?}",
+        second.resp.as_deref().map(String::from_utf8_lossy),
+        second.error
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        direct_hits.load(Ordering::SeqCst),
+        1,
+        "the origin saw only the first request directly"
+    );
+    // Dropping the engine closes the idle direct connection, which ends
+    // the origin thread's read.
+    drop(shared);
+    proxy_thread.join().unwrap();
+    origin_thread.join().unwrap();
+}
