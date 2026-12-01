@@ -835,6 +835,13 @@ impl RequestCheck for RobotsTxt {
         let mut e = cx.entry.clone();
         e.method = "GET".into();
         e.path = "/robots.txt".to_string();
+        // The passive audit reports the same file when the crawler (or the
+        // user) fetched it: one finding per host is enough.
+        if cx.shared.issues.lock().iter().any(|i| {
+            i.name == self.issue() && i.host == e.host && i.path.eq_ignore_ascii_case("/robots.txt")
+        }) {
+            return;
+        }
         let mut i = mk("info", self.issue(), &e, "The site publishes a /robots.txt file. Its entries may reveal paths the site does not want indexed.".to_string());
         if !complete {
             i.detail.push_str(" The response body is incomplete; this positive is based only on the received decoded prefix.");
