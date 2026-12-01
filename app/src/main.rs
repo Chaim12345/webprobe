@@ -90,6 +90,7 @@ mod site_map;
 mod sitemap_compare_ui;
 use webprobe_core::sync;
 use webprobe_core::tasks;
+mod tab_order;
 mod table;
 mod theme;
 use webprobe_core::tls;
