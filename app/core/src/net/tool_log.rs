@@ -225,6 +225,57 @@ impl Drop for ToolScope {
     }
 }
 
+/// What a sending thread carries in thread-locals: the tool its requests
+/// are logged and session-handled under, the HTTP/2 choice, an SNI
+/// override, and whether session handling is suspended. A worker thread
+/// starts with none of it, so work handed to one sends as "no tool" unless
+/// the context is captured where the work is handed over and installed
+/// where it runs (AR-04: the first, explicit form of the send context).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendContext {
+    tool: Option<&'static str>,
+    http2: Option<Http2Choice>,
+    sni: Option<String>,
+    in_session: bool,
+}
+
+impl SendContext {
+    /// The calling thread's context.
+    pub fn capture() -> Self {
+        SendContext {
+            tool: TOOL.with(|t| t.get()),
+            http2: H2_CHOICE.with(|c| c.get()),
+            sni: super::sni::sni_override(),
+            in_session: IN_SESSION.with(|s| s.get()),
+        }
+    }
+
+    /// Make this the calling thread's context until the guard is dropped,
+    /// which puts back what the thread had.
+    pub fn install(&self) -> SendContextGuard {
+        SendContextGuard {
+            _tool: ToolScope(TOOL.with(|t| t.replace(self.tool))),
+            _http2: Http2Scope(H2_CHOICE.with(|c| c.replace(self.http2))),
+            _sni: super::sni::sni_scope_opt(self.sni.clone()),
+            in_session: IN_SESSION.with(|s| s.replace(self.in_session)),
+        }
+    }
+}
+
+/// Restores the thread's own send context when dropped.
+pub struct SendContextGuard {
+    _tool: ToolScope,
+    _http2: Http2Scope,
+    _sni: super::sni::SniScope,
+    in_session: bool,
+}
+
+impl Drop for SendContextGuard {
+    fn drop(&mut self) {
+        IN_SESSION.with(|s| s.set(self.in_session));
+    }
+}
+
 pub fn log_tool_exchange(
     shared: &Shared,
     host: &str,

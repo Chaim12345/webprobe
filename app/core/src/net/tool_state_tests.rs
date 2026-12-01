@@ -216,3 +216,37 @@ fn tool_sink_buffers_normal_responses_without_logging() {
     sink.payload(b"x");
     sink.end(true);
 }
+
+/// AR-04: a send context captured on one thread and installed on another
+/// carries the tool, the HTTP/2 choice, the SNI override and the session
+/// flag; dropping the guard gives the worker its own back.
+#[test]
+fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
+    let choice = Http2Choice {
+        want_h2: Some(true),
+        strip_connection: false,
+        force_h2: false,
+    };
+    let _tool = tool_scope("Scanner");
+    let _http2 = http2_scope(choice);
+    let _sni = sni_scope("collab.example");
+    let captured = SendContext::capture();
+    let empty = std::thread::spawn(SendContext::capture).join().unwrap();
+    assert_ne!(captured, empty, "a new thread carries nothing");
+    let worker = captured.clone();
+    std::thread::spawn(move || {
+        {
+            let _installed = worker.install();
+            assert_eq!(TOOL.with(|t| t.get()), Some("Scanner"));
+            assert_eq!(H2_CHOICE.with(|c| c.get()), Some(choice));
+            assert_eq!(SendContext::capture(), worker);
+        }
+        assert!(TOOL.with(|t| t.get()).is_none());
+        assert_eq!(H2_CHOICE.with(|c| c.get()), None);
+        assert_eq!(SendContext::capture(), empty);
+    })
+    .join()
+    .unwrap();
+    // The capturing thread is untouched.
+    assert_eq!(SendContext::capture(), captured);
+}

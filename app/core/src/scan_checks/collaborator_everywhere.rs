@@ -340,13 +340,13 @@ pub(crate) fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
         audit_points();
         return;
     }
+    // The workers send as this thread does (tool, HTTP/2 choice, SNI).
+    let context = crate::net::SendContext::capture();
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                // What the scan thread carries in thread-locals: the tool
-                // its requests are logged under.
                 let _worker = crate::util::enter_worker("scan-point");
-                let _tool = crate::net::tool_scope("Scanner");
+                let _context = context.install();
                 audit_points();
             });
         }

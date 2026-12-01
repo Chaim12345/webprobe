@@ -148,10 +148,11 @@ pub fn start_active_scan(
                 if shared.scan_cfg.concurrency() > 1 {
                     // AR-05: the request-level checks do not wait for the
                     // insertion points; they run beside them.
+                    let context = crate::net::SendContext::capture();
                     std::thread::scope(|scope| {
                         scope.spawn(|| {
                             let _worker = crate::util::enter_worker("scan-request");
-                            let _tool = crate::net::tool_scope("Scanner");
+                            let _context = context.install();
                             checks::run_request_checks(&cx);
                         });
                         checks::run_point_checks(&cx, &points);
