@@ -17,9 +17,9 @@ pub struct EgressState {
     /// Trusted roots for upstream TLS (also used to build client-cert configs).
     pub tls_roots: Mutex<rustls::RootCertStore>,
     pub tls_upstream: Arc<rustls::ClientConfig>,
-    /// Idle upstream connections, one per (host, port).
-    pub(crate) pool: Mutex<std::collections::HashMap<(String, u16), UpstreamConn>>,
-    pub(crate) tls_pool: Mutex<std::collections::HashMap<(String, u16), UpstreamConn>>,
+    /// Idle upstream HTTP/1 connections by (host, port): plain and TLS.
+    pub(crate) pool: Mutex<IdleConns>,
+    pub(crate) tls_pool: Mutex<IdleConns>,
     /// Idle HTTP/2 upstream connections with their protocol state, one per
     /// (host, port): a reused h2 connection answers on its next odd stream.
     pub(crate) h2_pool: Mutex<
@@ -38,9 +38,106 @@ impl Default for EgressState {
                 webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
             )),
             tls_upstream: crate::tls::upstream_config(),
-            pool: Mutex::new(std::collections::HashMap::new()),
-            tls_pool: Mutex::new(std::collections::HashMap::new()),
+            pool: Mutex::new(IdleConns::default()),
+            tls_pool: Mutex::new(IdleConns::default()),
             h2_pool: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+}
+
+/// Idle keep-alive connections, several per (host, port). Tools send to one
+/// host from many threads at once (the scanner audits up to ten insertion
+/// points together): with one slot per host every worker but one opened a
+/// new connection for each request and dropped it afterwards.
+#[derive(Default)]
+pub(crate) struct IdleConns(std::collections::HashMap<(String, u16), Vec<UpstreamConn>>);
+
+impl IdleConns {
+    /// Idle connections kept per host; one more is closed instead.
+    pub(crate) const PER_HOST: usize = 16;
+
+    /// The most recently used idle connection to `key` that is still
+    /// usable: the peer has neither closed it nor sent anything unasked.
+    pub(crate) fn take(&mut self, key: &(String, u16)) -> Option<UpstreamConn> {
+        let idle = self.0.get_mut(key)?;
+        let mut found = None;
+        while let Some(mut conn) = idle.pop() {
+            if conn.writable() {
+                found = Some(conn);
+                break;
+            }
+        }
+        if idle.is_empty() {
+            self.0.remove(key);
+        }
+        found
+    }
+
+    /// Keep `conn` for the next request to `key`.
+    pub(crate) fn put(&mut self, key: (String, u16), conn: UpstreamConn) {
+        let idle = self.0.entry(key).or_default();
+        idle.push(conn);
+        if idle.len() > Self::PER_HOST {
+            idle.remove(0);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The connection [`Self::take`] would try first.
+    #[cfg(test)]
+    pub(crate) fn newest_mut(&mut self, key: &(String, u16)) -> Option<&mut UpstreamConn> {
+        self.0.get_mut(key)?.last_mut()
+    }
+
+    /// How many connections to `key` are idle.
+    #[cfg(test)]
+    pub(crate) fn idle(&self, key: &(String, u16)) -> usize {
+        self.0.get(key).map_or(0, Vec::len)
+    }
+}
+
+#[cfg(test)]
+mod idle_conns_tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    /// Several idle connections per host are kept and handed out newest
+    /// first; one the peer closed is skipped; the count per host is capped.
+    #[test]
+    fn several_idle_connections_per_host_are_kept_and_stale_ones_skipped() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let key = ("127.0.0.1".to_string(), addr.port());
+        let pair = || {
+            let client = TcpStream::connect(addr).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            (UpstreamConn::Plain(client), server)
+        };
+        let mut pool = IdleConns::default();
+        let (a, _keep_a) = pair();
+        let (b, close_b) = pair();
+        let (c, _keep_c) = pair();
+        for conn in [a, b, c] {
+            pool.put(key.clone(), conn);
+        }
+        assert_eq!(pool.idle(&key), 3);
+        // Newest first: c. Then b, whose peer has gone, is skipped for a.
+        assert!(pool.take(&key).is_some());
+        drop(close_b);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(pool.take(&key).is_some(), "a is still good");
+        assert!(pool.take(&key).is_none() && pool.is_empty());
+
+        let mut peers = Vec::new();
+        for _ in 0..IdleConns::PER_HOST + 3 {
+            let (conn, server) = pair();
+            peers.push(server);
+            pool.put(key.clone(), conn);
+        }
+        assert_eq!(pool.idle(&key), IdleConns::PER_HOST);
     }
 }

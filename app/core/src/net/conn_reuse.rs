@@ -201,16 +201,11 @@ pub fn send_inner(
         set_connection(&routed, "close")
     };
     let key = (host.to_string(), port);
-    let mut pooled = if keep_alive {
-        shared.egress.pool.lock().remove(&key)
+    let pooled = if keep_alive {
+        shared.egress.pool.lock().take(&key)
     } else {
         None
     };
-    if let Some(conn) = pooled.as_mut()
-        && !conn.writable()
-    {
-        pooled = None;
-    }
     let reused = pooled.is_some();
     let mut stream = match pooled {
         Some(conn) => conn,
@@ -258,7 +253,7 @@ pub fn send_inner(
     scanner_send_admission(shared)?;
     let (resp, reusable) = exchange(&mut stream, &routed, sink)?;
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
-        shared.egress.pool.lock().insert(key, stream);
+        shared.egress.pool.lock().put(key, stream);
         if reused {
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
@@ -436,16 +431,11 @@ pub fn send_tls_inner(
     }
     // Pooled HTTP/1 connections are HTTP/1.x: an HTTP/2 demand without a
     // pooled h2 connection needs a fresh one.
-    let mut pooled = if want_h2 == Some(true) || custom_sni || force_h2 {
+    let pooled = if want_h2 == Some(true) || custom_sni || force_h2 {
         None
     } else {
-        shared.egress.tls_pool.lock().remove(&key)
+        shared.egress.tls_pool.lock().take(&key)
     };
-    if let Some(conn) = pooled.as_mut()
-        && !conn.writable()
-    {
-        pooled = None;
-    }
     let reused = pooled.is_some();
     let mut stream = match pooled {
         Some(conn) => conn,
@@ -550,7 +540,7 @@ pub fn send_tls_inner(
     scanner_send_admission(shared)?;
     let (result, reusable) = exchange(&mut stream, &req, sink)?;
     if keep_alive && reusable && !custom_sni && response_headers_allow_reuse(&result) {
-        shared.egress.tls_pool.lock().insert(key, stream);
+        shared.egress.tls_pool.lock().put(key, stream);
         if reused {
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }

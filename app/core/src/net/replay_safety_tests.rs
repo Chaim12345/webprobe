@@ -175,7 +175,7 @@ impl Origin {
             &self.shared.egress.pool
         };
         let mut pool = pool.lock();
-        let conn = pool.get_mut(&key).expect("warm response must be pooled");
+        let conn = pool.newest_mut(&key).expect("warm response must be pooled");
         conn.set_read_timeout_ms(100).unwrap();
     }
     fn finish(&mut self) {
