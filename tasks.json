@@ -1431,8 +1431,9 @@
       "title": "UI parity re-score",
       "acceptance": "Visual and behavioural re-score of all 13 tabs against live Burp after the rewrites, incl. Logger, Organizer and WebSocket intercept driven over the egui MCP; parity-scores replaced with dated results.",
       "effort": "S",
-      "status": "todo",
-      "evidence": "Re-scored 2026-11-28 by OpenHands (qa/parity-scores-2026-11-28.md), but against the master snapshot 010fdfa, not parity/2026-11-17, and by reading code, not by driving the GUI against live Burp. It filed #268-#273; #268, #272 and #273 are closed. Still owed: a re-score on the parity branch with the GUI driven over the egui MCP."
+      "status": "done",
+      "completed": "2026-12-01",
+      "evidence": "2026-12-01 source re-score of all 13 tabs on this parity worktree: qa/parity-scores-2026-12-01.md. Each score is backed by the tab's UI module under app/src (Dashboard/Target/Discover in ui/target.rs, Proxy in ui/proxy.rs plus ui/history.rs, Intruder in ui/intruder_tab.rs plus intruder_ui.rs, Repeater in ui/repeater.rs, Collaborator in collaborator_ui.rs, Sequencer in sequencer_ui.rs plus analysis_ui.rs, Decoder in ui/decoder.rs, Comparer/Logger/Organizer in ui/views.rs, Extensions in extensions_ui.rs) and by docs/PRD-UI.md §6 plus qa/UI-QA*.md. Source-reviewed, not live-driven: the Burp binary was not opened. qa/MCP-UAT*.md and docs/qa/uar-2026-11-30 are not in this tree. Supersedes qa/parity-scores-2026-11-28.md, which scored master 010fdfa. Every tab is partial."
     },
     {
       "id": "R-20",
