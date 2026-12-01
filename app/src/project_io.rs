@@ -448,6 +448,19 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             retention_secs: Some(app.collab_state.retention_secs()),
             ..Default::default()
         },
+        sequencer: project::ProjectSequencer {
+            requests: app
+                .sequencer
+                .requests
+                .iter()
+                .map(project::ProjectHistory::from_entry)
+                .collect(),
+            selected: app.sequencer.req_sel,
+            location: app.sequencer.loc,
+            selector: app.sequencer.selector.clone(),
+            field: app.sequencer.field.clone(),
+            custom: app.sequencer.custom.clone(),
+        },
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
         ..project::ProjectData::default()
     }
@@ -541,8 +554,9 @@ fn stop_session_work(app: &mut App) {
     }
 }
 
-/// What the outgoing session left in tools the project file does not hold:
-/// it belongs to that project's traffic and must not show up in the next.
+/// What the outgoing session left in tools: it belongs to that project's
+/// traffic and must not show up in the next. What the project file does
+/// hold (Sequencer's requests and token location) is restored afterwards.
 /// Tool settings (capture limit, the assistant's endpoint) stay.
 fn clear_session_tools(app: &mut App) {
     // Sequencer: the requests sent to it, the captured tokens, the analysis.
@@ -870,6 +884,17 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.macro_request = ed.macro_request.clone();
     }
     app.sequencer.manual = ed.sequencer_manual.clone();
+    // Sequencer: the requests sent to it and the token location. The
+    // captured tokens are not in the file (cleared with the old session).
+    let seq = &data.sequencer;
+    app.sequencer.requests = seq.requests.iter().map(|h| h.to_entry()).collect();
+    app.sequencer.req_sel = seq.selected.filter(|i| *i < seq.requests.len());
+    app.sequencer.loc = seq.location.min(2);
+    if !seq.selector.is_empty() {
+        app.sequencer.selector = seq.selector.clone();
+    }
+    app.sequencer.field = seq.field.clone();
+    app.sequencer.custom = seq.custom.clone();
     // Intruder and Decoder buffers.
     if let Some(a) = attack_of(&data.intruder.attack) {
         app.intr.attack = a;
