@@ -1055,6 +1055,9 @@ fn missing_scripts(
 }
 
 pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool) {
+    // Started outside the task queue (the REST API, headless): a stop left
+    // by an earlier cancelled scan must not end this one before it starts.
+    shared.scan.clear_stale_stop();
     let _stored = StoredBatch::open_with(shared, true);
     let _tool = crate::net::tool_scope("Scanner");
     // Ask the UI thread for Collaborator payloads for the whole run, so the
