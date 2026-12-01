@@ -11,28 +11,6 @@ use crate::project;
 use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
-fn project_rule(kind: &str, rule: &crate::rules::MrRule) -> project::ProjectRule {
-    project::ProjectRule {
-        enabled: rule.enabled,
-        kind: kind.into(),
-        match_text: rule.match_.clone(),
-        replacement: rule.replacement.clone(),
-        comment: rule.comment.clone(),
-        is_regex: rule.is_regex,
-    }
-}
-
-fn net_rule(rule: &project::ProjectRule) -> crate::rules::MrRule {
-    crate::rules::MrRule {
-        enabled: rule.enabled,
-        match_: rule.match_text.clone(),
-        replacement: rule.replacement.clone(),
-        comment: rule.comment.clone(),
-        is_regex: rule.is_regex,
-        scope: crate::rules::MrScope::default_for(rule.kind != "response"),
-    }
-}
-
 /// A stored history row back as a live entry (derived columns filled in).
 fn attack_name(a: crate::intruder::AttackType) -> &'static str {
     match a {
@@ -183,14 +161,14 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         .mr_request
         .lock()
         .iter()
-        .map(|r| project_rule("request", r))
+        .map(|r| project::ProjectRule::from_rule("request", r))
         .collect();
     let locked_match_response = app
         .shared
         .mr_response
         .lock()
         .iter()
-        .map(|r| project_rule("response", r))
+        .map(|r| project::ProjectRule::from_rule("response", r))
         .collect();
     let locked_scope = app
         .shared
@@ -614,65 +592,14 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .history
             .replace_all(data.history.iter().map(|h| h.to_entry()));
     }
-    let request_rules: Vec<_> = data
-        .match_request
-        .iter()
-        .filter(|r| r.kind == "request")
-        .map(net_rule)
-        .collect();
-    *app.shared.mr_request.lock() =
-        std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(request_rules));
-    let response_rules: Vec<_> = data
-        .match_response
-        .iter()
-        .filter(|r| r.kind == "response")
-        .map(net_rule)
-        .collect();
-    *app.shared.mr_response.lock() =
-        std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(response_rules));
-    *app.shared.scope.lock() = data
-        .scope
-        .iter()
-        .map(|s| net::ScopeRule {
-            enabled: s.enabled,
-            include: s.include,
-            pattern: s.pattern.clone(),
-            is_regex: s.is_regex,
-        })
-        .collect::<Vec<_>>()
-        .into();
-    *app.shared.session.cookie_jar.lock() = data
-        .cookie_jar
-        .as_ref()
-        .map(|j| j.to_jar())
-        .unwrap_or_default();
+    // Everything the engine itself acts on (also what a headless run
+    // restores from a project).
+    project::apply_engine_settings(&app.shared, data);
     *app.shared.intercept.rules.lock() = crate::intercept_rules::CompiledInterceptRules::new(
         data.intercept_rules
             .clone()
             .unwrap_or_else(crate::intercept_rules::defaults),
     );
-    *app.shared.session.rules.lock() = data
-        .session_rules
-        .iter()
-        .map(|s| net::SessionRule {
-            enabled: s.enabled,
-            name: s.name.clone(),
-            action: s.action.clone(),
-            host_match: s.match_text.clone(),
-            value: s.value.clone(),
-            tools: s.tools.clone(),
-            check: s.check.clone(),
-            check_invalid_on_match: s.check_invalid_on_match,
-        })
-        .collect();
-    *app.shared.session.macros.lock() = data
-        .macros
-        .iter()
-        .map(|m| net::Macro {
-            name: m.name.clone(),
-            request: m.request.clone(),
-        })
-        .collect();
     if content {
         // AR-09: a captured binary body is sent as captured again, and each
         // tab keeps its own (two tabs can share one lossy text).
@@ -728,8 +655,6 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                 .collect(),
         );
     }
-    *app.shared.egress.upstream.lock() = data.upstream.clone();
-    *app.shared.egress.rules.lock() = data.upstream_rules.clone();
     // An explicit WEBPROBE_PORT (QA runs, a second instance) wins
     // over the port saved in the project.
     if std::env::var_os("WEBPROBE_PORT").is_none()
@@ -764,52 +689,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         app.shared.log(&msg);
         crate::feedback::toast(crate::feedback::Level::Info, msg);
     }
-    // Ids handed out after the restore must not collide with restored ones.
-    // Each list has its own counter; older project files kept one shared
-    // counter, so every list is recounted from its own rows (migration).
-    {
-        let history_max = app
-            .shared
-            .history
-            .with_rows(|h| h.iter().map(|e| e.id).max())
-            .unwrap_or(0);
-        app.shared
-            .ids
-            .next_id
-            .fetch_max(history_max + 1, Ordering::SeqCst);
-        let crawl_max = app
-            .shared
-            .crawl
-            .items
-            .with_rows(|h| h.iter().map(|e| e.id).max())
-            .unwrap_or(0);
-        app.shared
-            .ids
-            .next_crawl
-            .fetch_max(crawl_max + 1, Ordering::SeqCst);
-        let issue_max = app
-            .shared
-            .issues
-            .lock()
-            .iter()
-            .map(|i| i.id)
-            .max()
-            .unwrap_or(0);
-        app.shared
-            .ids
-            .next_issue
-            .fetch_max(issue_max + 1, Ordering::SeqCst);
-        let ws_max = app
-            .shared
-            .ws
-            .history
-            .with_rows(|rows| rows.iter().map(|w| w.id).max())
-            .unwrap_or(0);
-        app.shared
-            .ws
-            .next_id
-            .fetch_max(ws_max + 1, Ordering::SeqCst);
-    }
+    project::recount_ids(&app.shared);
     app.target.map_cache_len = usize::MAX;
 }
 
@@ -854,26 +734,6 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.collab_state.set_retention_secs(secs);
     }
     let s = &data.scanner;
-    *webprobe_core::scan_config::shared_config(&app.shared).lock() =
-        crate::scan_config::ScanConfig::from_saved(s);
-    app.shared
-        .scan_cfg
-        .speed
-        .store(s.speed.min(2), Ordering::SeqCst);
-    app.shared
-        .scan_cfg
-        .accuracy
-        .store(s.accuracy.min(2), Ordering::SeqCst);
-    app.shared
-        .scan_cfg
-        .extra_checks
-        .store(s.extra_checks, Ordering::SeqCst);
-    app.shared.scan_cfg.concurrency.store(
-        s.concurrency
-            .unwrap_or(net::DEFAULT_SCAN_CONCURRENCY)
-            .clamp(1, net::MAX_SCAN_CONCURRENCY),
-        Ordering::SeqCst,
-    );
     let (library, selection) = (s.library.clone(), s.library_selection.clone());
     crate::scan_library_ui::load_project_entries(app, &library, &selection);
     app.shared

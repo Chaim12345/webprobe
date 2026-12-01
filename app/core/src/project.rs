@@ -317,6 +317,43 @@ pub struct ProjectRule {
     pub replacement: String,
     pub comment: String,
     pub is_regex: bool,
+    /// Which part of the message the rule edits ("Request body", "Request
+    /// first line", ...). Empty in older files, which saved only the side:
+    /// those rules come back as header rules, as they always did.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+}
+
+impl ProjectRule {
+    pub fn from_rule(kind: &str, rule: &crate::rules::MrRule) -> Self {
+        ProjectRule {
+            enabled: rule.enabled,
+            kind: kind.into(),
+            match_text: rule.match_.clone(),
+            replacement: rule.replacement.clone(),
+            comment: rule.comment.clone(),
+            is_regex: rule.is_regex,
+            scope: rule.scope.label().into(),
+        }
+    }
+
+    /// The live rule. A scope of the other side (a hand-edited file) would
+    /// never apply in this list, so it falls back to the side's default.
+    pub fn to_rule(&self) -> crate::rules::MrRule {
+        let request_side = self.kind != "response";
+        let scope = crate::rules::MrScope::for_side(request_side)
+            .into_iter()
+            .find(|s| s.label() == self.scope)
+            .unwrap_or(crate::rules::MrScope::default_for(request_side));
+        crate::rules::MrRule {
+            enabled: self.enabled,
+            match_: self.match_text.clone(),
+            replacement: self.replacement.clone(),
+            comment: self.comment.clone(),
+            is_regex: self.is_regex,
+            scope,
+        }
+    }
 }
 
 /// One target-scope entry.
@@ -1778,6 +1815,188 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
     }
 }
 
+/// A headless run over an opened project: what `capture_engine` holds
+/// replaces those lists in `base`, and everything else the project had (its
+/// settings, Repeater tabs, Organizer, layout) is kept as it was loaded.
+pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> ProjectData {
+    let now = capture_engine(shared);
+    ProjectData {
+        history: now.history,
+        issues: now.issues,
+        crawl_items: now.crawl_items,
+        site_links: now.site_links,
+        websockets: now.websockets,
+        cookie_jar: now.cookie_jar,
+        ..base
+    }
+}
+
+/// The project settings the engine itself acts on, put into `shared`:
+/// match and replace, scope, the cookie jar, session handling rules and
+/// macros, upstream proxies, the scanner's configuration, and the proxy's
+/// connection, streaming, TLS pass-through and WebSocket rules. The desktop
+/// app and the headless binary both restore them through here; listeners,
+/// interception and everything a window shows are the caller's.
+pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
+    use std::sync::atomic::Ordering;
+    let rules_of = |list: &[ProjectRule], kind: &str| {
+        std::sync::Arc::new(crate::rules::CompiledMrRules::new(
+            list.iter()
+                .filter(|r| r.kind == kind)
+                .map(ProjectRule::to_rule)
+                .collect(),
+        ))
+    };
+    *shared.mr_request.lock() = rules_of(&data.match_request, "request");
+    *shared.mr_response.lock() = rules_of(&data.match_response, "response");
+    *shared.scope.lock() = data
+        .scope
+        .iter()
+        .map(|s| crate::net::ScopeRule {
+            enabled: s.enabled,
+            include: s.include,
+            pattern: s.pattern.clone(),
+            is_regex: s.is_regex,
+        })
+        .collect::<Vec<_>>()
+        .into();
+    *shared.session.cookie_jar.lock() = data
+        .cookie_jar
+        .as_ref()
+        .map(|j| j.to_jar())
+        .unwrap_or_default();
+    *shared.session.rules.lock() = data
+        .session_rules
+        .iter()
+        .map(|s| crate::net::SessionRule {
+            enabled: s.enabled,
+            name: s.name.clone(),
+            action: s.action.clone(),
+            host_match: s.match_text.clone(),
+            value: s.value.clone(),
+            tools: s.tools.clone(),
+            check: s.check.clone(),
+            check_invalid_on_match: s.check_invalid_on_match,
+        })
+        .collect();
+    *shared.session.macros.lock() = data
+        .macros
+        .iter()
+        .map(|m| crate::net::Macro {
+            name: m.name.clone(),
+            request: m.request.clone(),
+        })
+        .collect();
+    *shared.egress.upstream.lock() = data.upstream.clone();
+    *shared.egress.rules.lock() = data.upstream_rules.clone();
+    let s = &data.scanner;
+    *crate::scan_config::shared_config(shared).lock() =
+        crate::scan_config::ScanConfig::from_saved(s);
+    shared
+        .scan_cfg
+        .speed
+        .store(s.speed.min(2), Ordering::SeqCst);
+    shared
+        .scan_cfg
+        .accuracy
+        .store(s.accuracy.min(2), Ordering::SeqCst);
+    shared
+        .scan_cfg
+        .extra_checks
+        .store(s.extra_checks, Ordering::SeqCst);
+    shared.scan_cfg.concurrency.store(
+        s.concurrency
+            .unwrap_or(crate::net::DEFAULT_SCAN_CONCURRENCY)
+            .clamp(1, crate::net::MAX_SCAN_CONCURRENCY),
+        Ordering::SeqCst,
+    );
+    *shared.streaming.lock() = data.proxy.streaming_responses.clone();
+    crate::scan_config::shared_config(shared)
+        .lock()
+        .http
+        .http2_enabled = data.proxy.http2_enabled;
+    shared
+        .conn
+        .keep_alive
+        .store(data.proxy.http1_keep_alive, Ordering::SeqCst);
+    *shared.ws.rules.lock() =
+        crate::ws_rules::CompiledWsRules::new(data.proxy.ws_match_replace_rules.clone());
+    shared.ws.rules_in_scope_only.store(
+        data.proxy.ws_match_replace_disable_out_of_scope,
+        Ordering::SeqCst,
+    );
+    shared
+        .ws
+        .strip_extensions
+        .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
+    *shared.egress.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
+    shared
+        .crawl
+        .capture
+        .store(data.tasks.live_passive_crawl, Ordering::SeqCst);
+    shared
+        .scan_cfg
+        .enabled
+        .store(data.tasks.live_audit, Ordering::SeqCst);
+}
+
+/// The lists `capture_engine` saves, put back: proxy history, issues, the
+/// crawled site map and WebSocket history. Ids handed out afterwards start
+/// above the restored ones.
+pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
+    shared
+        .history
+        .replace_all(data.history.iter().map(|h| h.to_entry()));
+    *shared.issues.lock() = data.issues.iter().map(ProjectIssue::to_issue).collect();
+    shared
+        .crawl
+        .items
+        .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
+    *shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
+    shared.ws.history.set_all(
+        data.websockets
+            .iter()
+            .map(ProjectWebsocket::to_entry)
+            .collect(),
+    );
+    recount_ids(shared);
+}
+
+/// Ids handed out after a restore must not collide with restored ones. Each
+/// list has its own counter; older project files kept one shared counter,
+/// so every list is recounted from its own rows.
+pub fn recount_ids(shared: &crate::net::Shared) {
+    use std::sync::atomic::Ordering;
+    let history_max = shared
+        .history
+        .with_rows(|h| h.iter().map(|e| e.id).max())
+        .unwrap_or(0);
+    shared
+        .ids
+        .next_id
+        .fetch_max(history_max + 1, Ordering::SeqCst);
+    let crawl_max = shared
+        .crawl
+        .items
+        .with_rows(|h| h.iter().map(|e| e.id).max())
+        .unwrap_or(0);
+    shared
+        .ids
+        .next_crawl
+        .fetch_max(crawl_max + 1, Ordering::SeqCst);
+    let issue_max = shared.issues.lock().iter().map(|i| i.id).max().unwrap_or(0);
+    shared
+        .ids
+        .next_issue
+        .fetch_max(issue_max + 1, Ordering::SeqCst);
+    let ws_max = shared
+        .ws
+        .history
+        .with_rows(|rows| rows.iter().map(|w| w.id).max())
+        .unwrap_or(0);
+    shared.ws.next_id.fetch_max(ws_max + 1, Ordering::SeqCst);
+}
+
 pub fn export_json(data: &ProjectData) -> Result<String, ProjectError> {
     let bytes = document_bytes(data)?;
     String::from_utf8(bytes).map_err(|source| ProjectError::DocumentNotUtf8 { source })
@@ -1982,6 +2201,7 @@ mod tests {
                 replacement: "new".into(),
                 comment: "rewrite".into(),
                 is_regex: false,
+                scope: String::new(),
             }],
             match_response: vec![ProjectRule {
                 enabled: false,
@@ -1990,6 +2210,7 @@ mod tests {
                 replacement: "hidden".into(),
                 comment: String::new(),
                 is_regex: true,
+                scope: String::new(),
             }],
             scope: vec![ProjectScope {
                 enabled: true,
@@ -3235,5 +3456,150 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let _ = std::fs::remove_dir(&blocked);
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod engine_restore_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn opened() -> ProjectData {
+        let mut data = ProjectData {
+            scope: vec![ProjectScope {
+                enabled: true,
+                include: true,
+                pattern: "in.test".into(),
+                is_regex: false,
+            }],
+            match_request: vec![ProjectRule {
+                enabled: true,
+                kind: "request".into(),
+                match_text: "bob".into(),
+                replacement: "alice".into(),
+                comment: String::new(),
+                is_regex: false,
+                scope: "Request body".into(),
+            }],
+            repeaters: vec![ProjectRepeater {
+                name: "kept".into(),
+                host: "in.test".into(),
+                port: 80,
+                https: false,
+                request: "GET / HTTP/1.1\r\nHost: in.test\r\n\r\n".into(),
+                response: None,
+                result_line: String::new(),
+                response_b64: None,
+                request_body_b64: None,
+            }],
+            ..Default::default()
+        };
+        data.scanner.concurrency = Some(3);
+        data.proxy.http1_keep_alive = false;
+        data.history
+            .push(ProjectHistory::from_entry(&crate::net::HistEntry {
+                id: 7,
+                method: "GET".into(),
+                host: "in.test".into(),
+                port: 80,
+                path: "/old".into(),
+                req_raw: b"GET /old HTTP/1.1\r\nHost: in.test\r\n\r\n"
+                    .to_vec()
+                    .into(),
+                ..Default::default()
+            }));
+        data
+    }
+
+    #[test]
+    fn an_opened_project_gives_the_engine_its_settings_and_its_history() {
+        let shared = crate::net::Shared::in_memory();
+        let data = opened();
+        apply_engine_settings(&shared, &data);
+        apply_engine_content(&shared, &data);
+        assert!(crate::net::in_scope(&shared, "http://in.test/a"));
+        assert!(!crate::net::in_scope(&shared, "http://out.test/a"));
+        assert_eq!(shared.scan_cfg.concurrency.load(Ordering::SeqCst), 3);
+        assert!(!shared.conn.keep_alive.load(Ordering::SeqCst));
+        let rules = shared.mr_request.lock().clone();
+        assert_eq!(rules.len(), 1);
+        // The rule edits the body, as saved, not the headers.
+        let sent =
+            b"POST / HTTP/1.1\r\nHost: in.test\r\nX-Bob: bob\r\nContent-Length: 3\r\n\r\nbob";
+        let out = String::from_utf8(rules.apply(sent)).unwrap_or_default();
+        assert!(
+            out.contains("X-Bob: bob\r\n") && out.ends_with("\r\n\r\nalice"),
+            "{out}"
+        );
+        assert_eq!(shared.history.snapshot().len(), 1);
+        // The next exchange does not reuse a restored id.
+        assert_eq!(shared.ids.next_id.load(Ordering::SeqCst), 8);
+    }
+
+    #[test]
+    fn saving_after_a_headless_run_keeps_what_the_project_had() {
+        let shared = crate::net::Shared::in_memory();
+        let data = opened();
+        apply_engine_settings(&shared, &data);
+        apply_engine_content(&shared, &data);
+        shared.history.push(crate::net::HistEntry {
+            id: 8,
+            method: "GET".into(),
+            host: "in.test".into(),
+            port: 80,
+            path: "/new".into(),
+            req_raw: b"GET /new HTTP/1.1\r\nHost: in.test\r\n\r\n"
+                .to_vec()
+                .into(),
+            ..Default::default()
+        });
+        let saved = capture_engine_over(&shared, data);
+        let paths: Vec<&str> = saved.history.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, ["/old", "/new"]);
+        assert_eq!(saved.scope.len(), 1);
+        assert_eq!(saved.match_request.len(), 1);
+        assert_eq!(saved.repeaters.len(), 1);
+        assert_eq!(saved.scanner.concurrency, Some(3));
+        assert!(!saved.proxy.http1_keep_alive);
+    }
+}
+
+#[cfg(test)]
+mod rule_scope_tests {
+    use super::*;
+    use crate::rules::{MrRule, MrScope};
+
+    #[test]
+    fn every_rule_type_survives_a_save_and_load() {
+        for scope in MrScope::ALL {
+            let kind = if scope.is_request() {
+                "request"
+            } else {
+                "response"
+            };
+            let rule = MrRule {
+                match_: "a".into(),
+                replacement: "b".into(),
+                ..MrRule::new(scope)
+            };
+            let saved = ProjectRule::from_rule(kind, &rule);
+            let text = serde_json::to_string(&saved).unwrap_or_default();
+            let back: ProjectRule = serde_json::from_str(&text).unwrap_or_else(|_| saved.clone());
+            assert_eq!(back.to_rule(), rule, "{}", scope.label());
+        }
+    }
+
+    #[test]
+    fn a_rule_from_an_older_file_is_a_header_rule() {
+        let old = r#"{"enabled":true,"kind":"response","match_text":"a","replacement":"b","comment":"","is_regex":false}"#;
+        let rule: ProjectRule = serde_json::from_str(old).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rule.to_rule().scope, MrScope::ResponseHeader);
+    }
+
+    #[test]
+    fn a_scope_of_the_other_side_falls_back() {
+        let mut rule = ProjectRule::from_rule("request", &MrRule::new(MrScope::RequestBody));
+        rule.scope = "Response body".into();
+        assert_eq!(rule.to_rule().scope, MrScope::RequestHeader);
     }
 }
