@@ -1002,4 +1002,79 @@ mod extension_crawl_tests {
             "the crawl stopped after its seed (a stale stop flag): {log:?}"
         );
     }
+
+    /// `delete` on a crawl that is still running: the seed in progress is
+    /// finished, the next one is never requested.
+    #[test]
+    fn deleting_a_running_extension_crawl_stops_it_before_the_next_seed() {
+        // The first seed's server holds its answers until released.
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let first_port = first.local_addr().unwrap().port();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (arrived, arrival) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut released = false;
+            for stream in first.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let _ = arrived.send(());
+                if !released {
+                    let _ = held.recv();
+                    released = true;
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        // The second seed's server counts what reaches it.
+        let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let second_port = second.local_addr().unwrap().port();
+        let reached = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = reached.clone();
+        std::thread::spawn(move || {
+            for stream in second.incoming() {
+                let Ok(mut s) = stream else { break };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        let shared = std::sync::Arc::new(Shared::in_memory());
+        let id = start_crawl(
+            &shared,
+            &serde_json::json!({"urls": [
+                format!("http://127.0.0.1:{first_port}/"),
+                format!("http://127.0.0.1:{second_port}/"),
+            ]}),
+        )
+        .unwrap();
+        // The crawl is inside its first seed.
+        arrival
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the first seed was requested");
+        dispatch(
+            &shared,
+            "test",
+            "scanner.crawl-delete",
+            &serde_json::json!({"id": id}),
+        )
+        .unwrap();
+        release.send(()).unwrap();
+        // The worker leaves once the first seed is done.
+        assert!(
+            crate::util::wait_for_workers(
+                |name| name == "extension-crawl",
+                std::time::Duration::from_secs(60)
+            ),
+            "the crawl worker did not end"
+        );
+        assert_eq!(
+            reached.load(Ordering::SeqCst),
+            0,
+            "the second seed was requested after delete"
+        );
+    }
 }
