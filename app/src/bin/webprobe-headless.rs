@@ -16,7 +16,14 @@
 //!         (R-16). A script that fails to compile or throws prints its
 //!         error to stderr and the run continues unfiltered.
 //!
-//!     webprobe-headless scan URL... [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
+//!         --project FILE (proxy and scan): when FILE exists it is opened
+//!         first, as Burp's --project-file does. Its settings apply (scope,
+//!         match and replace, session rules, upstream proxies, scanner
+//!         settings) and the run adds to its history and issues; what the
+//!         desktop app keeps there (Repeater tabs, Organizer) is saved back
+//!         untouched. Options on the command line win over the project's.
+//!
+//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print every
 //!         issue as one JSON object per line. --report also writes Burp's
@@ -295,10 +302,43 @@ fn issue_json(i: &scan::ScanIssue) -> String {
     .to_string()
 }
 
-fn save_project(shared: &net::Shared, path: &str) -> Result<(), String> {
-    // AR-02: everything the engine holds, not only history and issues.
-    let data = project::capture_engine(shared);
+fn save_project(
+    shared: &net::Shared,
+    path: &str,
+    opened: Option<project::ProjectData>,
+) -> Result<(), String> {
+    // AR-02: everything the engine holds, not only history and issues. An
+    // opened project keeps the rest of what it had (settings, Repeater tabs).
+    let data = project::capture_engine_over(shared, opened.unwrap_or_default());
     project::save(std::path::Path::new(path), &data).map_err(String::from)
+}
+
+/// --project names a file that exists: open it, as Burp's --project-file
+/// does. Its settings and what it recorded go into the engine, and the run
+/// adds to it. A file that cannot be read as a project ends the run, so it
+/// is never overwritten.
+fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::ProjectData> {
+    let path = path?;
+    let file = std::path::Path::new(path);
+    if !file.exists() {
+        return None;
+    }
+    match project::load(file) {
+        Ok(data) => {
+            project::apply_engine_settings(shared, &data);
+            project::apply_engine_content(shared, &data);
+            eprintln!(
+                "opened {path}: {} exchange(s), {} issue(s)",
+                data.history.len(),
+                data.issues.len()
+            );
+            Some(data)
+        }
+        Err(e) => {
+            eprintln!("could not open {path}: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// R-16: the Bambda filter and custom column of headless proxy mode. Rows are
@@ -498,6 +538,8 @@ fn proxy(mut args: Vec<String>) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
+    // The project's settings first; options given on the command line win.
+    let opened = open_project(&shared, project_file.as_deref());
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
@@ -600,7 +642,7 @@ fn proxy(mut args: Vec<String>) {
         eprintln!("issue: {}", issue_json(i));
     }
     if let Some(path) = project_file {
-        match save_project(&shared, &path) {
+        match save_project(&shared, &path, opened) {
             Ok(()) => eprintln!(
                 "saved {printed} exchange(s) and {} issue(s) to {path}",
                 issues.len()
@@ -647,9 +689,10 @@ fn scan_urls(mut args: Vec<String>) {
     // S-04: static JavaScript analysis (off unless asked for).
     let static_js = take_static_js(&mut args);
     let speed = match take_opt(&mut args, "--speed").as_deref() {
-        None | Some("normal") => 1,
-        Some("fast") => 0,
-        Some("thorough") => 2,
+        None => None,
+        Some("normal") => Some(1),
+        Some("fast") => Some(0),
+        Some("thorough") => Some(2),
         Some(_) => usage(),
     };
     // Whole requests to audit as written (a POST, a JSON body, a session
@@ -672,10 +715,14 @@ fn scan_urls(mut args: Vec<String>) {
         })
         .collect();
     let shared = net::Shared::new();
+    // The project's settings first; options given on the command line win.
+    let opened = open_project(&shared, project_file.as_deref());
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
-    shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
+    if let Some(speed) = speed {
+        shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
+    }
     // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
     // too, not only in proxy mode.
     webprobe_core::scan_config::apply_http_options(&shared, &http);
@@ -725,7 +772,7 @@ fn scan_urls(mut args: Vec<String>) {
         started.elapsed().as_secs_f32()
     );
     if let Some(path) = &project_file {
-        match save_project(&shared, path) {
+        match save_project(&shared, path, opened) {
             Ok(()) => eprintln!("saved the scan to {path}"),
             Err(e) => {
                 eprintln!("could not save {path}: {e}");
