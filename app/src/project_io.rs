@@ -577,6 +577,12 @@ fn clear_session_tools(app: &mut App) {
     // The assistant: the conversation and a prompt built from a message.
     app.ai.messages.lock().clear();
     app.ai.input.clear();
+    // What the live passive audit remembers across responses is per
+    // project: the forms seen (password tracking), the scripts analysed,
+    // and the unique locations counted against the audit's cap. Left in
+    // place, a busy project used up the next one's cap.
+    app.shared.passive.clear();
+    app.shared.scan_cfg.locations.lock().clear();
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
     // Search results point into the old history.
