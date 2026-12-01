@@ -502,10 +502,7 @@ fn proxy(mut args: Vec<String>) {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
     static_js.apply(&shared);
-    webprobe_core::scan_config::shared_config(&shared)
-        .lock()
-        .http
-        .http2_enabled = http.http2_enabled;
+    webprobe_core::scan_config::apply_http_options(&shared, &http);
     apply_scan_configs(&shared, &scan_configs);
     let collab_pump = collaborator.map(|server| start_collaborator(&shared, &server));
     if api.enabled {
@@ -665,10 +662,7 @@ fn scan_urls(mut args: Vec<String>) {
     shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
     // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
     // too, not only in proxy mode.
-    webprobe_core::scan_config::shared_config(&shared)
-        .lock()
-        .http
-        .http2_enabled = http.http2_enabled;
+    webprobe_core::scan_config::apply_http_options(&shared, &http);
     apply_scan_configs(&shared, &scan_configs);
     static_js.apply(&shared);
     // S-03: enabled active Bambda checks take part in this scan, so they

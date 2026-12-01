@@ -488,9 +488,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 running: app.shared.listen.running.load(Ordering::SeqCst),
                 ..Default::default()
             };
-            let http = webprobe_core::burp_config::HttpOptions {
-                http2_enabled: webprobe_core::scan_config::shared_config(&app.shared).lock().http.http2_enabled,
-            };
+            let http = webprobe_core::scan_config::http_options(&app.shared);
             let json = webprobe_core::burp_config::export_project_options(&listener, &http);
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
@@ -526,10 +524,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         &mut notes,
                     );
                     app.shared.listen.proxy_port.store(listener.port, Ordering::SeqCst);
-                    webprobe_core::scan_config::shared_config(&app.shared)
-                        .lock()
-                        .http
-                        .http2_enabled = http.http2_enabled;
+                    webprobe_core::scan_config::apply_http_options(&app.shared, &http);
                     if let Ok(mut cfg) = webprobe_core::scan_library::parse_config(
                         opts_path.trim(),
                         text.as_bytes(),

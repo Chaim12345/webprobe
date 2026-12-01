@@ -534,9 +534,7 @@ pub fn dispatch(
                 running: shared.listen.running.load(Ordering::SeqCst),
                 ..Default::default()
             };
-            let http = crate::burp_config::HttpOptions {
-                http2_enabled: crate::scan_config::shared_config(shared).lock().http.http2_enabled,
-            };
+            let http = crate::scan_config::http_options(shared);
             let all = crate::burp_config::export_project_options(&listener, &http);
             let paths: Vec<String> = args["paths"]
                 .as_array()
@@ -567,6 +565,10 @@ pub fn dispatch(
                 notes.push("proxy listener settings are not changed by an extension".to_string());
             }
             slot.lock().http.http2_enabled = http.http2_enabled;
+            shared
+                .conn
+                .keep_alive
+                .store(http.keep_alive, std::sync::atomic::Ordering::SeqCst);
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
             shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)

@@ -721,7 +721,13 @@ pub fn not_applied(configs: &[&LibraryConfig]) -> Vec<String> {
     };
     for c in configs {
         for p in c.setting_paths() {
-            if !APPLIED.contains(&p.as_str()) {
+            // The HTTP options are applied by `burp_config`, at the top
+            // level or under `project_options`.
+            let http = matches!(
+                p.strip_prefix("project_options.").unwrap_or(&p),
+                "http.http2.enable_http2" | "http.http1.enable_keep_alive"
+            );
+            if !http && !APPLIED.contains(&p.as_str()) {
                 add(format!("{p} (not applied by WebProbe)"));
             }
         }

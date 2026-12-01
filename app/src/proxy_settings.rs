@@ -608,6 +608,22 @@ pub fn http2_setting(app: &mut App, ui: &mut Ui) {
             .http2_enabled = on;
     }
     ui.add_space(10.0);
+    heading(ui, "HTTP/1");
+    let mut keep = app
+        .shared
+        .conn
+        .keep_alive
+        .load(std::sync::atomic::Ordering::SeqCst);
+    if ui
+        .checkbox(&mut keep, "Use keep-alive for HTTP/1 if the server supports it")
+        .on_hover_text(
+            "Burp's project setting (project_options.http.http1.enable_keep_alive, off by default).              With it on, Repeater, Intruder and the scanner reuse a connection for the next request              to the same host instead of opening one per request.",
+        )
+        .changed()
+    {
+        app.shared.conn.keep_alive.store(keep, std::sync::atomic::Ordering::SeqCst);
+    }
+    ui.add_space(10.0);
 }
 
 /// Burp's Settings > Network > HTTP > Streaming responses (Zrgt): the URL

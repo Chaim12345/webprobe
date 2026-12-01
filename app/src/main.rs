@@ -949,10 +949,7 @@ fn main() {
             .listen
             .proxy_port
             .store(listener.port, Ordering::SeqCst);
-        webprobe_core::scan_config::shared_config(&shared)
-            .lock()
-            .http
-            .http2_enabled = http.http2_enabled;
+        webprobe_core::scan_config::apply_http_options(&shared, &http);
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
         }
@@ -1179,10 +1176,7 @@ fn main() {
         // The command line is the later, explicit source: it wins over the
         // setting the project was saved with.
         if http_explicit {
-            webprobe_core::scan_config::shared_config(&app.shared)
-                .lock()
-                .http
-                .http2_enabled = http.http2_enabled;
+            webprobe_core::scan_config::apply_http_options(&app.shared, &http);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }
