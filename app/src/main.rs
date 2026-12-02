@@ -128,8 +128,8 @@ pub struct App {
     pub proxy_sub: usize,
     /// Whether the engine's wake-up calls point at this window yet.
     pub waker_installed: bool,
-    /// UI automation hook. Present in a normal build; a no-op only when the
-    /// `mcp` default feature was turned off.
+    /// UI automation hook. Present in a normal build; idle during `cargo test`
+    /// and when the `mcp` feature is off.
     pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
@@ -656,7 +656,7 @@ impl App {
             // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
             // highlight can be inspected without a pointer.
             waker_installed: false,
-            mcp: mcp_hook::Mcp::start(),
+            mcp: mcp_hook::Mcp::for_app(),
             // Proxy history opens newest-first, like Burp's HTTP history.
             ai: ai::AiChat::default(),
             browser_url: None,
@@ -1272,6 +1272,15 @@ mod ar09_binary_tool_state_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_app_new_skips_hook_during_tests() {
+        let app = App::new(net::Shared::in_memory());
+        assert!(
+            !app.mcp.is_running(),
+            "App::new under cfg(test) must not bind the egui-mcp socket"
+        );
+    }
 
     #[test]
     fn explicit_project_skips_startup_chooser() {
