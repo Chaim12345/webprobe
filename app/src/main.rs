@@ -1183,6 +1183,9 @@ fn main() {
     app.shell.settings_open = settings_open;
     app.shell.settings_help = settings_help;
     app.proj.path = project_path;
+    // Remembered on the project view (not a new `App` field) so every later
+    // restore can put these back in front of the project's certificates.
+    app.proj.config_client_certs = config_client_certs;
     app.collab_state = collab_state;
     app.port_txt = port_txt;
     app.diag.screenshot = screenshot;
@@ -1199,15 +1202,10 @@ fn main() {
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }
-    // --config-file's client certificates go in front of the project's: the
-    // later, explicit source wins, and the restore above replaced the list.
-    if !config_client_certs.is_empty() {
-        app.shared
-            .egress
-            .client_certs
-            .lock()
-            .splice(0..0, config_client_certs);
-    }
+    // A successful restore already put `--config-file` certificates in front
+    // of the project's. This covers a skipped, deferred or failed restore,
+    // and a second call leaves a single copy.
+    project_io::install_config_client_certs(&app);
     // Burp opens on its project chooser. Not when a recovery prompt is
     // already up, nor in scripted runs (no autosave, a fixed tab, or
     // WEBPROBE_NO_START_SCREEN).
