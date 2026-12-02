@@ -352,8 +352,18 @@ fn response_mime(entry: &net::HistEntry) -> String {
 
 /// Project autosave/autoload is on unless WEBPROBE_NO_AUTOSAVE is set (QA
 /// rigs and throwaway sessions).
-fn autosave_enabled() -> bool {
+pub(crate) fn autosave_enabled() -> bool {
     std::env::var_os("WEBPROBE_NO_AUTOSAVE").is_none()
+}
+
+/// Save on exit whenever a project is in use, not only when traffic changed.
+/// The count signature below sees history, issues and Repeater content; a
+/// project whose only change is a setting (a scope rule, a TLS pass-through
+/// host) keeps signature (0, 0, 0), so gating the exit save on it silently
+/// dropped that project. With the start chooser still open no project is in
+/// use yet, so quitting from it writes nothing.
+fn should_save_on_exit(autosave: bool, app: &App) -> bool {
+    autosave && !app.proj.chooser.open
 }
 
 fn autosave_signature(app: &App) -> (usize, usize, usize) {
@@ -385,7 +395,7 @@ impl eframe::App for App {
             |name| name == "project-save",
             std::time::Duration::from_secs(10),
         );
-        if autosave_enabled() && autosave_signature(self) != (0, 0, 0) {
+        if should_save_on_exit(autosave_enabled(), self) {
             let _ = project_io::save_project(self, true);
         }
         recovery::shutdown(self);
@@ -1267,6 +1277,26 @@ mod tests {
         assert!(!startup_chooser_allowed(true, Some("chosen.json")));
         assert!(startup_chooser_allowed(true, None));
         assert!(!startup_chooser_allowed(false, None));
+    }
+
+    /// #506's Settings check: a project whose only change is a setting (a
+    /// TLS pass-through host) has an all-zero traffic signature, so gating the
+    /// exit save on the signature never wrote it.
+    #[test]
+    fn a_settings_only_project_is_saved_on_exit() {
+        let app = App::new(net::Shared::in_memory());
+        assert_eq!(autosave_signature(&app), (0, 0, 0), "no traffic yet");
+        assert!(should_save_on_exit(true, &app), "a project is in use");
+        assert!(
+            !should_save_on_exit(false, &app),
+            "WEBPROBE_NO_AUTOSAVE stays an opt-out"
+        );
+        let mut at_chooser = App::new(net::Shared::in_memory());
+        at_chooser.proj.chooser.open = true;
+        assert!(
+            !should_save_on_exit(true, &at_chooser),
+            "quitting from the start chooser writes nothing"
+        );
     }
 
     #[test]
