@@ -50,33 +50,236 @@ pub use webprobe_support::hist::HistEntry;
 
 /// Host -> resolved-IP cache backing the history "IP" column, so repeated
 /// requests to the same host do not re-resolve.
+///
+/// A cache hit or an IP literal returns immediately. A miss never calls the
+/// OS resolver on this thread: at most [`MAX_IN_FLIGHT_DNS`] lookups run in
+/// the background, each discarded if it takes longer than
+/// [`HIST_DNS_TIMEOUT`], and the result is written back into the cache (and
+/// into history rows for that host that still have an empty IP).
 pub fn resolve_ip(shared: &Shared, host: &str) -> String {
-    #[cfg(test)]
-    if crate::scan_lifecycle::captured().is_some() || super::scanner_io::expected() {
-        return String::new();
-    }
-    if host.is_empty() {
-        return String::new();
-    }
-    {
-        let cache = shared.ip_cache.lock();
-        if let Some(ip) = cache.get(host) {
-            return ip.clone();
+    match host_ip(shared, host) {
+        HostIp::Known(ip) => ip,
+        HostIp::Pending => {
+            schedule_host_dns(shared, host);
+            String::new()
         }
     }
-    let ip = std::net::ToSocketAddrs::to_socket_addrs(&(host, 80u16))
+}
+
+/// An address the history row can store now, or a name that still needs DNS.
+pub(crate) enum HostIp {
+    Known(String),
+    Pending,
+}
+
+/// Cache, IP-literal, and empty-host answers. Does not start a lookup.
+pub(crate) fn host_ip(shared: &Shared, host: &str) -> HostIp {
+    if dns_suppressed() || host.is_empty() {
+        return HostIp::Known(String::new());
+    }
+    if let Some(ip) = ip_literal(host) {
+        remember(shared, host, &ip);
+        return HostIp::Known(ip);
+    }
+    let cache = shared.ip_cache.lock();
+    match cache.get(host) {
+        Some(ip) => HostIp::Known(ip.clone()),
+        None => HostIp::Pending,
+    }
+}
+
+/// How long a history-column lookup may run before its result is discarded.
+/// The proxy thread does not wait; this bounds the background helper.
+pub(crate) const HIST_DNS_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1_000);
+
+/// Background DNS lookups allowed at once. Further misses are skipped until
+/// a slot frees, so a stuck resolver cannot create a thread per request.
+pub(crate) const MAX_IN_FLIGHT_DNS: usize = 4;
+
+/// Start a background lookup for `host` when one is not already running.
+/// The history row is recorded by the caller without waiting.
+pub(crate) fn schedule_host_dns(shared: &Shared, host: &str) {
+    if dns_suppressed() || host.is_empty() || ip_literal(host).is_some() {
+        return;
+    }
+    let mode = current_lookup_mode();
+    #[cfg(test)]
+    if mode.hook.is_none() && !mode.os {
+        return;
+    }
+    let Some(shared) = upgrade_shared(shared) else {
+        return;
+    };
+    let key = (std::sync::Arc::as_ptr(&shared) as usize, host.to_string());
+    {
+        let mut inflight = dns_inflight().lock();
+        if inflight.contains(&key) || inflight.len() >= MAX_IN_FLIGHT_DNS {
+            return;
+        }
+        inflight.insert(key.clone());
+    }
+    let timeout = job_timeout();
+    let host = host.to_string();
+    let slot_key = key.clone();
+    let spawned = crate::util::try_spawn_named("hist-dns", move || {
+        let _slot = DnsSlot(slot_key);
+        let started = std::time::Instant::now();
+        let ip = blocking_lookup(&host, mode);
+        if started.elapsed() <= timeout {
+            remember_and_backfill(&shared, &host, &ip);
+        }
+    });
+    if spawned.is_err() {
+        dns_inflight().lock().remove(&key);
+    }
+}
+
+fn dns_suppressed() -> bool {
+    #[cfg(test)]
+    {
+        crate::scan_lifecycle::captured().is_some() || super::scanner_io::expected()
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// `host` when it is already an address (optional `[IPv6]` brackets).
+fn ip_literal(host: &str) -> Option<String> {
+    let bare = match host.strip_prefix('[') {
+        Some(rest) => rest.strip_suffix(']')?,
+        None => host,
+    };
+    bare.parse::<std::net::IpAddr>()
+        .ok()
+        .map(|ip| ip.to_string())
+}
+
+fn remember(shared: &Shared, host: &str, ip: &str) {
+    let mut cache = shared.ip_cache.lock();
+    if cache.len() > 4096 {
+        cache.clear();
+    }
+    cache.insert(host.to_string(), ip.to_string());
+}
+
+fn remember_and_backfill(shared: &Shared, host: &str, ip: &str) {
+    remember(shared, host, ip);
+    if ip.is_empty() {
+        return;
+    }
+    let ip = ip.to_string();
+    shared.history.update_where(
+        |entry| entry.host == host && entry.ip.is_empty(),
+        |entry| entry.ip = ip.clone(),
+    );
+}
+
+fn dns_inflight() -> &'static crate::sync::Mutex<std::collections::HashSet<(usize, String)>> {
+    static INFLIGHT: std::sync::OnceLock<
+        crate::sync::Mutex<std::collections::HashSet<(usize, String)>>,
+    > = std::sync::OnceLock::new();
+    INFLIGHT.get_or_init(|| crate::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+struct DnsSlot((usize, String));
+
+impl Drop for DnsSlot {
+    fn drop(&mut self) {
+        dns_inflight().lock().remove(&self.0);
+    }
+}
+
+#[cfg(test)]
+type DnsHook = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+#[cfg(test)]
+struct LookupMode {
+    hook: Option<DnsHook>,
+    os: bool,
+}
+
+#[cfg(not(test))]
+struct LookupMode;
+
+#[cfg(test)]
+thread_local! {
+    static DNS_HOOK: std::cell::RefCell<Option<DnsHook>> = const { std::cell::RefCell::new(None) };
+    static DNS_TIMEOUT: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+    static DNS_OS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn current_lookup_mode() -> LookupMode {
+    #[cfg(test)]
+    {
+        return LookupMode {
+            hook: DNS_HOOK.with(|hook| hook.borrow().clone()),
+            os: DNS_OS.with(|os| os.get()),
+        };
+    }
+    #[cfg(not(test))]
+    LookupMode
+}
+
+fn job_timeout() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(timeout) = DNS_TIMEOUT.with(|cell| cell.get()) {
+        return timeout;
+    }
+    HIST_DNS_TIMEOUT
+}
+
+fn blocking_lookup(
+    host: &str,
+    #[cfg(test)] mode: LookupMode,
+    #[cfg(not(test))] _mode: LookupMode,
+) -> String {
+    #[cfg(test)]
+    {
+        if let Some(hook) = mode.hook {
+            return hook(host);
+        }
+        if !mode.os {
+            return String::new();
+        }
+    }
+    std::net::ToSocketAddrs::to_socket_addrs(&(host, 80u16))
         .ok()
         .and_then(|mut addrs| addrs.next())
-        .map(|a| a.ip().to_string())
-        .unwrap_or_default();
-    {
-        let mut cache = shared.ip_cache.lock();
-        if cache.len() > 4096 {
-            cache.clear();
-        }
-        cache.insert(host.to_string(), ip.clone());
+        .map(|addr| addr.ip().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(crate) struct ResolveIpTest {
+    _priv: (),
+}
+
+#[cfg(test)]
+impl ResolveIpTest {
+    /// Install a lookup hook and optional timeout for this thread. Dropping
+    /// the guard clears both, so later tests on the thread resolve nothing.
+    pub(crate) fn install(
+        hook: Option<DnsHook>,
+        timeout: Option<std::time::Duration>,
+        os: bool,
+    ) -> Self {
+        DNS_HOOK.with(|slot| *slot.borrow_mut() = hook);
+        DNS_TIMEOUT.with(|slot| slot.set(timeout));
+        DNS_OS.with(|slot| slot.set(os));
+        Self { _priv: () }
     }
-    ip
+}
+
+#[cfg(test)]
+impl Drop for ResolveIpTest {
+    fn drop(&mut self) {
+        DNS_HOOK.with(|slot| *slot.borrow_mut() = None);
+        DNS_TIMEOUT.with(|slot| slot.set(None));
+        DNS_OS.with(|slot| slot.set(false));
+    }
 }
 
 /// What an intercepted message is: an HTTP request on its way upstream, or a
@@ -435,5 +638,235 @@ mod tests {
         live.update(|r| r.status_not = "^500$".into());
         assert!(!live.matches("text/html", "500", st, false));
         assert!(live.matches("text/html", "304", st, false));
+    }
+}
+
+#[cfg(test)]
+mod resolve_ip_tests {
+    use super::ResolveIpTest;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn wait_until(mut pred: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if pred() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        pred()
+    }
+
+    fn hook(
+        f: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> Arc<dyn Fn(&str) -> String + Send + Sync> {
+        Arc::new(f)
+    }
+
+    /// An address is returned as itself and does not start a lookup.
+    #[test]
+    fn resolve_ip_returns_ip_literals_without_dns() {
+        let _serial = serial();
+        let called = Arc::new(AtomicBool::new(false));
+        let called_hook = Arc::clone(&called);
+        let _guard = ResolveIpTest::install(
+            Some(hook(move |_| {
+                called_hook.store(true, Ordering::SeqCst);
+                "198.51.100.1".into()
+            })),
+            None,
+            false,
+        );
+        let shared = crate::net::Shared::new();
+        assert_eq!(
+            crate::net::resolve_ip(&shared, "203.0.113.7"),
+            "203.0.113.7"
+        );
+        assert_eq!(crate::net::resolve_ip(&shared, "::1"), "::1");
+        assert_eq!(
+            crate::net::resolve_ip(&shared, "[2001:db8::2]"),
+            "2001:db8::2"
+        );
+        assert_eq!(crate::net::resolve_ip(&shared, ""), "");
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            !called.load(Ordering::SeqCst),
+            "literal hosts must not be looked up"
+        );
+    }
+
+    /// A cache miss returns before the lookup finishes, then the cache and
+    /// the history row receive the address.
+    #[test]
+    fn resolve_ip_does_not_block_and_backfills_history() {
+        let _serial = serial();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let rx = Arc::new(Mutex::new(rx));
+        let entered = Arc::new(AtomicBool::new(false));
+        let entered_hook = Arc::clone(&entered);
+        let rx_hook = Arc::clone(&rx);
+        let _guard = ResolveIpTest::install(
+            Some(hook(move |_| {
+                entered_hook.store(true, Ordering::SeqCst);
+                let _ = rx_hook.lock().unwrap_or_else(|err| err.into_inner()).recv();
+                "203.0.113.10".into()
+            })),
+            Some(Duration::from_secs(2)),
+            false,
+        );
+        let shared = crate::net::Shared::new();
+        shared.scan_cfg.enabled.store(false, Ordering::SeqCst);
+        let started = Instant::now();
+        assert_eq!(crate::net::resolve_ip(&shared, "slow.example"), "");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "resolve_ip waited on the lookup"
+        );
+        let req = b"GET /dns HTTP/1.1\r\nHost: slow.example\r\n\r\n";
+        crate::net::record(
+            &shared,
+            req,
+            Some(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()),
+            None,
+            80,
+            false,
+            8080,
+            false,
+            &Default::default(),
+        );
+        assert_eq!(shared.history.last().unwrap().ip, "");
+        assert!(
+            wait_until(|| entered.load(Ordering::SeqCst)),
+            "lookup never started"
+        );
+        tx.send(()).unwrap();
+        assert!(
+            wait_until(|| shared
+                .ip_cache
+                .lock()
+                .get("slow.example")
+                .map(String::as_str)
+                == Some("203.0.113.10")),
+            "cache was not backfilled"
+        );
+        assert!(
+            wait_until(|| shared.history.last().unwrap().ip == "203.0.113.10"),
+            "history row was not updated"
+        );
+    }
+
+    /// A lookup that outlives the deadline does not land in the cache.
+    #[test]
+    fn resolve_ip_discards_lookups_that_exceed_the_timeout() {
+        let _serial = serial();
+        let _guard = ResolveIpTest::install(
+            Some(hook(|_| {
+                std::thread::sleep(Duration::from_millis(150));
+                "198.51.100.8".into()
+            })),
+            Some(Duration::from_millis(30)),
+            false,
+        );
+        let shared = crate::net::Shared::new();
+        let started = Instant::now();
+        assert_eq!(crate::net::resolve_ip(&shared, "late.example"), "");
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "the caller waited for the slow lookup"
+        );
+        assert!(
+            wait_until(|| super::dns_inflight().lock().len() == 0),
+            "timed-out lookup held its slot"
+        );
+        assert!(
+            shared.ip_cache.lock().get("late.example").is_none(),
+            "a late answer was cached"
+        );
+    }
+
+    /// Only `MAX_IN_FLIGHT_DNS` lookups run at once.
+    #[test]
+    fn resolve_ip_caps_in_flight_lookups() {
+        let _serial = serial();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let entered = Arc::new(AtomicUsize::new(0));
+        let gate_hook = Arc::clone(&gate);
+        let entered_hook = Arc::clone(&entered);
+        let _guard = ResolveIpTest::install(
+            Some(hook(move |_| {
+                entered_hook.fetch_add(1, Ordering::SeqCst);
+                let (lock, cv) = &*gate_hook;
+                let mut open = lock.lock().unwrap_or_else(|err| err.into_inner());
+                while !*open {
+                    open = cv.wait(open).unwrap_or_else(|err| err.into_inner());
+                }
+                "198.51.100.4".into()
+            })),
+            Some(Duration::from_secs(2)),
+            false,
+        );
+        let shared = crate::net::Shared::new();
+        for n in 0..super::MAX_IN_FLIGHT_DNS {
+            assert_eq!(
+                crate::net::resolve_ip(&shared, &format!("cap{n}.example")),
+                ""
+            );
+        }
+        assert_eq!(crate::net::resolve_ip(&shared, "overflow.example"), "");
+        assert!(
+            wait_until(|| entered.load(Ordering::SeqCst) == super::MAX_IN_FLIGHT_DNS),
+            "expected {} lookups, saw {}",
+            super::MAX_IN_FLIGHT_DNS,
+            entered.load(Ordering::SeqCst)
+        );
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(
+            entered.load(Ordering::SeqCst),
+            super::MAX_IN_FLIGHT_DNS,
+            "a lookup past the cap started"
+        );
+        {
+            let (lock, cv) = &*gate;
+            *lock.lock().unwrap_or_else(|err| err.into_inner()) = true;
+            cv.notify_all();
+        }
+        assert!(
+            wait_until(|| super::dns_inflight().lock().len() == 0),
+            "capped lookups did not finish"
+        );
+        assert!(shared.ip_cache.lock().get("overflow.example").is_none());
+    }
+
+    /// The real resolver runs off the caller. `localhost` is answered from
+    /// the hosts file, so this does not depend on a network.
+    #[test]
+    fn resolve_ip_os_lookup_is_asynchronous() {
+        let _serial = serial();
+        let _guard = ResolveIpTest::install(None, Some(Duration::from_secs(2)), true);
+        let shared = crate::net::Shared::new();
+        let started = Instant::now();
+        assert_eq!(crate::net::resolve_ip(&shared, "localhost"), "");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "OS lookup ran on the caller"
+        );
+        assert!(
+            wait_until(|| shared.ip_cache.lock().contains_key("localhost")),
+            "localhost was not resolved in the background"
+        );
+        let ip = shared.ip_cache.lock().get("localhost").cloned().unwrap();
+        assert!(
+            ip == "127.0.0.1" || ip == "::1",
+            "unexpected localhost address {ip}"
+        );
     }
 }

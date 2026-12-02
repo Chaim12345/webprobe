@@ -81,6 +81,30 @@ pub struct Shared {
     pub messages: std::sync::atomic::AtomicUsize,
 }
 
+fn shared_registry() -> &'static Mutex<Vec<std::sync::Weak<Shared>>> {
+    static REGISTRY: std::sync::OnceLock<Mutex<Vec<std::sync::Weak<Shared>>>> =
+        std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Remember `shared` so a background DNS lookup can upgrade a `&Shared`
+/// back to the `Arc` that owns it. `with_authority` is the only constructor.
+fn register_shared(shared: &Arc<Shared>) {
+    let mut registry = shared_registry().lock();
+    registry.retain(|weak| weak.strong_count() > 0);
+    registry.push(Arc::downgrade(shared));
+}
+
+/// The `Arc` that owns this `Shared`, when it was built by [`Shared::with_authority`].
+pub(crate) fn upgrade_shared(shared: &Shared) -> Option<Arc<Shared>> {
+    let mut registry = shared_registry().lock();
+    registry.retain(|weak| weak.strong_count() > 0);
+    registry.iter().find_map(|weak| {
+        weak.upgrade()
+            .filter(|arc| std::ptr::eq(arc.as_ref(), shared))
+    })
+}
+
 /// Minimum gap between front-end wake-ups (see [`Shared::wake`]).
 pub const WAKE_COALESCE_MS: u64 = 50;
 
@@ -121,7 +145,7 @@ impl Shared {
     }
 
     fn with_authority(mitm: crate::tls::MitmAuthority) -> Arc<Self> {
-        Arc::new(Self {
+        let shared = Arc::new(Self {
             mitm,
             history: Default::default(),
             events: Mutex::new(Vec::new()),
@@ -183,7 +207,9 @@ impl Shared {
             ext_hooks: Mutex::new(Box::new(NoExtHooks)),
             ip_cache: Mutex::new(std::collections::HashMap::new()),
             tool_log: Mutex::new(Vec::new()),
-        })
+        });
+        register_shared(&shared);
+        shared
     }
 
     /// Structured, traffic-free operational event, also shown in the UI.
