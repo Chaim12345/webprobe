@@ -27,6 +27,7 @@ use crate::h2::{
     FRAME_PUSH_PROMISE, FRAME_RST_STREAM, FRAME_SETTINGS, FRAME_WINDOW_UPDATE, PREFACE,
     data_payload, header_fragment, is_connection_header, parse_frame, write_frame,
 };
+use crate::idle_backoff::IdleBackoff;
 use crate::streaming::{Dechunker, Fed};
 
 /// Streams a client may have open at once (our SETTINGS).
@@ -183,6 +184,7 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
     let mut inbuf: Vec<u8> = Vec::new();
     let mut preface_done = false;
     let mut chunk = vec![0u8; 16384];
+    let mut backoff = IdleBackoff::standard();
     let result: Result<(), ConnError> = loop {
         let mut progressed = false;
         match io.read(&mut chunk) {
@@ -253,8 +255,8 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
         if conn.goaway_received && conn.streams.is_empty() && conn.out.is_empty() {
             break Ok(());
         }
-        if !progressed {
-            std::thread::sleep(std::time::Duration::from_millis(2));
+        if let Some(wait) = backoff.observe(progressed) {
+            std::thread::sleep(wait);
         }
     };
     if let Err(ConnError(code, _why)) = result {
