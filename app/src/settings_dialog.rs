@@ -776,6 +776,17 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(state_id, (query, pill)));
     if !open || close {
         app.shell.settings_open = false;
+        checkpoint_settings(app);
+    }
+}
+
+/// Settings edits belong to the project, and the minute autosave only watches
+/// traffic counts: a project whose only change is a setting (a client
+/// certificate, a scope rule) would otherwise wait for the next request or for
+/// exit. Write it as the dialog closes.
+fn checkpoint_settings(app: &mut App) {
+    if crate::autosave_enabled() && !app.proj.chooser.open {
+        crate::project_io::autosave_project(app);
     }
 }
 
@@ -851,5 +862,35 @@ mod tests {
         );
         assert_eq!(labels("cookie", 1), ["Repeater"]);
         assert!(labels("no-such-setting", 0).is_empty());
+    }
+
+    /// #506's Settings check: a project whose only change is a setting (a
+    /// TLS pass-through host) has no traffic to move the autosave signature,
+    /// so closing the dialog is what writes it.
+    #[test]
+    fn closing_the_dialog_writes_a_settings_only_project() {
+        let dir = std::env::temp_dir().join(format!("wp-settings-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("project.json");
+        let mut app = App::new(webprobe_core::net::Shared::in_memory());
+        app.proj.path = path.display().to_string();
+        app.shared
+            .egress
+            .tls_bypass
+            .lock()
+            .push("bank.example".into());
+        checkpoint_settings(&mut app);
+        webprobe_core::project::wait_for_saves();
+        let text = std::fs::read_to_string(&path).expect("the checkpoint wrote the project");
+        assert!(text.contains("bank.example"), "the setting is in the file");
+        // Nothing is written while the start chooser still has no project.
+        let mut at_chooser = App::new(webprobe_core::net::Shared::in_memory());
+        at_chooser.proj.chooser.open = true;
+        at_chooser.proj.path = dir.join("chooser.json").display().to_string();
+        checkpoint_settings(&mut at_chooser);
+        webprobe_core::project::wait_for_saves();
+        assert!(!dir.join("chooser.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
