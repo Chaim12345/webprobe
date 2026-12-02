@@ -33,6 +33,7 @@ fn a_fresh_shared_starts_with_the_documented_defaults() {
     assert!(shared.ws.strip_extensions.load(o));
     assert!(!shared.ws.intercept_in_scope.load(o) && !shared.ws.rules_in_scope_only.load(o));
     assert_eq!(shared.ws.next_id.load(o), 1);
+    assert_eq!(shared.ws.next_socket.load(o), 1);
     // Every id counter starts at 1.
     assert_eq!(shared.ids.next_id.load(o), 1);
     assert_eq!(shared.ids.next_issue.load(o), 1);
@@ -55,4 +56,42 @@ fn a_fresh_shared_starts_with_the_documented_defaults() {
     assert!(shared.egress.rules.lock().is_empty());
     assert!(shared.egress.tls_bypass.lock().is_empty());
     assert!(shared.egress.client_certs.lock().is_empty());
+}
+
+/// The WebSockets history table hides handshake rows. A connection id and
+/// those two rows used to take 1, 2 and 3, so the first visible message was 4.
+#[test]
+fn the_first_websocket_message_is_numbered_one() {
+    let shared = Shared::in_memory();
+    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    push_ws_handshake(
+        &shared,
+        socket,
+        "chat.test",
+        "request",
+        b"GET /chat HTTP/1.1\r\n\r\n",
+    );
+    push_ws_handshake(
+        &shared,
+        socket,
+        "chat.test",
+        "response",
+        b"HTTP/1.1 101\r\n\r\n",
+    );
+    let id = push_ws_in(
+        &shared,
+        socket,
+        "chat.test",
+        "client -> server",
+        "text",
+        b"hi",
+    );
+    assert_eq!(id, 1);
+    let shown: Vec<u64> = shared.ws.history.with_rows(|rows| {
+        rows.iter()
+            .filter(|e| e.direction != "handshake")
+            .map(|e| e.id)
+            .collect()
+    });
+    assert_eq!(shown, vec![1]);
 }

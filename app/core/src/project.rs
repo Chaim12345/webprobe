@@ -2031,12 +2031,20 @@ pub fn recount_ids(shared: &crate::net::Shared) {
         .ids
         .next_issue
         .fetch_max(issue_max + 1, Ordering::SeqCst);
-    let ws_max = shared
-        .ws
-        .history
-        .with_rows(|rows| rows.iter().map(|w| w.id).max())
-        .unwrap_or(0);
+    let (ws_max, socket_max) = shared.ws.history.with_rows(|rows| {
+        (
+            rows.iter().map(|w| w.id).max().unwrap_or(0),
+            rows.iter().map(|w| w.socket).max().unwrap_or(0),
+        )
+    });
     shared.ws.next_id.fetch_max(ws_max + 1, Ordering::SeqCst);
+    // A restored handshake row still names its connection. A new connection
+    // must not reuse that socket id, or the history would attach the new
+    // URL to the old row.
+    shared
+        .ws
+        .next_socket
+        .fetch_max(socket_max + 1, Ordering::SeqCst);
 }
 
 pub fn export_json(data: &ProjectData) -> Result<String, ProjectError> {
