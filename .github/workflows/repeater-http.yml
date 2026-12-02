@@ -19,6 +19,8 @@ env:
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: cc
   RUSTFLAGS: ""
   CARGO_TERM_COLOR: always
+  # flagset 0.4.7 ships rust-toolchain.toml pinning rustc 1.65.
+  RUSTUP_TOOLCHAIN: stable
 
 jobs:
   changes:
