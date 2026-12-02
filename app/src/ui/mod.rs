@@ -535,12 +535,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         pointer.is_some_and(|p| overflow_rect.is_some_and(|rect| rect.contains(p)));
                     let in_menu =
                         pointer.is_some_and(|p| menu_rect.is_some_and(|rect| rect.contains(p)));
+                    // The tab's own rect. Matching x alone also hits the tool
+                    // pane under that tab, and a release there would reorder.
                     let on_visible = if in_menu {
                         None
                     } else {
-                        pointer.and_then(|p| {
-                            rects.iter().position(|rect| rect.x_range().contains(p.x))
-                        })
+                        pointer.and_then(|p| rects.iter().position(|rect| rect.contains(p)))
                     };
                     let drop_on = if let Some(index) = on_row {
                         Some(TabDrop::Slot(index))
