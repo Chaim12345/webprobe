@@ -187,16 +187,18 @@ pub(crate) fn run_active_scan_on(app: &mut App, e: &net::HistEntry) {
     let oob: Vec<(String, String, String)> = scan::oob_slots(&app.shared, &e.req_raw)
         .iter()
         .map(|name| {
-            let p = app.collab_state.generate_payload();
-            (name.clone(), p.token, p.dns_name)
+            let payload = app.collab_state.lock().generate_payload();
+            (name.clone(), payload.token, payload.dns_name)
         })
         .collect();
-    let smtp: Vec<scan::SmtpOob> = if app.collab_state.remote_server().is_some() {
+    let remote = app.collab_state.lock().remote_server();
+    let smtp: Vec<scan::SmtpOob> = if remote.is_some() {
         names
             .iter()
             .map(|name| {
-                let a = app.collab_state.generate_payload();
-                let b = app.collab_state.generate_payload();
+                let mut collab = app.collab_state.lock();
+                let a = collab.generate_payload();
+                let b = collab.generate_payload();
                 scan::SmtpOob {
                     param: name.clone(),
                     simple: (a.token, a.dns_name),

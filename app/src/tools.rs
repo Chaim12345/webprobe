@@ -786,7 +786,7 @@ mod save_restore_tests {
                 .lock()
                 .disabled_insertion
                 .insert("cookie".into());
-            app.collab_state.set_poll_secs(9);
+            app.collab_state.lock().set_poll_secs(9);
             save_project(&mut app, true).unwrap();
             let saved = project::load(std::path::Path::new(&app.proj.path)).unwrap();
             assert_eq!(
@@ -808,7 +808,7 @@ mod save_restore_tests {
             let _ = tx.send((
                 cfg.disabled_checks.contains("xss"),
                 cfg.disabled_insertion.contains("cookie"),
-                fresh.collab_state.poll_secs(),
+                fresh.collab_state.lock().poll_secs(),
                 fresh.proj.status.clone(),
             ));
         });
