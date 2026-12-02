@@ -67,6 +67,9 @@ pub(crate) fn drain_status() -> Vec<String> {
 }
 
 /// Latest request an extension editor produced, without an IPC round-trip.
+/// The live UI reads the per-target queue ([`take_edit`]); this snapshot is
+/// what the tests assert, so it is not part of the binary.
+#[cfg(test)]
 pub(crate) fn cached_edited_request() -> Option<Vec<u8>> {
     EDITED_SNAPSHOT.lock().clone()
 }
@@ -104,9 +107,8 @@ pub(crate) fn dispatch_open_in_editors(
     });
 }
 
-/// Read an extension editor's request on a worker. The UI keeps the cached
-/// snapshot ([`cached_edited_request`] / [`take_edit`]) and never waits on
-/// the extension's `ask` / `call`.
+/// Read an extension editor's request on a worker. The UI takes the result
+/// with [`take_edit`] and never waits on the extension's `ask` / `call`.
 pub(crate) fn dispatch_edited_request(shared: &Arc<Shared>, ctx: &egui::Context, target: String) {
     let ctx = ctx.clone();
     let shared_bg = Arc::clone(shared);
@@ -384,7 +386,7 @@ pub fn open_in_editors(shared: &Shared, msg: &MenuMessage, tool: &str) -> String
 /// The first request an extension editor changed.
 ///
 /// Blocks on the extension. The UI calls [`dispatch_edited_request`], which
-/// runs this on a worker and leaves [`cached_edited_request`] for the frame.
+/// runs this on a worker; the frame reads the result with [`take_edit`].
 pub fn edited_request(shared: &Shared) -> Option<Vec<u8>> {
     let exts = webprobe_core::ext_host::active_hooks(shared);
     exts.iter()
