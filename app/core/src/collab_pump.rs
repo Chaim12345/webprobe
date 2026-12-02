@@ -1,10 +1,12 @@
 //! AR-02: the Collaborator duties a front end without a frame loop needs.
 //!
-//! The desktop app keeps the payload pool stocked and matches interactions
-//! from its frame loop. `webprobe-headless` (and anything else that runs
-//! the engine without a UI) uses this worker instead: it registers with an
-//! interactsh server, stocks `Shared::oob` while a scan asks for payloads,
-//! polls for interactions and raises the issues they prove.
+//! The desktop app stocks `Shared::oob` and matches interactions on its own
+//! background worker (see `collab_runtime` in the desktop crate), so a window
+//! that is not repainting still serves scans. `webprobe-headless` (and
+//! anything else that runs the engine without that UI worker) uses this one
+//! instead: it registers with an interactsh server, stocks `Shared::oob`
+//! while a scan asks for payloads, polls for interactions and raises the
+//! issues they prove.
 use crate::collaborator::CollaboratorState;
 use crate::net::Shared;
 use std::sync::Arc;
