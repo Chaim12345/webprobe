@@ -243,6 +243,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                         response: text,
                         response_b64: b64,
                         status: status.clone(),
+                        request_body_b64: project::ProjectRepeater::encode_request_body(req),
                     }
                 })
                 .collect(),
@@ -449,6 +450,9 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 .unwrap_or_default(),
             sources: app.intr.sources.clone(),
             settings: Some(app.intr.x.settings.clone()),
+            // The attack's own captured settings, not the editor's. Editing
+            // grep items after the attack must not relabel these rows.
+            run_settings: app.intr.x.run.as_ref().map(|s| s.settings.clone()),
             extension_processors: app.intr.ext_proc.clone(),
             update_host: Some(app.intr.update_host),
         },
@@ -725,11 +729,16 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                 result_line: r.result_line.clone(),
                 // Issue #508: the tab's < > history comes back; the tab
                 // shows the live item, and where a redirect was followed
-                // from (response_sources) stays session-only.
+                // from (response_sources) stays session-only. A binary
+                // body on a history entry is registered so < > and Send
+                // replay the captured bytes.
                 history: r
                     .history
                     .iter()
-                    .map(|h| (h.request.clone(), h.response_bytes(), h.status.clone()))
+                    .map(|h| {
+                        h.restore_request_body();
+                        (h.request.clone(), h.response_bytes(), h.status.clone())
+                    })
                     .collect(),
                 hist_pos: r.history.len(),
                 response_sources: Vec::new(),
@@ -912,7 +921,9 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .enabled
         .store(data.tasks.live_audit, Ordering::SeqCst);
     // Issue #508: Repeater's send options are settings and come back even
-    // with a settings-only restore. Older files keep the defaults.
+    // with a settings-only restore. Older files and Restore defaults carry
+    // none, so the live options go back to the new-app defaults instead of
+    // keeping the previous project's follow mode and cookie processing.
     if let Some(o) = data.repeater_options {
         app.repeater.update_cl = o.update_cl;
         app.rops.follow = crate::repeater_ops::FollowMode::ALL
@@ -920,6 +931,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             .copied()
             .unwrap_or_default();
         app.rops.process_cookies = o.process_cookies;
+    } else {
+        app.repeater.update_cl = true;
+        app.rops.follow = crate::repeater_ops::FollowMode::default();
+        app.rops.process_cookies = false;
     }
     if !content {
         return;
@@ -1011,46 +1026,56 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.intr.ext_proc = data.intruder.extension_processors.clone();
     app.intr.update_host = data.intruder.update_host.unwrap_or(true);
     // Issue #508: the saved attack's rows come back as a finished attack,
-    // shown in the results window. An attack already running keeps its own,
-    // and a template that no longer parses leaves the results out with a
-    // line in the log.
-    if app.intr.x.run.is_none()
-        && !data.intruder.results.is_empty()
-        && let Some(target) = webprobe_core::intruder_run::parse_target(&ed.intruder_target)
-    {
-        match webprobe_core::intruder::Template::parse(&data.intruder.base_request) {
-            Ok(template) => {
-                let b64 = |t: &str| webprobe_core::util::b64_decode(t).unwrap_or_default();
-                let rows = data
-                    .intruder
-                    .results
-                    .iter()
-                    .map(|r| webprobe_core::intruder_run::ResultRow {
-                        number: r.number,
-                        payloads: r.payloads.clone(),
-                        status: r.status.clone(),
-                        length: r.length,
-                        ms: r.ms as u128,
-                        error: r.error,
-                        attempts: r.attempts,
-                        request: b64(&r.request_b64),
-                        response: r.response_b64.as_deref().map(b64),
-                        matches: r.matches.clone(),
-                        extracts: r.extracts.clone(),
-                        reflected: r.reflected.clone(),
-                    })
-                    .collect();
-                app.intr.x.run = Some(webprobe_core::intruder_run::RunState::restored(
-                    template,
-                    app.intr.attack,
-                    target,
-                    app.intr.x.settings.clone(),
-                    rows,
-                ));
+    // shown in the results window. An attack already running keeps its own.
+    // A template or target that no longer parses leaves the results out
+    // with a line in the log. Rows are labeled from the attack's captured
+    // settings when the file has them, else from the editor settings.
+    if app.intr.x.run.is_none() && !data.intruder.results.is_empty() {
+        if let Some(target) = webprobe_core::intruder_run::parse_target(&ed.intruder_target) {
+            match webprobe_core::intruder::Template::parse(&data.intruder.base_request) {
+                Ok(template) => {
+                    let b64 = |t: &str| webprobe_core::util::b64_decode(t).unwrap_or_default();
+                    let rows = data
+                        .intruder
+                        .results
+                        .iter()
+                        .map(|r| webprobe_core::intruder_run::ResultRow {
+                            number: r.number,
+                            payloads: r.payloads.clone(),
+                            status: r.status.clone(),
+                            length: r.length,
+                            ms: r.ms as u128,
+                            error: r.error,
+                            attempts: r.attempts,
+                            request: b64(&r.request_b64),
+                            response: r.response_b64.as_deref().map(b64),
+                            matches: r.matches.clone(),
+                            extracts: r.extracts.clone(),
+                            reflected: r.reflected.clone(),
+                        })
+                        .collect();
+                    let settings = data
+                        .intruder
+                        .run_settings
+                        .clone()
+                        .unwrap_or_else(|| app.intr.x.settings.clone());
+                    app.intr.x.run = Some(webprobe_core::intruder_run::RunState::restored(
+                        template,
+                        app.intr.attack,
+                        target,
+                        settings,
+                        rows,
+                    ));
+                }
+                Err(e) => app
+                    .shared
+                    .log(&format!("Saved Intruder results not restored: {e}")),
             }
-            Err(e) => app
-                .shared
-                .log(&format!("Saved Intruder results not restored: {e}")),
+        } else {
+            app.shared.log(&format!(
+                "Saved Intruder results not restored: invalid target '{}'",
+                ed.intruder_target
+            ));
         }
     }
     app.decoder.input = data.decoder.input.clone();
