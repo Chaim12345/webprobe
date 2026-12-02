@@ -343,10 +343,15 @@ pub(crate) fn interactions_csv(
 }
 
 fn csv_cell(value: &str) -> String {
-    if value.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
+    let safe = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
     } else {
         value.to_string()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
     }
 }
 
@@ -770,6 +775,25 @@ mod tests {
         assert!(csv.starts_with("#,Time,Type,Payload,Source IP address,Comment\n"));
         assert!(csv.contains("\"saw it, twice\""), "{csv}");
         assert!(csv.contains(",HTTP,abc,127.0.0.1,"), "{csv}");
+
+        let formula = Interaction {
+            id: 4,
+            at: 0,
+            source: "=1+1".into(),
+            token: Some("tok".into()),
+            detail: InteractionDetail::Http(crate::collaborator::HttpInteraction {
+                method: "GET".into(),
+                target: "/".into(),
+                ..Default::default()
+            }),
+        };
+        let mut f_comments = std::collections::HashMap::new();
+        f_comments.insert(4, "+cmd,test".into());
+        let f_csv = interactions_csv(&[formula], &f_comments);
+        assert!(
+            f_csv.contains(",HTTP,tok,'=1+1,\"'+cmd,test\"\n"),
+            "{f_csv}"
+        );
     }
 
     /// #383: the generated payload stays on the tab, follows the "Include

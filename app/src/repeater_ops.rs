@@ -4125,23 +4125,57 @@ pub fn http2_choice(req: &str, alpn_override: bool, strip_connection: bool) -> n
     }
 }
 
+/// Validate and normalize a host for Intercept "Edit target". Strips one
+/// outer `[` / `]` pair for IPv6 literals and rejects empty strings or hosts
+/// containing whitespace, control characters, URI delimiters, or non-IPv6
+/// colons.
+pub fn normalize_target_host(host: &str) -> Option<String> {
+    let trimmed = host.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if inner.is_empty()
+        || inner.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '/' | '\\' | '@' | '?' | '#' | '[' | ']' | '"' | '\'')
+        })
+    {
+        return None;
+    }
+    if inner.contains(':') && inner.parse::<std::net::Ipv6Addr>().is_err() {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
 /// Burp's Intercept "Edit target": point the held request at another host
 /// and port. The proxy connects to the Host header after the edit, so the
 /// port is always written (the listener port must not stand in for it).
 /// An absolute-form request line keeps its scheme and path.
 pub fn retarget_request(raw: &str, host: &str, port: u16) -> String {
-    let host = host.trim().trim_matches(['[', ']']);
-    if host.is_empty() || port == 0 {
+    let Some(host) = normalize_target_host(host) else {
+        return raw.to_string();
+    };
+    if port == 0 {
         return raw.to_string();
     }
     let shown = if host.contains(':') {
         format!("[{host}]")
     } else {
-        host.to_string()
+        host
     };
     let authority = format!("{shown}:{port}");
-    let sep = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-    let (head, body) = raw.split_once(&format!("{sep}{sep}")).unwrap_or((raw, ""));
+    let (head, sep, body) = match (raw.find("\r\n\r\n"), raw.find("\n\n")) {
+        (Some(crlf), Some(lf)) if lf < crlf => (&raw[..lf], "\n", &raw[lf + 2..]),
+        (Some(crlf), _) => (&raw[..crlf], "\r\n", &raw[crlf + 4..]),
+        (None, Some(lf)) => (&raw[..lf], "\n", &raw[lf + 2..]),
+        (None, None) => {
+            let sep = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+            (raw, sep, "")
+        }
+    };
     let mut lines: Vec<String> = head.split(sep).map(str::to_string).collect();
     if lines.is_empty() {
         return raw.to_string();
@@ -4226,6 +4260,29 @@ mod protocol_tests {
         assert_eq!(
             retarget_request("GET / HTTP/1.1\r\n\r\n", "  ", 80),
             "GET / HTTP/1.1\r\n\r\n"
+        );
+        // LF headers stay LF even when the body contains CRLF.
+        let mixed = retarget_request(
+            "POST / HTTP/1.1\nHost: old.test\nContent-Length: 4\n\na\r\nb",
+            "new.test",
+            8080,
+        );
+        assert_eq!(
+            mixed,
+            "POST / HTTP/1.1\nHost: new.test:8080\nContent-Length: 4\n\na\r\nb"
+        );
+        // Invalid hosts leave the request unchanged; valid IPv6 gets bracketed.
+        assert_eq!(
+            retarget_request("GET / HTTP/1.1\r\nHost: old.test\r\n\r\n", "bad host", 80),
+            "GET / HTTP/1.1\r\nHost: old.test\r\n\r\n"
+        );
+        assert_eq!(
+            retarget_request("GET / HTTP/1.1\r\nHost: old.test\r\n\r\n", "[]", 80),
+            "GET / HTTP/1.1\r\nHost: old.test\r\n\r\n"
+        );
+        assert_eq!(
+            retarget_request("GET / HTTP/1.1\r\nHost: old.test\r\n\r\n", "[::1]", 8443),
+            "GET / HTTP/1.1\r\nHost: [::1]:8443\r\n\r\n"
         );
     }
 }

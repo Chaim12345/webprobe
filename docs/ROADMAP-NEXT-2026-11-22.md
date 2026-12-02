@@ -132,8 +132,8 @@ Landed since this roadmap was written:
 
 Still open from this plan: F-01/F-02/F-05/F-06/F-07/F-08, F-12..F-20, and the F-D/F-E bets. The concrete remaining engineering items are the 15 non-done entries in `tasks.json` (R-13, R-16, R-18, R-19, R-20 and AR-01..AR-10).
 
-## 11. Status 2026-12-01 (small gaps)
+## 11. Status 2026-12-02 (small gaps and MCP default)
 
-The Dashboard task card now follows the selected task. Decoder can clear a stage, and a failed transform stays an error instead of a new stage. Collaborator comments are editable and included in the CSV export. Intercept can edit the target of a held request. The first visible WebSocket message in a fresh project is number 1.
+The Dashboard task card now follows the selected task, and the Capturing switch tracks the selected live task. Decoder can clear a stage, and a failed transform stays an error instead of a new stage. Collaborator comments are editable and included in the CSV export. Intercept can edit the target of a held request. The first visible WebSocket message in a fresh project is number 1. A normal desktop build listens for egui-mcp without `--features mcp`.
 
-These do not close the open issues. R-19 still wants a live drive. R-20 still wants the ten-BApp load. AR-03, AR-04 and AR-07 are still open. Issue #510's other decisions (XSS content type, tab order, the draft PRs) are still open.
+Headless `--project` (#509 via #514) and the UAR 2026-11-30 acceptance pack (#387 via #451, plus the UAT salvage #450) are landed on `parity/2026-11-17`. Still open in `tasks.json`: R-19 (live drive), R-20 (ten-BApp load), AR-03, AR-04, and AR-07. Open issues #506, #507, #508, #510, #244, #257, #258, #259, and #262 stay open.

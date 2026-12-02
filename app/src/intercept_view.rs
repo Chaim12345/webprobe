@@ -15,6 +15,7 @@ pub struct InterceptView {
     pub pane: msgpane::PaneState,
     /// Edit target dialog for the held request.
     pub target_open: bool,
+    pub target_id: Option<u64>,
     pub target_host: String,
     pub target_port: String,
 }
@@ -28,6 +29,7 @@ impl Default for InterceptView {
             cur: None,
             text: String::new(),
             target_open: false,
+            target_id: None,
             target_host: String::new(),
             target_port: String::new(),
             pane: msgpane::PaneState {

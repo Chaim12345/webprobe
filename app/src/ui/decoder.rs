@@ -10,6 +10,7 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     // right. Applying an operation replaces every stage below with its result.
     let stages = 1 + app.decoder.chain.len();
     let mut apply: Option<(usize, Op)> = None;
+    let mut clear: Option<usize> = None;
     egui::ScrollArea::vertical().id_salt("decoder_stages").auto_shrink([false, false]).show(ui, |ui| {
         for k in 0..stages {
             ui.horizontal_top(|ui| {
@@ -54,7 +55,7 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                         apply = Some((k, Op::SmartDecode));
                     }
                     if ui.add_sized([200.0, 22.0], egui::Button::new("Clear")).on_hover_text(if k == 0 { "Clear the input and every stage below it" } else { "Remove this stage and the ones below it" }).clicked() {
-                        clear_stage(&mut app.decoder, k);
+                        clear = Some(k);
                     }
                 });
             });
@@ -64,7 +65,9 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(&app.decoder.error).size(12.5).color(theme::issue_colour("high")));
         }
     });
-    if let Some((k, op)) = apply {
+    if let Some(k) = clear {
+        clear_stage(&mut app.decoder, k);
+    } else if let Some((k, op)) = apply {
         push_stage(&mut app.decoder, k, op);
     }
 }

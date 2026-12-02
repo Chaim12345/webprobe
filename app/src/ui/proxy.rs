@@ -380,8 +380,9 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
             .add_enabled(request_held, egui::Button::new("Edit target"))
             .on_hover_text("Send this request to a different host and port")
             .clicked()
-            && let Some((_, host, port, _, _, _)) = &head
+            && let Some((id, host, port, _, _, _)) = &head
         {
+            app.icpt.target_id = Some(*id);
             app.icpt.target_host = host.clone();
             app.icpt.target_port = port.to_string();
             app.icpt.target_open = true;
@@ -599,28 +600,34 @@ fn edit_target_window(app: &mut App, ui: &mut Ui) {
             ui.add_space(8.0);
             if ui.button(RichText::new("Apply").strong()).clicked() {
                 let port = app.icpt.target_port.trim().parse::<u16>().unwrap_or(0);
-                let host = app.icpt.target_host.trim().to_string();
-                app.icpt.text = crate::repeater_ops::retarget_request(&app.icpt.text, &host, port);
-                if let Some(id) = app.icpt.cur
-                    && let Some(item) = app
-                        .shared
-                        .intercept
-                        .queue
-                        .lock()
-                        .iter_mut()
-                        .find(|i| i.id == id)
+                if port != 0
+                    && let Some(host) =
+                        crate::repeater_ops::normalize_target_host(&app.icpt.target_host)
+                    && let Some(id) = app.icpt.target_id
                 {
-                    item.edited = app.icpt.text.clone();
-                    if port != 0 && !host.is_empty() {
+                    let mut q = app.shared.intercept.queue.lock();
+                    if let Some(item) = q.iter_mut().find(|i| i.id == id) {
+                        let src = if app.icpt.cur == Some(id) {
+                            app.icpt.text.as_str()
+                        } else {
+                            item.edited.as_str()
+                        };
+                        let updated = crate::repeater_ops::retarget_request(src, &host, port);
+                        item.edited = updated.clone();
                         item.host = host;
                         item.port = port;
+                        if app.icpt.cur == Some(id) {
+                            app.icpt.text = updated;
+                        }
                     }
                 }
                 app.icpt.target_open = false;
+                app.icpt.target_id = None;
             }
         });
     if !open {
         app.icpt.target_open = false;
+        app.icpt.target_id = None;
     }
 }
 

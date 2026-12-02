@@ -498,7 +498,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 egui::Label::new(
                                     RichText::new(&sub).size(12.5).color(theme::ink_dim()),
                                 )
-                                .wrap(),
+                                .wrap()
+                                .selectable(false),
                             );
                             if capturing {
                                 ui.add_space(4.0);
@@ -867,7 +868,6 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                 });
             });
             strip.cell(|ui| {
-                let live = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
                 let selected = {
                     let id = app.dash.task;
                     if id >= 1000 {
@@ -895,9 +895,14 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                         }
                         if cfg.show_capturing {
                             ui.label(RichText::new("Capturing").strong().size(12.5).color(theme::ink()));
-                            let mut on = live;
+                            let flag = if app.dash.task == 0 {
+                                &app.shared.crawl.capture
+                            } else {
+                                &app.shared.scan_cfg.enabled
+                            };
+                            let mut on = flag.load(Ordering::SeqCst);
                             if ui.add(crate::history_filter::toggle(&mut on)).changed() {
-                                app.shared.scan_cfg.enabled.store(on, Ordering::SeqCst);
+                                flag.store(on, Ordering::SeqCst);
                             }
                             ui.end_row();
                         }
