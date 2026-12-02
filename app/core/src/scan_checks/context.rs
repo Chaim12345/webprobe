@@ -57,6 +57,10 @@ pub(crate) struct ScanCtx {
     /// Project option `http.http2.enable_http2`, read once for this request.
     pub http2_enabled: bool,
     pub(crate) host_scope: Arc<crate::host_probe_state::AttemptScope>,
+    /// Generation from [`crate::scan_run::ScanRun::begin_collect`] when this
+    /// scan belongs to a REST API task; 0 for every other scan. `report`
+    /// forwards it so another scan's issues cannot join the API collection.
+    pub(crate) collect_gen: u64,
 }
 
 impl ScanCtx {
@@ -77,6 +81,7 @@ impl ScanCtx {
         smtp: Vec<SmtpOob>,
         item: usize,
         host_scope: Arc<crate::host_probe_state::AttemptScope>,
+        collect_gen: u64,
     ) -> ScanCtx {
         let stored_report = crate::scan_config::shared_config(&shared)
             .lock()
@@ -106,6 +111,7 @@ impl ScanCtx {
             stored_report,
             http2_enabled,
             host_scope,
+            collect_gen,
         };
         // The baseline request runs here, not on the caller's (UI) thread: a
         // slow or dead target used to freeze the window for the full read
@@ -208,7 +214,7 @@ impl ScanCtx {
             let config = cfg_slot.lock();
             issues.retain(|i| config.issue_allowed(&i.name, true));
         }
-        self.shared.scan.collect(&issues);
+        self.shared.scan.collect(self.collect_gen, &issues);
         add_issues(&self.shared, issues);
     }
 
