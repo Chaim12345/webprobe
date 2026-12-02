@@ -34,7 +34,7 @@ html2text = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 # UI automation over MCP (egui-mcp-server): screenshots, clicks, typing.
-# Off by default; build with `--features mcp` to drive the app from an agent.
+# On in every normal build. `--no-default-features` leaves it out.
 egui-mcp-client = { version = "0.0.5", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"], optional = true }
 
@@ -43,7 +43,7 @@ name = "webprobe-headless"
 path = "src/bin/webprobe-headless.rs"
 
 [features]
-default = []
+default = ["mcp"]
 mcp = ["dep:egui-mcp-client", "dep:tokio"]
 # `cargo test --features test-ca` keeps every test CA in memory, core
 # integration binaries included (see scripts/ci.sh and tests/ca_isolation.rs).
