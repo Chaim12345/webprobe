@@ -9,3 +9,5 @@ Collaborator shows the comment you type on an interaction, not the interaction's
 Intercept has Edit target for a held request. Apply rewrites the Host header and an absolute-form URL, which is the address the proxy connects to when you forward.
 
 The first WebSocket message in a fresh project is number 1. The connection id and the hidden handshake rows no longer take history numbers.
+
+The desktop build listens for egui-mcp without a cargo feature flag. `--no-default-features` is the way to leave that endpoint out.
