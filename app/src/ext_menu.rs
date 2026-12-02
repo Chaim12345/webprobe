@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use webprobe_core::sync::Mutex;
 
 use eframe::egui;
@@ -36,12 +37,109 @@ fn put_edit(target: &str, request: Vec<u8>) {
     EDITS.lock().push((target.to_string(), request));
 }
 
-/// Run `work` (calls into extension JVMs) off the UI thread and repaint
-/// when it is done: the UI never waits on a sidecar.
-fn off_ui(ctx: &egui::Context, work: impl FnOnce() + Send + 'static) {
+/// Status lines a background extension action hands the UI. [`drain_status`]
+/// takes them once per frame from `App::ui`.
+static STATUS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The request last returned by an extension editor. Reading it does not
+/// call the extension.
+static EDITED_SNAPSHOT: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+const EXT_ACTION_FAILED: &str = "The extension action failed.";
+
+/// Run `work` off the UI thread via [`webprobe_core::util::spawn_named`].
+/// Returns as soon as the worker is started: the caller never waits on
+/// extension IPC. A panic in `work` becomes a status line. `shared.wake()`
+/// runs after `work` so the frame that drains the result is scheduled.
+fn spawn_ext(shared: &Arc<Shared>, name: &'static str, work: impl FnOnce() + Send + 'static) {
+    let shared = Arc::clone(shared);
+    webprobe_core::util::spawn_named(name, move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+            STATUS.lock().push(EXT_ACTION_FAILED.to_string());
+        }
+        shared.wake();
+    });
+}
+
+/// Status lines queued since the last drain, oldest first.
+pub(crate) fn drain_status() -> Vec<String> {
+    std::mem::take(&mut *STATUS.lock())
+}
+
+/// Latest request an extension editor produced, without an IPC round-trip.
+pub(crate) fn cached_edited_request() -> Option<Vec<u8>> {
+    EDITED_SNAPSHOT.lock().clone()
+}
+
+fn remember_edited(target: &str, raw: Vec<u8>) {
+    *EDITED_SNAPSHOT.lock() = Some(raw.clone());
+    put_edit(target, raw);
+}
+
+/// Menu, hotkey and editor IPC off the UI thread. `shared.wake()` schedules
+/// the frame that applies the result; `ctx.request_repaint()` covers a wake
+/// that fell inside the coalesce window.
+fn off_ui(shared: &Arc<Shared>, ctx: &egui::Context, work: impl FnOnce() + Send + 'static) {
     let ctx = ctx.clone();
-    webprobe_core::util::spawn_contained("ext_menu", move || {
+    spawn_ext(shared, "ext-menu", move || {
         work();
+        ctx.request_repaint();
+    });
+}
+
+/// Offer the message to extension editors on a worker. The summary is a
+/// status line drained by the UI; this function does not wait for it.
+pub(crate) fn dispatch_open_in_editors(
+    shared: &Arc<Shared>,
+    ctx: &egui::Context,
+    msg: MenuMessage,
+    tool: String,
+) {
+    let ctx = ctx.clone();
+    let shared_bg = Arc::clone(shared);
+    spawn_ext(shared, "ext-editors", move || {
+        let text = open_in_editors(&shared_bg, &msg, &tool);
+        STATUS.lock().push(text);
+        ctx.request_repaint();
+    });
+}
+
+/// Read an extension editor's request on a worker. The UI keeps the cached
+/// snapshot ([`cached_edited_request`] / [`take_edit`]) and never waits on
+/// the extension's `ask` / `call`.
+pub(crate) fn dispatch_edited_request(shared: &Arc<Shared>, ctx: &egui::Context, target: String) {
+    let ctx = ctx.clone();
+    let shared_bg = Arc::clone(shared);
+    spawn_ext(shared, "ext-edited", move || {
+        match edited_request(&shared_bg) {
+            Some(raw) => remember_edited(&target, raw),
+            None => STATUS
+                .lock()
+                .push("No extension editor has changed the request.".to_string()),
+        }
+        ctx.request_repaint();
+    });
+}
+
+/// `hooks.refresh_tab` (process extensions: blocking `fetch_tab`) off the UI
+/// thread. `tab_content` stays on the previous snapshot until the worker
+/// stores the reply. `busy` clears however the worker ends, then
+/// `shared.wake()` schedules the frame that reads the new snapshot.
+pub(crate) fn refresh_tab_off_ui(
+    hooks: Arc<dyn ProxyHooks>,
+    busy: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    ctx: egui::Context,
+) {
+    spawn_ext(&shared, "ext-tab", move || {
+        struct ClearOnExit(Arc<AtomicBool>);
+        impl Drop for ClearOnExit {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _clear = ClearOnExit(busy);
+        hooks.refresh_tab();
         ctx.request_repaint();
     });
 }
@@ -73,7 +171,7 @@ fn key(ctx: &MenuContext) -> String {
 
 /// The extensions' items for this menu (asked once per opened menu, on a
 /// worker thread); `None` while they are on their way.
-fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
+fn items(ui: &egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext) -> Option<Found> {
     let k = key(ctx);
     let slot = CACHE.with(|c| {
         c.borrow()
@@ -93,7 +191,7 @@ fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
         *slot.lock() = Some(Vec::new());
     } else {
         let (fill, ctx) = (Arc::clone(&slot), ctx.clone());
-        off_ui(ui.ctx(), move || {
+        off_ui(shared, ui.ctx(), move || {
             let found: Found = exts
                 .into_iter()
                 .map(|e| {
@@ -114,7 +212,7 @@ fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
 /// thread; a request it sets arrives through [`take_edit`] for `target`
 /// (None: the menu's messages are read-only). Nothing is drawn when no
 /// extension adds items.
-pub fn submenu(ui: &mut egui::Ui, shared: &Shared, ctx: &MenuContext, target: Option<&str>) {
+pub fn submenu(ui: &mut egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext, target: Option<&str>) {
     let Some(found) = items(ui, shared, ctx) else {
         ui.separator();
         ui.add_enabled(false, egui::Button::new("Extensions (loading...)"));
@@ -131,7 +229,7 @@ pub fn submenu(ui: &mut egui::Ui, shared: &Shared, ctx: &MenuContext, target: Op
                     if ui.button(&it.label).clicked() {
                         let (ext, id, target) =
                             (Arc::clone(ext), it.id.clone(), target.map(str::to_string));
-                        off_ui(ui.ctx(), move || {
+                        off_ui(shared, ui.ctx(), move || {
                             let outcome: MenuOutcome = ext.invoke_menu_item(&id);
                             if let (Some(t), Some(r)) = (target, outcome.request) {
                                 put_edit(&t, r);
@@ -176,7 +274,7 @@ fn shortcut(keys: &str) -> Option<egui::KeyboardShortcut> {
 /// read-only).
 pub fn hotkeys(
     ui: &egui::Ui,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     context: &str,
     target: Option<&str>,
     make: impl FnOnce() -> Option<MenuContext>,
@@ -202,7 +300,7 @@ pub fn hotkeys(
                 continue;
             };
             let (ext, id, target) = (Arc::clone(&ext), key.id.clone(), target.map(str::to_string));
-            off_ui(ui.ctx(), move || {
+            off_ui(shared, ui.ctx(), move || {
                 let outcome: MenuOutcome = ext.invoke_hotkey(&id, &ctx);
                 if let (Some(t), Some(r)) = (target, outcome.request) {
                     put_edit(&t, r);
@@ -237,33 +335,23 @@ pub fn editor_items(
             .button("Open this message in extension editors")
             .clicked()
         {
-            let (shared, msg, tool) = (Arc::clone(shared), msg.clone(), tool.to_string());
-            off_ui(ui.ctx(), move || {
-                crate::feedback::toast(
-                    crate::feedback::Level::Info,
-                    open_in_editors(&shared, &msg, &tool),
-                )
-            });
+            dispatch_open_in_editors(shared, ui.ctx(), msg.clone(), tool.to_string());
             ui.close();
         }
         if ui
             .button("Use the request edited in an extension editor")
             .clicked()
         {
-            let (shared, target) = (Arc::clone(shared), target.to_string());
-            off_ui(ui.ctx(), move || match edited_request(&shared) {
-                Some(r) => put_edit(&target, r),
-                None => crate::feedback::toast(
-                    crate::feedback::Level::Info,
-                    "No extension editor has changed the request.",
-                ),
-            });
+            dispatch_edited_request(shared, ui.ctx(), target.to_string());
             ui.close();
         }
     });
 }
 
 /// Offer a message to every extension editor; a summary for a toast.
+///
+/// Blocks on each extension's editor IPC. The UI calls
+/// [`dispatch_open_in_editors`] instead, which runs this on a worker.
 pub fn open_in_editors(shared: &Shared, msg: &MenuMessage, tool: &str) -> String {
     let exts = webprobe_core::ext_host::active_hooks(shared);
     let mut shown = Vec::new();
@@ -294,9 +382,229 @@ pub fn open_in_editors(shared: &Shared, msg: &MenuMessage, tool: &str) -> String
 }
 
 /// The first request an extension editor changed.
+///
+/// Blocks on the extension. The UI calls [`dispatch_edited_request`], which
+/// runs this on a worker and leaves [`cached_edited_request`] for the frame.
 pub fn edited_request(shared: &Shared) -> Option<Vec<u8>> {
     let exts = webprobe_core::ext_host::active_hooks(shared);
     exts.iter()
         .filter(|e| e.ui().is_some_and(|u| u.request_editors > 0))
         .find_map(|e| e.edited_request())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Condvar, Mutex as StdMutex};
+    use std::time::{Duration, Instant};
+
+    fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: StdMutex<()> = StdMutex::new(());
+        LOCK.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    struct Gate {
+        ready: StdMutex<bool>,
+        cv: Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                ready: StdMutex::new(false),
+                cv: Condvar::new(),
+            })
+        }
+
+        fn signal(&self) {
+            let mut guard = self.ready.lock().unwrap();
+            *guard = true;
+            self.cv.notify_all();
+        }
+
+        fn wait(&self) {
+            let guard = self.ready.lock().unwrap();
+            let (guard, result) = self
+                .cv
+                .wait_timeout_while(guard, Duration::from_secs(2), |ready| !*ready)
+                .unwrap();
+            assert!(!result.timed_out() && *guard, "gate was not opened");
+        }
+    }
+
+    struct BlockingTab {
+        entered: Arc<Gate>,
+        release: Arc<Gate>,
+        text: StdMutex<String>,
+    }
+
+    impl ProxyHooks for BlockingTab {
+        fn extension_name(&self) -> &str {
+            "blocking-tab"
+        }
+        fn refresh_tab(&self) {
+            self.entered.signal();
+            self.release.wait();
+            *self.text.lock().unwrap() = "fresh".into();
+        }
+        fn tab_content(&self) -> String {
+            self.text.lock().unwrap().clone()
+        }
+    }
+
+    fn shared_with_waker() -> (Arc<Shared>, Arc<std::sync::atomic::AtomicUsize>) {
+        let shared = Shared::in_memory();
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&wakes);
+        shared.set_waker(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        (shared, wakes)
+    }
+
+    #[test]
+    fn status_dispatch_returns_before_ipc_and_delivers_on_drain() {
+        let _guard = lock_tests();
+        let _ = drain_status();
+        let (shared, wakes) = shared_with_waker();
+        let release = Gate::new();
+        let entered = Gate::new();
+        let release_bg = Arc::clone(&release);
+        let entered_bg = Arc::clone(&entered);
+        let started = Instant::now();
+        spawn_ext(&shared, "ext-ipc-test", move || {
+            entered_bg.signal();
+            release_bg.wait();
+            STATUS
+                .lock()
+                .push("Opened in the extension window: Demo".into());
+        });
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "dispatch blocked the caller for {}ms",
+            started.elapsed().as_millis()
+        );
+        entered.wait();
+        assert!(
+            drain_status().is_empty(),
+            "status delivered while the extension call was still in flight"
+        );
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            0,
+            "woke before the call finished"
+        );
+        release.signal();
+        assert!(webprobe_core::util::wait_for_workers(
+            |name| name == "ext-ipc-test",
+            Duration::from_secs(2)
+        ));
+        assert_eq!(
+            drain_status(),
+            vec!["Opened in the extension window: Demo".to_string()]
+        );
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "shared.wake() was not called"
+        );
+    }
+
+    #[test]
+    fn edited_request_refresh_keeps_the_cached_snapshot_until_ipc_finishes() {
+        let _guard = lock_tests();
+        let _ = drain_status();
+        let (shared, wakes) = shared_with_waker();
+        assert!(cached_edited_request().is_none());
+        let release = Gate::new();
+        let entered = Gate::new();
+        let release_bg = Arc::clone(&release);
+        let entered_bg = Arc::clone(&entered);
+        let raw = b"GET /edited HTTP/1.1\r\n\r\n".to_vec();
+        let started = Instant::now();
+        let raw_bg = raw.clone();
+        spawn_ext(&shared, "ext-edited-test", move || {
+            entered_bg.signal();
+            release_bg.wait();
+            remember_edited("Repeater:7", raw_bg);
+        });
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "edited-request dispatch blocked the caller for {}ms",
+            started.elapsed().as_millis()
+        );
+        entered.wait();
+        assert!(
+            cached_edited_request().is_none(),
+            "snapshot updated while the extension call was still in flight"
+        );
+        release.signal();
+        assert!(webprobe_core::util::wait_for_workers(
+            |name| name == "ext-edited-test",
+            Duration::from_secs(2)
+        ));
+        assert_eq!(cached_edited_request().as_deref(), Some(raw.as_slice()));
+        assert_eq!(take_edit("Repeater:7").as_deref(), Some(raw.as_slice()));
+        assert!(wakes.load(Ordering::SeqCst) >= 1);
+
+        let (shared, wakes) = shared_with_waker();
+        dispatch_edited_request(&shared, &egui::Context::default(), "Repeater:9".into());
+        assert!(webprobe_core::util::wait_for_workers(
+            |name| name == "ext-edited",
+            Duration::from_secs(2)
+        ));
+        assert_eq!(
+            drain_status(),
+            vec!["No extension editor has changed the request.".to_string()]
+        );
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "the empty-editor result did not wake the UI"
+        );
+    }
+
+    #[test]
+    fn tab_refresh_reads_the_cached_snapshot_until_the_background_fetch_finishes() {
+        let _guard = lock_tests();
+        let _ = drain_status();
+        let (shared, wakes) = shared_with_waker();
+        let entered = Gate::new();
+        let release = Gate::new();
+        let tab = Arc::new(BlockingTab {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            text: StdMutex::new(String::new()),
+        });
+        let hooks: Arc<dyn ProxyHooks> = tab.clone();
+        let busy = Arc::new(AtomicBool::new(true));
+        let started = Instant::now();
+        refresh_tab_off_ui(
+            hooks,
+            Arc::clone(&busy),
+            Arc::clone(&shared),
+            egui::Context::default(),
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "tab refresh blocked the caller for {}ms",
+            started.elapsed().as_millis()
+        );
+        entered.wait();
+        assert!(
+            busy.load(Ordering::SeqCst),
+            "busy cleared before refresh_tab returned"
+        );
+        assert_eq!(tab.tab_content(), "");
+        release.signal();
+        assert!(webprobe_core::util::wait_for_workers(
+            |name| name == "ext-tab",
+            Duration::from_secs(2)
+        ));
+        assert!(!busy.load(Ordering::SeqCst));
+        assert_eq!(tab.tab_content(), "fresh");
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "tab refresh did not wake the UI"
+        );
+    }
 }

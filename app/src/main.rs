@@ -415,6 +415,9 @@ impl eframe::App for App {
         project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
+        for text in crate::ext_menu::drain_status() {
+            feedback::toast(feedback::Level::Info, text);
+        }
         feedback::drain(&mut self.shell.toasts);
         self.shell.toasts.tick(std::time::Instant::now());
         // Mirror new proxy traffic before drawing, so the Logger view and the
