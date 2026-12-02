@@ -1107,6 +1107,145 @@ mod save_restore_tests {
         assert!(fresh.rops.process_cookies);
     }
 
+    /// Issue #508: the display filters and the Organizer / Comparer view
+    /// survive a save. The Organizer status menu is egui memory (issue #271)
+    /// and is not part of this.
+    #[test]
+    fn display_filters_and_organizer_comparer_view_round_trip() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let f = &mut app.hist.filter;
+        f.text = "admin".into();
+        f.regex = true;
+        f.method = "POST".into();
+        f.status = "500".into();
+        f.mime = "JSON".into();
+        f.in_scope_only = true;
+        f.enabled = false;
+        f.show_css = true;
+        f.show_images = true;
+        f.hide_specific = false;
+        f.hide_items = "php".into();
+        f.hide_without_response = true;
+        f.only_parameterized = true;
+        f.show_status = [false, true, false, true];
+        f.open = true;
+        app.log.filter.text = "api".into();
+        app.log.filter.tool = Some("Repeater".into());
+        app.log.filter.status_class = Some(4);
+        app.log.filter.mime = "json".into();
+        app.log.on = false;
+        app.target.site_filter.text = "shop".into();
+        app.target.site_filter.in_scope_only = true;
+        app.target.site_filter.hide_unrequested = true;
+        {
+            let mut org = app.shared.organizer.lock();
+            let cid = org.add_collection("Later");
+            let id = org.add("Saved", "", "GET /login HTTP/1.1\r\n\r\n", "", 1);
+            if let Some(item) = org.items.iter_mut().find(|i| i.id == id) {
+                item.collection = cid;
+            }
+            drop(org);
+            app.org.coll = cid;
+            app.org.sel = Some(id);
+            app.org.search = "login".into();
+            app.org.tab = 1;
+        }
+        app.comparer.items = vec!["left".into(), "right".into()];
+        app.comparer.sel1 = Some(0);
+        app.comparer.sel2 = Some(1);
+        app.comparer.sync = true;
+        app.comparer.hex = false;
+        app.comparer.unit_label = "Characters";
+        app.comparer.window = Some((0, 1, false));
+
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+
+        let g = &fresh.hist.filter;
+        assert_eq!(g.text, "admin");
+        assert!(g.regex && g.in_scope_only && !g.enabled);
+        assert_eq!(
+            (g.method.as_str(), g.status.as_str(), g.mime.as_str()),
+            ("POST", "500", "JSON")
+        );
+        assert!(g.show_css && g.show_images && !g.hide_specific);
+        assert_eq!(g.hide_items, "php");
+        assert!(g.hide_without_response && g.only_parameterized);
+        assert_eq!(g.show_status, [false, true, false, true]);
+        assert!(!g.open, "the settings popup is not a saved view");
+        assert_eq!(fresh.log.filter.text, "api");
+        assert_eq!(fresh.log.filter.tool.as_deref(), Some("Repeater"));
+        assert_eq!(fresh.log.filter.status_class, Some(4));
+        assert_eq!(fresh.log.filter.mime, "json");
+        assert!(!fresh.log.on, "Logging on is part of that bar");
+        assert_eq!(fresh.target.site_filter.text, "shop");
+        assert!(
+            fresh.target.site_filter.in_scope_only && fresh.target.site_filter.hide_unrequested
+        );
+        assert_eq!(fresh.org.search, "login");
+        assert_eq!(fresh.org.tab, 1);
+        assert_eq!(fresh.org.sel, Some(1), "the saved item stays selected");
+        let name = fresh
+            .shared
+            .organizer
+            .lock()
+            .collections
+            .iter()
+            .find(|c| c.id == fresh.org.coll)
+            .map(|c| c.name.clone());
+        assert_eq!(name.as_deref(), Some("Later"));
+        assert_eq!(fresh.comparer.items, ["left", "right"]);
+        assert_eq!(
+            (fresh.comparer.sel1, fresh.comparer.sel2),
+            (Some(0), Some(1))
+        );
+        assert!(fresh.comparer.sync);
+        assert_eq!(fresh.comparer.unit_label, "Characters");
+        assert!(!fresh.comparer.hex);
+        assert_eq!(fresh.comparer.window, Some((0, 1, false)));
+        assert!(
+            fresh.comparer.result.is_some(),
+            "the open comparison is rebuilt"
+        );
+    }
+
+    /// Issue #508: an Extension payload set's last fetched list is stored on
+    /// the set, which is how every other payload set is saved.
+    #[test]
+    fn fetched_extension_payloads_round_trip_with_the_project() {
+        use webprobe_core::intruder::{self, PayloadSource};
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.intr.sources = vec![
+            PayloadSource::Extension {
+                provider: "gen".into(),
+                payloads: Vec::new(),
+            },
+            PayloadSource::NullPayloads { count: 2 },
+        ];
+        let fetched = vec![
+            PayloadSource::Extension {
+                provider: "gen".into(),
+                payloads: vec!["alpha".into(), "beta".into()],
+            },
+            PayloadSource::NullPayloads { count: 2 },
+        ];
+        intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        assert_eq!(
+            fresh.intr.sources,
+            vec![
+                PayloadSource::Extension {
+                    provider: "gen".into(),
+                    payloads: vec!["alpha".into(), "beta".into()],
+                },
+                PayloadSource::NullPayloads { count: 2 },
+            ]
+        );
+    }
+
     /// Organizer collections and their items survive a save/restore round
     /// trip (review finding: no round-trip test covered them).
     #[test]
