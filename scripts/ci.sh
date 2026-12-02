@@ -45,7 +45,7 @@ step "test suites (workspace, test-ca)" env WP_APP_DIR="$APP" "$Q" test \
     --workspace --features test-ca
 step "headless engine binary" env WP_APP_DIR="$APP" "$Q" run -- cargo build --bin webprobe-headless
 if [ -z "${CI_SKIP_MCP:-}" ]; then
-    step "desktop with egui MCP" env WP_APP_DIR="$APP" "$Q" run -- cargo build --features mcp
+    step "desktop binary (egui MCP is a default feature)" env WP_APP_DIR="$APP" "$Q" run -- cargo build --bin webprobe
     step "vendored egui-mcp-server tests" env WP_APP_DIR="$ROOT/vendor/egui-mcp-server" "$Q" test
 fi
 exit $status

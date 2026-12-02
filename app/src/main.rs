@@ -128,7 +128,8 @@ pub struct App {
     pub proxy_sub: usize,
     /// Whether the engine's wake-up calls point at this window yet.
     pub waker_installed: bool,
-    /// UI automation hook (no-op unless built with `--features mcp`).
+    /// UI automation hook. Present in a normal build; a no-op only when the
+    /// `mcp` default feature was turned off.
     pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,

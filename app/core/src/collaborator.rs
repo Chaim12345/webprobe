@@ -550,6 +550,9 @@ pub struct CollaboratorState {
     pub include_server: bool,
     /// Detail tab: 0 Description, 1 Request to Collaborator, 2 Response.
     pub detail_tab: usize,
+    /// Comment typed against an interaction id. Session-only: the capture
+    /// log stays the server's record, and a comment does not go to the server.
+    pub comments: std::collections::HashMap<u64, String>,
 }
 
 /// Own an unattached registration even after its result enters the channel.
@@ -648,6 +651,7 @@ impl CollaboratorState {
             ui_settings: false,
             include_server: true,
             detail_tab: 0,
+            comments: std::collections::HashMap::new(),
         }
     }
 

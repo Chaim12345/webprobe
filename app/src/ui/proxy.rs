@@ -372,6 +372,21 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                 ui.close();
             }
         });
+        let request_held = matches!(
+            head.as_ref().map(|h| h.4),
+            Some(net::InterceptKind::Request { .. })
+        );
+        if ui
+            .add_enabled(request_held, egui::Button::new("Edit target"))
+            .on_hover_text("Send this request to a different host and port")
+            .clicked()
+            && let Some((id, host, port, _, _, _)) = &head
+        {
+            app.icpt.target_id = Some(*id);
+            app.icpt.target_host = host.clone();
+            app.icpt.target_port = port.to_string();
+            app.icpt.target_open = true;
+        }
         if let Some((_, _, _, _, _, n)) = &head {
             ui.add_space(10.0);
             ui.label(
@@ -544,6 +559,75 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         }
         app.icpt.cur = None;
         app.rops.intercept_sel = None;
+    }
+    edit_target_window(app, ui);
+}
+
+/// Same window shape as Repeater's "Configure target details": `ui.ctx()`,
+/// fields edited in the closure. The proxy connects to the Host header of
+/// the forwarded bytes (`host_of`), so Apply rewrites that header.
+fn edit_target_window(app: &mut App, ui: &mut Ui) {
+    if !app.icpt.target_open {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new("Edit target")
+        .default_pos(crate::theme::window_pos(ui.ctx()))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ui.ctx(), |ui| {
+            ui.label(
+                RichText::new("The proxy connects to this host after you forward.")
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+            ui.add_space(6.0);
+            egui::Grid::new("intercept_target")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Host:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.icpt.target_host).desired_width(220.0),
+                    );
+                    ui.end_row();
+                    ui.label("Port:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.icpt.target_port).desired_width(80.0),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(8.0);
+            if ui.button(RichText::new("Apply").strong()).clicked() {
+                let port = app.icpt.target_port.trim().parse::<u16>().unwrap_or(0);
+                if port != 0
+                    && let Some(host) =
+                        crate::repeater_ops::normalize_target_host(&app.icpt.target_host)
+                    && let Some(id) = app.icpt.target_id
+                {
+                    let mut q = app.shared.intercept.queue.lock();
+                    if let Some(item) = q.iter_mut().find(|i| i.id == id) {
+                        let src = if app.icpt.cur == Some(id) {
+                            app.icpt.text.as_str()
+                        } else {
+                            item.edited.as_str()
+                        };
+                        let updated = crate::repeater_ops::retarget_request(src, &host, port);
+                        item.edited = updated.clone();
+                        item.host = host;
+                        item.port = port;
+                        if app.icpt.cur == Some(id) {
+                            app.icpt.text = updated;
+                        }
+                    }
+                }
+                app.icpt.target_open = false;
+                app.icpt.target_id = None;
+            }
+        });
+    if !open {
+        app.icpt.target_open = false;
+        app.icpt.target_id = None;
     }
 }
 

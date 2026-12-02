@@ -488,6 +488,25 @@ pub fn push_ws_in(
     payload: &[u8],
 ) -> u64 {
     let id = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
+    push_ws_row(shared, id, socket, host, direction, opcode, payload);
+    id
+}
+
+/// A handshake row kept so the history can still name the URL after the live
+/// connection is gone. It is not a message, so it takes no history number.
+pub fn push_ws_handshake(shared: &Shared, socket: u64, host: &str, opcode: &str, payload: &[u8]) {
+    push_ws_row(shared, 0, socket, host, "handshake", opcode, payload);
+}
+
+fn push_ws_row(
+    shared: &Shared,
+    id: u64,
+    socket: u64,
+    host: &str,
+    direction: &str,
+    opcode: &str,
+    payload: &[u8],
+) {
     shared.ws.history.push(WsEntry {
         id,
         ts: util::now_secs(),
@@ -498,5 +517,4 @@ pub fn push_ws_in(
         socket,
     });
     shared.wake();
-    id
 }
