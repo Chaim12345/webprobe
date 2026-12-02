@@ -715,6 +715,7 @@ pub fn restore_project(app: &mut App, quiet: bool) {
     match project::load(std::path::Path::new(&app.proj.path)) {
         Ok(data) => {
             apply_project(app, &data, true);
+            app.proj.load_failed = false;
             app.proj.status = format!("restored {}", app.proj.path);
             if !quiet {
                 crate::feedback::toast(
@@ -723,7 +724,12 @@ pub fn restore_project(app: &mut App, quiet: bool) {
                 );
             }
         }
-        Err(e) => app.proj.status = format!("restore failed: {e}"),
+        Err(e) => {
+            // The file stays as it is: an automatic save of the default
+            // session must not replace a project that could not be read.
+            app.proj.load_failed = true;
+            app.proj.status = format!("restore failed: {e}");
+        }
     }
 }
 
