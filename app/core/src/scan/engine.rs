@@ -33,6 +33,19 @@ pub fn start_active_scan(
     oob: &[(String, String, String)],
     smtp: &[SmtpOob],
 ) {
+    start_active_scan_collecting(shared, entry, oob, smtp, 0);
+}
+
+/// `collect_gen` is the REST API collection this audit may write, or 0 when
+/// the scan is not an API task. Reports pass that generation through, so a
+/// desktop scan cannot fill an API task's collection.
+pub(crate) fn start_active_scan_collecting(
+    shared: Arc<Shared>,
+    entry: HistEntry,
+    oob: &[(String, String, String)],
+    smtp: &[SmtpOob],
+    collect_gen: u64,
+) {
     if shared.scan.is_busy() {
         shared.event(
             Level::Warn,
@@ -143,6 +156,7 @@ pub fn start_active_scan(
                     smtp,
                     item,
                     host_scope,
+                    collect_gen,
                 );
                 checks::run_stored_seeding(&cx, &points);
                 if shared.scan_cfg.concurrency() > 1 {
@@ -166,7 +180,7 @@ pub fn start_active_scan(
                 // A scan on its own runs stage A4 now; a batch runs it once its
                 // last item is done (`run_stored_stage_claimed`).
                 if !shared.stored.in_batch() {
-                    checks::run_stored_stage(&shared);
+                    checks::run_stored_stage(&shared, collect_gen);
                 }
             }));
             if run.is_err() {
@@ -419,6 +433,7 @@ impl ExperimentalEngine {
                 Vec::new(),
                 item,
                 legacy.owner,
+                0,
             );
             let baseline_complete = cx.baseline.resp.is_some();
             checks::run_stored_seeding(&cx, &points);
@@ -530,6 +545,10 @@ pub fn pooled_oob(shared: &Shared, req_raw: &[u8]) -> Vec<(String, String, Strin
 /// item's scan, claim the scanner for the stage (stop, pause and progress
 /// work as in any scan) and run the stored checks over the batch's pairs.
 pub fn run_stored_stage_claimed(shared: &Arc<Shared>) {
+    run_stored_stage_claimed_for(shared, 0);
+}
+
+fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
     shared.scan.wait_idle(None);
     // Nothing was submitted for storing: nothing can come back.
     if !shared.stored.has_tokens() {
@@ -546,8 +565,8 @@ pub fn run_stored_stage_claimed(shared: &Arc<Shared>) {
     let _tool = crate::net::tool_scope("Scanner");
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Pages audited before the item that stored into them.
-        checks::sweep_retrievals(shared);
-        checks::run_stored_stage(shared)
+        checks::sweep_retrievals(shared, collect_gen);
+        checks::run_stored_stage(shared, collect_gen)
     }));
     if run.is_err() {
         shared.event(
@@ -567,13 +586,15 @@ pub struct StoredBatch {
     shared: Arc<Shared>,
     opened: bool,
     host_owner: crate::host_probe_state::BatchOwner,
+    /// REST API collection this batch may write, or 0 for any other scan.
+    collect_gen: u64,
 }
 
 impl StoredBatch {
     pub fn open(shared: &Arc<Shared>) -> StoredBatch {
-        Self::open_with(shared, false)
+        Self::open_with(shared, false, 0)
     }
-    fn open_with(shared: &Arc<Shared>, fresh_crawl: bool) -> StoredBatch {
+    fn open_with(shared: &Arc<Shared>, fresh_crawl: bool, collect_gen: u64) -> StoredBatch {
         let host_owner = crate::host_probe_state::open_batch(shared, fresh_crawl);
         let opened = shared.stored.open_batch();
         if opened {
@@ -583,6 +604,7 @@ impl StoredBatch {
             host_owner,
             shared: shared.clone(),
             opened,
+            collect_gen,
         }
     }
 }
@@ -992,7 +1014,7 @@ impl Drop for StoredBatch {
     fn drop(&mut self) {
         // Host scope stays open through the stored stage; only its owner closes it.
         if self.opened {
-            run_stored_stage_claimed(&self.shared);
+            run_stored_stage_claimed_for(&self.shared, self.collect_gen);
             self.shared.stored.close_batch();
         }
         crate::host_probe_state::close_batch(&self.shared, &self.host_owner);
@@ -1069,10 +1091,21 @@ impl Drop for OobWanted<'_> {
 }
 
 pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool) {
+    crawl_and_audit_collecting(shared, start_urls, audit_only, 0);
+}
+
+/// `collect_gen` is the REST API collection this crawl may write, or 0 when
+/// the crawl is not an API task.
+pub(crate) fn crawl_and_audit_collecting(
+    shared: &Arc<Shared>,
+    start_urls: &[String],
+    audit_only: bool,
+    collect_gen: u64,
+) {
     // Started outside the task queue (the REST API, headless): a stop left
     // by an earlier cancelled scan must not end this one before it starts.
     shared.scan.clear_stale_stop();
-    let _stored = StoredBatch::open_with(shared, true);
+    let _stored = StoredBatch::open_with(shared, true, collect_gen);
     let _tool = crate::net::tool_scope("Scanner");
     // Ask the UI thread for Collaborator payloads for the whole run, so the
     // out-of-band checks work here as they do for a scan started on one item.
@@ -1182,7 +1215,7 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
                 ),
             }
         }
-        if !audit_items(shared, items) {
+        if !audit_items(shared, items, collect_gen) {
             return;
         }
     }
@@ -1196,7 +1229,7 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
 
 /// Passive checks, then the active audit, of each crawled item in turn.
 /// False when the scan was stopped before the last item.
-fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>) -> bool {
+fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) -> bool {
     shared.event(
         Level::Info,
         "crawl.finished",
@@ -1237,10 +1270,10 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>) -> bool {
                 is_burp_issue(&i.name) || i.detail.contains("<p>Reported by the extension ")
             });
         }
-        shared.scan.collect(&passive);
+        shared.scan.collect(collect_gen, &passive);
         add_passive_issues(shared, passive);
         let oob = pooled_oob(shared, &e.req_raw);
-        start_active_scan(shared.clone(), e, &oob, &[]);
+        start_active_scan_collecting(shared.clone(), e, &oob, &[], collect_gen);
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
     }
@@ -1251,10 +1284,10 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>) -> bool {
 /// as written and that exchange is audited like a crawled item.
 pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
     shared.scan.clear_stale_stop();
-    let _stored = StoredBatch::open_with(shared, true);
+    let _stored = StoredBatch::open_with(shared, true, 0);
     let _tool = crate::net::tool_scope("Scanner");
     let _wanted = OobWanted::new(shared);
-    audit_items(shared, items);
+    audit_items(shared, items, 0);
 }
 
 #[cfg(test)]
