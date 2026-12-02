@@ -138,7 +138,7 @@ Files: `app/src/ui/views.rs` (`comparer`).
 
 Matches: "Select item 1" and "Select item 2" tables (#, Length, Data) with their own sort state; Paste, Load, Remove, and Clear; Words, Bytes, and Characters. The comparison window can write an HTML page of both sides.
 
-Remaining gap: both tables read one `comparer.items` list. The function comment says the list is shown twice, so an item is not kept on one side only (`docs/PRD-UI.md` UI-CP-01's two item tables). Paste, Load, Remove, and Clear act on that shared list.
+Remaining gap: Paste, Load, Remove, and Clear act on one shared `comparer.items` list shown in both tables, which matches Burp's behaviour (closed in #392) and satisfies `UI-CP-01`. Still not live-driven against Burp on large diffs or sync-views edge cases.
 
 ### 10. Logger — partial
 

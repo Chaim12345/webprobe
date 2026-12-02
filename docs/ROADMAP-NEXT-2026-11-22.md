@@ -131,16 +131,3 @@ Landed since this roadmap was written:
 - **Rust 2024 / MSRV 1.95** — landed via #196; CI runs both 1.95.0 and stable.
 
 Still open from this plan: F-01/F-02/F-05/F-06/F-07/F-08, F-12..F-20, and the F-D/F-E bets. The concrete remaining engineering items are the 15 non-done entries in `tasks.json` (R-13, R-16, R-18, R-19, R-20 and AR-01..AR-10).
-
-## 11. Status 2026-12-01
-
-R-19's UI re-score is `qa/parity-scores-2026-12-01.md`. It reads this worktree's tab sources and the QA docs already in the repo. Every tab row is source-reviewed, not a live Burp or egui-MCP pass. `qa/MCP-UAT*.md` and `docs/qa/uar-2026-11-30` are not in this tree. The 2026-11-24 ledger above still lists R-19 among the todos; that sentence is the state on that date.
-
-R-19 is done on the source re-score. These `tasks.json` items stay todo:
-
-- **R-20** — Montoya leftovers and a wider BApp check
-- **AR-03** — Settings snapshot, then the engine split of Shared
-- **AR-04** — Explicit send context instead of thread-locals
-- **AR-07** — Event channel and append-only history to the UI
-
-Follow-ups #506, #507, #508, #509, and #510 stay open.
