@@ -748,6 +748,8 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
 /// The worker threads now running: every thread started through
 /// [`spawn_named`] is entered here and leaves when its closure returns or
 /// panics (AR-06). The condition variable is signalled on every exit.
+/// The acceptance bar is the shipped behaviour (a project switch ends the
+/// old session's work), not one shared cancel-token type.
 struct Workers {
     live: std::sync::Mutex<Vec<(u64, String, std::time::Instant)>>,
     left: std::sync::Condvar,
