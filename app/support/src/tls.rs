@@ -858,7 +858,7 @@ pub fn pkcs12_to_pem(der: &[u8], password: &str) -> Result<(String, String), Str
     } else {
         for cert in &archive.certs {
             let der = cert.cert.as_der();
-            if !ordered.iter().any(|have| *have == der) {
+            if !ordered.contains(&der) {
                 ordered.push(der);
             }
         }
