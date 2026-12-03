@@ -42,12 +42,13 @@ pub mod strict_request;
 // Re-exported so `webprobe_core::<module>` paths are unchanged.
 pub use webprobe_support::{
     body, charset, compare, decoder_ops, diagnostics, hash_list, intercept_rules, jwt, logger,
-    mime, notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util, variations, xss,
+    mime, notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util, variations,
 };
 // Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
 // checks live in the webprobe-analysis crate downstream of support.
 // Re-exported so `webprobe_core::<module>` paths are unchanged.
 pub use webprobe_analysis::{analysis, burp_checks, rules};
+pub use webprobe_xss as xss;
 
 pub mod group_exchange;
 pub(crate) mod h2_group;

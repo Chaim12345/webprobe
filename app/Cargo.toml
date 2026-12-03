@@ -83,6 +83,7 @@ members = [
     "core",
     "report",
     "support",
+    "xss",
 ]
 default-members = [".", "core"]
 

@@ -38,4 +38,3 @@ pub mod tasks;
 pub mod tls;
 pub mod util;
 pub mod variations;
-pub mod xss;
