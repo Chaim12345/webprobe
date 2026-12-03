@@ -1,0 +1,57 @@
+[package]
+name = "webprobe-engine"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Test builds keep the CA in memory (forwarded by the desktop crate tests).
+test-ca = ["webprobe-support/test-ca"]
+
+[dependencies]
+webprobe-bcheck = { path = "../bcheck" }
+webprobe-burp-checks = { path = "../burp_checks" }
+webprobe-codec = { path = "../codec" }
+webprobe-crawl = { path = "../crawl" }
+webprobe-collab = { path = "../collab" }
+webprobe-h2 = { path = "../h2" }
+webprobe-intruder = { path = "../intruder" }
+webprobe-js-static = { path = "../js_static" }
+webprobe-primitives = { path = "../primitives" }
+webprobe-repeater-run = { path = "../repeater_run" }
+webprobe-rt = { path = "../rt" }
+webprobe-scan-state = { path = "../scan_state" }
+webprobe-session = { path = "../session" }
+webprobe-setup-page = { path = "../setup_page" }
+webprobe-stored = { path = "../stored" }
+webprobe-support = { path = "../support" }
+webprobe-tls-cert = { path = "../tls_cert" }
+webprobe-upstream = { path = "../upstream" }
+webprobe-url-payloads = { path = "../url_payloads" }
+webprobe-variations = { path = "../variations" }
+webprobe-xss = { path = "../xss" }
+base64.workspace = true
+flate2.workspace = true
+hpack = { package = "hpack-patched", version = "=0.3.0" }
+memmap2.workspace = true
+polling = "3"
+rand.workspace = true
+regex.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+time.workspace = true
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tracing.workspace = true
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+webpki-roots.workspace = true
+
+[dev-dependencies]
+webprobe-core = { path = "../core" }

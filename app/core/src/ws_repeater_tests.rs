@@ -233,11 +233,9 @@ fn connect_requires_101() {
 
 #[test]
 fn connect_to_a_dead_port_is_an_error_not_a_hang() {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Port 1 is outside the ephemeral range, so a parallel test cannot bind it
+    // between choosing the port and connecting.
+    let port = 1;
     let shared = Shared::new();
     let s = rep::new_session(&shared, "127.0.0.1", port, false, &handshake(port), None);
     assert!(rep::connect(&shared, &s).is_err());

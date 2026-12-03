@@ -3,11 +3,9 @@
 //! HTTP utilities, MIME, bodies, TLS, passive-check support and the
 //! poison-tolerant sync wrappers.
 
-pub mod analysis;
 pub mod body;
 pub mod charset;
 pub mod compare;
-pub mod decoder_ops;
 pub mod dedup;
 pub mod diagnostics;
 pub mod dns;
@@ -38,5 +36,3 @@ pub mod sync;
 pub mod tasks;
 pub mod tls;
 pub mod util;
-pub mod variations;
-pub mod xss;

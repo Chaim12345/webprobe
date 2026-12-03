@@ -1,0 +1,18 @@
+[package]
+name = "webprobe-session"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-support = { path = "../support" }
+psl = "2"
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
