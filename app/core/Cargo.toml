@@ -27,6 +27,22 @@ webprobe-js-static = { path = "../js_static" }
 webprobe-intruder = { path = "../intruder" }
 webprobe-burp-checks = { path = "../burp_checks" }
 webprobe-codec = { path = "../codec" }
+webprobe-collab = { path = "../collab" }
+webprobe-upstream = { path = "../upstream" }
+webprobe-tls-cert = { path = "../tls_cert" }
+webprobe-setup-page = { path = "../setup_page" }
+webprobe-repeater-run = { path = "../repeater_run" }
+webprobe-rt = { path = "../rt" }
+webprobe-scan-state = { path = "../scan_state" }
+webprobe-session = { path = "../session" }
+webprobe-inspector = { path = "../inspector" }
+webprobe-stored = { path = "../stored" }
+webprobe-bambda = { path = "../bambda" }
+webprobe-ext-process = { path = "../ext_process" }
+webprobe-url-payloads = { path = "../url_payloads" }
+webprobe-bcheck = { path = "../bcheck" }
+webprobe-h2 = { path = "../h2" }
+webprobe-primitives = { path = "../primitives" }
 thiserror = "2"
 # Accept-loop readiness: wake the primary listener on OS readiness instead of
 # a fixed 50 ms sleep (perf: ~318 -> ~2200 conn/s; qa/accept-readiness).

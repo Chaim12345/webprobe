@@ -41,12 +41,12 @@ DYNAMIC = {
         ("scan/issue_types.rs", "type_id: issue_type_id(MANUAL_ISSUE_TYPE)"),
     ],
     "External service interaction (HTTP)": [
-        ("oob.rs", 'format!("External service interaction ({kind})")'),
-        ("collaborator.rs", 'Self::Http => "HTTP"'),
+        ("collab/oob.rs", 'format!("External service interaction ({kind})")'),
+        ("collab/collaborator.rs", 'Self::Http => "HTTP"'),
     ],
     "External service interaction (SMTP)": [
-        ("oob.rs", 'format!("External service interaction ({kind})")'),
-        ("collaborator.rs", 'Self::Smtp => "SMTP"'),
+        ("collab/oob.rs", 'format!("External service interaction ({kind})")'),
+        ("collab/collaborator.rs", 'Self::Smtp => "SMTP"'),
     ],
 }
 STATUSES = ("todo", "decision", "excluded")

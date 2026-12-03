@@ -4,31 +4,31 @@
 //! server can be another.
 
 pub mod ai;
-pub mod bambda;
+pub use webprobe_bambda::bambda;
 pub mod bambda_active;
-pub mod bambda_library;
+pub use webprobe_bambda::bambda_library;
 pub mod bambda_rows;
 pub mod bambda_scan;
-pub mod bcheck;
+pub use webprobe_bcheck::bcheck;
 pub use webprobe_burp_checks::burp_checks;
 pub mod burp_config;
 pub mod collab_pump;
-pub mod collaborator;
-pub mod cookie_jar;
+pub use webprobe_collab::collaborator;
+pub use webprobe_session::cookie_jar;
 pub mod crawl;
 pub mod ext_calls;
 pub mod ext_host;
-pub mod ext_process;
+pub use webprobe_ext_process::ext_process;
 pub mod ext_store;
-pub mod h2;
-pub mod h2_server;
+pub use webprobe_h2::h2;
+pub use webprobe_h2::h2_server;
 #[cfg(test)]
 mod h2_server_tests;
 pub mod headless;
-pub mod history;
-mod idle_backoff;
-pub mod inspector;
-pub mod interactsh;
+pub use webprobe_collab::interactsh;
+pub use webprobe_inspector::inspector;
+use webprobe_primitives::idle_backoff;
+pub use webprobe_session::history;
 #[cfg(test)]
 mod intercept_release_tests;
 pub use webprobe_intruder::intruder;
@@ -36,8 +36,8 @@ pub mod intruder_run;
 pub use webprobe_js_static::js_static;
 #[cfg(test)]
 mod jwt_tests;
-pub mod strict_chunked;
-pub mod strict_request;
+pub use webprobe_primitives::strict_chunked;
+pub use webprobe_primitives::strict_request;
 // Stage A (#37) and phase 1 crate split: acyclic leaf modules extracted to
 // their own crates. Re-exported so `webprobe_core::<module>` paths are
 // unchanged.
@@ -57,37 +57,37 @@ pub(crate) mod h2_group;
 mod intruder_run_edge_tests;
 pub mod macros;
 pub mod net;
-pub mod ntlm;
-pub mod oob;
-pub mod passive_state;
+pub use webprobe_collab::oob;
+pub use webprobe_scan_state::passive_state;
+pub use webprobe_upstream::ntlm;
 pub mod project;
 pub mod project_files;
-pub mod repeater_run;
+pub use webprobe_repeater_run::repeater_run;
 #[cfg(test)]
 mod request_reader_tests;
 pub mod rest_api;
-pub mod rt;
+pub use webprobe_rt::rt;
 pub mod scan;
 pub mod scan_config;
 pub mod scan_library;
-pub mod scan_run;
+pub use webprobe_scan_state::scan_run;
 pub mod scan_send;
 pub mod send_group;
-pub mod setup_page;
+pub use webprobe_setup_page::setup_page;
 pub mod sitemap_compare;
-pub mod stored;
+pub use webprobe_stored::stored;
 #[cfg(test)]
 mod streaming_tests;
 pub mod tasks;
-pub mod tls_cert;
-pub mod upstream;
-pub(crate) mod url_payloads;
+pub use webprobe_tls_cert::tls_cert;
+pub use webprobe_upstream::upstream;
+pub(crate) use webprobe_url_payloads::url_payloads;
 mod util_tests;
-pub mod ws_history;
+pub use webprobe_session::ws_history;
 pub mod ws_repeater;
 #[cfg(test)]
 mod ws_repeater_tests;
-pub mod ws_rules;
+pub use webprobe_session::ws_rules;
 #[cfg(test)]
 mod ws_tests;
 

@@ -6006,6 +6006,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-bambda"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "time",
+ "webprobe-support",
+ "yaml_serde",
+]
+
+[[package]]
+name = "webprobe-bcheck"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rand 0.8.8",
+ "regex",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "webprobe-codec",
+ "webprobe-support",
+]
+
+[[package]]
 name = "webprobe-burp-checks"
 version = "0.1.0"
 dependencies = [
@@ -6023,6 +6050,30 @@ dependencies = [
  "flate2",
  "ruzstd",
  "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-collab"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "base64",
+ "bolero",
+ "ctr",
+ "rand 0.8.8",
+ "rcgen",
+ "rsa",
+ "rustls",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "webprobe-codec",
+ "webprobe-rt",
+ "webprobe-support",
+ "webprobe-upstream",
 ]
 
 [[package]]
@@ -6068,12 +6119,28 @@ dependencies = [
  "url",
  "webpki-roots 0.26.11",
  "webprobe-analysis",
+ "webprobe-bambda",
+ "webprobe-bcheck",
  "webprobe-burp-checks",
  "webprobe-codec",
+ "webprobe-collab",
  "webprobe-crawl",
+ "webprobe-ext-process",
+ "webprobe-h2",
+ "webprobe-inspector",
  "webprobe-intruder",
  "webprobe-js-static",
+ "webprobe-primitives",
+ "webprobe-repeater-run",
+ "webprobe-rt",
+ "webprobe-scan-state",
+ "webprobe-session",
+ "webprobe-setup-page",
+ "webprobe-stored",
  "webprobe-support",
+ "webprobe-tls-cert",
+ "webprobe-upstream",
+ "webprobe-url-payloads",
  "webprobe-variations",
  "webprobe-xss",
  "x509-parser",
@@ -6087,6 +6154,38 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "serde_json",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-ext-process"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "webprobe-core",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-h2"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "hpack-patched",
+ "thiserror 2.0.21",
+ "time",
+ "webprobe-codec",
+ "webprobe-primitives",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-inspector"
+version = "0.1.0"
+dependencies = [
  "webprobe-support",
 ]
 
@@ -6121,6 +6220,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-primitives"
+version = "0.1.0"
+dependencies = [
+ "time",
+ "webprobe-codec",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-repeater-run"
+version = "0.1.0"
+dependencies = [
+ "webprobe-support",
+]
+
+[[package]]
 name = "webprobe-report"
 version = "0.1.0"
 dependencies = [
@@ -6128,6 +6243,47 @@ dependencies = [
  "serde_json",
  "time",
  "webprobe-core",
+]
+
+[[package]]
+name = "webprobe-rt"
+version = "0.1.0"
+dependencies = [
+ "time",
+ "tokio",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-scan-state"
+version = "0.1.0"
+dependencies = [
+ "time",
+ "webprobe-js-static",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-session"
+version = "0.1.0"
+dependencies = [
+ "psl",
+ "regex",
+ "serde",
+ "serde_json",
+ "time",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-setup-page"
+version = "0.1.0"
+
+[[package]]
+name = "webprobe-stored"
+version = "0.1.0"
+dependencies = [
+ "webprobe-support",
 ]
 
 [[package]]
@@ -6178,6 +6334,41 @@ dependencies = [
  "whirlpool",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "webprobe-tls-cert"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "ring",
+ "rustls",
+ "time",
+ "webprobe-support",
+ "webprobe-upstream",
+ "x509-parser",
+]
+
+[[package]]
+name = "webprobe-upstream"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bolero",
+ "hmac 0.12.1",
+ "md-5",
+ "ntlmclient",
+ "serde",
+ "thiserror 2.0.21",
+ "time",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-url-payloads"
+version = "0.1.0"
+dependencies = [
+ "regex",
 ]
 
 [[package]]
