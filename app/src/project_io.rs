@@ -232,18 +232,29 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 .body_of(r.id, &r.request)
                 .map(|b| webprobe_core::util::b64_encode(&b)),
             result_line: r.result_line.clone(),
-            // Issue #508: the tab's < > history, like Burp keeps it.
+            // Issue #508: the tab's < > history, like Burp keeps it. Each
+            // entry's own body bytes (AR-09): two entries can read the same
+            // lossy text and hold different bodies, so a lookup by text can
+            // store another entry's body.
             history: r
                 .history
                 .iter()
-                .map(|(req, resp, status)| {
-                    let (text, b64) = project::ProjectRepeater::encode_response(resp.as_deref());
+                .map(|e| {
+                    let (text, b64) =
+                        project::ProjectRepeater::encode_response(e.response.as_deref());
                     project::ProjectRepeaterHistory {
-                        request: req.clone(),
+                        request: e.request.clone(),
                         response: text,
                         response_b64: b64,
-                        status: status.clone(),
-                        request_body_b64: project::ProjectRepeater::encode_request_body(req),
+                        status: e.status.clone(),
+                        request_body_b64: e
+                            .request_body
+                            .as_ref()
+                            .map(|b| webprobe_core::util::b64_encode(b))
+                            // An entry without its own bytes (an older
+                            // file, or a text body) falls back to the
+                            // remembered lookup, as before.
+                            .or_else(|| project::ProjectRepeater::encode_request_body(&e.request)),
                     }
                 })
                 .collect(),
@@ -712,6 +723,11 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .iter()
             .map(|r| {
                 let id = app.shared.rep.new_tab_id();
+                // AR-09: the history entries first, so the live request's
+                // own registration wins the remembered-by-text lookups.
+                for h in &r.history {
+                    h.restore_request_body();
+                }
                 r.restore_request_body();
                 if let Some(body) = webprobe_core::util::binary_body_of(r.request.as_bytes()) {
                     bodies.insert(id, body);
@@ -729,15 +745,18 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                 result_line: r.result_line.clone(),
                 // Issue #508: the tab's < > history comes back; the tab
                 // shows the live item, and where a redirect was followed
-                // from (response_sources) stays session-only. A binary
-                // body on a history entry is registered so < > and Send
-                // replay the captured bytes.
+                // from (response_sources) stays session-only. Each entry
+                // keeps its own binary body bytes (AR-09), so < > and Send
+                // replay that entry's captured bytes, not another entry's
+                // that reads the same.
                 history: r
                     .history
                     .iter()
-                    .map(|h| {
-                        h.restore_request_body();
-                        (h.request.clone(), h.response_bytes(), h.status.clone())
+                    .map(|h| net::RepHistoryEntry {
+                        request: h.request.clone(),
+                        response: h.response_bytes(),
+                        status: h.status.clone(),
+                        request_body: h.request_body(),
                     })
                     .collect(),
                 hist_pos: r.history.len(),

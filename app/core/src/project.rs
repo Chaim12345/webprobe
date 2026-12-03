@@ -440,19 +440,25 @@ pub struct ProjectRepeater {
     pub history: Vec<ProjectRepeaterHistory>,
 }
 
+/// The saved body bytes when they are the lossy source of `request`'s
+/// body text and still match it; `None` when there is none, or when the
+/// bytes no longer match the text (the file was edited by hand).
+fn saved_request_body(request: &str, body_b64: Option<&str>) -> Option<Vec<u8>> {
+    let body = crate::util::b64_decode(body_b64?).ok()?;
+    let head_end = request.find("\r\n\r\n")?;
+    (String::from_utf8_lossy(&body) == request[head_end + 4..]).then_some(body)
+}
+
 /// Register a saved request's binary body so a later send finds the
 /// captured bytes. Nothing happens when there is none, or when the bytes
 /// no longer match the text (the file was edited by hand).
 fn remember_saved_request_body(request: &str, body_b64: Option<&str>) {
-    let Some(body) = body_b64.and_then(|b| crate::util::b64_decode(b).ok()) else {
+    let Some(body) = saved_request_body(request, body_b64) else {
         return;
     };
     let Some(head_end) = request.find("\r\n\r\n") else {
         return;
     };
-    if String::from_utf8_lossy(&body) != request[head_end + 4..] {
-        return;
-    }
     let raw = [&request.as_bytes()[..head_end + 4], body.as_slice()].concat();
     crate::util::remember_binary_body(&raw);
 }
@@ -494,6 +500,14 @@ impl ProjectRepeaterHistory {
         self.response
             .as_deref()
             .map(|r| decode_message(r, self.response_b64.as_deref()))
+    }
+
+    /// The entry's own saved body bytes, exact when base64 was stored and
+    /// the bytes still match `request`'s body text. Two entries can read
+    /// the same lossy text and hold different bodies, so a restore keeps
+    /// them on the entry instead of a text lookup.
+    pub fn request_body(&self) -> Option<Vec<u8>> {
+        saved_request_body(&self.request, self.request_body_b64.as_deref())
     }
 
     /// Make navigating to this entry send its captured binary body again.
