@@ -79,10 +79,14 @@ debug = "line-tables-only"
 [workspace]
 resolver = "3"
 members = [
+    "analysis",
     "codec",
     "core",
+    "crawl",
     "report",
     "support",
+    "variations",
+    "xss",
 ]
 default-members = [".", "core"]
 

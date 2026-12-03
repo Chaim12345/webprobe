@@ -14,7 +14,7 @@
 
 use serde::Serialize;
 
-use crate::analysis::regularized_gamma_q;
+use webprobe_analysis::analysis::regularized_gamma_q;
 
 /// Burp will not analyse fewer tokens than this.
 pub const MIN_SAMPLES: usize = 100;

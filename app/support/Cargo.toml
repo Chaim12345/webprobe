@@ -18,6 +18,7 @@ test-ca = []
 # core crate is smaller and these compile in parallel. No dependency on
 # webprobe-core; anything engine-facing stays in core.
 [dependencies]
+webprobe-analysis = { path = "../analysis" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 base64.workspace = true

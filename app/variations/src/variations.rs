@@ -265,7 +265,7 @@ fn is_header_close(t: &Tok) -> bool {
 /// burp.Zx33: the response attributes Burp compares.
 pub fn fingerprint(resp: &[u8]) -> Fingerprint {
     let mut fp = Fingerprint::new();
-    let p = crate::util::parse_http(resp);
+    let p = webprobe_support::util::parse_http(resp);
     let body = &resp[p.head_len.min(resp.len())..];
 
     // status (ZY)

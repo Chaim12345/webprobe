@@ -12,8 +12,6 @@ pub mod bambda_scan;
 pub mod bcheck;
 pub mod burp_checks;
 pub mod burp_config;
-pub use webprobe_codec::codec;
-pub use webprobe_codec::decoder_ops;
 pub mod collab_pump;
 pub mod collaborator;
 pub mod cookie_jar;
@@ -40,13 +38,18 @@ pub mod js_static;
 mod jwt_tests;
 pub mod strict_chunked;
 pub mod strict_request;
-// Stage A (#37): acyclic leaf modules extracted to the webprobe-support crate.
-// Re-exported so `webprobe_core::<module>` paths are unchanged.
+// Stage A (#37) and phase 1 crate split: acyclic leaf modules extracted to
+// their own crates. Re-exported so `webprobe_core::<module>` paths are
+// unchanged.
+pub use webprobe_analysis::analysis;
+pub use webprobe_codec::codec;
+pub use webprobe_codec::decoder_ops;
 pub use webprobe_support::{
-    analysis, body, charset, compare, diagnostics, hash_list, intercept_rules, jwt, logger, mime,
-    notice, organizer, paths, rules, sandbox, seq_bits, streaming, sync, tls, util, variations,
-    xss,
+    body, charset, compare, diagnostics, hash_list, intercept_rules, jwt, logger, mime, notice,
+    organizer, paths, rules, sandbox, seq_bits, streaming, sync, tls, util,
 };
+pub use webprobe_variations::variations;
+pub use webprobe_xss::xss;
 
 pub mod group_exchange;
 pub(crate) mod h2_group;

@@ -5998,6 +5998,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-analysis"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "similar",
+]
+
+[[package]]
 name = "webprobe-codec"
 version = "0.1.0"
 dependencies = [
@@ -6050,10 +6058,24 @@ dependencies = [
  "tungstenite",
  "url",
  "webpki-roots 0.26.11",
+ "webprobe-analysis",
  "webprobe-codec",
+ "webprobe-crawl",
  "webprobe-support",
+ "webprobe-variations",
+ "webprobe-xss",
  "x509-parser",
  "yaml_serde",
+]
+
+[[package]]
+name = "webprobe-crawl"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "webprobe-support",
 ]
 
 [[package]]
@@ -6110,9 +6132,26 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "webpki-roots 0.26.11",
+ "webprobe-analysis",
  "whirlpool",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "webprobe-variations"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-xss"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "webprobe-support",
 ]
 
 [[package]]

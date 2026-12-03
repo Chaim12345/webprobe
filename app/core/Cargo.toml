@@ -19,6 +19,10 @@ test-ca = ["webprobe-support/test-ca"]
 url = "2"
 tracing.workspace = true
 webprobe-support = { path = "../support" }
+webprobe-analysis = { path = "../analysis" }
+webprobe-crawl = { path = "../crawl" }
+webprobe-variations = { path = "../variations" }
+webprobe-xss = { path = "../xss" }
 webprobe-codec = { path = "../codec" }
 thiserror = "2"
 # Accept-loop readiness: wake the primary listener on OS readiness instead of
