@@ -1,0 +1,214 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/tools.rs
+  - app/src/ui/views.rs
+  - app/src/ui/decoder.rs
+  - app/src/decoder_ops.rs
+  - app/src/analysis_ui.rs
+  - app/src/seq_bits.rs
+
+flows:
+  - id: sequencer.token-capture
+    title: Collect tokens by live capture or manual load and analyze their randomness
+    entry: Sequencer
+    preconditions:
+      - A disposable project and at least one request whose response carries a token (Set-Cookie or form field).
+      - Live capture repeats the selected request; use a fixture or an approved test host, never a production login.
+    cases:
+      - id: sequencer.live-capture
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/129-sequencer-tab.png
+        actions:
+          - control: sub-tabs Live capture / Manual load / Sequencer settings
+            do: Switch between all three and return to Live capture.
+            expect: Each pane renders its own controls and state is preserved per sub-tab.
+            risk: ui_only
+          - control: selected request table (Remove / Clear)
+            do: Send a request from Proxy or Repeater, select it, remove it, re-send, then clear the list.
+            expect: Table lists host plus method/path; Remove deletes only the selection; Clear empties the list and disables Start.
+            risk: temporary_project_write
+          - control: Start live capture
+            do: With one selected fixture request, start capture and let it collect a small number of tokens.
+            expect: Requests repeat at the shown rate, token count increases, status text reports capture progress, and the button becomes Stop live capture with the token count.
+            risk: localhost_network
+          - control: Stop live capture (N tokens)
+            do: Stop after a handful of tokens.
+            expect: Repeats stop promptly and collected tokens remain available for analysis.
+            risk: localhost_network
+          - control: Stop after N tokens
+            do: Set the limit to a small value, run a capture, and observe where it stops.
+            expect: Capture ends near the configured count and the accepted range is enforced (100 to 20000).
+            risk: localhost_network
+          - control: Auto analyze
+            do: Toggle on during a short capture, then off.
+            expect: Results refresh during capture when enabled; analysis does not run automatically when disabled.
+            risk: ui_only
+          - control: Analyze now (N tokens)
+            do: Analyze the collected set.
+            expect: Summary reports sample count, token length, and pooled byte entropy; a per-position/character analysis report is produced.
+            risk: ui_only
+          - control: Clear tokens
+            do: Clear after analysis.
+            expect: Tokens and derived statistics are removed; the selected request remains.
+            risk: temporary_project_write
+          - control: 'Token location within response: Cookie / Form field / Custom location'
+            do: Select each mode; choose a cookie and a form field from the selected response; enter a regex with one capture group in Custom location and press Configure.
+            expect: Dropdowns list names present in the selected response; Custom accepts a single-group regex and reports a clear status when no token matches.
+            risk: ui_only
+          - control: Sequencer settings (token handling, ignore length deviation)
+            do: Toggle the length-deviation option and rerun a small capture.
+            expect: Filtering follows the setting and rejected samples are explained in status.
+            risk: temporary_project_write
+        known_history:
+          - "Live capture depends on a response that actually contains the configured token; a fixture must set a cookie or form field or capture ends with 'token not found'."
+      - id: sequencer.manual-load
+        status: not_run
+        actions:
+          - control: manual token text box
+            do: Paste a small newline-separated token list.
+            expect: One token per line is accepted and the count is stable.
+            risk: ui_only
+          - control: Load ... with file path
+            do: Load a temporary newline-delimited file; also try a missing path.
+            expect: A valid file appends its contents; a missing file shows "Could not read the token file" and keeps existing tokens.
+            risk: temporary_project_write
+          - control: Clear
+            do: Clear the manual box.
+            expect: Box empties and Analyze becomes unavailable or reports zero tokens.
+            risk: ui_only
+          - control: Analyze now
+            do: Analyze a deliberate weak set (repeated value) and a random-looking set.
+            expect: Low-entropy input is reported as weak rather than presented as strong; results match the visible token count.
+            risk: ui_only
+
+  - id: comparer.diff
+    title: Compare two request or response items by words, bytes, or characters
+    entry: Comparer
+    preconditions:
+      - Two different local fixture messages available for item 1 and item 2.
+    cases:
+      - id: comparer.items-and-compare
+        # One item list shown twice, with the two panes choosing a selection
+        # each, is Burp 52685's layout (app/src/ui/views.rs); #392 was closed
+        # as parity. Expectation: two selections over one list.
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/88-comparer-paste-item1.png
+          - qa/mcp-uat-shots/91-comparer-clear-item1.png
+          - qa/mcp-uat-shots/92-comparer-two-rows.png
+        actions:
+          - control: 'item 1 / item 2 tables and Select item 1: / Select item 2:'
+            do: Load two distinct messages and switch each selection.
+            expect: Both tables list the same items (Burp 52685 shows one list twice); each side keeps its own selected row, and the comparison uses the two selected rows.
+            risk: ui_only
+          - control: Paste (per side)
+            do: Paste a short text value.
+            expect: The value is added to the shared list and appears in both tables with its length.
+            risk: ui_only
+          - control: Load (per side)
+            do: Load a small text file; also test a missing path.
+            expect: A valid file is added to the shared list; failure is reported without clearing the list.
+            risk: temporary_project_write
+          - control: Remove / Clear (per side)
+            do: Remove one item, then clear the list.
+            expect: Remove drops the selected item from the shared list; Clear empties it and disables Compare as appropriate.
+            risk: temporary_project_write
+          - control: Compare ... Words / Bytes / Characters
+            do: Compare the same pair with each unit.
+            expect: A comparison window opens in the selected unit and differences are counted consistently.
+            risk: ui_only
+          - control: comparison window key (Modified / Deleted / Added)
+            do: Inspect each colour category against known edited text.
+            expect: Highlight colours match the legend for each change type.
+            risk: ui_only
+          - control: Text / Hex view, Sync views
+            do: Toggle Hex and scrolling sync in the comparison window.
+            expect: Hex shows byte/ASCII columns; sync scrolls both panes together when on and independently when off.
+            risk: ui_only
+          - control: Export
+            do: Export a small comparison to a fresh QA temp HTML path.
+            expect: An HTML file is written containing both sides with highlighted differences.
+            risk: destructive_gated
+        known_history:
+          - "2026-11-30 reproduced: item 1 and item 2 are one shared list. Pasting 10 bytes once filled both panes (88); Clear on item 1 emptied both (91); a second paste added the same row 2 to both (92). The labels imply independent sides, so Paste/Load/Remove/Clear affect both."
+          - "Workaround: put all values in one list, then select different rows in the two panes (compare #1 with #2) — the word/byte comparison itself works and reported 0 differences for #1 vs #1 (90)."
+          - "Comparer Paste is not inert as an earlier note said; it appends to the shared list."
+
+  - id: decoder.transform-stack
+    title: Encode, decode, hash, and smart-decode text through a stage stack
+    entry: Decoder
+    cases:
+      - id: decoder.stages
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/130-decoder-tab.png
+          - qa/mcp-uat-shots/116-decoder.png
+          - qa/mcp-uat-shots/117-decoder-menu.png
+          - qa/mcp-uat-shots/118-decoder-base64.png
+          - qa/mcp-uat-shots/119-decoder-hex.png
+        actions:
+          - control: top input area
+            do: Type or paste text; switch Text / Hex.
+            expect: Text mode edits characters; Hex mode accepts byte/hex input and reports invalid hex without corrupting the stage.
+            risk: ui_only
+          - control: Decode as ... menu
+            do: Apply URL, HTML, Base64, ASCII hex, Hex, Octal, Binary, and Gzip decode to suitable known values.
+            expect: Each operation produces the documented value; Gzip on non-gzip input reports an error rather than crashing.
+            risk: ui_only
+          - control: Encode as ... menu
+            do: Apply each encoder to a short value and decode the result back.
+            expect: Encode/decode pairs round-trip to the original text.
+            risk: ui_only
+          - control: Hash ... menu
+            do: Hash a known string with MD5, SHA-1, SHA-256, SHA-512, and ROT13.
+            expect: Digests match published test vectors; hashing is one-way and replaced content is shown as the new stage.
+            risk: ui_only
+          - control: Smart decode
+            do: Run on single-encoded, double-encoded, and plain text.
+            expect: Recognised encodings are unwrapped in order; unrecognised text is left intact with a clear result.
+            risk: ui_only
+          - control: resulting stage stack
+            do: Apply several operations in sequence; inspect each stage and scroll the stack.
+            expect: Each operation appends/replaces stages in order and every prior stage remains readable.
+            risk: ui_only
+          - control: remove/reset stage actions
+            do: Remove an intermediate or final stage and restore a fresh input.
+            expect: Only the chosen stage and its dependents are affected, with no stale output.
+            risk: temporary_project_write
+        known_history:
+          - "2026-11-30: Base64 decode produced a second stage with the expected plaintext (aGVsbG8= -> hello) and its Hex toggle showed 68 65 6c 6c 6f with the ASCII column (118, 119). Encode, Hash, Smart decode, Gzip, and stage removal were not exercised."
+
+  - id: search.across-tools
+    title: Search captured requests, responses, issues, and WebSocket messages
+    entry: Search (View menu or header icon)
+    preconditions:
+      - Seeded Proxy history, at least one issue, and one WebSocket message if that surface is under test.
+    cases:
+      - id: search.query-and-results
+        status: observed_pass
+        evidence:
+          - qa/mcp-uat-shots/146-search-header.png
+          - qa/mcp-uat-shots/83-search-results-seed.png
+        actions:
+          - control: query field
+            do: Search for a string known to exist in a request, a response, an issue, and a WebSocket message; then search an absent string.
+            expect: Matching records are listed with tool label, title, and excerpt; no-match shows "no results yet".
+            risk: ui_only
+          - control: case sensitive
+            do: Repeat a mixed-case query with the option on and off.
+            expect: Results follow case sensitivity exactly.
+            risk: ui_only
+          - control: Search all tools
+            do: Run with an empty query, then with a valid query.
+            expect: Empty query does nothing or explains the requirement; valid query searches Proxy, Repeater, Scanner, and WebSocket stores without freezing the UI.
+            risk: ui_only
+          - control: result rows
+            do: Click results and scroll a long result set.
+            expect: Rows remain readable, excerpts correspond to the matched record, and selection/navigation does not alter the source data.
+            risk: ui_only
+          - control: large-result behaviour
+            do: Search a very common substring over a seeded history.
+            expect: Result collection stays responsive and truncated excerpts are clearly excerpts.
+            risk: ui_only

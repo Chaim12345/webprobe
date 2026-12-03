@@ -1,9 +1,9 @@
-//! UI automation through egui-mcp-server (feature `mcp`).
+//! UI automation through egui-mcp-server (feature `mcp`, on by default).
 //!
-//! With the feature on, the app runs egui-mcp-client's IPC server so an agent
-//! can take screenshots, click, type and read the widget tree (the tree comes
-//! from AccessKit). Without it every method is a no-op and the app has no
-//! tokio runtime.
+//! A normal build runs egui-mcp-client's IPC server so an agent can take
+//! screenshots, click, type and read the widget tree (the tree comes from
+//! AccessKit). `--no-default-features` makes every method a no-op and drops
+//! the tokio runtime.
 
 use eframe::egui;
 

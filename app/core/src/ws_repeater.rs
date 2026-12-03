@@ -14,6 +14,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
+use crate::idle_backoff::IdleBackoff;
 use crate::net::{self, Shared};
 
 /// One message of a session's history pane.
@@ -114,7 +115,7 @@ pub fn new_session(
         WsRepState::Disconnected
     };
     let s = Arc::new(WsSession {
-        id: shared.ws.next_id.fetch_add(1, Ordering::SeqCst),
+        id: shared.ws.next_socket.fetch_add(1, Ordering::SeqCst),
         host: host.to_string(),
         port,
         tls,
@@ -251,6 +252,7 @@ fn run(
     let mut buf: Vec<u8> = Vec::new();
     let mut partial: Option<(u8, Vec<u8>)> = None;
     let mut chunk = [0u8; 16384];
+    let mut backoff = IdleBackoff::standard();
     loop {
         if stop.load(Ordering::SeqCst) {
             let _ = conn.write_frame(&net::ws_close_frame(1000, "", true));
@@ -323,8 +325,8 @@ fn run(
         if buf.len() > net::WS_MAX_MESSAGE + 16 {
             return "Frame too big".into();
         }
-        if !progressed {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        if let Some(wait) = backoff.observe(progressed) {
+            std::thread::sleep(wait);
         }
     }
 }

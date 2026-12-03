@@ -3,6 +3,8 @@
 
 use super::*;
 
+use crate::idle_backoff::IdleBackoff;
+
 pub fn ws_opcode_name(opcode: u8) -> &'static str {
     match opcode & 0x0f {
         0 => "continuation",
@@ -302,7 +304,7 @@ impl WsWatch {
         if exts.is_empty() {
             return None;
         }
-        let socket = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
+        let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
         let svc = webprobe_support::ext::HttpService::new(host, port, secure);
         let hooks: Vec<_> = exts
             .into_iter()
@@ -776,9 +778,9 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
     if client.write_all(&response).is_err() {
         return;
     }
-    let socket = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
-    push_ws_in(&shared, socket, &host, "handshake", "request", &req_out);
-    push_ws_in(&shared, socket, &host, "handshake", "response", &response);
+    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    push_ws_handshake(&shared, socket, &host, "request", &req_out);
+    push_ws_handshake(&shared, socket, &host, "response", &response);
     record(
         &shared,
         &req_out,
@@ -807,6 +809,9 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
 pub fn write_nonblocking<W: Write>(stream: &mut W, mut bytes: &[u8]) -> std::io::Result<()> {
     // A peer that stops reading ends the relay after the normal timeout.
     let deadline = std::time::Instant::now() + Duration::from_millis(READ_TIMEOUT_MS);
+    // WouldBlock starts at 2 ms and backs off to 30 ms. A write that moves
+    // bytes resets it, so a busy peer stays responsive.
+    let mut backoff = IdleBackoff::standard();
     while !bytes.is_empty() {
         match stream.write(bytes) {
             Ok(0) => {
@@ -815,7 +820,10 @@ pub fn write_nonblocking<W: Write>(stream: &mut W, mut bytes: &[u8]) -> std::io:
                     "socket write returned zero",
                 ));
             }
-            Ok(n) => bytes = &bytes[n..],
+            Ok(n) => {
+                backoff.reset();
+                bytes = &bytes[n..];
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if std::time::Instant::now() > deadline {
                     return Err(std::io::Error::new(
@@ -823,7 +831,7 @@ pub fn write_nonblocking<W: Write>(stream: &mut W, mut bytes: &[u8]) -> std::io:
                         "the peer stopped reading",
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(2))
+                std::thread::sleep(backoff.idle_for())
             }
             Err(e) => return Err(e),
         }
@@ -846,6 +854,7 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
     let (socket, inject) = (setup.socket, setup.inject);
     drop(setup.watch);
     let mut chunk = [0u8; 16384];
+    let mut backoff = IdleBackoff::standard();
     while client_open || upstream_open {
         let mut progressed = false;
         // Messages WebSocket Repeater sends over this connection.
@@ -930,11 +939,15 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
             ];
             let sockets: Vec<_> = open.iter().filter(|o| o.0).filter_map(|o| o.1).collect();
             if open.iter().any(|o| o.0 && o.1.is_none()) {
-                std::thread::sleep(Duration::from_millis(2));
+                std::thread::sleep(backoff.idle_for());
             } else {
+                // poll already blocks; do not carry a spin penalty forward.
+                backoff.reset();
                 let idle = if inject.is_some() { 20 } else { 250 };
                 webprobe_support::io_traits::wait_readable(&sockets, Duration::from_millis(idle));
             }
+        } else {
+            backoff.reset();
         }
     }
     shared.ws.live.lock().remove(&socket);
@@ -1012,9 +1025,9 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     if client.write_all(&response).is_err() {
         return;
     }
-    let socket = shared.ws.next_id.fetch_add(1, Ordering::SeqCst);
-    push_ws_in(shared, socket, &host, "handshake", "request", &req_out);
-    push_ws_in(shared, socket, &host, "handshake", "response", &response);
+    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    push_ws_handshake(shared, socket, &host, "request", &req_out);
+    push_ws_handshake(shared, socket, &host, "response", &response);
     record(
         shared,
         &req_out,

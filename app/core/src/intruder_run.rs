@@ -941,6 +941,37 @@ impl RunState {
         self.drain_rows();
         self.rows.lock().clone()
     }
+
+    /// A finished attack rebuilt from a project file's saved results
+    /// (issue #508): not running, its rows are the saved ones, the status
+    /// line reads "Finished". The caller parses the saved request template
+    /// first and decides what to do when it no longer parses.
+    pub fn restored(
+        template: Template,
+        kind: AttackType,
+        target: (String, u16, bool),
+        settings: AttackSettings,
+        rows: Vec<ResultRow>,
+    ) -> Arc<RunState> {
+        let rows: Vec<Arc<ResultRow>> = rows.into_iter().map(Arc::new).collect();
+        Arc::new(RunState {
+            running: AtomicBool::new(false),
+            blocking: AtomicUsize::new(0),
+            paused: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            done: AtomicUsize::new(rows.len()),
+            total: Some(rows.len()),
+            rows: Mutex::new(rows),
+            row_rx: Mutex::new(None),
+            settings: settings.clone(),
+            grep: CompiledGrep::new(&settings.grep_match, &settings.grep_extract),
+            sets: kind.sets_needed(template.positions()),
+            kind,
+            target,
+            error: Mutex::new(None),
+            template,
+        })
+    }
 }
 
 /// The attack's request source: a precomputed matrix or a recursive walk.

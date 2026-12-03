@@ -4787,7 +4787,8 @@ fn a_server_that_echoes_the_path_has_no_backup_file() {
 
 /// Command injection with the output returned: a server that runs the value
 /// in a shell is found from its response alone; one that only echoes the
-/// value, or ignores it, is not.
+/// value, or ignores it, is not. The scan sends these payloads only when
+/// "WebProbe extra checks" is on; this calls the detector itself.
 #[test]
 fn os_command_output_is_found_and_an_echo_is_not() {
     let page = |text: &str| {

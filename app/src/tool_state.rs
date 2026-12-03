@@ -146,6 +146,9 @@ pub struct DecoderState {
     pub results: Vec<(String, String)>,
     /// Latest Decoder output (P-07).
     pub output: String,
+    /// The last transform that failed. Kept off the stage stack so a bad
+    /// decode does not become the next pane.
+    pub error: String,
     pub sel_decode: Option<decoder_ops::Op>,
     pub sel_encode: Option<decoder_ops::Op>,
     pub sel_hash: Option<decoder_ops::Op>,

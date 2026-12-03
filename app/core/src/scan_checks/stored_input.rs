@@ -442,6 +442,8 @@ pub(crate) struct PairCtx {
     pub shared: Arc<Shared>,
     pub pair: crate::stored::Pair,
     g11_hit: std::cell::Cell<bool>,
+    /// REST API collection generation this stage may write, or 0.
+    collect_gen: u64,
     #[cfg(test)]
     incomplete: std::cell::Cell<bool>,
     #[cfg(test)]
@@ -454,11 +456,17 @@ impl PairCtx {
             shared,
             pair,
             g11_hit: std::cell::Cell::new(false),
+            collect_gen: 0,
             #[cfg(test)]
             incomplete: std::cell::Cell::new(false),
             #[cfg(test)]
             partial: std::cell::Cell::new(false),
         }
+    }
+
+    fn with_collect_gen(mut self, generation: u64) -> Self {
+        self.collect_gen = generation;
+        self
     }
 
     pub(crate) fn g11_allowed(&self) -> bool {
@@ -619,7 +627,7 @@ impl PairCtx {
             let config = cfg_slot.lock();
             issues.retain(|i| config.issue_allowed(&i.name, true));
         }
-        self.shared.scan.collect(&issues);
+        self.shared.scan.collect(self.collect_gen, &issues);
         #[cfg(test)]
         if self.partial.get() {
             for issue in &mut issues {
@@ -672,7 +680,7 @@ impl PairCtx {
 /// placed item by item as the audit goes, so without this a pair forms
 /// only when the retrieving item happens to be audited after the storing
 /// one; a page audited first is never asked again.
-pub(crate) fn sweep_retrievals(shared: &Arc<Shared>) {
+pub(crate) fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
     let report = {
         let slot = crate::scan_config::shared_config(shared);
         let config = slot.lock();
@@ -698,7 +706,9 @@ pub(crate) fn sweep_retrievals(shared: &Arc<Shared>) {
         for pair in shared.stored.observe(index, request, &response) {
             if report {
                 let issue = stored_input_issue(&pair, request, &response);
-                PairCtx::new(shared.clone(), pair).report(vec![issue]);
+                PairCtx::new(shared.clone(), pair)
+                    .with_collect_gen(collect_gen)
+                    .report(vec![issue]);
             }
         }
     }
@@ -707,7 +717,7 @@ pub(crate) fn sweep_retrievals(shared: &Arc<Shared>) {
 /// Stage A4 (burp.Zwp6 / Zh7d): every stored check on every recorded pair,
 /// in the order the pairs were found. Stops at the next pair (and inside a
 /// check, at the next send) once the scan is stopped.
-pub(crate) fn run_stored_stage(shared: &Arc<Shared>) {
+pub(crate) fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
     let pairs = shared.stored.pairs();
     if pairs.is_empty() {
         return;
@@ -723,7 +733,7 @@ pub(crate) fn run_stored_stage(shared: &Arc<Shared>) {
         if shared.scan.stop.load(Ordering::SeqCst) {
             break;
         }
-        let cx = PairCtx::new(shared.clone(), pair.clone());
+        let cx = PairCtx::new(shared.clone(), pair.clone()).with_collect_gen(collect_gen);
         for check in STORED_CHECKS {
             let runs = (is_burp_issue(check.issue())
                 || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
