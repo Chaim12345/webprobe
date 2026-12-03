@@ -24,6 +24,8 @@ fn after_switch(app: &mut App, path: &str, what: &str) {
     app.target.site_cache_key.clear();
     app.hist.sel = None;
     project_files::note_used(path);
+    // The session now belongs to a project that loaded.
+    app.proj.load_failed = false;
     app.proj.status = what.to_string();
     feedback::toast(Level::Success, format!("{what}: {path}"));
 }
@@ -33,6 +35,11 @@ fn after_switch(app: &mut App, path: &str, what: &str) {
 /// WEBPROBE_NO_AUTOSAVE stays a deliberate opt-out and never blocks a switch.
 fn save_current(app: &mut App) -> Result<(), String> {
     if std::env::var_os("WEBPROBE_NO_AUTOSAVE").is_some() {
+        return Ok(());
+    }
+    // The session never loaded from this path: saving it over the file would
+    // replace a project that could not be read (or a file we never had).
+    if app.proj.load_failed {
         return Ok(());
     }
     crate::project_io::save_project(app, true)
@@ -144,6 +151,7 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
         app.hist.cache_key.clear();
         app.target.site_cache_key.clear();
         app.hist.sel = None;
+        app.proj.load_failed = false;
         app.proj.status = "temporary project".into();
         feedback::toast(Level::Success, "Temporary project started");
     }
@@ -584,5 +592,28 @@ mod tests {
         assert!(err.contains("current project"), "unexpected error: {err}");
         assert_eq!(app.shared.history.snapshot().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file that failed to load keeps its bytes when another project is
+    /// opened (the switch saves the session being left).
+    #[test]
+    fn switching_away_from_a_failed_load_does_not_overwrite_it() {
+        let dir =
+            std::env::temp_dir().join(format!("wp-project-start-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "not a project").unwrap();
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.path = broken.display().to_string();
+        crate::project_io::restore_project(&mut app, true);
+        assert!(app.proj.load_failed, "{}", app.proj.status);
+        save_current(&mut app).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&broken).unwrap(),
+            "not a project",
+            "the unreadable file is left as it was"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

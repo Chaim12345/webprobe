@@ -13,6 +13,11 @@ pub struct ProjectView {
     pub autosave_at: std::time::Instant,
     pub autosave_sig: (usize, usize, usize),
     pub saved: bool,
+    /// The file at `path` could not be loaded (a `--project-file` that does
+    /// not parse, or a damaged restore). An automatic save must not replace
+    /// it with the default session; a switch or a successful restore clears
+    /// this.
+    pub load_failed: bool,
 }
 
 impl Default for ProjectView {
@@ -24,6 +29,7 @@ impl Default for ProjectView {
             autosave_at: std::time::Instant::now(),
             autosave_sig: (0, 0, 0),
             saved: false,
+            load_failed: false,
         }
     }
 }
