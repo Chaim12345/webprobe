@@ -25,9 +25,11 @@
 //!         apply to this run and are not written back into the project,
 //!         and neither is a client certificate used for the run.
 //!
-//!         --client-cert HOST=CERT.pem[,KEY.pem] (proxy and scan,
-//!         repeatable): the client TLS certificate for hosts matching HOST
-//!         (a name or *.example.com). Without KEY the key is read from CERT.
+//!         --client-cert HOST=CERT.pem[,KEY.pem] or HOST=FILE.p12[,PASSWORD]
+//!         (proxy and scan, repeatable): the client TLS certificate for hosts
+//!         matching HOST (a name or *.example.com). Without KEY the key is
+//!         read from CERT. A .p12 or .pfx file needs its password, which may
+//!         be blank.
 //!
 //!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
@@ -56,7 +58,7 @@ use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -176,6 +178,7 @@ fn load_burp_configs(
                     host,
                     &cf.certificate_file,
                     &cf.private_key_file,
+                    &cf.password,
                 ) {
                     Ok(rule) => client_certs.push(rule),
                     Err(e) => {
@@ -356,9 +359,10 @@ fn save_project(
     project::save(std::path::Path::new(path), &data).map_err(String::from)
 }
 
-/// `--client-cert HOST=CERT.pem[,KEY.pem]` (repeatable): the client TLS
-/// certificate presented to hosts matching HOST. A file that cannot be used
-/// ends the run before anything is sent.
+/// `--client-cert HOST=CERT.pem[,KEY.pem]` or `HOST=FILE.p12[,PASSWORD]`
+/// (repeatable): the client TLS certificate presented to hosts matching
+/// HOST. A .p12 or .pfx file needs its password, which may be blank. A file
+/// that cannot be used ends the run before anything is sent.
 fn take_client_certs(args: &mut Vec<String>) -> Vec<net::ClientCertRule> {
     let mut rules = Vec::new();
     while let Some(spec) = take_opt(args, "--client-cert") {

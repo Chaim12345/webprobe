@@ -57,6 +57,11 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # flagset 0.4.7 (via the PKCS#12 reader's RustCrypto der) ships a
+    # rust-toolchain.toml pinning rustc 1.65, which rejects cargo's
+    # --check-cfg. Keep the matrix toolchain instead.
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     strategy:
       # Each toolchain reports on its own: a failure on one does not cancel
       # the other.
@@ -144,6 +149,8 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable

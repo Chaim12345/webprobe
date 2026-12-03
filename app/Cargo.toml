@@ -117,6 +117,12 @@ rcgen = { version = "0.13", features = ["x509-parser", "zeroize"] }
 x509-parser = { version = "0.16", features = ["verify"] }
 rsa = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# PKCS#12 (.p12/.pfx) client certificates. rustls reads PEM and DER only.
+# RustCrypto's pkcs12 0.1 parses the archive but does not decrypt it, and the
+# older `p12` crate stops at legacy 3DES/RC2. p12-keystore decrypts the
+# PBES2 AES-256 stores OpenSSL 3 and Burp's JRE write, and the legacy 3DES
+# ones, and hands back the PKCS#8 and X.509 DER rustls already accepts.
+p12-keystore = "0.4"
 webpki-roots = "0.26"
 sha2 = "0.10"
 ring = "0.17"

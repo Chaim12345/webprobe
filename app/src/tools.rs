@@ -154,7 +154,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
         }
     }
     let form_id = ui.scope_id().with("client_cert_form");
-    let (mut host, mut cert_path, mut key_path): (String, String, String) =
+    let (mut host, mut cert_path, mut key_path, mut password): (String, String, String, String) =
         ui.data_mut(|d| d.get_temp(form_id).unwrap_or_default());
     ui.horizontal(|ui| {
         ui.add(
@@ -164,7 +164,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
         );
         ui.add(
             egui::TextEdit::singleline(&mut cert_path)
-                .hint_text("certificate.pem")
+                .hint_text("certificate.pem or file.p12")
                 .desired_width(190.0),
         );
         ui.add(
@@ -172,9 +172,15 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                 .hint_text("key.pem (blank: in the certificate file)")
                 .desired_width(230.0),
         );
+        ui.add(
+            egui::TextEdit::singleline(&mut password)
+                .password(true)
+                .hint_text("PKCS#12 password")
+                .desired_width(140.0),
+        );
         let ready = !host.trim().is_empty() && !cert_path.trim().is_empty();
         if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
-            match net::ClientCertRule::from_files(&host, &cert_path, &key_path) {
+            match net::ClientCertRule::from_files(&host, &cert_path, &key_path, &password) {
                 Ok(rule) => {
                     app.shared.egress.client_certs.lock().push(rule);
                     crate::feedback::toast(
@@ -184,6 +190,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     host.clear();
                     cert_path.clear();
                     key_path.clear();
+                    password.clear();
                 }
                 Err(e) => crate::feedback::toast(
                     crate::feedback::Level::Error,
@@ -192,9 +199,9 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
             }
         }
     });
-    ui.data_mut(|d| d.insert_temp(form_id, (host, cert_path, key_path)));
+    ui.data_mut(|d| d.insert_temp(form_id, (host, cert_path, key_path, password)));
     ui.label(
-        RichText::new("PEM files: a certificate (a chain is sent whole, leaf first) and a PKCS#8, RSA or EC private key. Convert a PKCS#12 file with: openssl pkcs12 -in file.p12 -out file.pem -nodes")
+        RichText::new("PEM files: a certificate (a chain is sent whole, leaf first) and a PKCS#8, RSA or EC private key. A .p12 or .pfx file needs its password, which may be blank.")
             .size(12.0)
             .color(theme::ink_faint()),
     );

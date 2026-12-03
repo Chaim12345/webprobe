@@ -827,6 +827,49 @@ pub fn client_identity(
     Ok((chain, key))
 }
 
+/// A client certificate and its key from a PKCS#12 / PFX archive. `password`
+/// may be empty. The leaf is first when the archive ties it to the key; the
+/// key is PKCS#8 PEM, which [`client_identity`] already accepts.
+pub fn pkcs12_to_pem(der: &[u8], password: &str) -> Result<(String, String), String> {
+    let archive = p12_keystore::Pkcs12Archive::from_pkcs12(der, password)
+        .map_err(|e| format!("PKCS#12: {e}"))?;
+    let key = archive
+        .keys
+        .first()
+        .ok_or_else(|| "PKCS#12: no private key".to_string())?;
+    if archive.certs.is_empty() {
+        return Err("PKCS#12: no certificate".into());
+    }
+    let matched: Vec<&[u8]> = key
+        .local_key_id
+        .as_ref()
+        .map(|id| {
+            archive
+                .certs
+                .iter()
+                .filter(|cert| cert.local_key_id.as_deref() == Some(id.as_ref()))
+                .map(|cert| cert.cert.as_der())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut ordered = matched;
+    if ordered.is_empty() {
+        ordered.extend(archive.certs.iter().map(|cert| cert.cert.as_der()));
+    } else {
+        for cert in &archive.certs {
+            let der = cert.cert.as_der();
+            if !ordered.contains(&der) {
+                ordered.push(der);
+            }
+        }
+    }
+    let mut cert_pem = String::new();
+    for der in ordered {
+        cert_pem.push_str(&pem_armor(der, "CERTIFICATE"));
+    }
+    Ok((cert_pem, pem_armor(key.key.as_der(), "PRIVATE KEY")))
+}
+
 /// The subject common name and SHA-256 fingerprint of the first certificate
 /// in PEM text, for listing a configured client certificate.
 pub fn describe_certificate(cert_pem: &str) -> Option<(String, String)> {
