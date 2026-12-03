@@ -76,10 +76,35 @@ pub struct Highlight {
 }
 
 /// The IPC socket: `EGUI_MCP_SOCKET` when set (one per app, so several apps
-/// can be driven at once), else the protocol default
-/// (`$XDG_RUNTIME_DIR/egui-mcp.sock`). The server reads the same variable.
+/// can be driven at once), else `$XDG_RUNTIME_DIR/egui-mcp.sock`, else a
+/// per-user private directory under the cache dir. The server reads the
+/// same variable.
 pub fn socket_path_from_env() -> std::path::PathBuf {
-    std::env::var_os("EGUI_MCP_SOCKET").map(std::path::PathBuf::from).unwrap_or_else(egui_mcp_protocol::default_socket_path)
+    if let Some(path) = std::env::var_os("EGUI_MCP_SOCKET") {
+        return std::path::PathBuf::from(path);
+    }
+    let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => user_private_dir(),
+    };
+    dir.join("egui-mcp.sock")
+}
+
+/// A directory only this user can reach, for hosts without
+/// `$XDG_RUNTIME_DIR`. The protocol default puts the socket straight into
+/// the shared temp dir, where another local user could pre-create the fixed
+/// name and take the connection (issue #522).
+fn user_private_dir() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("egui-mcp");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    dir
 }
 
 /// Shared state for the MCP client
@@ -196,6 +221,15 @@ impl McpClient {
         self.state.read().await.screenshot_sender.is_some()
     }
 
+    /// Non-blocking [`Self::take_screenshot_request`]: `None` when the
+    /// server holds the state lock.
+    pub fn try_take_screenshot_request(&self) -> Option<bool> {
+        self.state
+            .try_read()
+            .ok()
+            .map(|state| state.screenshot_sender.is_some())
+    }
+
     /// Set screenshot data (PNG encoded) - sends through the oneshot channel.
     /// Called by the UI after capturing a screenshot.
     pub async fn set_screenshot(&self, data: Vec<u8>) {
@@ -216,6 +250,16 @@ impl McpClient {
     /// Take all pending input events (clears the queue)
     pub async fn take_pending_inputs(&self) -> Vec<PendingInput> {
         std::mem::take(&mut self.state.write().await.pending_inputs)
+    }
+
+    /// Non-blocking [`Self::take_pending_inputs`] for the UI thread: `None`
+    /// when the server holds the state lock (mid-request), so the frame
+    /// never parks on the runtime; the caller repaints and retries.
+    pub fn try_take_pending_inputs(&self) -> Option<Vec<PendingInput>> {
+        self.state
+            .try_write()
+            .ok()
+            .map(|mut state| std::mem::take(&mut state.pending_inputs))
     }
 
     // Highlight methods
@@ -239,6 +283,17 @@ impl McpClient {
             .highlights
             .retain(|h| h.expires_at.is_none() || h.expires_at.unwrap() > now);
         state.highlights.clone()
+    }
+
+    /// Non-blocking [`Self::get_highlights`]: `None` when the server holds
+    /// the state lock; the current highlights are simply drawn next frame.
+    pub fn try_get_highlights(&self) -> Option<Vec<Highlight>> {
+        let mut state = self.state.try_write().ok()?;
+        let now = std::time::Instant::now();
+        state
+            .highlights
+            .retain(|h| h.expires_at.is_none() || h.expires_at.unwrap() > now);
+        Some(state.highlights.clone())
     }
 
     // Log methods
@@ -299,6 +354,23 @@ impl McpClient {
         }
 
         state.last_frame_instant = Some(now);
+    }
+
+    /// Non-blocking [`Self::record_frame`]: `false` when the server holds
+    /// the state lock and the sample was skipped.
+    pub fn try_record_frame(&self, frame_time: std::time::Duration) -> bool {
+        let Ok(mut state) = self.state.try_write() else {
+            return false;
+        };
+        let max_samples = state.max_frame_samples;
+        state.frame_times.push_back(frame_time);
+        while state.frame_times.len() > max_samples {
+            state.frame_times.pop_front();
+        }
+        if let Some(ref mut recording) = state.perf_recording {
+            recording.frame_times.push(frame_time);
+        }
+        true
     }
 
     /// Record a frame time for performance monitoring (manual timing version)

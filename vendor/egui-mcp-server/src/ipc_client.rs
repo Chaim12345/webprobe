@@ -10,7 +10,7 @@
 
 use egui_mcp_protocol::{
     FrameStats, LogEntry, MouseButton, PerfReport, ProtocolError, Request, Response,
-    default_socket_path, read_response, write_request,
+    read_response, write_request,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -96,8 +96,25 @@ pub struct IpcClient {
 impl IpcClient {
     /// Create a new IPC client with default socket path
     pub fn new() -> Self {
-        // Same rule as the client: EGUI_MCP_SOCKET picks the app's socket.
-        Self::with_socket_path(std::env::var_os("EGUI_MCP_SOCKET").map(PathBuf::from).unwrap_or_else(default_socket_path))
+        // Same rule as the client: EGUI_MCP_SOCKET picks the app's socket,
+        // else $XDG_RUNTIME_DIR, else the user's private cache dir.
+        Self::with_socket_path(std::env::var_os("EGUI_MCP_SOCKET").map(PathBuf::from).unwrap_or_else(Self::default_socket_path))
+    }
+
+    /// The fallback half of `egui_mcp_client::socket_path_from_env` (the
+    /// server crate does not depend on the client): keep both in sync.
+    fn default_socket_path() -> PathBuf {
+        let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => {
+                let base = std::env::var_os("XDG_CACHE_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+                    .unwrap_or_else(std::env::temp_dir);
+                base.join("egui-mcp")
+            }
+        };
+        dir.join("egui-mcp.sock")
     }
 
     /// Create a new IPC client with a custom socket path

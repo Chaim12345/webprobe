@@ -7,7 +7,7 @@
 
 use eframe::egui;
 
-#[cfg(feature = "mcp")]
+#[cfg(all(feature = "mcp", not(test)))]
 pub struct Mcp {
     client: egui_mcp_client::McpClient,
     rt: std::sync::Arc<tokio::runtime::Runtime>,
@@ -20,10 +20,12 @@ pub struct Mcp {
     frame_start: std::cell::Cell<Option<std::time::Instant>>,
 }
 
-#[cfg(not(feature = "mcp"))]
+// Tests must not bind the shared IPC socket or spawn the tokio runtime
+// (issue #522): under cfg(test) the same `Mcp` name is a no-op stub.
+#[cfg(any(not(feature = "mcp"), test))]
 pub struct Mcp;
 
-#[cfg(feature = "mcp")]
+#[cfg(all(feature = "mcp", not(test)))]
 impl Mcp {
     pub fn start() -> Self {
         let rt = std::sync::Arc::new(
@@ -31,7 +33,6 @@ impl Mcp {
         );
         let client = egui_mcp_client::McpClient::new();
         let server = client.clone();
-        let _path = rt.block_on(client.socket_path());
         rt.spawn(async move {
             if egui_mcp_client::IpcServer::run(server).await.is_err() {
                 tracing::warn!(target: "webprobe", event_code = "ui.mcp.unavailable", "UI automation endpoint unavailable");
@@ -49,10 +50,15 @@ impl Mcp {
     /// Inputs sent by the agent, merged into the frames' input in the order
     /// they were sent, one step per frame (see `steps`).
     pub fn inject(&self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let inputs = self.rt.block_on(self.client.take_pending_inputs());
         let mut staged = self.staged.borrow_mut();
-        for input in inputs {
-            staged.extend(steps(input));
+        match self.client.try_take_pending_inputs() {
+            Some(inputs) => {
+                for input in inputs {
+                    staged.extend(steps(input));
+                }
+            }
+            // The server was mid-request: retry on the frame its waker asks for.
+            None => ctx.request_repaint(),
         }
         if let Some(events) = staged.pop_front() {
             raw.events.extend(events);
@@ -71,7 +77,7 @@ impl Mcp {
     /// Per frame: answer screenshot requests, draw requested highlights.
     pub fn frame(&self, ctx: &egui::Context) {
         if let Some(t0) = self.frame_start.take() {
-            self.rt.block_on(self.client.record_frame(t0.elapsed()));
+            self.client.try_record_frame(t0.elapsed());
         }
         // Event-driven: the IPC server wakes the UI when a request arrives
         // (polling with a 100 ms repaint kept a software-rendered window at
@@ -82,21 +88,28 @@ impl Mcp {
                 .set_waker(std::sync::Arc::new(move || c.request_repaint()));
             self.waker_set.set(true);
         }
-        if self.rt.block_on(self.client.take_screenshot_request()) {
-            let client = self.client.clone();
-            let rt = self.rt.clone();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
-                egui::ScreenshotCallback::new(move |img| {
-                    let rgba: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_array()).collect();
-                    let png = compressed_png(img.width() as u32, img.height() as u32, &rgba);
-                    let c = client.clone();
-                    rt.spawn(async move { c.set_screenshot(png).await });
-                }),
-            ));
-            ctx.request_repaint();
+        match self.client.try_take_screenshot_request() {
+            Some(true) => {
+                let client = self.client.clone();
+                let rt = self.rt.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                    egui::ScreenshotCallback::new(move |img| {
+                        let rgba: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_array()).collect();
+                        let png = compressed_png(img.width() as u32, img.height() as u32, &rgba);
+                        let c = client.clone();
+                        rt.spawn(async move { c.set_screenshot(png).await });
+                    }),
+                ));
+                ctx.request_repaint();
+            }
+            // The server was mid-request: retry on the next repaint.
+            None => ctx.request_repaint(),
+            Some(false) => {}
         }
-        let highlights = self.rt.block_on(self.client.get_highlights());
-        egui_mcp_client::draw_highlights(ctx, &highlights);
+        let highlights = self.client.try_get_highlights();
+        if let Some(highlights) = highlights {
+            egui_mcp_client::draw_highlights(ctx, &highlights);
+        }
     }
 }
 
@@ -105,7 +118,7 @@ impl Mcp {
 /// be hovered before it can be pressed and table rows ignore a click that
 /// arrives in one frame. Everything shares one queue, so a key sent after a
 /// click lands in the field the click focused.
-#[cfg(feature = "mcp")]
+#[cfg(all(feature = "mcp", not(test)))]
 fn steps(input: egui_mcp_client::PendingInput) -> Vec<Vec<egui::Event>> {
     use egui_mcp_client::PendingInput as P;
     let button = |b: &egui_mcp_client::MouseButton| match b {
@@ -329,12 +342,12 @@ pub fn key_events(key: &str) -> Vec<egui::Event> {
 
 /// A compressed RGBA PNG. The MCP protocol caps a message at 1 MB, which
 /// an uncompressed 1440x900 screenshot (~5 MB) would exceed.
-#[cfg(feature = "mcp")]
+#[cfg(all(feature = "mcp", not(test)))]
 pub fn compressed_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     crate::util::encode_png(w, h, rgba)
 }
 
-#[cfg(not(feature = "mcp"))]
+#[cfg(any(not(feature = "mcp"), test))]
 impl Mcp {
     pub fn start() -> Self {
         Mcp
