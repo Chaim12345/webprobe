@@ -405,6 +405,12 @@ pub struct ProjectRepeaterHistory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_b64: Option<String>,
     pub status: String,
+    /// The exact request body bytes (base64) when `request` holds only a
+    /// lossy text view of a captured binary body. Restored on load, so
+    /// navigating the tab's history and sending replays the captured bytes.
+    /// Absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_b64: Option<String>,
 }
 
 /// One Repeater tab.
@@ -434,6 +440,29 @@ pub struct ProjectRepeater {
     pub history: Vec<ProjectRepeaterHistory>,
 }
 
+/// The saved body bytes when they are the lossy source of `request`'s
+/// body text and still match it; `None` when there is none, or when the
+/// bytes no longer match the text (the file was edited by hand).
+fn saved_request_body(request: &str, body_b64: Option<&str>) -> Option<Vec<u8>> {
+    let body = crate::util::b64_decode(body_b64?).ok()?;
+    let head_end = request.find("\r\n\r\n")?;
+    (String::from_utf8_lossy(&body) == request[head_end + 4..]).then_some(body)
+}
+
+/// Register a saved request's binary body so a later send finds the
+/// captured bytes. Nothing happens when there is none, or when the bytes
+/// no longer match the text (the file was edited by hand).
+fn remember_saved_request_body(request: &str, body_b64: Option<&str>) {
+    let Some(body) = saved_request_body(request, body_b64) else {
+        return;
+    };
+    let Some(head_end) = request.find("\r\n\r\n") else {
+        return;
+    };
+    let raw = [&request.as_bytes()[..head_end + 4], body.as_slice()].concat();
+    crate::util::remember_binary_body(&raw);
+}
+
 impl ProjectRepeater {
     /// `request_body_b64` for a tab's editor text: the captured body bytes
     /// when the text is their lossy view, else `None`.
@@ -446,21 +475,7 @@ impl ProjectRepeater {
     /// tab has none, or when the bytes no longer match the text (the file
     /// was edited by hand).
     pub fn restore_request_body(&self) {
-        let Some(body) = self
-            .request_body_b64
-            .as_deref()
-            .and_then(|b| crate::util::b64_decode(b).ok())
-        else {
-            return;
-        };
-        let Some(head_end) = self.request.find("\r\n\r\n") else {
-            return;
-        };
-        if String::from_utf8_lossy(&body) != self.request[head_end + 4..] {
-            return;
-        }
-        let raw = [&self.request.as_bytes()[..head_end + 4], body.as_slice()].concat();
-        crate::util::remember_binary_body(&raw);
+        remember_saved_request_body(&self.request, self.request_body_b64.as_deref());
     }
 
     /// `response` and `response_b64` for raw response bytes.
@@ -485,6 +500,19 @@ impl ProjectRepeaterHistory {
         self.response
             .as_deref()
             .map(|r| decode_message(r, self.response_b64.as_deref()))
+    }
+
+    /// The entry's own saved body bytes, exact when base64 was stored and
+    /// the bytes still match `request`'s body text. Two entries can read
+    /// the same lossy text and hold different bodies, so a restore keeps
+    /// them on the entry instead of a text lookup.
+    pub fn request_body(&self) -> Option<Vec<u8>> {
+        saved_request_body(&self.request, self.request_body_b64.as_deref())
+    }
+
+    /// Make navigating to this entry send its captured binary body again.
+    pub fn restore_request_body(&self) {
+        remember_saved_request_body(&self.request, self.request_body_b64.as_deref());
     }
 }
 
@@ -749,6 +777,13 @@ pub struct ProjectIntruder {
     /// None in older files: the attack settings keep their defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<crate::intruder_run::AttackSettings>,
+    /// The finished or running attack's own settings (`RunState::settings`),
+    /// captured when the attack ran. Distinct from `settings`, which is the
+    /// editor: restored rows are labeled from this copy, so editing grep
+    /// items after the attack does not relabel them. None in older files,
+    /// which then label restored rows from the editor settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_settings: Option<crate::intruder_run::AttackSettings>,
     /// Extension payload processors applied, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extension_processors: Vec<String>,
@@ -769,6 +804,7 @@ impl Default for ProjectIntruder {
             results: Vec::new(),
             sources: Vec::new(),
             settings: None,
+            run_settings: None,
             extension_processors: Vec::new(),
             update_host: None,
         }
@@ -2596,6 +2632,7 @@ mod tests {
                     response: Some("HTTP/1.1 200 OK\r\n\r\nok".into()),
                     response_b64: None,
                     status: "200 OK".into(),
+                    request_body_b64: None,
                 }],
             }],
             repeater_groups: Vec::new(),
@@ -3343,6 +3380,41 @@ mod tests {
         assert!(ProjectRepeater::encode_request_body("POST / HTTP/1.1\r\n\r\nplain").is_none());
         let old: ProjectRepeater = serde_json::from_str(
             r#"{"name":"1","host":"h","port":80,"request":"GET / HTTP/1.1\r\n\r\n","response":null,"result_line":""}"#,
+        )
+        .unwrap();
+        assert!(old.request_body_b64.is_none());
+        old.restore_request_body();
+    }
+
+    /// A Repeater history entry keeps a binary request body the same way the
+    /// live tab does, and an older entry without the field still loads.
+    #[test]
+    fn repeater_history_keeps_a_binary_request_body_and_old_entries_load() {
+        let body = [0xff, 0xfe];
+        let head = "POST /hist-core HTTP/1.1\r\nHost: h\r\n\r\n";
+        let raw = [head.as_bytes(), &body].concat();
+        crate::util::remember_binary_body(&raw);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let entry = ProjectRepeaterHistory {
+            request: text.clone(),
+            response: None,
+            response_b64: None,
+            status: "200".into(),
+            request_body_b64: ProjectRepeater::encode_request_body(&text),
+        };
+        assert!(entry.request_body_b64.is_some());
+        let json = serde_json::to_string(&entry).unwrap();
+        // Same lossy text, different bytes: the registry now holds the other
+        // body, as a restart would have emptied it.
+        let other = [head.as_bytes(), &[0xfd, 0xfc]].concat();
+        assert_eq!(String::from_utf8_lossy(&other), text);
+        crate::util::remember_binary_body(&other);
+        assert_eq!(crate::util::restore_binary_body(text.as_bytes()), other);
+        let back: ProjectRepeaterHistory = serde_json::from_str(&json).unwrap();
+        back.restore_request_body();
+        assert_eq!(crate::util::restore_binary_body(text.as_bytes()), raw);
+        let old: ProjectRepeaterHistory = serde_json::from_str(
+            r#"{"request":"GET / HTTP/1.1\r\n\r\n","response":null,"status":"200"}"#,
         )
         .unwrap();
         assert!(old.request_body_b64.is_none());
@@ -4108,6 +4180,7 @@ mod intruder_settings_tests {
             r#"{"attack":"sniper","host":"","port":443,"base_request":"","payload_sets":["a"]}"#;
         let i: ProjectIntruder = serde_json::from_str(old).unwrap_or_else(|e| panic!("{e}"));
         assert!(i.sources.is_empty() && i.settings.is_none() && i.update_host.is_none());
+        assert!(i.run_settings.is_none());
     }
 
     #[test]

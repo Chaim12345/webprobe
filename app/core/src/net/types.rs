@@ -376,6 +376,19 @@ pub struct RepResponseSource {
     pub service: webprobe_support::ext::HttpService,
 }
 
+/// One sent request in a tab's history (the < > buttons).
+#[derive(Clone)]
+pub struct RepHistoryEntry {
+    pub request: String,
+    pub response: Option<Vec<u8>>,
+    pub status: String,
+    /// AR-09: this entry's own body bytes when `request`'s body is a lossy
+    /// text view of a binary body. Two entries can read the same text and
+    /// hold different bodies (`ff` and `fe` are both U+FFFD), so saving or
+    /// sending by the text alone can store or replay another entry's bytes.
+    pub request_body: Option<Vec<u8>>,
+}
+
 pub struct RepTab {
     /// Stable identity: sends route by it, never by the (display) name.
     pub id: u64,
@@ -386,9 +399,9 @@ pub struct RepTab {
     pub request: String,
     pub response: Option<Vec<u8>>,
     pub result_line: String,
-    /// Burp's per-tab history: every sent (request, response, status line),
-    /// stepped through with the < > buttons.
-    pub history: Vec<(String, Option<Vec<u8>>, String)>,
+    /// Burp's per-tab history: every sent request, response and status
+    /// line, stepped through with the < > buttons.
+    pub history: Vec<RepHistoryEntry>,
     /// Position in `history` being shown (len = the live, editable item).
     pub hist_pos: usize,
     /// Parallel to history; kept separate from the editable request so a
