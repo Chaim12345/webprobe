@@ -3943,6 +3943,7 @@ mod tests {
             result_line: "Done".into(),
             response_b64: None,
             request_body_b64: None,
+            history: Vec::new(),
         };
         let d = crate::project::ProjectData {
             repeaters: vec![
