@@ -135,6 +135,31 @@ impl OobState {
         self.wanted.load(Ordering::SeqCst)
     }
 
+    /// Block until a pool change is signalled ([`OobState::want`], a refill,
+    /// [`OobState::stock`], or the supplier flag) or `timeout` elapses.
+    ///
+    /// `stop` is read while the wait mutex is held. A shutdown that stores
+    /// `true` and then signals cannot slip between the check and the wait:
+    /// either the flag is already set here, or this thread is inside the
+    /// wait and the signal wakes it. Callers wait with this instead of
+    /// sleeping, so a scan's `want(true)` refills on the next wake.
+    pub fn wait_for_wake(&self, timeout: Duration, stop: &AtomicBool) {
+        let guard = self
+            .changed
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let (guard, _) = self
+            .changed
+            .1
+            .wait_timeout(guard, timeout)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(guard);
+    }
+
     /// Top the pool up to `high` with `mint` when it is below `low`.
     /// Below `low`, or below what a waiting `take` needs, the pool is
     /// stocked up to the larger of `high` and that need.
@@ -148,6 +173,20 @@ impl OobState {
             }
             drop(pool);
             self.signal();
+        }
+    }
+
+    /// How many payloads [`OobState::refill`] would mint right now.
+    ///
+    /// A supplier uses this to build the payloads before taking the pool
+    /// lock, so minting (and any lock it needs) is not nested under the pool.
+    pub fn refill_count(&self, low: usize, high: usize) -> usize {
+        let need = self.demand.load(Ordering::SeqCst);
+        let len = self.pool_len();
+        if len < low || len < need {
+            high.max(need).saturating_sub(len)
+        } else {
+            0
         }
     }
 

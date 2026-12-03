@@ -21,7 +21,9 @@
 //!         match and replace, session rules, upstream proxies, scanner
 //!         settings) and the run adds to its history and issues; what the
 //!         desktop app keeps there (Repeater tabs, Organizer) is saved back
-//!         untouched. Options on the command line win over the project's.
+//!         untouched. `--scan-concurrency`, `--speed` and `--config-file`
+//!         apply to this run and are not written back into the project,
+//!         and neither is a client certificate used for the run.
 //!
 //!         --client-cert HOST=CERT.pem[,KEY.pem] (proxy and scan,
 //!         repeatable): the client TLS certificate for hosts matching HOST
@@ -29,8 +31,10 @@
 //!
 //!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
-//!         Audit the given URLs (crawl first with --crawl) and print every
-//!         issue as one JSON object per line. --report also writes Burp's
+//!         Audit the given URLs (crawl first with --crawl) and print each
+//!         issue this run found as one JSON object per line. Issues already
+//!         stored in an opened project are not printed. `--https` sends
+//!         every `--request` file over TLS. --report also writes Burp's
 //!         HTML report or XML issue export, by the file's extension.
 //!
 //! Burp's command line flags (R-15), accepted before or after the
@@ -42,7 +46,7 @@
 //!
 //! Only point it at hosts you are authorised to test.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -311,6 +315,22 @@ fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
     }
 }
 
+/// Issues `scan` prints. Ids already stored in the opened project are left
+/// out, so a saved project does not dump its history into the scan log.
+/// With no opened project every issue is from this run.
+fn issues_found_this_run<'a>(
+    issues: &'a [scan::ScanIssue],
+    opened: Option<&project::ProjectData>,
+) -> Vec<&'a scan::ScanIssue> {
+    let stored: HashSet<u64> = opened
+        .map(|data| data.issues.iter().map(|issue| issue.id).collect())
+        .unwrap_or_default();
+    issues
+        .iter()
+        .filter(|issue| !stored.contains(&issue.id))
+        .collect()
+}
+
 fn issue_json(i: &scan::ScanIssue) -> String {
     serde_json::json!({
         "name": i.name,
@@ -372,6 +392,9 @@ fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::Pro
     }
     match project::load(file) {
         Ok(data) => {
+            // The port is --port, a headless proxy never holds a message,
+            // and unfinished tasks stay in the file: listeners, interception
+            // and those tasks are not restored.
             project::apply_engine_settings(shared, &data);
             project::apply_engine_content(shared, &data);
             eprintln!(
@@ -749,7 +772,8 @@ fn scan_urls(mut args: Vec<String>) {
         Some(_) => usage(),
     };
     // Whole requests to audit as written (a POST, a JSON body, a session
-    // cookie), beside or instead of URLs. --https sends them over TLS.
+    // cookie), beside or instead of URLs. --https sends every --request
+    // file over TLS.
     let mut request_files = Vec::new();
     while let Some(path) = take_opt(&mut args, "--request") {
         request_files.push(path);
@@ -822,12 +846,13 @@ fn scan_urls(mut args: Vec<String>) {
         pump.finish(Duration::from_secs(collaborator_wait));
     }
     let issues = shared.issues.lock().clone();
-    for i in &issues {
+    let found = issues_found_this_run(&issues, opened.as_ref());
+    for i in &found {
         println!("{}", issue_json(i));
     }
     eprintln!(
         "{} issue(s) in {:.1} s",
-        issues.len(),
+        found.len(),
         started.elapsed().as_secs_f32()
     );
     if let Some(path) = &project_file {
@@ -1068,5 +1093,134 @@ mod tests {
         let mut args = strings(&["--project", "a", "--project", "b", "--project-file", "c"]);
         assert_eq!(take_project_file(&mut args).as_deref(), Some("c"));
         assert!(args.is_empty());
+    }
+
+    fn stored_issue(name: &str, id: u64) -> project::ProjectIssue {
+        project::ProjectIssue {
+            id,
+            severity: "high".into(),
+            name: name.into(),
+            host: "old.test".into(),
+            path: "/was".into(),
+            detail: "already in the file".into(),
+            false_positive: false,
+            confidence: "Firm".into(),
+            timestamp: 1,
+            type_id: 1,
+            evidence: Vec::new(),
+            ident: String::new(),
+        }
+    }
+
+    /// `scan --project` prints issues this run recorded. An issue the opened
+    /// project already held is not among the lines the scan log prints, and
+    /// it is still in the file afterwards.
+    #[test]
+    fn scan_print_skips_issues_already_in_the_opened_project() {
+        let dir =
+            std::env::temp_dir().join(format!("webprobe-509-scan-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opened.webprobe");
+        let mut data = project::ProjectData::default();
+        data.issues.push(stored_issue("Old stored issue", 4));
+        project::save(&path, &data).unwrap();
+
+        let shared = net::Shared::in_memory();
+        let path_str = path.to_str().unwrap();
+        let opened = open_project(&shared, Some(path_str)).expect("project opens");
+        let before = shared.issues.lock().clone();
+        let lines: Vec<String> = issues_found_this_run(&before, Some(&opened))
+            .into_iter()
+            .map(issue_json)
+            .collect();
+        assert!(
+            lines.is_empty(),
+            "a scan that found nothing new printed the stored issue: {lines:?}"
+        );
+
+        scan::add_issues(
+            &shared,
+            vec![scan::ScanIssue {
+                name: "Found this run".into(),
+                host: "new.test".into(),
+                path: "/now".into(),
+                sev: "low".into(),
+                ..Default::default()
+            }],
+        );
+        let after = shared.issues.lock().clone();
+        let lines: Vec<String> = issues_found_this_run(&after, Some(&opened))
+            .into_iter()
+            .map(issue_json)
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("Found this run"), "{lines:?}");
+        assert!(!lines[0].contains("Old stored issue"), "{lines:?}");
+        // With no opened project the filter keeps every issue on the list.
+        assert_eq!(issues_found_this_run(&after, None).len(), after.len());
+
+        save_project(&shared, path_str, Some(opened)).unwrap();
+        let saved = project::load(&path).unwrap();
+        let names: Vec<&str> = saved
+            .issues
+            .iter()
+            .map(|issue| issue.name.as_str())
+            .collect();
+        assert_eq!(names, ["Old stored issue", "Found this run"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--scan-concurrency`, `--speed` and `--config-file` change the run.
+    /// Saving writes the project's scanner settings back, not those
+    /// overrides, and a client certificate used for the run stays out of
+    /// the file.
+    #[test]
+    fn run_flags_are_not_written_back_into_the_project() {
+        let dir = std::env::temp_dir().join(format!("webprobe-509-flags-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opened.webprobe");
+        let mut data = project::ProjectData::default();
+        data.scanner.speed = 2;
+        data.scanner.concurrency = Some(4);
+        project::save(&path, &data).unwrap();
+
+        let shared = net::Shared::in_memory();
+        let path_str = path.to_str().unwrap();
+        let opened = open_project(&shared, Some(path_str)).expect("project opens");
+        // The same stores `scan` and `proxy` do for the two flags, after open.
+        shared.scan_cfg.concurrency.store(9, Ordering::SeqCst);
+        shared.scan_cfg.speed.store(0, Ordering::SeqCst);
+        let config = dir.join("scan.json");
+        std::fs::write(
+            &config,
+            r#"{"scanner":{"javascript_analysis":{"use_static_analysis":true}}}"#,
+        )
+        .unwrap();
+        let mut args = strings(&["--config-file", config.to_str().unwrap()]);
+        let flags = take_burp_flags(&mut args);
+        let (_listener, _http, _api, configs) = load_burp_configs(&flags);
+        apply_scan_configs(&shared, &configs);
+        shared.egress.client_certs.lock().push(net::ClientCertRule {
+            host_pattern: "mtls.test".into(),
+            cert_pem: "CERT-NOT-SAVED".into(),
+            key_pem: "KEY-NOT-SAVED".into(),
+        });
+        assert_eq!(shared.scan_cfg.concurrency.load(Ordering::SeqCst), 9);
+        assert_eq!(shared.scan_cfg.speed.load(Ordering::SeqCst), 0);
+        assert!(
+            webprobe_core::scan_config::shared_config(&shared)
+                .lock()
+                .static_js
+        );
+
+        save_project(&shared, path_str, Some(opened)).unwrap();
+        let saved = project::load(&path).unwrap();
+        assert_eq!(saved.scanner.speed, 2);
+        assert_eq!(saved.scanner.concurrency, Some(4));
+        assert!(!saved.scanner.static_js_analysis);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("CERT-NOT-SAVED"), "{text}");
+        assert!(!text.contains("KEY-NOT-SAVED"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -414,6 +414,25 @@ pub struct ProjectMacro {
     pub request: String,
 }
 
+/// One entry of a Repeater tab's history (the < > buttons): the request as
+/// it was sent, its response and the status line (issue #508; Burp keeps
+/// this across a restart).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProjectRepeaterHistory {
+    pub request: String,
+    pub response: Option<String>,
+    /// The exact response bytes (base64) when they are not UTF-8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_b64: Option<String>,
+    pub status: String,
+    /// The exact request body bytes (base64) when `request` holds only a
+    /// lossy text view of a captured binary body. Restored on load, so
+    /// navigating the tab's history and sending replays the captured bytes.
+    /// Absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_b64: Option<String>,
+}
+
 /// One Repeater tab.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectRepeater {
@@ -435,6 +454,33 @@ pub struct ProjectRepeater {
     /// so the tab still sends the captured bytes after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_body_b64: Option<String>,
+    /// The tab's sent history, oldest first. Absent in older files, whose
+    /// tabs come back without history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<ProjectRepeaterHistory>,
+}
+
+/// The saved body bytes when they are the lossy source of `request`'s
+/// body text and still match it; `None` when there is none, or when the
+/// bytes no longer match the text (the file was edited by hand).
+fn saved_request_body(request: &str, body_b64: Option<&str>) -> Option<Vec<u8>> {
+    let body = crate::util::b64_decode(body_b64?).ok()?;
+    let head_end = request.find("\r\n\r\n")?;
+    (String::from_utf8_lossy(&body) == request[head_end + 4..]).then_some(body)
+}
+
+/// Register a saved request's binary body so a later send finds the
+/// captured bytes. Nothing happens when there is none, or when the bytes
+/// no longer match the text (the file was edited by hand).
+fn remember_saved_request_body(request: &str, body_b64: Option<&str>) {
+    let Some(body) = saved_request_body(request, body_b64) else {
+        return;
+    };
+    let Some(head_end) = request.find("\r\n\r\n") else {
+        return;
+    };
+    let raw = [&request.as_bytes()[..head_end + 4], body.as_slice()].concat();
+    crate::util::remember_binary_body(&raw);
 }
 
 impl ProjectRepeater {
@@ -449,21 +495,7 @@ impl ProjectRepeater {
     /// tab has none, or when the bytes no longer match the text (the file
     /// was edited by hand).
     pub fn restore_request_body(&self) {
-        let Some(body) = self
-            .request_body_b64
-            .as_deref()
-            .and_then(|b| crate::util::b64_decode(b).ok())
-        else {
-            return;
-        };
-        let Some(head_end) = self.request.find("\r\n\r\n") else {
-            return;
-        };
-        if String::from_utf8_lossy(&body) != self.request[head_end + 4..] {
-            return;
-        }
-        let raw = [&self.request.as_bytes()[..head_end + 4], body.as_slice()].concat();
-        crate::util::remember_binary_body(&raw);
+        remember_saved_request_body(&self.request, self.request_body_b64.as_deref());
     }
 
     /// `response` and `response_b64` for raw response bytes.
@@ -479,6 +511,28 @@ impl ProjectRepeater {
         self.response
             .as_deref()
             .map(|r| decode_message(r, self.response_b64.as_deref()))
+    }
+}
+
+impl ProjectRepeaterHistory {
+    /// The saved response bytes, exact when base64 was stored.
+    pub fn response_bytes(&self) -> Option<Vec<u8>> {
+        self.response
+            .as_deref()
+            .map(|r| decode_message(r, self.response_b64.as_deref()))
+    }
+
+    /// The entry's own saved body bytes, exact when base64 was stored and
+    /// the bytes still match `request`'s body text. Two entries can read
+    /// the same lossy text and hold different bodies, so a restore keeps
+    /// them on the entry instead of a text lookup.
+    pub fn request_body(&self) -> Option<Vec<u8>> {
+        saved_request_body(&self.request, self.request_body_b64.as_deref())
+    }
+
+    /// Make navigating to this entry send its captured binary body again.
+    pub fn restore_request_body(&self) {
+        remember_saved_request_body(&self.request, self.request_body_b64.as_deref());
     }
 }
 
@@ -643,6 +697,15 @@ pub struct ProjectLoggerEntry {
     pub resp_len: usize,
     #[serde(default)]
     pub mime: String,
+    /// Lowercase tool the row came from (`proxy`, `repeater`, ...). Empty
+    /// in older files: the restored rows take it from `tool` (issue #508).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// The proxy history item a proxy row mirrors; its messages are read
+    /// from there when the row is selected. Absent for tool rows and in
+    /// older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hist_id: Option<u64>,
 }
 
 /// One Organizer item: a request the user pinned for later.
@@ -678,14 +741,35 @@ pub struct ProjectOrganizerCollection {
     pub description: String,
 }
 
-/// One Intruder result row.
+/// One Intruder result row, exactly as the results window shows it, so a
+/// reopened project brings the finished attack's rows back (issue #508).
+/// Files from before results were saved never hold any, so there is no
+/// legacy shape to keep.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectIntruderResult {
-    pub payload: String,
+    /// 1-based request number in matrix order (column "Request").
+    pub number: usize,
+    /// The payload in each position; `None` = the position kept its text.
+    pub payloads: Vec<Option<String>>,
     pub status: String,
     pub length: usize,
-    pub request: String,
-    pub response: Option<String>,
+    /// Round-trip time in milliseconds.
+    pub ms: u64,
+    /// No response from the single send attempt; the origin may have
+    /// processed it.
+    pub error: bool,
+    pub attempts: u32,
+    /// The request bytes, base64 (a body can be binary).
+    pub request_b64: String,
+    /// The response bytes, base64; absent when none came back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_b64: Option<String>,
+    /// Grep - Match verdict per item.
+    pub matches: Vec<bool>,
+    /// Grep - Extract capture per item.
+    pub extracts: Vec<Option<String>>,
+    /// Payload-reflection verdict per position.
+    pub reflected: Vec<bool>,
 }
 
 /// Intruder configuration and results as persisted with the project.
@@ -713,6 +797,13 @@ pub struct ProjectIntruder {
     /// None in older files: the attack settings keep their defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<crate::intruder_run::AttackSettings>,
+    /// The finished or running attack's own settings (`RunState::settings`),
+    /// captured when the attack ran. Distinct from `settings`, which is the
+    /// editor: restored rows are labeled from this copy, so editing grep
+    /// items after the attack does not relabel them. None in older files,
+    /// which then label restored rows from the editor settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_settings: Option<crate::intruder_run::AttackSettings>,
     /// Extension payload processors applied, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extension_processors: Vec<String>,
@@ -733,6 +824,7 @@ impl Default for ProjectIntruder {
             results: Vec::new(),
             sources: Vec::new(),
             settings: None,
+            run_settings: None,
             extension_processors: Vec::new(),
             update_host: None,
         }
@@ -744,6 +836,9 @@ impl Default for ProjectIntruder {
 pub struct ProjectDecoderStep {
     pub input: String,
     pub output: String,
+    /// Whether the step's stage showed hex. False in older files.
+    #[serde(default)]
+    pub hex: bool,
 }
 
 /// Decoder pane state: current input, latest output and the step history.
@@ -1179,6 +1274,16 @@ impl ProjectCookieJar {
     }
 }
 
+/// Repeater's send options (issue #508). They are global in WebProbe (Burp
+/// keeps them per tab); `follow` is the index into `FollowMode::ALL`
+/// (0 never, 1 on-site, 2 in-scope, 3 always).
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct ProjectRepeaterOptions {
+    pub update_cl: bool,
+    pub follow: u8,
+    pub process_cookies: bool,
+}
+
 /// Everything the application persists in a project file.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectData {
@@ -1264,6 +1369,10 @@ pub struct ProjectData {
     /// Montoya extensions' `extensionData()`, by extension (jar path).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extension_data: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Repeater's send options; absent in older files, which keep their
+    /// defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeater_options: Option<ProjectRepeaterOptions>,
 }
 
 fn default_listener_port() -> u16 {
@@ -1308,6 +1417,7 @@ impl Default for ProjectData {
             layout: ProjectLayout::default(),
             editors: ProjectEditors::default(),
             ca_fingerprint: None,
+            repeater_options: None,
         }
     }
 }
@@ -1497,6 +1607,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
         tasks: settings.tasks.clone(),
+        repeater_options: settings.repeater_options,
         ..current.clone()
     }
 }
@@ -2067,12 +2178,20 @@ pub fn recount_ids(shared: &crate::net::Shared) {
         .ids
         .next_issue
         .fetch_max(issue_max + 1, Ordering::SeqCst);
-    let ws_max = shared
-        .ws
-        .history
-        .with_rows(|rows| rows.iter().map(|w| w.id).max())
-        .unwrap_or(0);
+    let (ws_max, socket_max) = shared.ws.history.with_rows(|rows| {
+        (
+            rows.iter().map(|w| w.id).max().unwrap_or(0),
+            rows.iter().map(|w| w.socket).max().unwrap_or(0),
+        )
+    });
     shared.ws.next_id.fetch_max(ws_max + 1, Ordering::SeqCst);
+    // A restored handshake row still names its connection. A new connection
+    // must not reuse that socket id, or the history would attach the new
+    // URL to the old row.
+    shared
+        .ws
+        .next_socket
+        .fetch_max(socket_max + 1, Ordering::SeqCst);
 }
 
 pub fn export_json(data: &ProjectData) -> Result<String, ProjectError> {
@@ -2346,6 +2465,13 @@ mod tests {
                 result_line: "200 OK".into(),
                 response_b64: None,
                 request_body_b64: None,
+                history: vec![ProjectRepeaterHistory {
+                    request: "GET /first HTTP/1.1\r\n\r\n".into(),
+                    response: Some("HTTP/1.1 200 OK\r\n\r\nok".into()),
+                    response_b64: None,
+                    status: "200 OK".into(),
+                    request_body_b64: None,
+                }],
             }],
             repeater_groups: Vec::new(),
             issues: vec![ProjectIssue {
@@ -2403,6 +2529,8 @@ mod tests {
                 req_len: 30,
                 resp_len: 27,
                 mime: "JSON".into(),
+                source: "proxy".into(),
+                hist_id: Some(7),
             }],
             organizer: vec![ProjectOrganizerItem {
                 id: 19,
@@ -2426,11 +2554,18 @@ mod tests {
                 base_request: "GET /?a=§1§&b=§2§ HTTP/1.1\r\n\r\n".into(),
                 payload_sets: vec!["x\ny".into(), "1\n2".into()],
                 results: vec![ProjectIntruderResult {
-                    payload: "x,1".into(),
+                    number: 1,
+                    payloads: vec![Some("x".into()), Some("1".into())],
                     status: "200".into(),
                     length: 1234,
-                    request: "GET /?a=x&b=1 HTTP/1.1\r\n\r\n".into(),
-                    response: Some("HTTP/1.1 200 OK\r\n\r\n".into()),
+                    ms: 42,
+                    error: false,
+                    attempts: 1,
+                    request_b64: "R0VUIC8/YT14JmI9MSBIVFRQLzEuMQ0KDQo=".into(),
+                    response_b64: Some("SFRUUC8xLjEgMjAwIE9LDQoNCg==".into()),
+                    matches: vec![true],
+                    extracts: vec![None],
+                    reflected: vec![true, false],
                 }],
                 ..Default::default()
             },
@@ -2440,6 +2575,7 @@ mod tests {
                 steps: vec![ProjectDecoderStep {
                     input: "aGVsbG8=".into(),
                     output: "hello".into(),
+                    hex: false,
                 }],
             },
             target: vec![ProjectTargetItem {
@@ -2571,6 +2707,11 @@ mod tests {
                 sequencer_manual: "tok1\ntok2".into(),
             },
             ca_fingerprint: Some("AB:CD".into()),
+            repeater_options: Some(ProjectRepeaterOptions {
+                update_cl: false,
+                follow: 2,
+                process_cookies: true,
+            }),
         }
     }
 
@@ -2608,6 +2749,34 @@ mod tests {
         );
         assert_eq!(loaded.version, PROJECT_VERSION);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Issue #508: a file written before tab history, the Logger row's
+    /// tool/source link, the Decoder step's hex flag, saved Intruder
+    /// results and Repeater options existed still loads, with defaults.
+    #[test]
+    fn older_project_loads_without_the_issue_508_fields() {
+        let mut v = serde_json::to_value(sample()).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        obj["repeaters"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("history");
+        obj["logger"][0].as_object_mut().unwrap().remove("source");
+        obj["logger"][0].as_object_mut().unwrap().remove("hist_id");
+        obj["decoder"]["steps"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("hex");
+        obj["intruder"].as_object_mut().unwrap().remove("results");
+        obj.remove("repeater_options");
+        let d = import_json(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert!(d.repeaters[0].history.is_empty());
+        assert_eq!(d.logger[0].source, "");
+        assert_eq!(d.logger[0].hist_id, None);
+        assert!(!d.decoder.steps[0].hex);
+        assert!(d.intruder.results.is_empty());
+        assert!(d.repeater_options.is_none());
     }
 
     /// J-01: a file written before the scanner / proxy / tasks / layout /
@@ -2967,6 +3136,7 @@ mod tests {
             result_line: String::new(),
             response_b64: None,
             request_body_b64: ProjectRepeater::encode_request_body(&text),
+            history: Vec::new(),
         };
         assert!(tab.request_body_b64.is_some());
         let json = serde_json::to_string(&tab).unwrap();
@@ -2987,6 +3157,41 @@ mod tests {
         assert!(ProjectRepeater::encode_request_body("POST / HTTP/1.1\r\n\r\nplain").is_none());
         let old: ProjectRepeater = serde_json::from_str(
             r#"{"name":"1","host":"h","port":80,"request":"GET / HTTP/1.1\r\n\r\n","response":null,"result_line":""}"#,
+        )
+        .unwrap();
+        assert!(old.request_body_b64.is_none());
+        old.restore_request_body();
+    }
+
+    /// A Repeater history entry keeps a binary request body the same way the
+    /// live tab does, and an older entry without the field still loads.
+    #[test]
+    fn repeater_history_keeps_a_binary_request_body_and_old_entries_load() {
+        let body = [0xff, 0xfe];
+        let head = "POST /hist-core HTTP/1.1\r\nHost: h\r\n\r\n";
+        let raw = [head.as_bytes(), &body].concat();
+        crate::util::remember_binary_body(&raw);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let entry = ProjectRepeaterHistory {
+            request: text.clone(),
+            response: None,
+            response_b64: None,
+            status: "200".into(),
+            request_body_b64: ProjectRepeater::encode_request_body(&text),
+        };
+        assert!(entry.request_body_b64.is_some());
+        let json = serde_json::to_string(&entry).unwrap();
+        // Same lossy text, different bytes: the registry now holds the other
+        // body, as a restart would have emptied it.
+        let other = [head.as_bytes(), &[0xfd, 0xfc]].concat();
+        assert_eq!(String::from_utf8_lossy(&other), text);
+        crate::util::remember_binary_body(&other);
+        assert_eq!(crate::util::restore_binary_body(text.as_bytes()), other);
+        let back: ProjectRepeaterHistory = serde_json::from_str(&json).unwrap();
+        back.restore_request_body();
+        assert_eq!(crate::util::restore_binary_body(text.as_bytes()), raw);
+        let old: ProjectRepeaterHistory = serde_json::from_str(
+            r#"{"request":"GET / HTTP/1.1\r\n\r\n","response":null,"status":"200"}"#,
         )
         .unwrap();
         assert!(old.request_body_b64.is_none());
@@ -3059,6 +3264,7 @@ mod tests {
             result_line: String::new(),
             response_b64,
             request_body_b64: None,
+            history: Vec::new(),
         };
         let back: ProjectRepeater =
             serde_json::from_str(&serde_json::to_string(&tab).unwrap()).unwrap();
@@ -3576,6 +3782,7 @@ mod engine_restore_tests {
                 result_line: String::new(),
                 response_b64: None,
                 request_body_b64: None,
+                history: Vec::new(),
             }],
             ..Default::default()
         };
@@ -3750,6 +3957,7 @@ mod intruder_settings_tests {
             r#"{"attack":"sniper","host":"","port":443,"base_request":"","payload_sets":["a"]}"#;
         let i: ProjectIntruder = serde_json::from_str(old).unwrap_or_else(|e| panic!("{e}"));
         assert!(i.sources.is_empty() && i.settings.is_none() && i.update_host.is_none());
+        assert!(i.run_settings.is_none());
     }
 
     #[test]

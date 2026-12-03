@@ -885,7 +885,7 @@ mod save_restore_tests {
                 .lock()
                 .disabled_insertion
                 .insert("cookie".into());
-            app.collab_state.set_poll_secs(9);
+            app.collab_state.lock().set_poll_secs(9);
             save_project(&mut app, true).unwrap();
             let saved = project::load(std::path::Path::new(&app.proj.path)).unwrap();
             assert_eq!(
@@ -907,7 +907,7 @@ mod save_restore_tests {
             let _ = tx.send((
                 cfg.disabled_checks.contains("xss"),
                 cfg.disabled_insertion.contains("cookie"),
-                fresh.collab_state.poll_secs(),
+                fresh.collab_state.lock().poll_secs(),
                 fresh.proj.status.clone(),
             ));
         });
@@ -1081,6 +1081,453 @@ mod save_restore_tests {
             (Some(0), 2, "token=(\\w+)", 0)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #508: a save/restore round trip keeps the Repeater tab's
+    /// < > history, the Logger rows' tool and history link, the Decoder's
+    /// conversion stages, the Intruder attack's rows and Repeater's send
+    /// options.
+    #[test]
+    fn repeater_history_logger_source_decoder_and_intruder_rows_round_trip() {
+        use std::sync::Arc;
+        use webprobe_core::intruder::AttackType;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.shared.repeaters.lock().clear();
+        app.shared.repeaters.lock().push(net::RepTab {
+            id: 1,
+            name: "tab".into(),
+            host: "h.test".into(),
+            port: 80,
+            https: false,
+            request: "GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+            result_line: "200 OK".into(),
+            history: vec![
+                net::RepHistoryEntry {
+                    request: "GET /1 HTTP/1.1\r\n\r\n".into(),
+                    response: Some(b"HTTP/1.1 200\r\n\r\n".to_vec()),
+                    status: "200".into(),
+                    request_body: None,
+                },
+                net::RepHistoryEntry {
+                    request: "GET /2 HTTP/1.1\r\n\r\n".into(),
+                    response: None,
+                    status: "000".into(),
+                    request_body: None,
+                },
+            ],
+            hist_pos: 2,
+            response_sources: Vec::new(),
+            ws: None,
+        });
+        app.shared.push_history(net::HistEntry {
+            id: 5,
+            host: "h.test".into(),
+            ..Default::default()
+        });
+        app.log.logger.push(crate::logger::LogEntry {
+            tool: "Proxy".into(),
+            source: "proxy".into(),
+            hist_id: Some(5),
+            host: "h.test".into(),
+            ..Default::default()
+        });
+        app.log.logger.push(crate::logger::LogEntry {
+            tool: "Repeater".into(),
+            host: "h.test".into(),
+            ..Default::default()
+        });
+        app.decoder.input = "a".into();
+        app.decoder.chain = vec![("b".into(), true), ("c".into(), false)];
+        // A finished attack's one row, as the results window would show it.
+        let run = webprobe_core::intruder_run::RunState::restored(
+            webprobe_core::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\n\r\n").unwrap(),
+            AttackType::Sniper,
+            ("h.test".into(), 80, false),
+            Default::default(),
+            Vec::new(),
+        );
+        run.rows
+            .lock()
+            .push(Arc::new(webprobe_core::intruder_run::ResultRow {
+                number: 1,
+                payloads: vec![Some("x".into())],
+                status: "200".into(),
+                length: 21,
+                ms: 5,
+                error: false,
+                attempts: 1,
+                request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                matches: vec![true],
+                extracts: vec![None],
+                reflected: vec![false],
+            }));
+        app.intr.x.run = Some(run);
+        app.intr.target = "http://h.test:80".into();
+        app.repeater.update_cl = false;
+        app.rops.follow = crate::repeater_ops::FollowMode::Always;
+        app.rops.process_cookies = true;
+
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+
+        let reps = fresh.shared.repeaters.lock();
+        assert_eq!(reps.len(), 1);
+        assert_eq!(reps[0].history.len(), 2, "tab history restored");
+        assert_eq!(reps[0].hist_pos, 2, "the live item is shown");
+        assert_eq!(reps[0].history[0].request, "GET /1 HTTP/1.1\r\n\r\n");
+        assert_eq!(
+            reps[0].history[0].response.as_deref(),
+            Some(&b"HTTP/1.1 200\r\n\r\n"[..])
+        );
+        assert!(reps[0].history[1].response.is_none());
+        drop(reps);
+        let logger = &fresh.log.logger.entries;
+        assert_eq!(logger[0].source, "proxy");
+        assert_eq!(logger[0].hist_id, Some(5));
+        assert_eq!(logger[1].source, "repeater", "derived from the tool");
+        assert_eq!(
+            fresh.decoder.chain,
+            vec![("b".into(), true), ("c".into(), false)]
+        );
+        let run = fresh
+            .intr
+            .x
+            .run
+            .as_ref()
+            .expect("saved attack results restored");
+        assert!(!run.is_running(), "the restored attack is finished");
+        let rows = run.snapshot_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].payload_text(), "x");
+        assert_eq!(rows[0].status, "200");
+        assert_eq!(
+            rows[0].response.as_deref(),
+            Some(&b"HTTP/1.1 200 OK\r\n\r\n"[..])
+        );
+        assert!(!fresh.repeater.update_cl);
+        assert_eq!(fresh.rops.follow, crate::repeater_ops::FollowMode::Always);
+        assert!(fresh.rops.process_cookies);
+    }
+
+    /// Issue #518: an older project, or Restore defaults, carries no Repeater
+    /// send options. Opening it must put follow mode and cookie processing
+    /// back to the new-app defaults instead of keeping the previous project.
+    #[test]
+    fn legacy_project_resets_repeater_follow_and_cookies() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.repeater.update_cl = false;
+        app.rops.follow = crate::repeater_ops::FollowMode::Always;
+        app.rops.process_cookies = true;
+
+        let mut legacy = project_snapshot(&mut app);
+        legacy.repeater_options = None;
+        apply_project(&mut app, &legacy, true);
+        assert!(app.repeater.update_cl);
+        assert_eq!(app.rops.follow, crate::repeater_ops::FollowMode::default(),);
+        assert!(!app.rops.process_cookies);
+
+        app.repeater.update_cl = false;
+        app.rops.follow = crate::repeater_ops::FollowMode::Always;
+        app.rops.process_cookies = true;
+        let current = project_snapshot(&mut app);
+        let reset = crate::project::with_default_settings(&current);
+        assert!(reset.repeater_options.is_none());
+        apply_project(&mut app, &reset, false);
+        assert!(app.repeater.update_cl);
+        assert_eq!(app.rops.follow, crate::repeater_ops::FollowMode::default(),);
+        assert!(!app.rops.process_cookies);
+    }
+
+    /// Issue #518: saved Intruder rows whose target no longer parses are
+    /// left out with a log line, the same as an unparseable template.
+    #[test]
+    fn unparseable_intruder_target_logs_skipped_results() {
+        use std::sync::Arc;
+        use webprobe_core::intruder::AttackType;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let run = webprobe_core::intruder_run::RunState::restored(
+            webprobe_core::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\n\r\n").unwrap(),
+            AttackType::Sniper,
+            ("h.test".into(), 80, false),
+            Default::default(),
+            Vec::new(),
+        );
+        run.rows
+            .lock()
+            .push(Arc::new(webprobe_core::intruder_run::ResultRow {
+                number: 1,
+                payloads: vec![Some("x".into())],
+                status: "200".into(),
+                length: 21,
+                ms: 5,
+                error: false,
+                attempts: 1,
+                request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                matches: vec![true],
+                extracts: vec![None],
+                reflected: vec![false],
+            }));
+        app.intr.x.run = Some(run);
+        app.intr.target = "http://h.test:80".into();
+        app.intr.req = "GET /?p=§1§ HTTP/1.1\r\n\r\n".into();
+        let mut data = project_snapshot(&mut app);
+        assert!(
+            !data.intruder.results.is_empty(),
+            "the finished attack's row was saved"
+        );
+        data.editors.intruder_target = "http://".into();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        assert!(
+            fresh.intr.x.run.is_none(),
+            "an unparseable target does not restore the rows"
+        );
+        let logged = fresh.shared.events.lock().iter().any(|line| {
+            line.contains("Saved Intruder results not restored") && line.contains("http://")
+        });
+        assert!(logged, "the skip is written to the event log");
+    }
+
+    /// Issue #518: a binary request in a Repeater tab's < > history survives
+    /// a save and comes back as the exact bytes, not the lossy U+FFFD text.
+    #[test]
+    fn binary_repeater_history_preserves_raw_bytes() {
+        let body = [0x00, 0xff, 0xfe, 0x41];
+        let head = "POST /issue-518-hist HTTP/1.1\r\nHost: h.test\r\n\r\n";
+        let raw = [head.as_bytes(), &body].concat();
+        webprobe_core::util::remember_binary_body(&raw);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        assert!(text.contains('\u{fffd}'));
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.shared.repeaters.lock().clear();
+        app.shared.repeaters.lock().push(net::RepTab {
+            id: 1,
+            name: "tab".into(),
+            host: "h.test".into(),
+            port: 80,
+            https: false,
+            request: "GET /live HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+            response: None,
+            result_line: String::new(),
+            history: vec![net::RepHistoryEntry {
+                request: text.clone(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                status: "200".into(),
+                request_body: None,
+            }],
+            hist_pos: 1,
+            response_sources: Vec::new(),
+            ws: None,
+        });
+        let data = project_snapshot(&mut app);
+        let saved = data.repeaters[0].history[0]
+            .request_body_b64
+            .as_deref()
+            .and_then(|b| webprobe_core::util::b64_decode(b).ok());
+        assert_eq!(saved.as_deref(), Some(body.as_slice()));
+
+        // A second body with the same lossy text takes the registry slot,
+        // as a restart would have emptied it.
+        let other = [head.as_bytes(), &[0x00, 0xfd, 0xfc, 0x41]].concat();
+        assert_eq!(String::from_utf8_lossy(&other), text);
+        webprobe_core::util::remember_binary_body(&other);
+        assert_eq!(
+            webprobe_core::util::restore_binary_body(text.as_bytes()),
+            other
+        );
+
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        {
+            let mut reps = fresh.shared.repeaters.lock();
+            let req = reps[0].history[0].request.clone();
+            reps[0].request = req;
+            reps[0].hist_pos = 0;
+        }
+        let (id, req) = {
+            let reps = fresh.shared.repeaters.lock();
+            (reps[0].id, reps[0].request.clone())
+        };
+        fresh.repeater.sync_body(id, &req);
+        assert_eq!(fresh.repeater.wire(id, &req), raw);
+        assert_eq!(
+            webprobe_core::util::restore_binary_body(req.as_bytes()),
+            raw
+        );
+    }
+
+    /// CodeRabbit review of #511: two history entries can read the same
+    /// lossy text and hold different binary bodies; a save must keep each
+    /// entry's own bytes, and the selected entry must replay its own, not
+    /// the other's.
+    #[test]
+    fn colliding_history_bodies_keep_their_own_bytes() {
+        let head = "POST /collide HTTP/1.1\r\nHost: h.test\r\n\r\n";
+        let raw1 = [head.as_bytes(), &[0x00, 0xff, 0xfe, 0x41]].concat();
+        let raw2 = [head.as_bytes(), &[0x00, 0xfd, 0xfc, 0x41]].concat();
+        let text = String::from_utf8_lossy(&raw1).into_owned();
+        assert_eq!(String::from_utf8_lossy(&raw2), text);
+        assert!(text.contains('\u{fffd}'));
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.shared.repeaters.lock().clear();
+        app.shared.repeaters.lock().push(net::RepTab {
+            id: 1,
+            name: "tab".into(),
+            host: "h.test".into(),
+            port: 80,
+            https: false,
+            request: "GET /live HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+            response: None,
+            result_line: String::new(),
+            history: vec![
+                net::RepHistoryEntry {
+                    request: text.clone(),
+                    response: None,
+                    status: "200".into(),
+                    request_body: Some(raw1[head.len()..].to_vec()),
+                },
+                net::RepHistoryEntry {
+                    request: text.clone(),
+                    response: None,
+                    status: "201".into(),
+                    request_body: Some(raw2[head.len()..].to_vec()),
+                },
+            ],
+            hist_pos: 2,
+            response_sources: Vec::new(),
+            ws: None,
+        });
+        let data = project_snapshot(&mut app);
+        let saved: Vec<Option<Vec<u8>>> = data.repeaters[0]
+            .history
+            .iter()
+            .map(|h| {
+                h.request_body_b64
+                    .as_deref()
+                    .and_then(|b| webprobe_core::util::b64_decode(b).ok())
+            })
+            .collect();
+        assert_eq!(saved[0].as_deref(), Some(&raw1[head.len()..]));
+        assert_eq!(saved[1].as_deref(), Some(&raw2[head.len()..]));
+
+        // On restore each entry still holds its own bytes, and selecting
+        // an entry (what the < > buttons do) sends exactly those.
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        let (id, bodies) = {
+            let reps = fresh.shared.repeaters.lock();
+            (
+                reps[0].id,
+                [
+                    reps[0].history[0].request_body.clone(),
+                    reps[0].history[1].request_body.clone(),
+                ],
+            )
+        };
+        assert_eq!(bodies[0].as_deref(), Some(&raw1[head.len()..]));
+        assert_eq!(bodies[1].as_deref(), Some(&raw2[head.len()..]));
+        for (entry, raw) in bodies.iter().zip([&raw1, &raw2]) {
+            fresh.repeater.bodies.insert(id, entry.clone().unwrap());
+            fresh.repeater.sync_body(id, &text);
+            assert_eq!(fresh.repeater.wire(id, &text), *raw);
+        }
+    }
+
+    /// Issue #518: editing Grep - Match after an attack finishes must not
+    /// relabel the restored rows. The editor settings stay editable.
+    #[test]
+    fn edited_intruder_grep_settings_do_not_relabel_restored_rows() {
+        use std::sync::Arc;
+        use webprobe_core::intruder::AttackType;
+        use webprobe_core::intruder_run::{AttackSettings, result_columns};
+        let mut captured = AttackSettings::default();
+        captured.grep_match.enabled = true;
+        captured.grep_match.items = vec!["error".into()];
+        let mut editor = AttackSettings::default();
+        editor.grep_match.enabled = true;
+        editor.grep_match.items = vec!["welcome".into()];
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let run = webprobe_core::intruder_run::RunState::restored(
+            webprobe_core::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\n\r\n").unwrap(),
+            AttackType::Sniper,
+            ("h.test".into(), 80, false),
+            captured.clone(),
+            Vec::new(),
+        );
+        run.rows
+            .lock()
+            .push(Arc::new(webprobe_core::intruder_run::ResultRow {
+                number: 1,
+                payloads: vec![Some("x".into())],
+                status: "200".into(),
+                length: 21,
+                ms: 5,
+                error: false,
+                attempts: 1,
+                request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\nerror".to_vec()),
+                matches: vec![true],
+                extracts: Vec::new(),
+                reflected: Vec::new(),
+            }));
+        app.intr.x.run = Some(run);
+        app.intr.x.settings = editor.clone();
+        app.intr.target = "http://h.test:80".into();
+        app.intr.req = "GET /?p=§1§ HTTP/1.1\r\n\r\n".into();
+
+        let data = project_snapshot(&mut app);
+        assert_eq!(
+            data.intruder
+                .run_settings
+                .as_ref()
+                .map(|s| s.grep_match.items.clone()),
+            Some(vec!["error".into()])
+        );
+        assert_eq!(
+            data.intruder
+                .settings
+                .as_ref()
+                .map(|s| s.grep_match.items.clone()),
+            Some(vec!["welcome".into()])
+        );
+
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        fresh.intr.x.settings.grep_match.items = vec!["nope".into()];
+        apply_project(&mut fresh, &data, true);
+        assert_eq!(fresh.intr.x.settings.grep_match.items, ["welcome"]);
+        let restored = fresh
+            .intr
+            .x
+            .run
+            .as_ref()
+            .expect("saved attack results restored");
+        assert_eq!(restored.settings.grep_match.items, ["error"]);
+        let cols = result_columns(restored.sets, &restored.settings);
+        let cells = restored.snapshot_rows()[0].cells(restored.sets, &restored.settings);
+        let at = cols
+            .iter()
+            .position(|c| c == "error")
+            .expect("error column");
+        assert_eq!(cells[at], "1");
+        assert!(!cols.iter().any(|c| c == "welcome"));
+
+        // An older file has no captured settings: rows use the editor's.
+        let mut older = data.clone();
+        older.intruder.run_settings = None;
+        let mut legacy = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut legacy, &older, true);
+        let legacy_run = legacy.intr.x.run.as_ref().expect("rows still restore");
+        assert_eq!(legacy_run.settings.grep_match.items, ["welcome"]);
+        let legacy_cols = result_columns(legacy_run.sets, &legacy_run.settings);
+        assert!(legacy_cols.iter().any(|c| c == "welcome"));
+        assert!(!legacy_cols.iter().any(|c| c == "error"));
     }
 
     /// Issue #506: the Settings page's client TLS certificate list survives

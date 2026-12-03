@@ -169,6 +169,8 @@ Each finding gives its evidence, why it matters, the change, its size (S/M/L), i
 
 **Size** M (listener, runner and pause: S each; relay: M). **Risk** medium for the relays, low for the rest. **Incremental** yes.
 
+The acceptance bar is the shipped behaviour (a project switch ends the old session's work), not one shared cancel-token type.
+
 ### F5. Settings are scattered, `Shared` is a god object, and the project mapping is duplicated (the R-18 engine half)
 
 **Evidence**

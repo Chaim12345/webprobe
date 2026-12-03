@@ -4,6 +4,9 @@ WebProbe is a real desktop window on a private X display. You drive it like a pe
 a screenshot, decide, click or type, look again. **Use `qa/qa.sh` for everything**, it hides the
 display number, window id and renderer environment.
 
+For the latest internal user story, local-only replay journeys, control inventory, UAT findings,
+and screenshot evidence, see [MCP-UAT-2026-11-29.md](MCP-UAT-2026-11-29.md).
+
 ```bash
 cd "/root/Documents/Craft Anything/burpsuite"
 qa/qa.sh up WEBPROBE_TAB=proxy WEBPROBE_PROXY_SUB=1 WEBPROBE_SEED_HISTORY=200 WEBPROBE_SELECT_ID=199
@@ -38,6 +41,42 @@ scanner|intruder|repeater|sequencer|comparer|decoder|search|collaborator|extensi
 
 After every action: take a screenshot, **read it**, and only then decide the next action.
 Never fire several clicks blind. If the layout moved, re-measure from a fresh screenshot.
+
+## Local seed traffic
+
+Two small helpers in `qa/uat/` give deterministic history without touching an external host:
+
+```bash
+setsid nohup python3 qa/uat/fixtures/local_origin.py >/tmp/uat-origin.log 2>&1 </dev/null &
+qa/uat/seed_local_history.sh                      # proxy 6566 -> origin 127.0.0.1:17666
+UAT_ORIGIN=http://127.0.0.1:9000 qa/uat/seed_local_history.sh   # another approved test host
+QA_PROXY_PORT=6566 UAT_ORIGIN=... qa/uat/seed_local_history.sh
+```
+
+The seeder sends one GET, HEAD, HTML, JSON, 302, 404, and form POST, keeps going after a failed
+request, and prints `seeded N request(s), M failure(s)`. HEAD uses `curl --head`; a custom
+`--request HEAD` makes curl expect a body and reports a spurious "bytes missing" error.
+
+## egui-mcp driver
+
+The MCP server lives in `vendor/egui-mcp-server` (the installed binary is built from it):
+
+```bash
+cargo test  --offline --manifest-path vendor/egui-mcp-server/Cargo.toml
+cargo install --path vendor/egui-mcp-server --offline --locked --force --root /root/.cargo
+```
+
+- It needs `EGUI_MCP_APP_NAME=WebProbe` in the MCP client env; the app-name match is case-insensitive.
+- Every IPC exchange is bounded by `EGUI_MCP_IPC_TIMEOUT_MS` (default 10 000 ms). A timeout or a
+  mismatched reply drops the connection and returns a message naming the request, the socket and
+  the elapsed time; raise the value for slow screenshots.
+- Tool bodies always carry `success` and, on failure, `is_error: true` plus an `error` code.
+- AT-SPI `set_text` updates the accessibility value but does **not** drive egui's text state; focus
+  the field and use `keyboard_input` instead. Element IDs change when a floating window is closed
+  and reopened, so re-read the tree before each interaction.
+- Prefer element clicks (`click_element`) for controls and `qa/qa.sh` only for coordinates, drags,
+  and text entry that AT-SPI cannot drive.
+
 
 ## Known coordinates, Proxy > HTTP history (measured on 1440x900)
 

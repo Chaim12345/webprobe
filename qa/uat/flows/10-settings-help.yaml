@@ -1,0 +1,188 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/settings_dialog.rs
+  - app/src/scan_library_ui.rs
+  - app/src/tools.rs
+  - app/src/menus.rs
+  - app/src/shortcuts.rs
+  - app/src/theme.rs
+
+flows:
+  - id: settings.window
+    title: Navigate, search, filter, save, load, and reset the Settings window
+    entry: WebProbe > Settings (header gear)
+    cases:
+      - id: settings.navigation
+        status: observed_pass
+        evidence:
+          - qa/mcp-uat-shots/137-settings-window.png
+          - qa/mcp-uat-shots/70-settings-search-session.png
+        actions:
+          - control: Settings window open/close
+            do: Open from the menu and the gear icon, then close with Close and with Escape.
+            expect: The same window opens from both entry points and both close paths return to the prior tool without changing settings.
+            risk: ui_only
+          - control: Search settings
+            do: Search a page name, a keyword from a page's keyword list, and a string with no match.
+            expect: Matching pages narrow by label and keywords; no match shows "No settings match." and the selected page falls back to the first match when hidden.
+            risk: ui_only
+          - control: All / User / Project pills
+            do: Select each pill and note which pages remain.
+            expect: All shows every page, User shows only user settings, Project only project settings, and the pane header labels the selected page's kind.
+            risk: ui_only
+          - control: grouped page list
+            do: 'Visit every group and page: Tools (Proxy, Intruder, Repeater, Sequencer, Comparer), Project (Scope, Collaborator, Tasks), Sessions, Network (Connections), User interface (Appearance, Hotkeys), Suite (Project file), Extensions, Configuration library.'
+            expect: Each page renders its own controls, group headings are correct, and selecting a page never shows another page's controls.
+            risk: ui_only
+          - control: Manage settings > Save settings
+            do: Save to a fresh QA temporary path.
+            expect: A settings file is written at the chosen path and the menu action reports success.
+            risk: destructive_gated
+          - control: Manage settings > Load settings
+            do: Load the file just saved; also try an invalid file.
+            expect: A valid file restores the saved values; an invalid file reports an error and leaves current settings intact.
+            risk: destructive_gated
+          - control: Manage settings > Restore defaults / Restore defaults button
+            do: Restore defaults in a disposable project and confirm.
+            expect: Defaults apply to the affected settings only, with confirmation or a clear undo path.
+            risk: destructive_gated
+          - control: Persistence across restart
+            do: Change one user setting and one project setting, close, and reopen the project.
+            expect: User setting persists for the user; project setting persists with the project file.
+            risk: temporary_project_write
+      - id: settings.appearance
+        status: not_run
+        actions:
+          - control: palette (Dark / Light / High Contrast)
+            do: Select each palette and inspect chrome, tables, dialogs, and message editors.
+            expect: All three palettes render readable text and distinct selection/highlight states with no invisible controls.
+            risk: ui_only
+          - control: density (Compact / Comfortable)
+            do: Toggle each density.
+            expect: Row heights and spacing change consistently without clipping labels.
+            risk: ui_only
+          - control: Font size
+            do: Move through 0.85x to 1.4x and back to the default.
+            expect: Text scales within the range and layout remains usable at both extremes, including at 1024x768.
+            risk: ui_only
+          - control: persistence
+            do: Restart the app after changing appearance.
+            expect: The chosen palette, density, and scale are restored.
+            risk: temporary_project_write
+      - id: settings.hotkeys
+        status: not_run
+        actions:
+          - control: hotkey table and search
+            do: Search an action name and inspect wired, editor-native, and missing shortcuts.
+            expect: Every global action is listed with its current key and support state; missing shortcuts are labelled rather than silently blank.
+            risk: ui_only
+          - control: rebind an action
+            do: Rebind one action to an unused combination, trigger it, then restore the default.
+            expect: The new key works immediately, the table shows it, and restoring the default removes the custom binding.
+            risk: temporary_project_write
+          - control: conflict handling
+            do: Attempt to bind a combination already used by another action.
+            expect: The conflict is explained and the existing binding is not silently overwritten.
+            risk: ui_only
+          - control: reset hotkeys
+            do: Reset all custom bindings.
+            expect: Every action returns to its shipped shortcut.
+            risk: destructive_gated
+      - id: settings.project-file
+        status: not_run
+        actions:
+          - control: Project file page options
+            do: Inspect save/restore/automatic-backup/temporary-file/startup-shutdown options and toggle one reversible option.
+            expect: Each option explains when it applies and the toggle persists.
+            risk: temporary_project_write
+          - control: autosave and backup behavior
+            do: With autosave enabled, make one change, wait for the timer, and inspect the backup path shown by the page.
+            expect: A backup is written at the documented interval and the page names the actual location.
+            risk: temporary_project_write
+      - id: settings.configuration-library
+        status: not_run
+        actions:
+          - control: library table (Name / Functions / Source / Not applied)
+            do: Inspect built-in, user, and project configurations; scroll and select rows.
+            expect: Source labels are correct and "Not applied" lists functions the configuration cannot drive.
+            risk: ui_only
+          - control: New / Edit
+            do: Create a configuration, edit name, source (User/Project), audit speed, accuracy, and function toggles, then Cancel.
+            expect: Save creates/updates one entry; Cancel discards edits; a configuration without a name is rejected.
+            risk: temporary_project_write
+          - control: Duplicate
+            do: Duplicate a configuration and edit the copy.
+            expect: Copy is independent and uses a unique name.
+            risk: temporary_project_write
+          - control: Delete
+            do: Delete a disposable configuration.
+            expect: Only that entry is removed; built-in entries are protected if the UI indicates so.
+            risk: destructive_gated
+          - control: Reload
+            do: Add a configuration file on disk and reload.
+            expect: The table reflects the on-disk library without losing unsaved editor state silently.
+            risk: ui_only
+          - control: File path + Import / Export
+            do: Import a Burp scan configuration JSON and export the selected entry to a fresh QA path.
+            expect: Import adds a named entry and reports parse errors; export writes valid JSON for the selected configuration.
+            risk: destructive_gated
+
+  - id: help.diagnostics
+    title: Help content, diagnostics, browser health check, and licence information
+    entry: Help menu
+    cases:
+      - id: help.menu
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/149-help-menu.png
+          - qa/mcp-uat-shots/150-getting-started.png
+          - qa/mcp-uat-shots/151-keyboard-shortcuts.png
+          - qa/mcp-uat-shots/152-diagnostics.png
+          - qa/mcp-uat-shots/153-license.png
+          - qa/mcp-uat-shots/154-health-check.png
+        actions:
+          - control: Getting started
+            do: Open and read; follow one internal navigation action if offered.
+            expect: Content describes first-run setup and proxy/browser wiring; no external page opens without an explicit action.
+            risk: ui_only
+          - control: Keyboard shortcuts
+            do: Open the shortcuts reference and compare a few entries with the Hotkeys settings table.
+            expect: The reference and the settings table agree on wired shortcuts.
+            risk: ui_only
+          - control: Diagnostics
+            do: Open diagnostics and read the reported environment (version, data directory, proxy ports, config paths).
+            expect: Values match the running instance and copy/export actions produce the same text.
+            risk: ui_only
+          - control: Health check for WebProbe's browser
+            do: Run the check with no browser configured, then with a local browser profile.
+            expect: Missing browser is reported with a remedy; a working profile reports pass and the proxy/CA state.
+            risk: localhost_network
+          - control: License
+            do: Open the licence window.
+            expect: Licence text is readable, scrollable, and closable.
+            risk: ui_only
+      - id: status-bar
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/141-event-log.png
+          - qa/mcp-uat-shots/142-all-issues.png
+          - qa/mcp-uat-shots/143-proxy-status.png
+          - qa/mcp-uat-shots/147-collab-status.png
+        actions:
+          - control: Event log window
+            do: Open from the status bar, trigger an action that logs (send a request, apply a rule), and scroll.
+            expect: Entries are timestamped and attributable to the action just performed; the window stays open while work continues.
+            risk: ui_only
+          - control: All issues
+            do: Open from the status bar after a scan produced issues.
+            expect: The issue view opens with the same issue set as Scanner and the count matches.
+            risk: ui_only
+          - control: proxy/collaborator status indicators
+            do: Click each status area and compare with the actual listener state.
+            expect: Indicator text names the bound address and opens the matching settings or tool.
+            risk: ui_only
+          - control: task progress area
+            do: Start a local scan or attack and watch the status bar.
+            expect: Progress and cancel affordances appear while work runs and clear when it finishes.
+            risk: localhost_network

@@ -27,6 +27,7 @@ pub mod h2_server;
 mod h2_server_tests;
 pub mod headless;
 pub mod history;
+mod idle_backoff;
 pub mod inspector;
 pub mod interactsh;
 #[cfg(test)]

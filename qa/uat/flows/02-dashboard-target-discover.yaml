@@ -1,0 +1,224 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/ui/target.rs
+  - app/src/site_map.rs
+  - app/src/engagement.rs
+  - app/src/discovery.rs
+  - app/src/onboarding.rs
+  - app/src/scan_library_ui.rs
+
+flows:
+  - id: dashboard.tasks
+    title: Dashboard task creation, filtering, lifecycle, and details
+    entry: Dashboard
+    preconditions:
+      - Use a disposable project with a local-only target and no active tasks.
+      - Keep scan/crawl controls gated unless a specific local fixture is selected.
+    cases:
+      - id: dashboard.task-rail
+        status: partially_exercised
+        actions:
+          - control: New scan
+            do: Open the New scan dialog; switch between Crawl and audit and Audit selected items; enter only localhost fixture URLs; cancel.
+            expect: Type selection updates its explanation; Cancel leaves no task; no request is sent before explicit start.
+            risk: temporary_project_write
+          - control: New live task
+            do: Start a live task only after local traffic is routed through the QA proxy.
+            expect: Live audit task appears and reflects proxied traffic only.
+            risk: localhost_network
+          - control: Dashboard task Search / Filter
+            do: Search by a known task name, clear the search, and inspect filter behavior.
+            expect: Task rail narrows and restores without deleting tasks.
+            risk: ui_only
+          - control: task card selection
+            do: Select a task and switch Summary, Audit items, Issues, Event log, Logger, and Audit log.
+            expect: Right panel follows the selected task and each subview uses that task's data.
+            risk: ui_only
+          - control: pause/resume task execution
+            do: Toggle the toolbar control from a safe idle state and restore the original state.
+            expect: Label/icon and task-execution state change together.
+            risk: temporary_project_write
+          - control: scanner settings gear / help icon
+            do: Open Scanner settings from the gear; activate help and follow only internal documentation references.
+            expect: Gear navigates to Scanner; help does not start a task.
+            risk: ui_only
+      - id: dashboard.task-context-actions
+        status: not_run
+        actions:
+          - control: task-card context menu > Resume task / Pause task
+            do: Toggle a disposable task and observe its status.
+            expect: Running/paused state and menu action label remain consistent.
+            risk: temporary_project_write
+          - control: task-card context menu > Cancel task
+            do: Cancel a disposable queued/running task.
+            expect: Task stops, status updates, completed evidence remains available.
+            risk: destructive_gated
+          - control: task-card context menu > Delete task
+            do: Delete only a disposable completed task after confirming the target.
+            expect: Task card is removed; unrelated issues/history are unchanged.
+            risk: destructive_gated
+          - control: scan controls > Pause / Resume / Stop scan
+            do: Use a local-only scan fixture and verify the progress control's current state.
+            expect: Pause/resume changes progress; Stop cancels and reports cancellation without leaving a phantom running task.
+            risk: localhost_network
+          - control: View details
+            do: Open details for a completed task; close or return.
+            expect: Task metadata and progress totals match the selected task.
+            risk: ui_only
+
+  - id: target.site-map
+    title: Target site map, filters, scope, and item selection
+    entry: Target > Site map
+    preconditions:
+      - Seed history only from a localhost fixture.
+    cases:
+      - id: target.site-map-browse
+        status: partially_exercised
+        actions:
+          - control: Site map / Scope / Issues sub-tabs
+            do: Open each sub-tab.
+            expect: Correct Target subview is shown and selection is retained where applicable.
+            risk: ui_only
+          - control: URL view / Crawl paths view
+            do: Switch both views with a local request present.
+            expect: URL list and crawl-path tree show the corresponding captured data.
+            risk: ui_only
+          - control: host/path filter
+            do: Filter for a present localhost host/path, then an absent term, then clear.
+            expect: Matching rows narrow; empty state is clear; clearing restores rows.
+            risk: ui_only
+          - control: host/tree node selection and request-row selection
+            do: Select a host, path branch, and request row.
+            expect: Selection updates the associated request/response detail panes and branch context.
+            risk: ui_only
+          - control: Scope tab > + scope rule / enable / edit / remove
+            do: Add a loopback-only test rule, toggle it, edit it, remove it, and restore original scope.
+            expect: Enabled rule affects in-scope state; removal restores the previous rule set.
+            risk: temporary_project_write
+      - id: target.site-map-context-menu
+        status: not_run
+        actions:
+          - control: Add to scope / Remove from scope
+            do: Apply to a selected localhost host or branch, then undo the change.
+            expect: Scope membership reflects selection and can be restored.
+            risk: temporary_project_write
+          - control: Passively scan this host / branch
+            do: Run only against the localhost fixture.
+            expect: Passive audit uses captured traffic; no active probe is emitted.
+            risk: localhost_network
+          - control: Actively scan this host / branch
+            do: Do not run by default; require explicit human approval and localhost target validation.
+            expect: If approved, requests remain on loopback and progress/cancel state is visible.
+            risk: network_gated
+          - control: Issues > Report issues
+            do: Open report builder for only selected local-fixture issues; cancel before file save unless explicitly approved.
+            expect: Selected issue set is correct and report options are retained.
+            risk: destructive_gated
+          - control: Issues > Delete issues
+            do: Delete only a disposable fixture issue after confirming.
+            expect: Selected issue is removed and unrelated issue rows remain.
+            risk: destructive_gated
+          - control: Copy URLs in this host / branch
+            do: Copy from a selected localhost host/branch and paste into a scratch text field.
+            expect: Clipboard contains only URLs in that selection.
+            risk: ui_only
+          - control: Engagement tools > Find comments / Find scripts / Find references
+            do: Run against local captured content, select a result, use Copy all, then close with Done or Cancel.
+            expect: Results correspond to the selected host/branch; selection and copy contents agree.
+            risk: ui_only
+          - control: Discover content
+            do: Open content-discovery dialog; inspect options; do not start until the destination is verified as loopback and a human approves.
+            expect: Dialog options and lists are editable; no request occurs merely by opening.
+            risk: network_gated
+          - control: Compare site maps
+            do: Open comparison wizard and traverse Back/Next through matching options; cancel before Compare unless both sides are local fixtures.
+            expect: Enabled criteria and results correspond to the selected maps.
+            risk: localhost_network
+          - control: Site map docs / Learn more links
+            do: Inspect the disabled documentation control and Learn more controls; do not open external URLs.
+            expect: Disabled item does not activate; no external navigation occurs.
+            risk: ui_only
+      - id: target.details-windows
+        status: not_run
+        actions:
+          - control: Open browser
+            do: Use only a loopback URL and the isolated browser profile.
+            expect: Browser opens the selected local URL through the QA proxy.
+            risk: network_gated
+          - control: Done / Cancel
+            do: Close the result/detail dialog using each available control.
+            expect: Both dismiss the dialog without changing unrelated state; Cancel discards uncommitted dialog changes.
+            risk: ui_only
+
+  - id: discover.onboarding
+    title: Discover learning page and first-run setup checklist
+    entry: Discover
+    cases:
+      - id: discover.cards-and-checklist
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/136-discover-tab.png
+        actions:
+          - control: Documentation / Keyboard shortcuts / Command palette cards
+            do: Verify the displayed destinations and use only in-app Help or local repository docs.
+            expect: Card copy describes the actual local documentation/help/palette entry points.
+            risk: ui_only
+          - control: Send sample traffic
+            do: Never use in default UAT. Historical baseline exercised it once and it requested example.com.
+            expect: Gated as external traffic; use the local fixture journey instead.
+            risk: network_gated
+          - control: Copy CA certificate
+            do: Copy only in isolated QA configuration; verify the clipboard contains the expected PEM certificate header.
+            expect: Clipboard receives certificate without writing a file.
+            risk: ui_only
+          - control: Export CA certificate
+            do: Export only to an explicit QA-owned temporary directory and verify the file; delete only after human confirmation.
+            expect: File is valid PEM and path/result is reported.
+            risk: destructive_gated
+          - control: dismiss/hide first-run checklist
+            do: Exercise the checklist dismissal control and reopen in a fresh temporary session.
+            expect: Dismissal affects only the current session unless the UI explicitly documents persistence.
+            risk: ui_only
+        known_findings:
+          - "At 800x600, lower checklist actions were below the viewport and scrolling did not reach them."
+
+  - id: discover.content-enumeration
+    title: Content discovery options and results
+    entry: Target context menu > Discover content, or app discovery dialog
+    cases:
+      - id: discover.options
+        status: not_run
+        actions:
+          - control: Start directory
+            do: Enter a local fixture path.
+            expect: Path is retained and validation errors are visible.
+            risk: ui_only
+          - control: Recurse subdirectories
+            do: Toggle recursion and verify dependent path options.
+            expect: Selection is reflected in the generated candidate set.
+            risk: ui_only
+          - control: Built-in short/long file lists and directory lists
+            do: Toggle each list independently.
+            expect: Candidate counts and listed sources update without traffic.
+            risk: ui_only
+          - control: Names observed in use on target site
+            do: Toggle observed-name source with local captured history available.
+            expect: Candidate list changes only based on observed local history.
+            risk: ui_only
+          - control: Test file stems with no extension / variant extensions
+            do: Toggle options and inspect generated candidate names.
+            expect: Candidate generation matches chosen extension policy.
+            risk: ui_only
+          - control: Add discovered content to suite site map
+            do: Toggle and verify destination behavior using local-only discovered results.
+            expect: Results enter the site map only when enabled.
+            risk: temporary_project_write
+          - control: Session is not running / Session is running
+            do: Start only with an approved loopback origin; stop through the running-state control.
+            expect: State label/progress changes; stop ends work and retains completed local results.
+            risk: localhost_network
+          - control: discovered result selection
+            do: Select a result and inspect path/source details.
+            expect: The selected result and its origin are shown consistently.
+            risk: ui_only
