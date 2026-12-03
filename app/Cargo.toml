@@ -78,7 +78,12 @@ debug = "line-tables-only"
 # is this package. `cargo build` / `cargo test` here cover both.
 [workspace]
 resolver = "3"
-members = ["core", "support", "report"]
+members = [
+    "codec",
+    "core",
+    "report",
+    "support",
+]
 default-members = [".", "core"]
 
 # Versions shared by webprobe and webprobe-core live here once; members
