@@ -213,14 +213,13 @@ thread_local! {
 
 fn current_lookup_mode() -> LookupMode {
     #[cfg(test)]
-    {
-        return LookupMode {
-            hook: DNS_HOOK.with(|hook| hook.borrow().clone()),
-            os: DNS_OS.with(|os| os.get()),
-        };
-    }
+    let mode = LookupMode {
+        hook: DNS_HOOK.with(|hook| hook.borrow().clone()),
+        os: DNS_OS.with(|os| os.get()),
+    };
     #[cfg(not(test))]
-    LookupMode
+    let mode = LookupMode;
+    mode
 }
 
 fn job_timeout() -> std::time::Duration {
@@ -797,7 +796,7 @@ mod resolve_ip_tests {
             "the caller waited for the slow lookup"
         );
         assert!(
-            wait_until(|| super::dns_inflight().lock().len() == 0),
+            wait_until(|| super::dns_inflight().lock().is_empty()),
             "timed-out lookup held its slot"
         );
         assert!(
@@ -853,7 +852,7 @@ mod resolve_ip_tests {
             cv.notify_all();
         }
         assert!(
-            wait_until(|| super::dns_inflight().lock().len() == 0),
+            wait_until(|| super::dns_inflight().lock().is_empty()),
             "capped lookups did not finish"
         );
         assert!(shared.ip_cache.lock().get("overflow.example").is_none());
