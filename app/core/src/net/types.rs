@@ -81,6 +81,7 @@ pub(crate) fn host_ip(shared: &Shared, host: &str) -> HostIp {
         remember(shared, host, &ip);
         return HostIp::Known(ip);
     }
+    drain_dns(shared);
     let cache = shared.ip_cache.lock();
     match cache.get(host) {
         Some(ip) => HostIp::Known(ip.clone()),
@@ -107,10 +108,7 @@ pub(crate) fn schedule_host_dns(shared: &Shared, host: &str) {
     if mode.hook.is_none() && !mode.os {
         return;
     }
-    let Some(shared) = upgrade_shared(shared) else {
-        return;
-    };
-    let key = (std::sync::Arc::as_ptr(&shared) as usize, host.to_string());
+    let key = (std::ptr::from_ref(shared) as usize, host.to_string());
     {
         let mut inflight = dns_inflight().lock();
         if inflight.contains(&key) || inflight.len() >= MAX_IN_FLIGHT_DNS {
@@ -126,7 +124,7 @@ pub(crate) fn schedule_host_dns(shared: &Shared, host: &str) {
         let started = std::time::Instant::now();
         let ip = blocking_lookup(&host, mode);
         if started.elapsed() <= timeout {
-            remember_and_backfill(&shared, &host, &ip);
+            dns_results().lock().insert(host, ip);
         }
     });
     if spawned.is_err() {
@@ -174,6 +172,35 @@ fn remember_and_backfill(shared: &Shared, host: &str, ip: &str) {
         |entry| entry.host == host && entry.ip.is_empty(),
         |entry| entry.ip = ip.clone(),
     );
+}
+
+/// Finished lookups waiting for the next reader of the cache. The
+/// background thread holds no handle to the `Shared` — the caller only
+/// lends it `&Shared` — so it parks the answer here and the next `host_ip`
+/// call delivers it into the cache and the empty history rows. A DNS
+/// answer for a host name is a global fact, so a result picked up by a
+/// different `Shared` than the one that asked is still the same answer.
+fn dns_results() -> &'static crate::sync::Mutex<std::collections::HashMap<String, String>> {
+    static RESULTS: std::sync::OnceLock<
+        crate::sync::Mutex<std::collections::HashMap<String, String>>,
+    > = std::sync::OnceLock::new();
+    RESULTS.get_or_init(|| crate::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn drain_dns(shared: &Shared) {
+    let results: Vec<(String, String)> = {
+        let mail = dns_results().lock();
+        mail.iter()
+            .map(|(host, ip)| (host.clone(), ip.clone()))
+            .collect()
+    };
+    if results.is_empty() {
+        return;
+    }
+    dns_results().lock().clear();
+    for (host, ip) in results {
+        remember_and_backfill(shared, &host, &ip);
+    }
 }
 
 fn dns_inflight() -> &'static crate::sync::Mutex<std::collections::HashSet<(usize, String)>> {
@@ -749,16 +776,11 @@ mod resolve_ip_tests {
         );
         tx.send(()).unwrap();
         assert!(
-            wait_until(|| shared
-                .ip_cache
-                .lock()
-                .get("slow.example")
-                .map(String::as_str)
-                == Some("203.0.113.10")),
+            wait_until(|| { crate::net::resolve_ip(&shared, "slow.example") == "203.0.113.10" }),
             "cache was not backfilled"
         );
         assert!(
-            wait_until(|| shared.history.last().unwrap().ip == "203.0.113.10"),
+            shared.history.last().unwrap().ip == "203.0.113.10",
             "history row was not updated"
         );
     }
@@ -859,7 +881,7 @@ mod resolve_ip_tests {
             "OS lookup ran on the caller"
         );
         assert!(
-            wait_until(|| shared.ip_cache.lock().contains_key("localhost")),
+            wait_until(|| !crate::net::resolve_ip(&shared, "localhost").is_empty()),
             "localhost was not resolved in the background"
         );
         let ip = shared.ip_cache.lock().get("localhost").cloned().unwrap();
