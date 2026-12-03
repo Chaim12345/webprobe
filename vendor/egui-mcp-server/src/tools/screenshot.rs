@@ -377,6 +377,8 @@ pub fn save_screenshot_to_file(data: &str) -> Content {
                 ),
                 Err(e) => Content::text(
                     json!({
+                        "success": false,
+                        "is_error": true,
                         "error": "file_write_error",
                         "message": format!("Failed to write screenshot file: {}", e)
                     })
@@ -386,6 +388,8 @@ pub fn save_screenshot_to_file(data: &str) -> Content {
         }
         Err(e) => Content::text(
             json!({
+                "success": false,
+                "is_error": true,
                 "error": "decode_error",
                 "message": format!("Failed to decode base64 data: {}", e)
             })

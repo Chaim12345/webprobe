@@ -4,9 +4,9 @@
 
 What an opened project gives the run: target scope, match and replace rules, session handling rules and macros, upstream proxy settings, scanner settings, streaming and TLS pass-through lists, WebSocket rules, the cookie jar, and its history, issues, site map and WebSocket history. The run adds to those lists. Everything else in the file (Repeater tabs, Organizer, Intruder, layout) is saved back unchanged.
 
-Options on the command line (`--scan-concurrency`, `--speed`, `--config-file`) win over the project's settings. The proxy listener is still `--port`, not the project's listeners. Interception settings do not apply: a headless proxy never holds a message.
+Options on the command line (`--scan-concurrency`, `--speed`, `--config-file`) apply to the run and are not written back into the project, and neither is a client certificate used for the run. The proxy listener is still `--port`, not the project's listeners. Interception settings do not apply: a headless proxy never holds a message. Unfinished scan tasks stay in the file.
 
-`scan` prints every issue in the project after the run, including those it had before.
+`scan` prints only the issues this run found. Issues the opened project already held stay in the file and are not printed.
 
 A file that exists but is not a WebProbe project stops the run with an error. It is not overwritten.
 

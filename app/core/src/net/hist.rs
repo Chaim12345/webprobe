@@ -15,6 +15,50 @@ pub fn history_host(e: &HistEntry) -> String {
     }
 }
 
+/// Text of the first HTML `<title>` element, or empty when there is none.
+///
+/// The tags match ASCII case-insensitively (`<TITLE>`, `<Title lang="en">`,
+/// `</TITLE>`), and the title text keeps the case it had in `body`. The
+/// search runs on bytes, so a multi-byte character before the tag cannot
+/// move the slice. `<title` counts only when the next byte is `>` or ASCII
+/// whitespace, so `<titlebar>` is not a title. The closing tag is searched
+/// after the opening one, so `</title>x<title>` has no title.
+pub fn extract_html_title(body: &str) -> String {
+    let bytes = body.as_bytes();
+    let Some(content_at) = find_title_content(bytes) else {
+        return String::new();
+    };
+    let Some(end) = find_close_title(&bytes[content_at..]) else {
+        return String::new();
+    };
+    body[content_at..content_at + end].trim().to_string()
+}
+
+/// Index where the title text starts, for the first real `<title` tag.
+fn find_title_content(bytes: &[u8]) -> Option<usize> {
+    let needle = b"<title";
+    let mut i = 0;
+    while let Some(window) = bytes.get(i..i + needle.len() + 1) {
+        let next = window[needle.len()];
+        if window[..needle.len()].eq_ignore_ascii_case(needle)
+            && (next == b'>' || next.is_ascii_whitespace())
+        {
+            let after = i + needle.len();
+            let gt = bytes[after..].iter().position(|&b| b == b'>')?;
+            return Some(after + gt + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_close_title(bytes: &[u8]) -> Option<usize> {
+    let needle = b"</title>";
+    bytes
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle))
+}
+
 /// Derived history fields (P-05), computed once at insert: (params, extension, title, cookies).
 pub fn derive_history_fields(e: &HistEntry) -> (bool, String, String, String) {
     let parts = util::parse_http(&e.req_raw);
@@ -49,16 +93,7 @@ pub fn derive_history_fields(e: &HistEntry) -> (bool, String, String, String) {
             .to_ascii_lowercase();
         if ct.contains("html") {
             let body = String::from_utf8_lossy(resp.get(rp.head_len..).unwrap_or(&[]));
-            // The closing tag is searched after the opening one, so the
-            // range is never reversed ("</title>x<title>" has no title).
-            if let Some(a) = body.find("<title")
-                && let Some(b) = body[a..].find("</title>").map(|b| a + b)
-            {
-                let inner = &body[a..b];
-                if let Some(gt) = inner.find('>') {
-                    title = inner[gt + 1..].trim().to_string();
-                }
-            }
+            title = extract_html_title(&body);
         }
         let set = rp
             .headers
@@ -367,4 +402,45 @@ pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
     let parts = crate::util::parse_http(resp);
     let value = crate::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
     crate::mime::burp_mime(&value, &resp[parts.head_len.min(resp.len())..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_html_title;
+
+    #[test]
+    fn title_matches_mixed_case_tags_and_keeps_the_text() {
+        assert_eq!(extract_html_title("<TITLE>HeLLo</TITLE>"), "HeLLo");
+        assert_eq!(
+            extract_html_title("<Title class=\"x\">Hello World</Title>"),
+            "Hello World"
+        );
+        assert_eq!(
+            extract_html_title("<Title lang=\"en\">Plain</Title>"),
+            "Plain"
+        );
+        assert_eq!(extract_html_title("<title> Hello </title>"), "Hello");
+    }
+
+    #[test]
+    fn reversed_close_before_open_has_no_title() {
+        assert_eq!(extract_html_title("</title>x<title>"), "");
+        assert_eq!(extract_html_title("</TITLE>x<TITLE>"), "");
+    }
+
+    #[test]
+    fn titlebar_is_not_a_title_element() {
+        assert_eq!(extract_html_title("<titlebar>Nope</titlebar>"), "");
+        assert_eq!(extract_html_title("<titlebar>Nope</title>"), "");
+        assert_eq!(
+            extract_html_title("<TITLEBAR>Nope</TITLEBAR><TITLE>Yes</TITLE>"),
+            "Yes"
+        );
+    }
+
+    #[test]
+    fn utf8_before_an_uppercase_title_does_not_shift_the_slice() {
+        assert_eq!(extract_html_title("café — <TITLE>Héllo</TITLE>"), "Héllo");
+        assert_eq!(extract_html_title("日本語"), "");
+    }
 }

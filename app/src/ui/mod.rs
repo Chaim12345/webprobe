@@ -666,7 +666,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Tab::Decoder => decoder(app, ui),
             Tab::Search => crate::tools::search(app, ui),
             Tab::Collaborator => {
-                crate::collaborator_ui::show(&mut app.collab_state, ui, &app.shared)
+                let shared = &app.shared;
+                let mut state = app.collab_state.lock();
+                crate::collaborator_ui::show(&mut state, ui, shared)
             }
             Tab::Extensions => crate::extensions_ui::extensions(app, ui),
             Tab::BurpAi => burp_ai(app, ui),

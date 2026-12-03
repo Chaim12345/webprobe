@@ -232,6 +232,32 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 .body_of(r.id, &r.request)
                 .map(|b| webprobe_core::util::b64_encode(&b)),
             result_line: r.result_line.clone(),
+            // Issue #508: the tab's < > history, like Burp keeps it. Each
+            // entry's own body bytes (AR-09): two entries can read the same
+            // lossy text and hold different bodies, so a lookup by text can
+            // store another entry's body.
+            history: r
+                .history
+                .iter()
+                .map(|e| {
+                    let (text, b64) =
+                        project::ProjectRepeater::encode_response(e.response.as_deref());
+                    project::ProjectRepeaterHistory {
+                        request: e.request.clone(),
+                        response: text,
+                        response_b64: b64,
+                        status: e.status.clone(),
+                        request_body_b64: e
+                            .request_body
+                            .as_ref()
+                            .map(|b| webprobe_core::util::b64_encode(b))
+                            // An entry without its own bytes (an older
+                            // file, or a text body) falls back to the
+                            // remembered lookup, as before.
+                            .or_else(|| project::ProjectRepeater::encode_request_body(&e.request)),
+                    }
+                })
+                .collect(),
         })
         .collect();
     // R-12: the Repeater groups, members as positions in the saved tab list.
@@ -330,6 +356,17 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         live_audit: app.shared.scan_cfg.enabled.load(Ordering::SeqCst),
         scans: project::ProjectScanTask::save_all(&app.shared.tasks.lock()),
     };
+    // Copy Collaborator settings out and drop the lock before the project
+    // value is built. The background pump locks the same state to mint
+    // payloads, and this snapshot must not hold it across the rest.
+    let (collab_server, collab_poll, collab_retention) = {
+        let collab = app.collab_state.lock();
+        (
+            collab.remote_choice.clone(),
+            collab.poll_secs(),
+            collab.retention_secs(),
+        )
+    };
     project::ProjectData {
         version: project::PROJECT_VERSION,
         saved_at: crate::util::now_secs(),
@@ -378,6 +415,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 req_len: e.req_len,
                 resp_len: e.resp_len,
                 mime: e.mime.clone(),
+                source: e.source.clone(),
+                hist_id: e.hist_id,
             })
             .collect(),
         organizer: org
@@ -413,16 +452,65 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             https: app.intr.https,
             base_request: app.intr.req.clone(),
             payload_sets: app.intr.sets.clone(),
-            results: Vec::new(),
+            // Issue #508: the attack's rows so far (a finished run stays
+            // until the next one), so they come back with the project.
+            results: app
+                .intr
+                .x
+                .run
+                .as_ref()
+                .map(|s| {
+                    s.snapshot_rows()
+                        .iter()
+                        .map(|row| project::ProjectIntruderResult {
+                            number: row.number,
+                            payloads: row.payloads.clone(),
+                            status: row.status.clone(),
+                            length: row.length,
+                            ms: row.ms.min(u64::MAX as u128) as u64,
+                            error: row.error,
+                            attempts: row.attempts,
+                            request_b64: webprobe_core::util::b64_encode(&row.request),
+                            response_b64: row
+                                .response
+                                .as_deref()
+                                .map(webprobe_core::util::b64_encode),
+                            matches: row.matches.clone(),
+                            extracts: row.extracts.clone(),
+                            reflected: row.reflected.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             sources: app.intr.sources.clone(),
             settings: Some(app.intr.x.settings.clone()),
+            // The attack's own captured settings, not the editor's. Editing
+            // grep items after the attack must not relabel these rows.
+            run_settings: app.intr.x.run.as_ref().map(|s| s.settings.clone()),
             extension_processors: app.intr.ext_proc.clone(),
             update_host: Some(app.intr.update_host),
         },
         decoder: project::ProjectDecoder {
             input: app.decoder.input.clone(),
             output: app.decoder.output.clone(),
-            steps: Vec::new(),
+            // Issue #508: the stages below the input, each with the text it
+            // was made from.
+            steps: {
+                let mut prev = app.decoder.input.clone();
+                app.decoder
+                    .chain
+                    .iter()
+                    .map(|(text, hex)| {
+                        let step = project::ProjectDecoderStep {
+                            input: std::mem::take(&mut prev),
+                            output: text.clone(),
+                            hex: *hex,
+                        };
+                        prev = text.clone();
+                        step
+                    })
+                    .collect()
+            },
         },
         crawl_items,
         site_links: locked_site_links,
@@ -455,11 +543,17 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         // Target rows are derived from history + crawl items. Collaborator
         // interactions belong to the server session; its settings are kept.
         collaborator: project::ProjectCollaborator {
-            server: Some(app.collab_state.remote_choice.clone()),
-            poll_secs: Some(app.collab_state.poll_secs()),
-            retention_secs: Some(app.collab_state.retention_secs()),
+            server: Some(collab_server),
+            poll_secs: Some(collab_poll),
+            retention_secs: Some(collab_retention),
             ..Default::default()
         },
+        // Issue #508: Repeater's send options survive a restart.
+        repeater_options: Some(project::ProjectRepeaterOptions {
+            update_cl: app.repeater.update_cl,
+            follow: app.rops.follow as u8,
+            process_cookies: app.rops.process_cookies,
+        }),
         sequencer: project::ProjectSequencer {
             requests: app
                 .sequencer
@@ -625,6 +719,19 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     // Everything the engine itself acts on (also what a headless run
     // restores from a project).
     project::apply_engine_settings(&app.shared, data);
+    // Older files saved no scope: their rules come back as header rules
+    // (issue #508). Say so, so the user knows to set the scope again.
+    let legacy_rules = data
+        .match_request
+        .iter()
+        .chain(&data.match_response)
+        .filter(|r| r.scope.is_empty())
+        .count();
+    if legacy_rules > 0 {
+        app.shared.log(&format!(
+            "{legacy_rules} match and replace rule(s) from an older project were restored as header rules; set their scope again"
+        ));
+    }
     *app.shared.intercept.rules.lock() = crate::intercept_rules::CompiledInterceptRules::new(
         data.intercept_rules
             .clone()
@@ -639,6 +746,11 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .iter()
             .map(|r| {
                 let id = app.shared.rep.new_tab_id();
+                // AR-09: the history entries first, so the live request's
+                // own registration wins the remembered-by-text lookups.
+                for h in &r.history {
+                    h.restore_request_body();
+                }
                 r.restore_request_body();
                 if let Some(body) = webprobe_core::util::binary_body_of(r.request.as_bytes()) {
                     bodies.insert(id, body);
@@ -654,9 +766,24 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                 request: r.request.clone(),
                 response: r.response_bytes(),
                 result_line: r.result_line.clone(),
-                history: Vec::new(),
+                // Issue #508: the tab's < > history comes back; the tab
+                // shows the live item, and where a redirect was followed
+                // from (response_sources) stays session-only. Each entry
+                // keeps its own binary body bytes (AR-09), so < > and Send
+                // replay that entry's captured bytes, not another entry's
+                // that reads the same.
+                history: r
+                    .history
+                    .iter()
+                    .map(|h| net::RepHistoryEntry {
+                        request: h.request.clone(),
+                        response: h.response_bytes(),
+                        status: h.status.clone(),
+                        request_body: h.request_body(),
+                    })
+                    .collect(),
+                hist_pos: r.history.len(),
                 response_sources: Vec::new(),
-                hist_pos: 0,
                 ws: None,
             })
             .collect();
@@ -754,14 +881,17 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         *app.shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
     }
     let cs = &data.collaborator;
-    if let Some(server) = cs.server.as_ref().filter(|s| !s.trim().is_empty()) {
-        app.collab_state.remote_choice = server.clone();
-    }
-    if let Some(secs) = cs.poll_secs {
-        app.collab_state.set_poll_secs(secs);
-    }
-    if let Some(secs) = cs.retention_secs {
-        app.collab_state.set_retention_secs(secs);
+    {
+        let mut collab = app.collab_state.lock();
+        if let Some(server) = cs.server.as_ref().filter(|s| !s.trim().is_empty()) {
+            collab.remote_choice = server.clone();
+        }
+        if let Some(secs) = cs.poll_secs {
+            collab.set_poll_secs(secs);
+        }
+        if let Some(secs) = cs.retention_secs {
+            collab.set_retention_secs(secs);
+        }
     }
     let s = &data.scanner;
     let (library, selection) = (s.library.clone(), s.library_selection.clone());
@@ -812,6 +942,22 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     {
         app.shared
             .log(&format!("Project listeners not restored: {e}"));
+    }
+    // Issue #508: Repeater's send options are settings and come back even
+    // with a settings-only restore. Older files and Restore defaults carry
+    // none, so the live options go back to the new-app defaults instead of
+    // keeping the previous project's follow mode and cookie processing.
+    if let Some(o) = data.repeater_options {
+        app.repeater.update_cl = o.update_cl;
+        app.rops.follow = crate::repeater_ops::FollowMode::ALL
+            .get(o.follow as usize)
+            .copied()
+            .unwrap_or_default();
+        app.rops.process_cookies = o.process_cookies;
+    } else {
+        app.repeater.update_cl = true;
+        app.rops.follow = crate::repeater_ops::FollowMode::default();
+        app.rops.process_cookies = false;
     }
     if !content {
         return;
@@ -902,8 +1048,68 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.intr.x.settings = data.intruder.settings.clone().unwrap_or_default();
     app.intr.ext_proc = data.intruder.extension_processors.clone();
     app.intr.update_host = data.intruder.update_host.unwrap_or(true);
+    // Issue #508: the saved attack's rows come back as a finished attack,
+    // shown in the results window. An attack already running keeps its own.
+    // A template or target that no longer parses leaves the results out
+    // with a line in the log. Rows are labeled from the attack's captured
+    // settings when the file has them, else from the editor settings.
+    if app.intr.x.run.is_none() && !data.intruder.results.is_empty() {
+        if let Some(target) = webprobe_core::intruder_run::parse_target(&ed.intruder_target) {
+            match webprobe_core::intruder::Template::parse(&data.intruder.base_request) {
+                Ok(template) => {
+                    let b64 = |t: &str| webprobe_core::util::b64_decode(t).unwrap_or_default();
+                    let rows = data
+                        .intruder
+                        .results
+                        .iter()
+                        .map(|r| webprobe_core::intruder_run::ResultRow {
+                            number: r.number,
+                            payloads: r.payloads.clone(),
+                            status: r.status.clone(),
+                            length: r.length,
+                            ms: r.ms as u128,
+                            error: r.error,
+                            attempts: r.attempts,
+                            request: b64(&r.request_b64),
+                            response: r.response_b64.as_deref().map(b64),
+                            matches: r.matches.clone(),
+                            extracts: r.extracts.clone(),
+                            reflected: r.reflected.clone(),
+                        })
+                        .collect();
+                    let settings = data
+                        .intruder
+                        .run_settings
+                        .clone()
+                        .unwrap_or_else(|| app.intr.x.settings.clone());
+                    app.intr.x.run = Some(webprobe_core::intruder_run::RunState::restored(
+                        template,
+                        app.intr.attack,
+                        target,
+                        settings,
+                        rows,
+                    ));
+                }
+                Err(e) => app
+                    .shared
+                    .log(&format!("Saved Intruder results not restored: {e}")),
+            }
+        } else {
+            app.shared.log(&format!(
+                "Saved Intruder results not restored: invalid target '{}'",
+                ed.intruder_target
+            ));
+        }
+    }
     app.decoder.input = data.decoder.input.clone();
     app.decoder.output = data.decoder.output.clone();
+    // Issue #508: the conversion stages below the input come back too.
+    app.decoder.chain = data
+        .decoder
+        .steps
+        .iter()
+        .map(|s| (s.output.clone(), s.hex))
+        .collect();
     // Organizer.
     let mut org = app.shared.organizer.lock();
     org.items = data
@@ -954,7 +1160,15 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 req_len: e.req_len,
                 resp_len: e.resp_len,
                 mime: e.mime.clone(),
-                source: String::new(),
+                // Issue #508: the row's tool and, for a proxy row, the
+                // history item it mirrors (its messages). Older files,
+                // which saved neither, take the tool from `tool`.
+                source: if e.source.is_empty() {
+                    e.tool.to_ascii_lowercase()
+                } else {
+                    e.source.clone()
+                },
+                hist_id: e.hist_id,
                 https: e.https,
                 note: e.note.clone().unwrap_or_default(),
                 highlight: e.highlight,

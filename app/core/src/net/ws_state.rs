@@ -24,8 +24,12 @@ pub struct WsState {
     /// WebSockets history ids whose payload was edited before forwarding
     /// (Burp's "Edited" column).
     pub edited: Mutex<std::collections::HashSet<u64>>,
-    /// WebSocket sockets and messages: the WebSockets history has its own #.
+    /// WebSockets history numbers. Only rows the history table shows take one
+    /// (a handshake is stored for the URL and is not numbered).
     pub next_id: AtomicU64,
+    /// Connection ids and WebSocket Repeater session ids. Separate from
+    /// `next_id` so opening a socket does not skip history numbers.
+    pub next_socket: AtomicU64,
 }
 
 impl Default for WsState {
@@ -41,6 +45,7 @@ impl Default for WsState {
             intercept_server: AtomicBool::new(true),
             edited: Mutex::new(std::collections::HashSet::new()),
             next_id: AtomicU64::new(1),
+            next_socket: AtomicU64::new(1),
         }
     }
 }

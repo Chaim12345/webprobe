@@ -748,6 +748,8 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
 /// The worker threads now running: every thread started through
 /// [`spawn_named`] is entered here and leaves when its closure returns or
 /// panics (AR-06). The condition variable is signalled on every exit.
+/// The acceptance bar is the shipped behaviour (a project switch ends the
+/// old session's work), not one shared cancel-token type.
 struct Workers {
     live: std::sync::Mutex<Vec<(u64, String, std::time::Instant)>>,
     left: std::sync::Condvar,
@@ -1070,6 +1072,15 @@ const BINARY_BODIES_MAX_BYTES: usize = 64 << 20;
 
 fn body_start(raw: &[u8]) -> Option<usize> {
     raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+}
+
+/// The body of raw request bytes when it is binary (its text view would
+/// lose bytes), else `None`. Used where the exact wire bytes are at hand,
+/// so a saved entry keeps its own body instead of a lookup by text.
+pub fn binary_body_of_raw(raw: &[u8]) -> Option<Vec<u8>> {
+    let start = body_start(raw)?;
+    let body = &raw[start..];
+    (!body.is_empty() && std::str::from_utf8(body).is_err()).then(|| body.to_vec())
 }
 
 /// Remember `raw`'s body when its text form would lose bytes.
