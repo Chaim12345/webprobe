@@ -74,8 +74,9 @@ debug = "line-tables-only"
 [profile.test]
 debug = "line-tables-only"
 
-# The engine is its own crate (core/), with no UI dependency; the desktop app
-# is this package. `cargo build` / `cargo test` here cover both.
+# The engine is its own crate (engine/), with no UI dependency; webprobe-core
+# is the tool and API layer above it, and the desktop app is this package.
+# `cargo build` / `cargo test` here cover all of them.
 [workspace]
 resolver = "3"
 members = [
@@ -87,6 +88,7 @@ members = [
     "collab",
     "core",
     "crawl",
+    "engine",
     "ext_process",
     "h2",
     "inspector",

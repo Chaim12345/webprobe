@@ -614,7 +614,11 @@ mod process_tree_tests {
         let _ = child.wait();
         // Killed orphans reparented to a PID 1 that does not reap stay as
         // zombies; a zombie still answers `kill -0`, so count live members.
-        assert_eq!(live_in_group(child.id()), 0, "the background sleeps must be gone too");
+        assert_eq!(
+            live_in_group(child.id()),
+            0,
+            "the background sleeps must be gone too"
+        );
         assert_eq!(alive_with(&marker), 0);
     }
 }

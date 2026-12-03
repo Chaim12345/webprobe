@@ -12,7 +12,7 @@ workspace = true
 [features]
 default = []
 # Test builds keep the CA in memory (forwarded by the desktop crate tests).
-test-ca = ["webprobe-support/test-ca"]
+test-ca = ["webprobe-support/test-ca", "webprobe-engine/test-ca"]
 
 [dependencies]
 # S-04: resolving a <script src> against its page.
@@ -27,6 +27,7 @@ webprobe-js-static = { path = "../js_static" }
 webprobe-intruder = { path = "../intruder" }
 webprobe-burp-checks = { path = "../burp_checks" }
 webprobe-codec = { path = "../codec" }
+webprobe-engine = { path = "../engine" }
 webprobe-collab = { path = "../collab" }
 webprobe-upstream = { path = "../upstream" }
 webprobe-tls-cert = { path = "../tls_cert" }

@@ -11,14 +11,14 @@ pub mod bambda_rows;
 pub mod bambda_scan;
 pub use webprobe_bcheck::bcheck;
 pub use webprobe_burp_checks::burp_checks;
-pub mod burp_config;
+pub use webprobe_engine::burp_config;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
-pub use webprobe_session::cookie_jar;
-pub mod crawl;
-pub mod ext_calls;
-pub mod ext_host;
+pub use webprobe_engine::crawl;
+pub use webprobe_engine::ext_calls;
+pub use webprobe_engine::ext_host;
 pub use webprobe_ext_process::ext_process;
+pub use webprobe_session::cookie_jar;
 pub mod ext_store;
 pub use webprobe_h2::h2;
 pub use webprobe_h2::h2_server;
@@ -31,8 +31,8 @@ use webprobe_primitives::idle_backoff;
 pub use webprobe_session::history;
 #[cfg(test)]
 mod intercept_release_tests;
+pub use webprobe_engine::intruder_run;
 pub use webprobe_intruder::intruder;
-pub mod intruder_run;
 pub use webprobe_js_static::js_static;
 #[cfg(test)]
 mod jwt_tests;
@@ -55,33 +55,32 @@ pub mod group_exchange;
 pub(crate) mod h2_group;
 #[cfg(test)]
 mod intruder_run_edge_tests;
-pub mod macros;
-pub mod net;
 pub use webprobe_collab::oob;
+pub use webprobe_engine::macros;
+pub use webprobe_engine::net;
+pub use webprobe_engine::project;
+pub use webprobe_engine::project_files;
+pub use webprobe_repeater_run::repeater_run;
 pub use webprobe_scan_state::passive_state;
 pub use webprobe_upstream::ntlm;
-pub mod project;
-pub mod project_files;
-pub use webprobe_repeater_run::repeater_run;
 #[cfg(test)]
 mod request_reader_tests;
 pub mod rest_api;
+pub use webprobe_engine::scan;
+pub use webprobe_engine::scan_config;
+pub use webprobe_engine::scan_library;
+pub use webprobe_engine::scan_send;
 pub use webprobe_rt::rt;
-pub mod scan;
-pub mod scan_config;
-pub mod scan_library;
 pub use webprobe_scan_state::scan_run;
-pub mod scan_send;
 pub mod send_group;
 pub use webprobe_setup_page::setup_page;
 pub mod sitemap_compare;
 pub use webprobe_stored::stored;
 #[cfg(test)]
 mod streaming_tests;
-pub mod tasks;
+pub use webprobe_engine::tasks;
 pub use webprobe_tls_cert::tls_cert;
 pub use webprobe_upstream::upstream;
-pub(crate) use webprobe_url_payloads::url_payloads;
 mod util_tests;
 pub use webprobe_session::ws_history;
 pub mod ws_repeater;
@@ -106,17 +105,9 @@ mod strict_chunked_tests;
 #[cfg(test)]
 mod strict_request_tests;
 
-pub mod host_probe_state;
+pub use webprobe_engine::host_probe_state;
 
 // Experimental, fixture-only primitives. No production budget defaults.
-#[cfg(test)]
-mod scan_budget;
-
-#[cfg(test)]
-mod scan_resolver;
-
-#[cfg(test)]
-mod scan_lifecycle;
 
 /// Register every process-wide seam the engine exposes to its front ends:
 /// the scanner hooks `net` calls on proxied exchanges, the task runner's
