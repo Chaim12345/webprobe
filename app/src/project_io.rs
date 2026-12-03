@@ -717,8 +717,11 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .replace_all(data.history.iter().map(|h| h.to_entry()));
     }
     // Everything the engine itself acts on (also what a headless run
-    // restores from a project).
+    // restores from a project). That replaces the client-certificate list
+    // with the project file's entries; put `--config-file` rules back in
+    // front so a later restore does not drop them.
     project::apply_engine_settings(&app.shared, data);
+    install_config_client_certs(app);
     // Older files saved no scope: their rules come back as header rules
     // (issue #508). Say so, so the user knows to set the scope again.
     let legacy_rules = data
@@ -848,6 +851,31 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     }
     project::recount_ids(&app.shared);
     app.target.map_cache_len = usize::MAX;
+}
+
+/// `--config-file` client certificates go in front of the project's.
+/// The first matching rule wins. Rules already present (a project saved
+/// while they were prepended, or this function running again) are kept
+/// once, in the config-file order.
+pub(crate) fn install_config_client_certs(app: &App) {
+    let config = &app.proj.config_client_certs;
+    if config.is_empty() {
+        return;
+    }
+    let same = |have: &net::ClientCertRule, want: &net::ClientCertRule| {
+        have.host_pattern == want.host_pattern
+            && have.cert_pem == want.cert_pem
+            && have.key_pem == want.key_pem
+    };
+    let mut certs = app.shared.egress.client_certs.lock();
+    let mut merged = config.clone();
+    merged.extend(
+        certs
+            .iter()
+            .filter(|have| !config.iter().any(|want| same(have, want)))
+            .cloned(),
+    );
+    *certs = merged;
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {

@@ -2409,6 +2409,76 @@ fn host_matching_exact_and_wildcard() {
     assert!(!host_matches("*.example.com", "a.b.example.com"));
 }
 
+/// Issue #506's open headless check: a scan sends its (up to ten)
+/// insertion points against one mTLS server at once, so the server has to
+/// hold several TLS connections concurrently. The check hung for 100 s
+/// because `openssl s_server -www` serves one connection at a time, not
+/// because the scan stalls: ten connections to a threaded server all come
+/// back with the client certificate presented.
+#[test]
+fn ten_concurrent_mtls_connections_all_get_the_client_certificate() {
+    const CLIENTS: usize = 10;
+    let shared = Shared::new();
+    let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(shared.mitm.ca_der()).unwrap();
+    *shared.egress.tls_roots.lock() = roots.clone();
+    shared.egress.client_certs.lock().push(ClientCertRule {
+        host_pattern: "localhost".into(),
+        cert_pem,
+        key_pem,
+    });
+    let server_config = shared
+        .mitm
+        .server_config_with_client_auth("localhost", roots)
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let t = std::thread::spawn(move || {
+        let mut served = Vec::new();
+        for _ in 0..CLIENTS {
+            let (stream, _) = listener.accept().unwrap();
+            let cfg = server_config.clone();
+            served.push(std::thread::spawn(move || {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let conn = ServerConnection::new(cfg).unwrap();
+                let mut tls = StreamOwned::new(conn, stream);
+                let req = read_request(&mut tls).unwrap();
+                assert!(req.starts_with(b"GET /secure HTTP/1.1"));
+                tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nmtls")
+                    .unwrap();
+                tls.flush().unwrap();
+            }));
+        }
+        for s in served {
+            s.join().unwrap();
+        }
+    });
+    let mut clients = Vec::new();
+    for _ in 0..CLIENTS {
+        let shared = shared.clone();
+        clients.push(std::thread::spawn(move || {
+            let resp = send_tls_raw(
+                &shared,
+                "localhost",
+                port,
+                b"GET /secure HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            );
+            resp.resp
+                .unwrap_or_else(|| panic!("mTLS failed: {:?}", resp.error))
+        }));
+    }
+    for c in clients {
+        assert!(c.join().unwrap().ends_with(b"mtls"));
+    }
+    t.join().unwrap();
+}
+
 // ---------- A-07: proxy listener options ----------
 
 /// A free TCP port on 127.0.0.1 (bind, read, drop).
