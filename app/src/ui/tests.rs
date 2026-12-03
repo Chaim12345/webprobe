@@ -813,6 +813,130 @@ mod logger_menu_tests {
         }
     }
 
+    /// A drag onto "»" opens the overflow menu, and the row under the pointer
+    /// gets a horizontal drop line (the tab strip's marker is vertical).
+    #[test]
+    fn dragging_onto_the_overflow_button_opens_the_menu_and_marks_a_row() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let frame = |events: Vec<egui::Event>, app: &mut App| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| show(app, ui));
+            let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+            let mut lines: Vec<([egui::Pos2; 2], egui::Stroke)> = Vec::new();
+            fn walk(shape: &egui::epaint::Shape, lines: &mut Vec<([egui::Pos2; 2], egui::Stroke)>) {
+                match shape {
+                    egui::epaint::Shape::LineSegment { points, stroke } => {
+                        lines.push((*points, *stroke));
+                    }
+                    egui::epaint::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, lines);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                }
+                walk(&cs.shape, &mut lines);
+            }
+            out.drop_without_applying_deltas();
+            (texts, lines)
+        };
+        let mut settled = (Vec::new(), Vec::new());
+        for _ in 0..3 {
+            settled = frame(vec![], &mut app);
+        }
+        let (texts, _) = &settled;
+        let more = texts
+            .iter()
+            .find(|(t, r)| t == "\u{bb}" && r.min.y > 30.0 && r.max.y < 70.0)
+            .map(|(_, r)| *r)
+            .expect("the overflow button is painted at 800 px");
+        let hidden: Vec<String> = TABS
+            .iter()
+            .map(|(name, _)| (*name).to_string())
+            .filter(|name| {
+                !texts
+                    .iter()
+                    .any(|(t, r)| t == name && r.min.y > 30.0 && r.max.y < 70.0)
+            })
+            .collect();
+        assert!(!hidden.is_empty(), "some tabs are in the overflow");
+        // Menu-bar items share names with tabs (Intruder, Repeater) and sit
+        // above y = 30. The dashboard also paints "Logger". An overflow row
+        // is a hidden name that appears below the tab strip only once the
+        // menu opens.
+        let below = |texts: &[(String, egui::Rect)]| -> Vec<String> {
+            texts
+                .iter()
+                .filter(|(t, r)| hidden.iter().any(|name| name == t) && r.min.y >= 70.0)
+                .map(|(t, _)| t.clone())
+                .collect()
+        };
+        let already = below(texts);
+        let at = more.center();
+        let (texts, _) = frame(vec![egui::Event::PointerMoved(at)], &mut app);
+        let hovered = below(&texts);
+        assert!(
+            hovered.iter().all(|name| already.contains(name)),
+            "hovering » without a drag leaves the menu closed (before {already:?}, after {hovered:?})"
+        );
+        app.shell.tab_order.drag_from = Some(0);
+        let mut opened = (Vec::new(), Vec::new());
+        for _ in 0..3 {
+            opened = frame(vec![egui::Event::PointerMoved(at)], &mut app);
+        }
+        let (texts, _) = &opened;
+        let row = texts
+            .iter()
+            .find(|(t, r)| {
+                hidden.iter().any(|name| name == t)
+                    && r.min.y >= 70.0
+                    && !already.iter().any(|name| name == t)
+            })
+            .map(|(t, r)| (t.clone(), *r))
+            .expect("dragging onto » opens the overflow menu");
+        let on_row = row.1.center();
+        let mut marked = (Vec::new(), Vec::new());
+        for _ in 0..2 {
+            marked = frame(vec![egui::Event::PointerMoved(on_row)], &mut app);
+        }
+        let (_, lines) = &marked;
+        let orange = theme::c(theme::ORANGE_1);
+        let drop_lines: Vec<_> = lines
+            .iter()
+            .filter(|(_, stroke)| (stroke.width - 2.0).abs() < 0.1 && stroke.color == orange)
+            .collect();
+        let horizontal = drop_lines.iter().any(|(points, _)| {
+            (points[0].y - points[1].y).abs() < 0.5
+                && (points[0].x - points[1].x).abs() > 4.0
+                && points[0].y >= row.1.top() - 24.0
+                && points[0].y <= row.1.bottom() + 24.0
+        });
+        assert!(horizontal, "the menu row's drop marker is horizontal");
+        let vertical_on_row = drop_lines.iter().any(|(points, _)| {
+            (points[0].x - points[1].x).abs() < 0.5
+                && (points[0].y - points[1].y).abs() > 4.0
+                && points[0].x >= row.1.left() - 4.0
+                && points[0].x <= row.1.right() + 4.0
+                && points[0].y.min(points[1].y) <= row.1.bottom()
+                && points[0].y.max(points[1].y) >= row.1.top()
+        });
+        assert!(
+            !vertical_on_row,
+            "the menu row does not use the tab strip's vertical marker"
+        );
+    }
+
     /// #391: at a narrow Settings pane the session rule row and the cookie
     /// jar's tool rows wrap instead of running past the edge, so "Remove"
     /// and every tool checkbox stay inside the pane.
