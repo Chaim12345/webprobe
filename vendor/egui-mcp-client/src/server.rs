@@ -41,6 +41,11 @@ impl IpcServer {
         }
 
         let listener = UnixListener::bind(&socket_path)?;
+        // Only the user running the app may drive the UI or read its
+        // screenshots: the process umask could otherwise leave the socket
+        // open to every local user (issue #522).
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600));
         tracing::info!("IPC server listening on {:?}", socket_path);
 
         loop {
