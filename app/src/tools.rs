@@ -1004,12 +1004,18 @@ mod save_restore_tests {
             response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
             result_line: "200 OK".into(),
             history: vec![
-                (
-                    "GET /1 HTTP/1.1\r\n\r\n".into(),
-                    Some(b"HTTP/1.1 200\r\n\r\n".to_vec()),
-                    "200".into(),
-                ),
-                ("GET /2 HTTP/1.1\r\n\r\n".into(), None, "000".into()),
+                net::RepHistoryEntry {
+                    request: "GET /1 HTTP/1.1\r\n\r\n".into(),
+                    response: Some(b"HTTP/1.1 200\r\n\r\n".to_vec()),
+                    status: "200".into(),
+                    request_body: None,
+                },
+                net::RepHistoryEntry {
+                    request: "GET /2 HTTP/1.1\r\n\r\n".into(),
+                    response: None,
+                    status: "000".into(),
+                    request_body: None,
+                },
             ],
             hist_pos: 2,
             response_sources: Vec::new(),
@@ -1072,12 +1078,12 @@ mod save_restore_tests {
         assert_eq!(reps.len(), 1);
         assert_eq!(reps[0].history.len(), 2, "tab history restored");
         assert_eq!(reps[0].hist_pos, 2, "the live item is shown");
-        assert_eq!(reps[0].history[0].0, "GET /1 HTTP/1.1\r\n\r\n");
+        assert_eq!(reps[0].history[0].request, "GET /1 HTTP/1.1\r\n\r\n");
         assert_eq!(
-            reps[0].history[0].1.as_deref(),
+            reps[0].history[0].response.as_deref(),
             Some(&b"HTTP/1.1 200\r\n\r\n"[..])
         );
-        assert!(reps[0].history[1].1.is_none());
+        assert!(reps[0].history[1].response.is_none());
         drop(reps);
         let logger = &fresh.log.logger.entries;
         assert_eq!(logger[0].source, "proxy");
@@ -1209,11 +1215,12 @@ mod save_restore_tests {
             request: "GET /live HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
             response: None,
             result_line: String::new(),
-            history: vec![(
-                text.clone(),
-                Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
-                "200".into(),
-            )],
+            history: vec![net::RepHistoryEntry {
+                request: text.clone(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                status: "200".into(),
+                request_body: None,
+            }],
             hist_pos: 1,
             response_sources: Vec::new(),
             ws: None,
@@ -1239,7 +1246,7 @@ mod save_restore_tests {
         apply_project(&mut fresh, &data, true);
         {
             let mut reps = fresh.shared.repeaters.lock();
-            let (req, _, _) = reps[0].history[0].clone();
+            let req = reps[0].history[0].request.clone();
             reps[0].request = req;
             reps[0].hist_pos = 0;
         }
@@ -1253,6 +1260,84 @@ mod save_restore_tests {
             webprobe_core::util::restore_binary_body(req.as_bytes()),
             raw
         );
+    }
+
+    /// CodeRabbit review of #511: two history entries can read the same
+    /// lossy text and hold different binary bodies; a save must keep each
+    /// entry's own bytes, and the selected entry must replay its own, not
+    /// the other's.
+    #[test]
+    fn colliding_history_bodies_keep_their_own_bytes() {
+        let head = "POST /collide HTTP/1.1\r\nHost: h.test\r\n\r\n";
+        let raw1 = [head.as_bytes(), &[0x00, 0xff, 0xfe, 0x41]].concat();
+        let raw2 = [head.as_bytes(), &[0x00, 0xfd, 0xfc, 0x41]].concat();
+        let text = String::from_utf8_lossy(&raw1).into_owned();
+        assert_eq!(String::from_utf8_lossy(&raw2), text);
+        assert!(text.contains('\u{fffd}'));
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.shared.repeaters.lock().clear();
+        app.shared.repeaters.lock().push(net::RepTab {
+            id: 1,
+            name: "tab".into(),
+            host: "h.test".into(),
+            port: 80,
+            https: false,
+            request: "GET /live HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+            response: None,
+            result_line: String::new(),
+            history: vec![
+                net::RepHistoryEntry {
+                    request: text.clone(),
+                    response: None,
+                    status: "200".into(),
+                    request_body: Some(raw1[head.len()..].to_vec()),
+                },
+                net::RepHistoryEntry {
+                    request: text.clone(),
+                    response: None,
+                    status: "201".into(),
+                    request_body: Some(raw2[head.len()..].to_vec()),
+                },
+            ],
+            hist_pos: 2,
+            response_sources: Vec::new(),
+            ws: None,
+        });
+        let data = project_snapshot(&mut app);
+        let saved: Vec<Option<Vec<u8>>> = data.repeaters[0]
+            .history
+            .iter()
+            .map(|h| {
+                h.request_body_b64
+                    .as_deref()
+                    .and_then(|b| webprobe_core::util::b64_decode(b).ok())
+            })
+            .collect();
+        assert_eq!(saved[0].as_deref(), Some(&raw1[head.len()..]));
+        assert_eq!(saved[1].as_deref(), Some(&raw2[head.len()..]));
+
+        // On restore each entry still holds its own bytes, and selecting
+        // an entry (what the < > buttons do) sends exactly those.
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        let (id, bodies) = {
+            let reps = fresh.shared.repeaters.lock();
+            (
+                reps[0].id,
+                [
+                    reps[0].history[0].request_body.clone(),
+                    reps[0].history[1].request_body.clone(),
+                ],
+            )
+        };
+        assert_eq!(bodies[0].as_deref(), Some(&raw1[head.len()..]));
+        assert_eq!(bodies[1].as_deref(), Some(&raw2[head.len()..]));
+        for (entry, raw) in bodies.iter().zip([&raw1, &raw2]) {
+            fresh.repeater.bodies.insert(id, entry.clone().unwrap());
+            fresh.repeater.sync_body(id, &text);
+            assert_eq!(fresh.repeater.wire(id, &text), *raw);
+        }
     }
 
     /// Issue #518: editing Grep - Match after an attack finishes must not

@@ -1074,6 +1074,15 @@ fn body_start(raw: &[u8]) -> Option<usize> {
     raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
+/// The body of raw request bytes when it is binary (its text view would
+/// lose bytes), else `None`. Used where the exact wire bytes are at hand,
+/// so a saved entry keeps its own body instead of a lookup by text.
+pub fn binary_body_of_raw(raw: &[u8]) -> Option<Vec<u8>> {
+    let start = body_start(raw)?;
+    let body = &raw[start..];
+    (!body.is_empty() && std::str::from_utf8(body).is_err()).then(|| body.to_vec())
+}
+
 /// Remember `raw`'s body when its text form would lose bytes.
 pub fn remember_binary_body(raw: &[u8]) {
     let Some(start) = body_start(raw) else { return };
