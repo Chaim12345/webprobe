@@ -20,6 +20,7 @@ url = "2"
 tracing.workspace = true
 webprobe-analysis = { path = "../analysis" }
 webprobe-support = { path = "../support" }
+webprobe-codec = { path = "../codec" }
 webprobe-variations = { path = "../variations" }
 webprobe-xss = { path = "../xss" }
 thiserror = "2"

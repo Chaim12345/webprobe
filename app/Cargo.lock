@@ -6010,6 +6010,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-codec"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "brotli",
+ "flate2",
+ "ruzstd",
+ "webprobe-support",
+]
+
+[[package]]
 name = "webprobe-core"
 version = "0.1.0"
 dependencies = [
@@ -6052,6 +6063,7 @@ dependencies = [
  "url",
  "webpki-roots 0.26.11",
  "webprobe-analysis",
+ "webprobe-codec",
  "webprobe-support",
  "webprobe-variations",
  "webprobe-xss",

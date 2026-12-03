@@ -80,6 +80,7 @@ debug = "line-tables-only"
 resolver = "3"
 members = [
     "analysis",
+    "codec",
     "core",
     "report",
     "support",

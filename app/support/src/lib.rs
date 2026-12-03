@@ -6,7 +6,6 @@
 pub mod body;
 pub mod charset;
 pub mod compare;
-pub mod decoder_ops;
 pub mod dedup;
 pub mod diagnostics;
 pub mod dns;
