@@ -323,6 +323,18 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         },
         response_rules: Some(app.shared.intercept.response_rules.lock().rules().clone()),
         tls_pass_through: app.shared.egress.tls_bypass.lock().clone(),
+        client_certificates: app
+            .shared
+            .egress
+            .client_certs
+            .lock()
+            .iter()
+            .map(|r| project::ProjectClientCertificate {
+                host: r.host_pattern.clone(),
+                certificate_pem: r.cert_pem.clone(),
+                key_pem: r.key_pem.clone(),
+            })
+            .collect(),
         streaming_responses: app.shared.streaming.lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
         http2_enabled: webprobe_core::scan_config::shared_config(&app.shared)
@@ -888,33 +900,20 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .ws
         .intercept_client
         .store(data.proxy.ws_intercept_client, Ordering::SeqCst);
-    *app.shared.streaming.lock() = data.proxy.streaming_responses.clone();
     app.shared
         .listen
         .http2
         .store(data.proxy.listener_http2, Ordering::SeqCst);
+    // Again after the library entries above, which rebuild the scan
+    // configuration this lives in.
     webprobe_core::scan_config::shared_config(&app.shared)
         .lock()
         .http
         .http2_enabled = data.proxy.http2_enabled;
     app.shared
-        .conn
-        .keep_alive
-        .store(data.proxy.http1_keep_alive, Ordering::SeqCst);
-    *app.shared.ws.rules.lock() =
-        webprobe_core::ws_rules::CompiledWsRules::new(data.proxy.ws_match_replace_rules.clone());
-    app.shared.ws.rules_in_scope_only.store(
-        data.proxy.ws_match_replace_disable_out_of_scope,
-        Ordering::SeqCst,
-    );
-    app.shared
         .ws
         .intercept_in_scope
         .store(data.proxy.ws_intercept_in_scope_only, Ordering::SeqCst);
-    app.shared
-        .ws
-        .strip_extensions
-        .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
     app.shared
         .ws
         .intercept_server
@@ -922,7 +921,6 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     *app.shared.intercept.response_rules.lock() = crate::net::CompiledResponseInterceptRules::new(
         data.proxy.response_rules.clone().unwrap_or_default(),
     );
-    *app.shared.egress.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
     *app.shared.listen.redirects.lock() = data
         .proxy
         .redirects
@@ -945,14 +943,6 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.shared
             .log(&format!("Project listeners not restored: {e}"));
     }
-    app.shared
-        .crawl
-        .capture
-        .store(data.tasks.live_passive_crawl, Ordering::SeqCst);
-    app.shared
-        .scan_cfg
-        .enabled
-        .store(data.tasks.live_audit, Ordering::SeqCst);
     // Issue #508: Repeater's send options are settings and come back even
     // with a settings-only restore. Older files and Restore defaults carry
     // none, so the live options go back to the new-app defaults instead of
