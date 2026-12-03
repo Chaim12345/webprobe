@@ -1198,7 +1198,7 @@ mod tests {
         .unwrap();
         let mut args = strings(&["--config-file", config.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
-        let (_listener, _http, _api, configs) = load_burp_configs(&flags);
+        let (_listener, _http, _api, configs, _config_certs) = load_burp_configs(&flags);
         apply_scan_configs(&shared, &configs);
         shared.egress.client_certs.lock().push(net::ClientCertRule {
             host_pattern: "mtls.test".into(),
