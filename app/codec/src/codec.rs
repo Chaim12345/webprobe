@@ -4,7 +4,7 @@
 // The proxy keeps the wire bytes it forwards untouched; this module produces the
 // bytes shown in history, the site map and the scanner's checks.
 
-use crate::util;
+use webprobe_support::util;
 
 /// Upper bound for an inflated body (mirrors the read cap in net.rs).
 pub const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -409,14 +409,14 @@ pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
 /// size cap.
 ///
 /// With a `sink`, the sink sees the head first and picks how the body is
-/// read ([`crate::streaming::BodyMode`]): buffered as above, streamed to the
+/// read ([`webprobe_support::streaming::BodyMode`]): buffered as above, streamed to the
 /// sink as it arrives (the returned message is then the head only), or not
 /// read at all (head only, connection closed).
-pub(crate) fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
+pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
     stream: &mut R,
     buffer: &mut Vec<u8>,
     method: &str,
-    mut sink: Option<&mut (dyn crate::streaming::ResponseSink + '_)>,
+    mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> std::io::Result<(Vec<u8>, bool)> {
     let read_more = |stream: &mut R, buffer: &mut Vec<u8>| -> std::io::Result<usize> {
         let mut chunk = [0u8; 16384];
@@ -464,7 +464,7 @@ pub(crate) fn read_message<R: std::io::Read + webprobe_support::io_traits::Respo
             // it back.
             let head: Vec<u8> = buffer.drain(..head_end).collect();
             if let Some(s) = sink.as_deref_mut() {
-                if s.head(&head) == crate::streaming::BodyMode::Stream {
+                if s.head(&head) == webprobe_support::streaming::BodyMode::Stream {
                     // A streaming sink gets every response head on the wire
                     // (see stream_body); the 101 head is the whole message,
                     // so it goes out before the end.
@@ -479,13 +479,13 @@ pub(crate) fn read_message<R: std::io::Read + webprobe_support::io_traits::Respo
     let body_start = head_end;
     if let Some(sink) = sink {
         match sink.head(&buffer[..head_end]) {
-            crate::streaming::BodyMode::Buffer => {}
-            crate::streaming::BodyMode::HeadOnly => {
+            webprobe_support::streaming::BodyMode::Buffer => {}
+            webprobe_support::streaming::BodyMode::HeadOnly => {
                 let head = buffer[..head_end].to_vec();
                 buffer.clear();
                 return Ok((head, false));
             }
-            crate::streaming::BodyMode::Stream => {
+            webprobe_support::streaming::BodyMode::Stream => {
                 let kind = response_body_kind(&buffer[..head_end], method);
                 return stream_body(stream, buffer, head_end, kind, sink).map(|head| (head, false));
             }
@@ -546,9 +546,9 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
     buffer: &mut Vec<u8>,
     head_end: usize,
     kind: BodyKind,
-    sink: &mut (dyn crate::streaming::ResponseSink + '_),
+    sink: &mut (dyn webprobe_support::streaming::ResponseSink + '_),
 ) -> std::io::Result<Vec<u8>> {
-    use crate::streaming::{Dechunker, Fed};
+    use webprobe_support::streaming::{Dechunker, Fed};
     let head = buffer[..head_end].to_vec();
     if let Some(ms) = sink.idle_timeout_ms() {
         stream.set_read_timeout_ms(ms)?;
@@ -846,7 +846,7 @@ mod tests {
 
     #[test]
     fn interrupted_reads_do_not_change_streamed_responses() {
-        use crate::streaming::{BodyMode, ResponseSink};
+        use webprobe_support::streaming::{BodyMode, ResponseSink};
         #[derive(Default)]
         struct Rec {
             wire: Vec<u8>,
