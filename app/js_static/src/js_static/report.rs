@@ -193,7 +193,7 @@ fn snippet(code: &str, (start, end): (usize, usize)) -> String {
     while !text.is_char_boundary(cut) {
         cut -= 1;
     }
-    let mut out = crate::util::html_encode(&text[..cut]);
+    let mut out = webprobe_support::util::html_encode(&text[..cut]);
     if cut < text.len() {
         out.push_str("...");
     }
@@ -242,8 +242,8 @@ fn issue(
     let mut detail = format!(
         "The application may be vulnerable to {}. Data is read from <b>{}</b> and passed to <b>{}</b>.",
         PHRASES[family],
-        crate::util::html_encode(&source.display),
-        crate::util::html_encode(&sink.display),
+        webprobe_support::util::html_encode(&source.display),
+        webprobe_support::util::html_encode(&sink.display),
     );
     detail.push_str("<p>The value passes through this code:</p><ul>");
     for step in &finding.path {
@@ -251,7 +251,7 @@ fn issue(
         let file = program
             .locate(step.0, units)
             .and_then(|(unit, _)| units[unit].external.as_deref())
-            .map(|url| format!(" in <b>{}</b>", crate::util::html_encode(url)))
+            .map(|url| format!(" in <b>{}</b>", webprobe_support::util::html_encode(url)))
             .unwrap_or_default();
         detail.push_str(&format!(
             "<li><code>{}</code>{file}</li>",

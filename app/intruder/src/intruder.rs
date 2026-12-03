@@ -12,8 +12,8 @@
 
 use std::collections::HashSet;
 
-use crate::decoder_ops::{self, Op};
-use crate::util;
+use webprobe_codec::decoder_ops::{self, Op};
+use webprobe_support::util;
 
 pub const MARK: char = '§';
 
@@ -1373,13 +1373,15 @@ impl PayloadSource {
     pub fn generate(&self) -> Vec<String> {
         match self {
             PayloadSource::SimpleList { items } => items.clone(),
-            PayloadSource::RuntimeFile { path } => match crate::util::read_text_file_capped(
-                std::path::Path::new(path),
-                crate::util::MAX_TEXT_FILE_BYTES,
-            ) {
-                Ok(text) => read_payload_lines(&text),
-                Err(_) => Vec::new(),
-            },
+            PayloadSource::RuntimeFile { path } => {
+                match webprobe_support::util::read_text_file_capped(
+                    std::path::Path::new(path),
+                    webprobe_support::util::MAX_TEXT_FILE_BYTES,
+                ) {
+                    Ok(text) => read_payload_lines(&text),
+                    Err(_) => Vec::new(),
+                }
+            }
             PayloadSource::Numbers {
                 from,
                 to,
@@ -1541,9 +1543,9 @@ impl PayloadSource {
     pub fn len(&self) -> usize {
         match self {
             PayloadSource::SimpleList { items } => items.len(),
-            PayloadSource::RuntimeFile { path } => crate::util::read_text_file_capped(
+            PayloadSource::RuntimeFile { path } => webprobe_support::util::read_text_file_capped(
                 std::path::Path::new(path),
-                crate::util::MAX_TEXT_FILE_BYTES,
+                webprobe_support::util::MAX_TEXT_FILE_BYTES,
             )
             .map(|text| read_payload_lines(&text).len())
             .unwrap_or(0),

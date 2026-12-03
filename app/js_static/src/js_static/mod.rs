@@ -75,10 +75,11 @@ pub fn script_units(response: &[u8]) -> Vec<Unit> {
 /// The text of `response` when it is a script (not an attachment), as the
 /// one unit [`script_units`] makes of it.
 pub fn script_text(response: &[u8]) -> Option<String> {
-    let parts = crate::util::parse_http(response);
+    let parts = webprobe_support::util::parse_http(response);
     let body = &response[parts.head_len.min(response.len())..];
-    let content_type = crate::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
-    if crate::mime::burp_mime(&content_type, body) != "script" {
+    let content_type =
+        webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    if webprobe_support::mime::burp_mime(&content_type, body) != "script" {
         return None;
     }
     script_units(response).pop().map(|unit| unit.text)
@@ -103,10 +104,11 @@ pub fn script_units_with(
     response: &[u8],
     external: &mut dyn FnMut(&str) -> Option<(String, String)>,
 ) -> Vec<Unit> {
-    let parts = crate::util::parse_http(response);
+    let parts = webprobe_support::util::parse_http(response);
     let body_at = parts.head_len.min(response.len());
     let body = &response[body_at..];
-    let header = |name: &str| crate::util::get_header(&parts.headers, name).unwrap_or_default();
+    let header =
+        |name: &str| webprobe_support::util::get_header(&parts.headers, name).unwrap_or_default();
     if header("Content-Disposition")
         .trim_start()
         .to_ascii_lowercase()
@@ -114,7 +116,7 @@ pub fn script_units_with(
     {
         return Vec::new();
     }
-    match crate::mime::burp_mime(&header("Content-Type"), body) {
+    match webprobe_support::mime::burp_mime(&header("Content-Type"), body) {
         "script" => {
             let skip = BOMS
                 .iter()
@@ -138,10 +140,11 @@ pub fn script_units_with(
 /// order, each once. These are the external scripts Burp fetches when
 /// "request missing dependencies" is on (research §1.2).
 pub fn script_sources(response: &[u8]) -> Vec<String> {
-    let parts = crate::util::parse_http(response);
+    let parts = webprobe_support::util::parse_http(response);
     let body = &response[parts.head_len.min(response.len())..];
-    let content_type = crate::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
-    if crate::mime::burp_mime(&content_type, body) != "HTML" {
+    let content_type =
+        webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    if webprobe_support::mime::burp_mime(&content_type, body) != "HTML" {
         return Vec::new();
     }
     let mut out: Vec<String> = Vec::new();

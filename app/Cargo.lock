@@ -6006,6 +6006,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-burp-checks"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "serde_json",
+ "webprobe-support",
+]
+
+[[package]]
 name = "webprobe-codec"
 version = "0.1.0"
 dependencies = [
@@ -6059,8 +6068,11 @@ dependencies = [
  "url",
  "webpki-roots 0.26.11",
  "webprobe-analysis",
+ "webprobe-burp-checks",
  "webprobe-codec",
  "webprobe-crawl",
+ "webprobe-intruder",
+ "webprobe-js-static",
  "webprobe-support",
  "webprobe-variations",
  "webprobe-xss",
@@ -6075,6 +6087,36 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "serde_json",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-intruder"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "thiserror 2.0.21",
+ "time",
+ "webprobe-codec",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-js-static"
+version = "0.1.0"
+dependencies = [
+ "bolero",
+ "html5gum",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_syntax",
+ "regex",
+ "url",
  "webprobe-support",
 ]
 

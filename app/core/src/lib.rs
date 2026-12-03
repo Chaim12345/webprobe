@@ -10,7 +10,7 @@ pub mod bambda_library;
 pub mod bambda_rows;
 pub mod bambda_scan;
 pub mod bcheck;
-pub mod burp_checks;
+pub use webprobe_burp_checks::burp_checks;
 pub mod burp_config;
 pub mod collab_pump;
 pub mod collaborator;
@@ -31,9 +31,9 @@ pub mod inspector;
 pub mod interactsh;
 #[cfg(test)]
 mod intercept_release_tests;
-pub mod intruder;
+pub use webprobe_intruder::intruder;
 pub mod intruder_run;
-pub mod js_static;
+pub use webprobe_js_static::js_static;
 #[cfg(test)]
 mod jwt_tests;
 pub mod strict_chunked;

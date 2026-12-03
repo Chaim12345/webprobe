@@ -23,6 +23,9 @@ webprobe-analysis = { path = "../analysis" }
 webprobe-crawl = { path = "../crawl" }
 webprobe-variations = { path = "../variations" }
 webprobe-xss = { path = "../xss" }
+webprobe-js-static = { path = "../js_static" }
+webprobe-intruder = { path = "../intruder" }
+webprobe-burp-checks = { path = "../burp_checks" }
 webprobe-codec = { path = "../codec" }
 thiserror = "2"
 # Accept-loop readiness: wake the primary listener on OS readiness instead of
