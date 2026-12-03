@@ -31,7 +31,7 @@ egui-pop-phosphor = "0.15"
 egui_extras = { version = "0.37", default-features = false }
 html2text = "0.12"
 # Render tab: image responses are shown as pictures, as in Burp.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 # UI automation over MCP (egui-mcp-server): screenshots, clicks, typing.
 # On in every normal build. `--no-default-features` leaves it out.
