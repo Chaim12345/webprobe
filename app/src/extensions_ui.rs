@@ -475,24 +475,14 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         let now = ui.input(|i| i.time);
         if now - app.ext.tab_at > 1.0 && !app.ext.tab_busy.swap(true, O::SeqCst) {
             app.ext.tab_at = now;
-            let (hooks, busy, ctx) = (
+            // `refresh_tab` calls blocking `fetch_tab` / `self.call`. Run it
+            // off this frame; the tab label keeps the cached `tab_content`.
+            crate::ext_menu::refresh_tab_off_ui(
                 std::sync::Arc::clone(hooks),
                 std::sync::Arc::clone(&app.ext.tab_busy),
+                std::sync::Arc::clone(&app.shared),
                 ui.ctx().clone(),
             );
-            webprobe_core::util::spawn_contained("tools", move || {
-                // Clear busy however this thread ends: a refresh_tab panic
-                // must not wedge the tab's refresh loop (review nit on #32).
-                struct ClearOnExit(std::sync::Arc<std::sync::atomic::AtomicBool>);
-                impl Drop for ClearOnExit {
-                    fn drop(&mut self) {
-                        self.0.store(false, O::SeqCst);
-                    }
-                }
-                let _clear = ClearOnExit(busy);
-                hooks.refresh_tab();
-                ctx.request_repaint();
-            });
         }
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(1));
