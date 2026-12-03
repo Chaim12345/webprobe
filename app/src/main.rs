@@ -561,6 +561,16 @@ pub fn send_internal_probe(port: u16, request: &[u8]) -> Vec<u8> {
     out
 }
 
+/// RGBA byte count for a GL viewport grab. `None` when `w` or `h` is not
+/// positive, or when `w * h * 4` does not fit in `usize`: a minimized window
+/// reports a zero or negative size, and casting that to `usize` would wrap.
+fn gl_grab(w: i32, h: i32) -> Option<usize> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    (w as usize).checked_mul(h as usize)?.checked_mul(4)
+}
+
 fn schedule_grab(
     ctx: &egui::Context,
     path: &std::path::Path,
@@ -579,9 +589,14 @@ fn schedule_grab(
         let ppp = info.pixels_per_point;
         let w = ((info.viewport.width()) * ppp).round() as i32;
         let h = ((info.viewport.height()) * ppp).round() as i32;
+        let Some(nbytes) = gl_grab(w, h) else {
+            *done.lock() = false;
+            return;
+        };
+        let stride = nbytes / h as usize;
         let ok = unsafe {
             gl.flush();
-            let mut pixels = vec![0u8; w as usize * h as usize * 4];
+            let mut pixels = vec![0u8; nbytes];
             gl.read_pixels(
                 0,
                 0,
@@ -592,7 +607,6 @@ fn schedule_grab(
                 eframe::glow::PixelPackData::Slice(Some(&mut pixels)),
             );
             // flip rows (GL reads bottom-up) and force opaque alpha if the surface has none
-            let stride = w as usize * 4;
             let mut flipped = pixels.clone();
             for y in 0..h as usize {
                 let (dst, src) = (y * stride, (h as usize - 1 - y) * stride);
@@ -1255,6 +1269,20 @@ mod ar09_binary_tool_state_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gl_grab_rejects_non_positive_and_overflowing_viewports() {
+        assert_eq!(super::gl_grab(0, 10), None);
+        assert_eq!(super::gl_grab(10, 0), None);
+        assert_eq!(super::gl_grab(-1, 8), None);
+        assert_eq!(super::gl_grab(8, -3), None);
+        assert_eq!(super::gl_grab(1, 1), Some(4));
+        assert_eq!(super::gl_grab(2, 3), Some(24));
+        let widest = (i32::MAX as usize)
+            .checked_mul(i32::MAX as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        assert_eq!(super::gl_grab(i32::MAX, i32::MAX), widest);
+    }
 
     #[test]
     fn explicit_project_skips_startup_chooser() {

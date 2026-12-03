@@ -249,7 +249,16 @@ pub fn record_entry_verbatim(
     e.extension = derived.1;
     e.title = derived.2;
     e.cookies = derived.3;
-    e.ip = resolve_ip(shared, &e.host);
+    // DNS must not run on this thread: a slow resolver used to stall the
+    // proxy connection until the OS gave up. The row is stored now; a miss
+    // is filled in afterwards if the lookup finishes in time.
+    let pending_dns = match host_ip(shared, &e.host) {
+        HostIp::Known(ip) => {
+            e.ip = ip;
+            false
+        }
+        HostIp::Pending => true,
+    };
     // Diff count vs the previous exchange of the same request location
     // ("Diff count" column, burp.Zxwu.java:56); the location drops the query,
     // the same way Logger groups repeated requests.
@@ -263,6 +272,9 @@ pub fn record_entry_verbatim(
     e.diffs = shared.diff_tracker.lock().diff(&loc, diff_attrs(&e));
     e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
     shared.push_history(e.clone());
+    if pending_dns {
+        schedule_host_dns(shared, &e.host);
+    }
     // Live passive crawl (Dashboard task 1): "Add links. Add item itself, same
     // domain and URLs in suite scope."
     if shared.crawl.capture.load(Ordering::SeqCst)
