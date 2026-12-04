@@ -4,8 +4,8 @@
 // codecs — one implementation to keep correct); URL, ASCII hex, ROT13, the digests
 // and SmartDecode live here because nothing else needed them.
 
-use crate::hash_list::{self, HashSpec};
-use crate::util;
+use webprobe_support::hash_list::{self, HashSpec};
+use webprobe_support::util;
 
 /// One Decoder operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

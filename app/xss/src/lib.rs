@@ -341,8 +341,8 @@ fn xss_variants(payload: &str) -> Vec<String> {
 /// string is data. No declared type leaves the browser to sniff, so it
 /// counts as markup.
 pub fn renders_as_markup(response: &[u8]) -> bool {
-    let parts = crate::util::parse_http(response);
-    let Some(declared) = crate::util::get_header(&parts.headers, "Content-Type") else {
+    let parts = webprobe_support::util::parse_http(response);
+    let Some(declared) = webprobe_support::util::get_header(&parts.headers, "Content-Type") else {
         return true;
     };
     let kind = declared
@@ -372,7 +372,7 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
             .collect::<String>()
     };
     let body_of = |r: &[u8]| {
-        let p = crate::util::parse_http(r);
+        let p = webprobe_support::util::parse_http(r);
         String::from_utf8_lossy(&r[p.head_len.min(r.len())..]).into_owned()
     };
     for append in [true, false] {

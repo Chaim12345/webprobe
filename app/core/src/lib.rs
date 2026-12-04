@@ -10,9 +10,9 @@ pub mod bambda_library;
 pub mod bambda_rows;
 pub mod bambda_scan;
 pub mod bcheck;
-pub mod burp_checks;
 pub mod burp_config;
-pub mod codec;
+pub use webprobe_codec::codec;
+pub use webprobe_codec::decoder_ops;
 pub mod collab_pump;
 pub mod collaborator;
 pub mod cookie_jar;
@@ -42,10 +42,19 @@ pub mod strict_request;
 // Stage A (#37): acyclic leaf modules extracted to the webprobe-support crate.
 // Re-exported so `webprobe_core::<module>` paths are unchanged.
 pub use webprobe_support::{
-    analysis, body, charset, compare, decoder_ops, diagnostics, hash_list, intercept_rules, jwt,
-    logger, mime, notice, organizer, paths, rules, sandbox, seq_bits, streaming, sync, tls, util,
-    variations, xss,
+    body, charset, compare, diagnostics, hash_list, intercept_rules, jwt, logger, mime, notice,
+    organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
 };
+// Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
+// checks live in the webprobe-analysis crate downstream of support.
+// Re-exported so `webprobe_core::<module>` paths are unchanged.
+pub use webprobe_analysis::{analysis, burp_checks, rules};
+pub use webprobe_xss as xss;
+// Crate split (2026-12-03): variations is its own crate now (it uses
+// webprobe_support::util, so the re-export shim lives here, not in support,
+// to keep the dependency graph acyclic). `webprobe_core::variations` paths
+// are unchanged.
+pub use webprobe_variations as variations;
 
 pub mod group_exchange;
 pub(crate) mod h2_group;

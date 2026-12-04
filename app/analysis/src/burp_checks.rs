@@ -13,7 +13,7 @@
 //  * Path-relative style sheet import (APR_PathRelativeStylesheetImport):
 //    candidate selection and flags from burp.Zwza.
 
-use crate::util;
+use webprobe_support::util;
 
 // ---------------------------------------------------------------- CORS ----
 
@@ -253,7 +253,7 @@ pub fn cors_flags(resp: &[u8], acao: &str, credentials: bool) -> u32 {
     let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
     let body = &resp[parts.head_len.min(resp.len())..];
     if !matches!(
-        crate::mime::burp_mime(&ct, body),
+        webprobe_support::mime::burp_mime(&ct, body),
         "" | "HTML" | "text" | "script" | "JSON" | "XML"
     ) {
         f |= 64;
@@ -846,7 +846,7 @@ pub fn openapi_in_swagger_init(resp: &[u8]) -> bool {
     let p = util::parse_http(resp);
     let ct = util::get_header(&p.headers, "Content-Type").unwrap_or_default();
     let body = body_of(resp);
-    if crate::mime::burp_mime(&ct, body.as_bytes()) != "script" {
+    if webprobe_support::mime::burp_mime(&ct, body.as_bytes()) != "script" {
         return false;
     }
     let (Some(a), Some(b)) = (
