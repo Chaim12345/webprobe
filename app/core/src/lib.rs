@@ -10,7 +10,6 @@ pub mod bambda_library;
 pub mod bambda_rows;
 pub mod bambda_scan;
 pub mod bcheck;
-pub mod burp_checks;
 pub mod burp_config;
 pub mod codec;
 pub mod collab_pump;
@@ -42,10 +41,13 @@ pub mod strict_request;
 // Stage A (#37): acyclic leaf modules extracted to the webprobe-support crate.
 // Re-exported so `webprobe_core::<module>` paths are unchanged.
 pub use webprobe_support::{
-    analysis, body, charset, compare, decoder_ops, diagnostics, hash_list, intercept_rules, jwt,
-    logger, mime, notice, organizer, paths, rules, sandbox, seq_bits, streaming, sync, tls, util,
-    variations, xss,
+    body, charset, compare, decoder_ops, diagnostics, hash_list, intercept_rules, jwt, logger,
+    mime, notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util, variations, xss,
 };
+// Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
+// checks live in the webprobe-analysis crate downstream of support.
+// Re-exported so `webprobe_core::<module>` paths are unchanged.
+pub use webprobe_analysis::{analysis, burp_checks, rules};
 
 pub mod group_exchange;
 pub(crate) mod h2_group;
