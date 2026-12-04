@@ -85,9 +85,13 @@ jobs:
       - name: "Scanner issue-type coverage (roadmap F-08): a covered Burp issue type may not lose its check"
         run: python3 ../scripts/issue-coverage.py
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Execute all default-feature workspace tests, unfiltered
-        run: cargo test --workspace --locked
+      # `mcp` (egui-mcp UI automation) is opt-in, so name it here to keep its code
+      # linted and tested; the default build is type-checked just after.
+      - run: cargo clippy --workspace --all-targets --features mcp --locked -- -D warnings
+      - name: Default features (no mcp) still build the desktop binary
+        run: cargo check --locked --bin webprobe
+      - name: Execute all workspace tests with the mcp feature, unfiltered
+        run: cargo test --workspace --features mcp --locked
 
   jvm-bridge:
     needs: changes

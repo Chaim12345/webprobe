@@ -78,7 +78,7 @@ cmd_up() {
   ensure_x
   stop_app && sleep 1
   rm -f "$WIDFILE"
-  [ -x "$BIN" ] || { echo "build first: (cd $ROOT/app && cargo build)" >&2; exit 1; }
+  [ -x "$BIN" ] || { echo "build first: (cd $ROOT/app && cargo build --features mcp)" >&2; exit 1; }
   # Test ports, never the defaults: 8080/8081 belong to working tools on this
   # machine. Later assignments win, so an explicit VAR=val argument overrides.
   env WEBPROBE_PORT="${QA_PORT:-6566}" WEBPROBE_COLLAB_PORT="${QA_COLLAB_PORT:-6567}" \
