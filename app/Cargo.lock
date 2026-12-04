@@ -6053,6 +6053,7 @@ dependencies = [
  "webpki-roots 0.26.11",
  "webprobe-analysis",
  "webprobe-support",
+ "webprobe-variations",
  "webprobe-xss",
  "x509-parser",
  "yaml_serde",
@@ -6115,6 +6116,14 @@ dependencies = [
  "whirlpool",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "webprobe-variations"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "webprobe-support",
 ]
 
 [[package]]
