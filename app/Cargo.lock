@@ -5998,6 +5998,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-analysis"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "regex",
+ "serde",
+ "serde_json",
+ "similar",
+ "webprobe-support",
+]
+
+[[package]]
 name = "webprobe-core"
 version = "0.1.0"
 dependencies = [
@@ -6039,6 +6051,7 @@ dependencies = [
  "tungstenite",
  "url",
  "webpki-roots 0.26.11",
+ "webprobe-analysis",
  "webprobe-support",
  "x509-parser",
  "yaml_serde",

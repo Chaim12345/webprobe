@@ -291,7 +291,7 @@ fn apply_with<'a>(
         }
     }
     match current {
-        Some(out) if body_edited => crate::util::update_content_length(&out),
+        Some(out) if body_edited => webprobe_support::util::update_content_length(&out),
         Some(out) => out,
         None => bytes.to_vec(),
     }

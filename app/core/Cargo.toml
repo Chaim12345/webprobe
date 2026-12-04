@@ -18,6 +18,7 @@ test-ca = ["webprobe-support/test-ca"]
 # S-04: resolving a <script src> against its page.
 url = "2"
 tracing.workspace = true
+webprobe-analysis = { path = "../analysis" }
 webprobe-support = { path = "../support" }
 thiserror = "2"
 # Accept-loop readiness: wake the primary listener on OS readiness instead of
