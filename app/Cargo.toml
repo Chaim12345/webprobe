@@ -43,7 +43,8 @@ name = "webprobe-headless"
 path = "src/bin/webprobe-headless.rs"
 
 [features]
-default = ["mcp"]
+# The egui-mcp UI-automation socket is opt-in (QA/CI): `--features mcp`.
+default = []
 mcp = ["dep:egui-mcp-client", "dep:tokio"]
 # `cargo test --features test-ca` keeps every test CA in memory, core
 # integration binaries included (see scripts/ci.sh and tests/ca_isolation.rs).
