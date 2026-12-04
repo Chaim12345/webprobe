@@ -21,9 +21,13 @@ Do not run the whole workspace suite for every change: hosted CI runs it on
 the pull request. Run it locally only for a change that touches many files
 or shared code (locking, the proxy engine, the project format).
 
-`app/.cargo/config.toml` pins machine-local tool paths. On another machine set
-`CARGO_BUILD_RUSTC=rustc CARGO_BUILD_RUSTC_WRAPPER="" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc RUSTFLAGS=""`
-and use Rust 1.100.0.
+`app/.cargo/config.toml` holds nothing machine-local, so cargo starts on any
+machine with Rust 1.95 or newer. For faster local builds, source
+`. scripts/fast-build-env.sh` in the shell you build from. It uses sccache and
+the mold or lld linker when they are installed and working, and changes
+nothing otherwise (`WEBPROBE_FAST_BUILD=0` turns it off,
+`WEBPROBE_FAST_BUILD_VERBOSE=1` shows its choice).
+`scripts/test-fast-build-env.sh` tests it.
 
 ## Rules
 - Do not add fields to `net::Shared` or `App` beyond what `scripts/arch-gate.py` allows (ADR 0002). Use an existing tool-state slot.
