@@ -60,10 +60,21 @@ egui-mcp-client = { path = "../vendor/egui-mcp-client" }
 [profile.release]
 opt-level = 2
 
-# Optimize dependencies, not this crate (measured 2026-11-15 with
-# cargo-nextest): nearly every test builds a net::Shared, which generates a
-# 2048-bit RSA CA key (tls.rs); unoptimized rsa/bigint cost seconds per test.
-[profile.dev.package."*"]
+# Optimize only the dependencies that make tests slow when unoptimized
+# (measured 2026-11-15 with cargo-nextest): nearly every test builds a
+# net::Shared, which generates a 2048-bit RSA CA key (tls.rs). That is
+# rsa 0.10 on crypto-bigint and crypto-primes (prime search), plus ring.
+# Every other dependency stays at opt-level 0, so a cold build compiles
+# the large UI and parser stacks without the optimizer. If another
+# dependency shows up as hot in a profile, add it here by name.
+# scripts/bench-dev-profile.sh compares this against optimizing everything.
+[profile.dev.package.rsa]
+opt-level = 2
+[profile.dev.package.crypto-bigint]
+opt-level = 2
+[profile.dev.package.crypto-primes]
+opt-level = 2
+[profile.dev.package.ring]
 opt-level = 2
 
 # Keep panic line numbers but write far less DWARF (faster link, smaller
