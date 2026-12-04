@@ -19,6 +19,7 @@ test-ca = ["webprobe-support/test-ca"]
 url = "2"
 tracing.workspace = true
 webprobe-support = { path = "../support" }
+webprobe-variations = { path = "../variations" }
 thiserror = "2"
 # Accept-loop readiness: wake the primary listener on OS readiness instead of
 # a fixed 50 ms sleep (perf: ~318 -> ~2200 conn/s; qa/accept-readiness).
