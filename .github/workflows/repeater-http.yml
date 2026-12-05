@@ -56,23 +56,12 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
-      - name: Identify Rust cache toolchain
-        id: rust-cache-toolchain
-        run: echo "fingerprint=$(rustc -vV | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Cache Repeater Rust dependencies
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/target
-          key: repeater-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-cache-toolchain.outputs.fingerprint }}-${{ hashFiles('app/Cargo.lock', '**/Cargo.toml', '**/.cargo/config.toml') }}
-          # PR-only caches cannot warm another PR. Consume the desktop cache
-          # produced by workspace.yml on parity instead; Cargo checks freshness.
-          restore-keys: |
-            repeater-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-cache-toolchain.outputs.fingerprint }}-
-            workspace-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
-            cargo-${{ runner.os }}-stable-${{ hashFiles('app/Cargo.lock') }}
+          workspaces: app
+          # This workflow only runs on pull requests, so it saves from them: a
+          # later push to the same pull request restores its own cache.
       - name: Restore and verify pinned Montoya test API
         uses: ./.github/actions/montoya-api
       - run: cargo fmt --all -- --check
