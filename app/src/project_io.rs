@@ -554,6 +554,36 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             follow: app.rops.follow as u8,
             process_cookies: app.rops.process_cookies,
         }),
+        // Issue #508: the display filters and the Organizer / Comparer view.
+        // The Organizer status menu stays in egui's memory (issue #271).
+        history_filter: history_filter_to_project(&app.hist.filter),
+        logger_filter: project::ProjectLoggerFilter {
+            text: app.log.filter.text.clone(),
+            tool: app.log.filter.tool.clone(),
+            status_class: app.log.filter.status_class,
+            mime: app.log.filter.mime.clone(),
+            logging_on: app.log.on,
+        },
+        site_filter: project::ProjectSiteFilter {
+            text: app.target.site_filter.text.clone(),
+            in_scope_only: app.target.site_filter.in_scope_only,
+            hide_unrequested: app.target.site_filter.hide_unrequested,
+        },
+        organizer_view: project::ProjectOrganizerView {
+            collection: app.org.coll,
+            selected: app.org.sel,
+            search: app.org.search.clone(),
+            tab: app.org.tab,
+        },
+        comparer_view: project::ProjectComparerView {
+            sel1: app.comparer.sel1,
+            sel2: app.comparer.sel2,
+            sync: app.comparer.sync,
+            unit: app.comparer.unit_label.to_string(),
+            hex: app.comparer.hex,
+            bytes: app.comparer.window.is_some_and(|(_, _, bytes)| bytes),
+            window_open: app.comparer.window.is_some(),
+        },
         sequencer: project::ProjectSequencer {
             requests: app
                 .sequencer
@@ -1013,6 +1043,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.intr.target = ed.intruder_target.clone();
     app.comparer
         .set_items_with_raws(ed.comparer_items.clone(), &ed.comparer_raws);
+    restore_comparer_view(app, &data.comparer_view);
     if !ed.macro_name.is_empty() {
         app.macro_name = ed.macro_name.clone();
     }
@@ -1139,8 +1170,27 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     org.next_collection_id = org.collections.iter().map(|c| c.id).max().unwrap_or(0) + 1;
     org.repair_collections();
     org.next_id = org.items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+    let view = &data.organizer_view;
+    let coll_ok = view.collection == 0 || org.collections.iter().any(|c| c.id == view.collection);
+    app.org.coll = if coll_ok { view.collection } else { 0 };
+    app.org.search = view.search.clone();
+    app.org.tab = view.tab;
+    app.org.sel = view
+        .selected
+        .filter(|id| org.items.iter().any(|i| i.id == *id));
+    // The first Organizer render resets `tab` unless `tab_coll` matches the
+    // selected collection; pin it to the restored one so the saved tab survives.
+    app.org.tab_coll = app.org.coll;
     drop(org);
-    app.org.sel = None;
+    apply_history_filter(&mut app.hist.filter, &data.history_filter);
+    app.log.filter.text = data.logger_filter.text.clone();
+    app.log.filter.tool = data.logger_filter.tool.clone();
+    app.log.filter.status_class = data.logger_filter.status_class;
+    app.log.filter.mime = data.logger_filter.mime.clone();
+    app.log.on = data.logger_filter.logging_on;
+    app.target.site_filter.text = data.site_filter.text.clone();
+    app.target.site_filter.in_scope_only = data.site_filter.in_scope_only;
+    app.target.site_filter.hide_unrequested = data.site_filter.hide_unrequested;
     // Logger: replace even an empty saved list, otherwise rows from the
     // previous project survive. Reset body-retention bookkeeping as well.
     {
@@ -1191,6 +1241,99 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             .unwrap_or(0);
         app.log.sel = None;
     }
+}
+
+fn history_filter_to_project(
+    f: &crate::history_filter::HistoryFilter,
+) -> project::ProjectHistoryFilter {
+    project::ProjectHistoryFilter {
+        text: f.text.clone(),
+        regex: f.regex,
+        method: f.method.clone(),
+        status: f.status.clone(),
+        mime: f.mime.clone(),
+        in_scope_only: f.in_scope_only,
+        enabled: f.enabled,
+        show_html: f.show_html,
+        show_script: f.show_script,
+        show_xml: f.show_xml,
+        show_css: f.show_css,
+        show_other_text: f.show_other_text,
+        show_images: f.show_images,
+        show_flash: f.show_flash,
+        show_other_binary: f.show_other_binary,
+        show_status: f.show_status,
+        hide_specific: f.hide_specific,
+        hide_items: f.hide_items.clone(),
+        hide_without_response: f.hide_without_response,
+        only_parameterized: f.only_parameterized,
+    }
+}
+
+fn apply_history_filter(
+    f: &mut crate::history_filter::HistoryFilter,
+    p: &project::ProjectHistoryFilter,
+) {
+    f.text = p.text.clone();
+    f.regex = p.regex;
+    f.method = p.method.clone();
+    f.status = p.status.clone();
+    f.mime = p.mime.clone();
+    f.in_scope_only = p.in_scope_only;
+    f.enabled = p.enabled;
+    f.show_html = p.show_html;
+    f.show_script = p.show_script;
+    f.show_xml = p.show_xml;
+    f.show_css = p.show_css;
+    f.show_other_text = p.show_other_text;
+    f.show_images = p.show_images;
+    f.show_flash = p.show_flash;
+    f.show_other_binary = p.show_other_binary;
+    f.show_status = p.show_status;
+    f.hide_specific = p.hide_specific;
+    f.hide_items = p.hide_items.clone();
+    f.hide_without_response = p.hide_without_response;
+    f.only_parameterized = p.only_parameterized;
+}
+
+/// The comparison window is derived: the saved choice is which items, which
+/// unit, Text or Hex, and whether it was open. The diff is computed again.
+fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
+    // A restore switches projects: clear the previous project's comparison
+    // before deciding whether this one had any window to rebuild.
+    app.comparer.window = None;
+    app.comparer.result = None;
+    app.comparer.scroll = egui::Vec2::ZERO;
+    let n = app.comparer.items.len();
+    app.comparer.sel1 = view.sel1.filter(|i| *i < n);
+    app.comparer.sel2 = view.sel2.filter(|i| *i < n);
+    app.comparer.sync = view.sync;
+    app.comparer.hex = view.hex;
+    app.comparer.unit_label = match view.unit.as_str() {
+        "Bytes" => "Bytes",
+        "Characters" => "Characters",
+        _ => "Words",
+    };
+    if !view.window_open {
+        return;
+    }
+    let (Some(a), Some(b)) = (app.comparer.sel1, app.comparer.sel2) else {
+        return;
+    };
+    let unit = match app.comparer.unit_label {
+        "Bytes" => crate::compare::Unit::Bytes,
+        "Characters" => crate::compare::Unit::Chars,
+        _ => crate::compare::Unit::Words,
+    };
+    app.comparer_state.left = app.comparer.items.get(a).cloned().unwrap_or_default();
+    app.comparer_state.right = app.comparer.items.get(b).cloned().unwrap_or_default();
+    app.comparer_state.recompute();
+    app.comparer.result = Some(crate::compare::compare(
+        &app.comparer.bytes_of(a),
+        &app.comparer.bytes_of(b),
+        unit,
+    ));
+    app.comparer.window = Some((a, b, view.bytes));
 }
 
 pub fn project_controls(app: &mut App, ui: &mut Ui) {
