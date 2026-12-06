@@ -1,0 +1,18 @@
+[package]
+name = "webprobe-intruder"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-codec = { path = "../codec" }
+webprobe-support = { path = "../support" }
+regex.workspace = true
+serde.workspace = true
+thiserror = "2"
+time.workspace = true

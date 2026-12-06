@@ -47,9 +47,9 @@ mod engagement;
 mod ext_menu;
 use webprobe_core::ext_host;
 mod feedback;
-mod gl_env;
 use webprobe_core::interactsh;
 use webprobe_core::intercept_rules;
+use webprobe_glenv as gl_env;
 mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
@@ -64,11 +64,11 @@ mod msgpane;
 use webprobe_core::net;
 use webprobe_core::notice;
 mod onboarding;
+pub(crate) use webprobe_browser as browser_launch;
 use webprobe_core::organizer;
 use webprobe_core::project;
 use webprobe_core::project_files;
 use webprobe_core::rest_api;
-mod browser_launch;
 mod extensions_ui;
 mod project_io;
 mod project_start;
@@ -129,8 +129,8 @@ pub struct App {
     pub proxy_sub: usize,
     /// Whether the engine's wake-up calls point at this window yet.
     pub waker_installed: bool,
-    /// UI automation hook. Present in a normal build; a no-op only when the
-    /// `mcp` default feature was turned off.
+    /// UI automation hook. Live only in a build with the opt-in `mcp` feature
+    /// (QA/CI); a no-op in the default build, and idle during `cargo test`.
     pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
@@ -343,9 +343,10 @@ pub(crate) fn autosave_enabled() -> bool {
 /// project whose only change is a setting (a scope rule, a TLS pass-through
 /// host) keeps signature (0, 0, 0), so gating the exit save on it silently
 /// dropped that project. With the start chooser still open no project is in
-/// use yet, so quitting from it writes nothing.
+/// use yet, and a file that failed to load keeps its contents, so neither
+/// writes.
 fn should_save_on_exit(autosave: bool, app: &App) -> bool {
-    autosave && !app.proj.chooser.open
+    autosave && !app.proj.chooser.open && !app.proj.load_failed
 }
 
 fn autosave_signature(app: &App) -> (usize, usize, usize) {
@@ -406,6 +407,9 @@ impl eframe::App for App {
         project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
+        for text in crate::ext_menu::drain_status() {
+            feedback::toast(feedback::Level::Info, text);
+        }
         feedback::drain(&mut self.shell.toasts);
         self.shell.toasts.tick(std::time::Instant::now());
         // Mirror new proxy traffic before drawing, so the Logger view and the
@@ -561,6 +565,16 @@ pub fn send_internal_probe(port: u16, request: &[u8]) -> Vec<u8> {
     out
 }
 
+/// RGBA byte count for a GL viewport grab. `None` when `w` or `h` is not
+/// positive, or when `w * h * 4` does not fit in `usize`: a minimized window
+/// reports a zero or negative size, and casting that to `usize` would wrap.
+fn gl_grab(w: i32, h: i32) -> Option<usize> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    (w as usize).checked_mul(h as usize)?.checked_mul(4)
+}
+
 fn schedule_grab(
     ctx: &egui::Context,
     path: &std::path::Path,
@@ -579,9 +593,14 @@ fn schedule_grab(
         let ppp = info.pixels_per_point;
         let w = ((info.viewport.width()) * ppp).round() as i32;
         let h = ((info.viewport.height()) * ppp).round() as i32;
+        let Some(nbytes) = gl_grab(w, h) else {
+            *done.lock() = false;
+            return;
+        };
+        let stride = nbytes / h as usize;
         let ok = unsafe {
             gl.flush();
-            let mut pixels = vec![0u8; w as usize * h as usize * 4];
+            let mut pixels = vec![0u8; nbytes];
             gl.read_pixels(
                 0,
                 0,
@@ -592,7 +611,6 @@ fn schedule_grab(
                 eframe::glow::PixelPackData::Slice(Some(&mut pixels)),
             );
             // flip rows (GL reads bottom-up) and force opaque alpha if the surface has none
-            let stride = w as usize * 4;
             let mut flipped = pixels.clone();
             for y in 0..h as usize {
                 let (dst, src) = (y * stride, (h as usize - 1 - y) * stride);
@@ -639,7 +657,7 @@ impl App {
             // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
             // highlight can be inspected without a pointer.
             waker_installed: false,
-            mcp: mcp_hook::Mcp::start(),
+            mcp: mcp_hook::Mcp::for_app(),
             // Proxy history opens newest-first, like Burp's HTTP history.
             ai: ai::AiChat::default(),
             browser_url: None,
@@ -1282,6 +1300,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mcp_app_new_skips_hook_during_tests() {
+        let app = App::new(net::Shared::in_memory());
+        assert!(
+            !app.mcp.is_running(),
+            "App::new under cfg(test) must not bind the egui-mcp socket"
+        );
+    }
+
+    #[test]
+    fn gl_grab_rejects_non_positive_and_overflowing_viewports() {
+        assert_eq!(super::gl_grab(0, 10), None);
+        assert_eq!(super::gl_grab(10, 0), None);
+        assert_eq!(super::gl_grab(-1, 8), None);
+        assert_eq!(super::gl_grab(8, -3), None);
+        assert_eq!(super::gl_grab(1, 1), Some(4));
+        assert_eq!(super::gl_grab(2, 3), Some(24));
+        let widest = (i32::MAX as usize)
+            .checked_mul(i32::MAX as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        assert_eq!(super::gl_grab(i32::MAX, i32::MAX), widest);
+    }
+
+    #[test]
     fn explicit_project_skips_startup_chooser() {
         assert!(!startup_chooser_allowed(true, Some("chosen.json")));
         assert!(startup_chooser_allowed(true, None));
@@ -1306,6 +1347,39 @@ mod tests {
             !should_save_on_exit(true, &at_chooser),
             "quitting from the start chooser writes nothing"
         );
+    }
+
+    /// A `--project-file` that does not parse keeps its bytes: the default
+    /// session must not be saved over it on exit or from Settings.
+    #[test]
+    fn a_project_that_failed_to_load_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("wp-load-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "not a project").unwrap();
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.path = broken.display().to_string();
+        project_io::restore_project(&mut app, true);
+        assert!(
+            app.proj.status.contains("restore failed"),
+            "{}",
+            app.proj.status
+        );
+        assert!(app.proj.load_failed);
+        assert!(
+            !should_save_on_exit(true, &app),
+            "a file that failed to load keeps its contents"
+        );
+        // A project that loads clears the flag and is saved again.
+        let good = dir.join("good.json");
+        webprobe_core::project::save(&good, &webprobe_core::project::ProjectData::default())
+            .unwrap();
+        app.proj.path = good.display().to_string();
+        project_io::restore_project(&mut app, true);
+        assert!(!app.proj.load_failed);
+        assert!(should_save_on_exit(true, &app));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

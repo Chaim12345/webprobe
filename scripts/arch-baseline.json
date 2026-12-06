@@ -4,12 +4,12 @@
     "allow_attributes": 0,
     "app_fields": 42,
     "console_prints_core": 0,
-    "path_mounts_core": 8,
-    "result_string_core": 41,
-    "shared_fields": 35,
+    "path_mounts_core": 0,
+    "result_string_core": 8,
+    "shared_fields": 0,
     "test_ca_default_shared": 0,
-    "thread_locals": 12,
-    "thread_sleeps": 28,
+    "thread_locals": 4,
+    "thread_sleeps": 5,
     "thread_spawns": 0
   }
 }

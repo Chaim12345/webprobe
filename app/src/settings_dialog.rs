@@ -788,9 +788,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
 /// Settings edits belong to the project, and the minute autosave only watches
 /// traffic counts: a project whose only change is a setting (a client
 /// certificate, a scope rule) would otherwise wait for the next request or for
-/// exit. Write it as the dialog closes.
+/// exit. Write it as the dialog closes — unless no project is in use yet or
+/// the file at its path failed to load and must keep its contents.
 fn checkpoint_settings(app: &mut App) {
-    if crate::autosave_enabled() && !app.proj.chooser.open {
+    if crate::autosave_enabled() && !app.proj.chooser.open && !app.proj.load_failed {
         crate::project_io::autosave_project(app);
     }
 }
@@ -896,6 +897,13 @@ mod tests {
         checkpoint_settings(&mut at_chooser);
         webprobe_core::project::wait_for_saves();
         assert!(!dir.join("chooser.json").exists());
+        // Nor over a file that failed to load.
+        let mut failed = App::new(webprobe_core::net::Shared::in_memory());
+        failed.proj.load_failed = true;
+        failed.proj.path = dir.join("failed.json").display().to_string();
+        checkpoint_settings(&mut failed);
+        webprobe_core::project::wait_for_saves();
+        assert!(!dir.join("failed.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

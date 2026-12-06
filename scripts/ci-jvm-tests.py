@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the core stage contracts, rejecting silent prerequisite skips.
+"""Run the engine stage contracts, rejecting silent prerequisite skips.
 
 Run from app/. No API jar, JVM, log or compiled vendor artifact is committed.
 """
@@ -49,7 +49,7 @@ def main():
         raise ValueError("the pinned Montoya API jar is missing")
     env = dict(os.environ, WEBPROBE_JAVA=str(Path(java_home) / "bin/java"))
     result = subprocess.run(
-        ["cargo", "test", "-p", "webprobe-core", "--locked", "--lib",
+        ["cargo", "test", "-p", "webprobe-engine", "--locked", "--lib",
          "ext_host::tests::stage", "--", "--test-threads=1", "--nocapture"],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
