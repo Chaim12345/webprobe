@@ -1857,7 +1857,7 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let shared = crate::net::Shared::new();
+        let shared = crate::net::Shared::in_memory();
         let sc = JavaSidecar::spawn_with(
             dir.to_str().unwrap(),
             Some(crate::ext_calls::host_link(&shared)),
