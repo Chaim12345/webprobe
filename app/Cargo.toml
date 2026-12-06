@@ -14,6 +14,7 @@ tracing.workspace = true
 # SIGTERM / SIGINT close the window cleanly (project saved, no crash prompt).
 signal-hook.workspace = true
 webprobe-core = { path = "core" }
+webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
 egui_glow = "0.37"
@@ -83,6 +84,7 @@ members = [
     "analysis",
     "codec",
     "core",
+    "glenv",
     "report",
     "support",
     "variations",

@@ -5561,6 +5561,7 @@ dependencies = [
  "tokio",
  "tracing",
  "webprobe-core",
+ "webprobe-glenv",
  "webprobe-report",
 ]
 
@@ -5636,6 +5637,13 @@ dependencies = [
  "webprobe-xss",
  "x509-parser",
  "yaml_serde",
+]
+
+[[package]]
+name = "webprobe-glenv"
+version = "0.1.0"
+dependencies = [
+ "tracing",
 ]
 
 [[package]]
