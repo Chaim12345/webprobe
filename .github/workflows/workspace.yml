@@ -70,14 +70,13 @@ jobs:
           sudo apt-get install --yes pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
       - name: Install pinned Rust and checks
         run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/target
-          key: workspace-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
-          restore-keys: workspace-${{ runner.os }}-
+          workspaces: app
+          shared-key: workspace
+          # Long-lived branches save the cache; pull requests restore the one
+          # their base branch saved (a PR-only cache cannot warm another PR).
+          save-if: ${{ github.event_name == 'push' }}
       - name: "Architecture ratchet (ADR 0002): cycles and structural counts only go down"
         run: |
           python3 ../scripts/test-arch-gate.py
@@ -110,14 +109,13 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: rustup toolchain install 1.100.0 --profile minimal
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/target
-          key: jvm-bridge-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
-          restore-keys: jvm-bridge-${{ runner.os }}-
+          workspaces: app
+          shared-key: jvm-bridge
+          # Long-lived branches save the cache; pull requests restore the one
+          # their base branch saved (a PR-only cache cannot warm another PR).
+          save-if: ${{ github.event_name == 'push' }}
       - name: Restore and verify pinned Montoya test API
         uses: ./.github/actions/montoya-api
       - name: Check JVM gate failure detection
