@@ -439,7 +439,7 @@ impl ProcessExtension {
     /// previous snapshot until the reply is stored; `on_done` then runs.
     pub fn fetch_tab_in_background(self: &Arc<Self>, on_done: impl FnOnce() + Send + 'static) {
         let ext = Arc::clone(self);
-        crate::util::spawn_named("ext-tab", move || {
+        webprobe_support::util::spawn_named("ext-tab", move || {
             ext.fetch_tab();
             on_done();
         });
