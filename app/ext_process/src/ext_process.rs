@@ -18,6 +18,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -415,6 +416,10 @@ impl ProcessExtension {
     }
 
     /// Ask the extension for its tab text (kept for `tab_content`).
+    ///
+    /// Blocks on [`Self::call`]. Not for the UI thread: `tab_content` is the
+    /// cached snapshot, and a refresh goes through
+    /// [`Self::fetch_tab_in_background`] or `refresh_tab` on a worker.
     fn fetch_tab(&self) {
         if self.tab.is_none() || self.dead.load(Ordering::SeqCst) {
             return;
@@ -427,6 +432,17 @@ impl ProcessExtension {
                 .unwrap_or_default()
                 .to_string();
         }
+    }
+
+    /// Fetch tab text on a worker. Returns as soon as the worker is started,
+    /// so the caller does not wait on the extension. `tab_content` keeps the
+    /// previous snapshot until the reply is stored; `on_done` then runs.
+    pub fn fetch_tab_in_background(self: &Arc<Self>, on_done: impl FnOnce() + Send + 'static) {
+        let ext = Arc::clone(self);
+        webprobe_support::util::spawn_named("ext-tab", move || {
+            ext.fetch_tab();
+            on_done();
+        });
     }
 
     fn kill(&self) {
@@ -669,5 +685,63 @@ mod tests {
             matches!(&err, ProcessError::Protocol(text) if text.contains("wants API 2")),
             "{err}"
         );
+    }
+
+    /// `fetch_tab` blocks on `self.call`. The background entry returns while
+    /// that call is still in flight, then stores the reply for `tab_content`.
+    #[test]
+    fn fetch_tab_in_background_does_not_wait_on_the_extension() {
+        let Some(py) = python() else {
+            eprintln!("python not installed; skipping");
+            return;
+        };
+        let script = r#"
+import json, sys, time
+for line in sys.stdin:
+    msg = json.loads(line)
+    kind = msg.get("type")
+    if kind == "hello":
+        sys.stdout.write(json.dumps({"type": "register", "api": 1, "name": "slow tab", "tab": "Slow"}) + "\n")
+        sys.stdout.flush()
+    elif kind == "tab":
+        time.sleep(1.2)
+        sys.stdout.write(json.dumps({"id": msg["id"], "text": "after-wait"}) + "\n")
+        sys.stdout.flush()
+"#;
+        let ext = Arc::new(
+            ProcessExtension::spawn(
+                &py,
+                &["-I".into(), "-c".into(), script.into()],
+                Duration::from_secs(5),
+            )
+            .expect("slow tab extension registers"),
+        );
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let started = std::time::Instant::now();
+        ext.fetch_tab_in_background(move || flag.store(true, Ordering::SeqCst));
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "fetch_tab blocked the caller for {}ms",
+            started.elapsed().as_millis()
+        );
+        assert!(
+            !done.load(Ordering::SeqCst),
+            "the extension replied before the caller returned"
+        );
+        assert_eq!(
+            ext.tab_content(),
+            "",
+            "snapshot stays empty until the reply"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while !done.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            done.load(Ordering::SeqCst),
+            "background fetch did not finish"
+        );
+        assert_eq!(ext.tab_content(), "after-wait");
     }
 }
