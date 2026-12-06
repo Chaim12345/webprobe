@@ -155,6 +155,22 @@ final class Bridge {
                     Wire.call("suite.import-project-options", "{\"json\":" + Wire.Json.esc(String.valueOf(a[0])) + "}");
                     return null;
                 })
+                // User options: the modelled REST API settings
+                // (user_options.misc.api). Import stores them; the running
+                // API server is not rebound by an extension. Invalid JSON
+                // throws, as for project options.
+                .on("exportUserOptionsAsJson", a -> {
+                    StringBuilder paths = new StringBuilder("{\"paths\":[");
+                    Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
+                    for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
+                    return String.valueOf(Wire.call("suite.user-options", paths.append("]}").toString()));
+                })
+                .on("importUserOptionsFromJson", a -> {
+                    Wire.call("suite.import-user-options", "{\"json\":" + Wire.Json.esc(String.valueOf(a[0])) + "}");
+                    return null;
+                })
+                // An extension must not terminate the host application.
+                .on("shutdown", a -> { throw Api.unsupported("BurpSuite", "shutdown"); })
                 .on("taskExecutionEngine", a -> engine)
                 .as(BurpSuite.class);
     }

@@ -609,6 +609,14 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
 /// callback, because the worker may replace a still-waiting same-path
 /// snapshot and drop its `done` (see project::save_in_background).
 fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(), String> {
+    // A background save is the autosave: while the file at the project path
+    // failed to load, its bytes stay as they are and no queued snapshot
+    // replaces them. Explicit saves (Save, Save copy, the save behind a
+    // project switch) are foreground writes and still land, as does the
+    // user choosing Save after a failed load.
+    if background && app.proj.load_failed {
+        return Ok(());
+    }
     // J-02: while the crash-recovery prompt is open, autosave (and the save
     // on exit) must not overwrite the project the user may want back; the
     // new session goes to a per-process temporary file instead.

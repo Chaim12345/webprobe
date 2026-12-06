@@ -12,8 +12,10 @@ pub const LIVE_AUDIT_QUEUE: usize = 256;
 
 #[derive(Default)]
 pub struct LiveAudit {
-    /// Present once a worker is running.
-    queue: Mutex<Option<std::sync::mpsc::SyncSender<HistEntry>>>,
+    /// Present once a worker is running. Each entry travels with the send
+    /// context captured where it was recorded (AR-04), so the worker's
+    /// passive checks send as that context, not as a contextless thread.
+    queue: Mutex<Option<std::sync::mpsc::SyncSender<(HistEntry, SendContext)>>>,
     /// Entries queued or being audited, with the signal for `wait_idle`.
     pending: (std::sync::Mutex<usize>, std::sync::Condvar),
 }
@@ -26,7 +28,10 @@ pub fn live_audit(shared: &Shared) -> Arc<LiveAudit> {
 impl LiveAudit {
     /// Install the queue a worker will drain. False when one is already
     /// installed (the receiver is then dropped by the caller).
-    pub fn install_queue(&self, sender: std::sync::mpsc::SyncSender<HistEntry>) -> bool {
+    pub fn install_queue(
+        &self,
+        sender: std::sync::mpsc::SyncSender<(HistEntry, SendContext)>,
+    ) -> bool {
         let mut slot = self.queue.lock();
         if slot.is_some() {
             return false;
@@ -42,14 +47,17 @@ impl LiveAudit {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Hand `entry` to the worker. False when there is no worker or its
-    /// queue is full: the caller audits the entry itself.
+    /// Hand `entry` to the worker, with this thread's send context
+    /// captured for it. False when there is no worker or its queue is
+    /// full: the caller audits the entry itself (already on a thread
+    /// carrying the right context).
     pub fn enqueue(&self, entry: &HistEntry) -> bool {
         let Some(sender) = self.queue.lock().clone() else {
             return false;
         };
+        let context = SendContext::capture();
         *self.pending() += 1;
-        if sender.try_send(entry.clone()).is_ok() {
+        if sender.try_send((entry.clone(), context)).is_ok() {
             return true;
         }
         self.finished_one();
@@ -100,8 +108,9 @@ pub fn start_passive_worker(shared: &Arc<Shared>) {
     webprobe_support::util::spawn_contained("passive-audit", move || {
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(1)) {
-                Ok(entry) => {
+                Ok((entry, context)) => {
                     let Some(shared) = weak.upgrade() else { break };
+                    let _context = context.install();
                     // A panicking check must not leave `wait_idle` waiting.
                     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         if let Some(hooks) = scan_hooks() {
@@ -145,11 +154,21 @@ mod tests {
         assert!(state.install_queue(tx));
         let (again, _keep) = std::sync::mpsc::sync_channel(1);
         assert!(!state.install_queue(again), "one queue only");
+        let prev_listener_port = LISTENER_PORT.with(|p| p.get());
+        let _tool = tool_scope("Proxy");
+        LISTENER_PORT.with(|p| p.set(Some(8443)));
         assert!(state.enqueue(&entry));
         assert!(state.enqueue(&entry));
         assert!(!state.enqueue(&entry), "full: the caller audits");
         assert!(!state.wait_idle(std::time::Duration::from_millis(20)));
-        assert_eq!(rx.try_iter().count(), 2);
+        let got: Vec<_> = rx.try_iter().collect();
+        assert_eq!(got.len(), 2);
+        for (_, ctx) in &got {
+            let _installed = ctx.install();
+            assert_eq!(SendContext::capture(), *ctx);
+            assert_eq!(LISTENER_PORT.with(|p| p.get()), Some(8443));
+        }
+        LISTENER_PORT.with(|p| p.set(prev_listener_port));
         state.finished_one();
         state.finished_one();
         assert!(state.wait_idle(std::time::Duration::from_millis(1)));
