@@ -1197,6 +1197,9 @@ fn main() {
     app.shell.settings_open = settings_open;
     app.shell.settings_help = settings_help;
     app.proj.path = project_path;
+    // Remembered on the project view (not a new `App` field) so every later
+    // restore can put these back in front of the project's certificates.
+    app.proj.config_client_certs = config_client_certs;
     app.port_txt = port_txt;
     app.diag.screenshot = screenshot;
 
