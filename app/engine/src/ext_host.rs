@@ -2242,7 +2242,7 @@ mod tests {
             "[out] version=WebProbe edition=COMMUNITY_EDITION".into(),
             "[out] state=PAUSED args=0".into(),
             "[out] caught: MontoyaApi.bambda is not supported by WebProbe".into(),
-            "[out] caught: BurpSuite.importUserOptionsFromJson is not supported by WebProbe".into(),
+            "[out] caught: BurpSuite.shutdown is not supported by WebProbe".into(),
             "[event info] stage1 event".into(),
             "[out] stage1 unloaded".into(),
         ] {
