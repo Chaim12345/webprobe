@@ -343,9 +343,10 @@ pub(crate) fn autosave_enabled() -> bool {
 /// project whose only change is a setting (a scope rule, a TLS pass-through
 /// host) keeps signature (0, 0, 0), so gating the exit save on it silently
 /// dropped that project. With the start chooser still open no project is in
-/// use yet, so quitting from it writes nothing.
+/// use yet, and a file that failed to load keeps its contents, so neither
+/// writes.
 fn should_save_on_exit(autosave: bool, app: &App) -> bool {
-    autosave && !app.proj.chooser.open
+    autosave && !app.proj.chooser.open && !app.proj.load_failed
 }
 
 fn autosave_signature(app: &App) -> (usize, usize, usize) {
@@ -1321,6 +1322,39 @@ mod tests {
             !should_save_on_exit(true, &at_chooser),
             "quitting from the start chooser writes nothing"
         );
+    }
+
+    /// A `--project-file` that does not parse keeps its bytes: the default
+    /// session must not be saved over it on exit or from Settings.
+    #[test]
+    fn a_project_that_failed_to_load_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("wp-load-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "not a project").unwrap();
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.path = broken.display().to_string();
+        project_io::restore_project(&mut app, true);
+        assert!(
+            app.proj.status.contains("restore failed"),
+            "{}",
+            app.proj.status
+        );
+        assert!(app.proj.load_failed);
+        assert!(
+            !should_save_on_exit(true, &app),
+            "a file that failed to load keeps its contents"
+        );
+        // A project that loads clears the flag and is saved again.
+        let good = dir.join("good.json");
+        webprobe_core::project::save(&good, &webprobe_core::project::ProjectData::default())
+            .unwrap();
+        app.proj.path = good.display().to_string();
+        project_io::restore_project(&mut app, true);
+        assert!(!app.proj.load_failed);
+        assert!(should_save_on_exit(true, &app));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
