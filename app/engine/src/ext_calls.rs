@@ -215,6 +215,255 @@ struct CrawlTable {
 #[derive(Clone, Default)]
 struct ExtensionCrawls(std::sync::Arc<webprobe_support::sync::Mutex<CrawlTable>>);
 
+/// Per-request send options from Burp's HttpMode / RequestOptions (R-20),
+/// installed as a thread-local by the sidecar send handler for one
+/// extension send and read by the host-link sender below. The response
+/// timeout is carried for logging only: this sender's own read deadlines
+/// govern (see send_with_opts).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SendOpts {
+    pub mode: Option<crate::net::Http2Choice>,
+    pub sni: Option<String>,
+    pub timeout_ms: Option<u64>,
+    pub redirect: Option<RedirectMode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RedirectMode {
+    Always,
+    SameHost,
+    InScope,
+}
+
+thread_local! {
+    static SEND_OPTS: std::cell::RefCell<Option<SendOpts>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) struct SendOptsGuard(Option<SendOpts>);
+
+impl Drop for SendOptsGuard {
+    fn drop(&mut self) {
+        SEND_OPTS.with(|o| *o.borrow_mut() = self.0.take());
+    }
+}
+
+/// Install `opts` for the calling thread until the guard drops.
+pub(crate) fn install_send_opts(opts: SendOpts) -> SendOptsGuard {
+    SendOptsGuard(SEND_OPTS.with(|o| o.borrow_mut().replace(opts)))
+}
+
+fn current_send_opts() -> SendOpts {
+    SEND_OPTS.with(|o| o.borrow().clone()).unwrap_or_default()
+}
+
+impl SendOpts {
+    /// Parse the wire fields the bridge sends with a `send` message.
+    pub(crate) fn from_wire(msg: &serde_json::Value) -> SendOpts {
+        let mode = match msg["httpMode"].as_str() {
+            Some("HTTP_1") => Some(crate::net::Http2Choice {
+                want_h2: Some(false),
+                strip_connection: false,
+                force_h2: false,
+            }),
+            Some("HTTP_2") => Some(crate::net::Http2Choice {
+                want_h2: Some(true),
+                strip_connection: false,
+                force_h2: false,
+            }),
+            Some("HTTP_2_IGNORE_ALPN") => Some(crate::net::Http2Choice {
+                want_h2: Some(true),
+                strip_connection: false,
+                force_h2: true,
+            }),
+            _ => None,
+        };
+        let redirect = match msg["redirectMode"].as_str() {
+            Some("ALWAYS") => Some(RedirectMode::Always),
+            Some("SAME_HOST") => Some(RedirectMode::SameHost),
+            Some("IN_SCOPE") => Some(RedirectMode::InScope),
+            _ => None,
+        };
+        SendOpts {
+            mode,
+            sni: msg["sni"].as_str().map(str::to_string),
+            timeout_ms: msg["responseTimeoutMs"].as_u64(),
+            redirect,
+        }
+    }
+}
+
+/// Send one extension request honoring the installed send options:
+/// HTTP mode and SNI as scopes, redirects followed per mode (max 10 hops).
+fn send_with_opts(
+    shared: &Shared,
+    svc: &webprobe_support::ext::HttpService,
+    req: &[u8],
+) -> Result<Vec<u8>, String> {
+    let opts = current_send_opts();
+    let _h2 = opts.mode.map(crate::net::http2_scope);
+    let _sni = crate::net::sni_scope_opt(opts.sni.clone());
+    if opts.timeout_ms.is_some() {
+        shared.log("Extension sendRequest: responseTimeout is not applied by this sender (its own read deadlines govern)");
+    }
+    let mut svc_cur = svc.clone();
+    let mut body = req.to_vec();
+    let mut hops = 0;
+    loop {
+        let up = if svc_cur.secure {
+            crate::net::send_tls_raw(shared, &svc_cur.host, svc_cur.port, &body)
+        } else {
+            crate::net::send_raw(shared, &svc_cur.host, svc_cur.port, &body)
+        };
+        let resp = up
+            .resp
+            .ok_or_else(|| up.error.unwrap_or_else(|| "no response".into()))?;
+        let Some((next_svc, next_req)) =
+            redirect_next(shared, svc, &svc_cur, &body, &resp, opts.redirect)
+        else {
+            return Ok(resp);
+        };
+        if hops >= 10 {
+            return Ok(resp);
+        }
+        hops += 1;
+        svc_cur = next_svc;
+        body = next_req;
+    }
+}
+
+fn split_head_body(req: &[u8]) -> (String, Vec<u8>) {
+    if let Some(p) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+        (
+            String::from_utf8_lossy(&req[..p]).into_owned(),
+            req[p + 4..].to_vec(),
+        )
+    } else {
+        (String::from_utf8_lossy(req).into_owned(), Vec::new())
+    }
+}
+
+fn resolve_location(
+    svc_cur: &webprobe_support::ext::HttpService,
+    req: &[u8],
+    loc: &str,
+) -> Option<(webprobe_support::ext::HttpService, String)> {
+    let loc = loc.split('#').next().unwrap_or(loc);
+    let (secure, rest) = if let Some(r) = loc.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = loc.strip_prefix("http://") {
+        (false, r)
+    } else if let Some(r) = loc.strip_prefix("//") {
+        (svc_cur.secure, r)
+    } else if loc.starts_with('/') {
+        return Some((svc_cur.clone(), loc.to_string()));
+    } else {
+        let head = String::from_utf8_lossy(req).into_owned();
+        let first = head.lines().next().unwrap_or("");
+        let cur = first.split_whitespace().nth(1).unwrap_or("/");
+        let dir = match cur.rfind('/') {
+            Some(i) => &cur[..=i],
+            None => "/",
+        };
+        return Some((svc_cur.clone(), format!("{dir}{loc}")));
+    };
+    let (auth, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], rest[i..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    let (host, port) = match auth.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
+            (h.to_string(), p.parse().ok()?)
+        }
+        _ => (auth.to_string(), if secure { 443 } else { 80 }),
+    };
+    Some((
+        webprobe_support::ext::HttpService::new(&host, port, secure),
+        path,
+    ))
+}
+
+/// The next hop for a redirect response under `opts` redirect mode, or
+/// None when this response is final. 301/302/303 become GET without a
+/// body (HEAD stays HEAD); 307/308 preserve method and body.
+fn redirect_next(
+    shared: &Shared,
+    orig: &webprobe_support::ext::HttpService,
+    svc_cur: &webprobe_support::ext::HttpService,
+    req: &[u8],
+    resp: &[u8],
+    mode: Option<RedirectMode>,
+) -> Option<(webprobe_support::ext::HttpService, Vec<u8>)> {
+    let mode = mode?;
+    let text = String::from_utf8_lossy(resp);
+    let mut lines = text.lines();
+    let status: u16 = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let head_end = resp.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&resp[..head_end]).into_owned();
+    let location = head.lines().skip(1).find_map(|l| {
+        let (n, v) = l.split_once(':')?;
+        n.trim()
+            .eq_ignore_ascii_case("location")
+            .then(|| v.trim().to_string())
+    })?;
+    let (next_svc, next_path) = resolve_location(svc_cur, req, &location)?;
+    let allowed = match mode {
+        RedirectMode::Always => true,
+        RedirectMode::SameHost => next_svc.host.eq_ignore_ascii_case(&orig.host),
+        RedirectMode::InScope => {
+            let url = format!("{}{}", next_svc.origin(), next_path);
+            shared.scope.lock().in_scope(&url)
+        }
+    };
+    if !allowed {
+        return None;
+    }
+    let (req_head, req_body) = split_head_body(req);
+    let mut parts = req_head.lines();
+    let first = parts.next()?;
+    let mut tokens = first.split_whitespace();
+    let method = tokens.next()?.to_string();
+    let version = tokens.nth(1).unwrap_or("HTTP/1.1").to_string();
+    let new_method = if matches!(status, 301 | 302 | 303) && method != "HEAD" {
+        "GET".to_string()
+    } else {
+        method.clone()
+    };
+    let keep_body = new_method == method;
+    let body: &[u8] = if keep_body { &req_body } else { &[] };
+    let authority = if next_svc.port == if next_svc.secure { 443 } else { 80 } {
+        next_svc.host.clone()
+    } else {
+        format!("{}:{}", next_svc.host, next_svc.port)
+    };
+    let mut out = format!("{new_method} {next_path} {version}\r\nHost: {authority}\r\n");
+    for line in parts {
+        let name = line
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if name == "host"
+            || name == "content-length"
+            || (!keep_body && (name == "content-type" || name == "transfer-encoding"))
+        {
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    if keep_body && !body.is_empty() {
+        out.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    out.push_str("\r\n");
+    let mut bytes = out.into_bytes();
+    bytes.extend_from_slice(body);
+    Some((next_svc, bytes))
+}
+
 /// Why a request an extension added to an audit was not queued.
 #[derive(Debug, thiserror::Error)]
 enum AuditAddError {
@@ -334,13 +583,7 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
     std::sync::Arc::new(crate::ext_host::HostLink {
         send: Box::new(move |svc, req| {
             let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
-            let up = if svc.secure {
-                crate::net::send_tls_raw(&shared, &svc.host, svc.port, req)
-            } else {
-                crate::net::send_raw(&shared, &svc.host, svc.port, req)
-            };
-            up.resp
-                .ok_or_else(|| up.error.unwrap_or_else(|| "no response".into()))
+            send_with_opts(&shared, svc, req)
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
@@ -691,6 +934,77 @@ fn interaction_json(i: &webprobe_collab::collaborator::Interaction) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-20 redirect: mode gates following, 302 becomes a bodyless GET,
+    /// 307 preserves method and body, relative Location resolves locally.
+    #[test]
+    fn redirect_next_gates_and_rebuilds() {
+        let shared = crate::net::Shared::new();
+        let svc = webprobe_support::ext::HttpService::new("127.0.0.1", 8080, false);
+        let req = b"POST /old?q=1 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Length: 3\r\nContent-Type: text/plain\r\n\r\nabc";
+        let resp302 = b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n";
+        let (next_svc, next_req) = redirect_next(
+            &shared,
+            &svc,
+            &svc,
+            req,
+            resp302,
+            Some(RedirectMode::Always),
+        )
+        .unwrap();
+        assert_eq!(next_svc.port, 8080);
+        let text = String::from_utf8_lossy(&next_req);
+        assert!(
+            text.starts_with("GET /final HTTP/1.1\r\nHost: 127.0.0.1:8080"),
+            "{text}"
+        );
+        assert!(!text.contains("abc"), "{text}");
+        assert!(
+            !text.to_ascii_lowercase().contains("content-type"),
+            "{text}"
+        );
+        let resp_cross =
+            b"HTTP/1.1 302 Found\r\nLocation: http://other.test/x\r\nContent-Length: 0\r\n\r\n";
+        assert!(
+            redirect_next(
+                &shared,
+                &svc,
+                &svc,
+                req,
+                resp_cross,
+                Some(RedirectMode::SameHost)
+            )
+            .is_none()
+        );
+        assert!(
+            redirect_next(
+                &shared,
+                &svc,
+                &svc,
+                req,
+                resp_cross,
+                Some(RedirectMode::Always)
+            )
+            .is_some()
+        );
+        let resp307 =
+            b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\nContent-Length: 0\r\n\r\n";
+        let (_, r307) = redirect_next(
+            &shared,
+            &svc,
+            &svc,
+            req,
+            resp307,
+            Some(RedirectMode::Always),
+        )
+        .unwrap();
+        let t307 = String::from_utf8_lossy(&r307);
+        assert!(t307.starts_with("POST /again"), "{t307}");
+        assert!(t307.ends_with("abc"), "{t307}");
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        assert!(redirect_next(&shared, &svc, &svc, req, ok, Some(RedirectMode::Always)).is_none());
+        assert!(redirect_next(&shared, &svc, &svc, req, resp302, None).is_none());
+    }
 
     /// R-20: an extension's send and close on a proxied WebSocket reach the
     /// relay's injection channel as well-formed frames.

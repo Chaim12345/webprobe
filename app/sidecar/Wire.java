@@ -63,11 +63,21 @@ final class Wire {
     /** Ask WebProbe to send `raw` to the service; the response bytes, or
      *  null with `error[0]` set. */
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error) {
+        return sendRequest(raw, host, port, secure, error, null, null, null, null);
+    }
+
+    static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
+                              String httpMode, String sni, Long timeoutMs, String redirectMode) {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
+        String extra = "";
+        if (httpMode != null) extra += ",\"httpMode\":" + Json.esc(httpMode);
+        if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
+        if (timeoutMs != null) extra += ",\"responseTimeoutMs\":" + timeoutMs;
+        if (redirectMode != null) extra += ",\"redirectMode\":" + Json.esc(redirectMode);
         send("{\"type\":\"send\",\"sid\":" + sid + ",\"raw\":" + Json.esc(b64(raw)) + ",\"host\":" + Json.esc(host)
-                + ",\"port\":" + port + ",\"secure\":" + secure + "}");
+                + ",\"port\":" + port + ",\"secure\":" + secure + extra + "}");
         try {
             Map<String, Object> r = f.get(120, TimeUnit.SECONDS);
             Object resp = r.get("raw");
