@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Architecture ratchet (ADR 0002, phase 0).
+"""Architecture ratchet (ADR 0002, phase 1).
 
-Compares the module cycles of webprobe-core and a few structural counts with
-scripts/arch-baseline.json. A number may only go down:
+Crate roots are derived by construction: the [workspace] members of
+app/Cargo.toml (the authoritative list at this head) plus the root package.
+Every crate root is analyzed; a crate root without src/ or a missing measured
+file is a HARD ERROR (exit 2), so a moved or renamed crate can never read as
+"no cycles" or "zero fields" again (issue #554).
+
+Compares module cycles (per crate, tagged crate:module) and structural counts
+with scripts/arch-baseline.json. A number may only go down:
 
 - worse than the baseline: the check fails;
 - better than the baseline: the check also fails, and asks for
@@ -17,6 +23,71 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("module_cycles", os.path.join(HERE, "module-cycles.py"))
 mc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mc)
+
+
+def die(msg):
+    """Hard error (exit 2): the gate cannot measure, so it must never be
+    read as a pass or as a ratchet failure (exit 1)."""
+    print(msg, file=sys.stderr)
+    sys.exit(2)
+
+
+def workspace_members(app):
+    """[workspace] members of app/Cargo.toml, by construction. Hard error
+    when the section or the list is missing: the gate must never fall back
+    to a guessed layout."""
+    manifest = os.path.join(app, "Cargo.toml")
+    if not os.path.exists(manifest):
+        die(f"arch-gate: no workspace manifest at {manifest}")
+    text = open(manifest, encoding="utf-8").read()
+    m = re.search(r"(?ms)^\[workspace\]\s*(.*?)(?=^\[|\Z)", text)
+    if not m:
+        die(f"arch-gate: {manifest} has no [workspace] section")
+    lst = re.search(r"members\s*=\s*\[(.*?)\]", m.group(1), re.S)
+    if not lst:
+        die(f"arch-gate: {manifest} [workspace] has no members list")
+    members = re.findall(r'"([^"]+)"', lst.group(1))
+    if not members:
+        die(f"arch-gate: {manifest} [workspace] members list is empty")
+    return members
+
+
+def package_name(app):
+    m = re.search(r'(?ms)^\[package\]\s*(.*?)(?=^\[|\Z)',
+                  open(os.path.join(app, "Cargo.toml"), encoding="utf-8").read())
+    if m:
+        n = re.search(r'^name\s*=\s*"([^"]+)"', m.group(1), re.M)
+        if n:
+            return n.group(1)
+    return "app"
+
+
+def crate_roots(app):
+    """{crate name: src dir} for every workspace member plus the root
+    package. A member without a Cargo.toml or src/ is an empty crate root:
+    hard error, never silently skipped. A crate dir on disk that is not in
+    the members list would hide from every metric: hard error too."""
+    members = workspace_members(app)
+    unlisted = sorted(
+        d for d in os.listdir(app)
+        if os.path.exists(os.path.join(app, d, "Cargo.toml")) and d not in members)
+    if unlisted:
+        die(f"arch-gate: crate dir(s) not in workspace members: {', '.join(unlisted)}")
+    roots = {}
+    for member in members:
+        d = os.path.normpath(os.path.join(app, member))
+        src = os.path.join(d, "src")
+        if not os.path.isdir(d) or not os.path.exists(os.path.join(d, "Cargo.toml")):
+            die(f"arch-gate: workspace member {member!r} has no crate at {d}")
+        if not os.path.isdir(src):
+            die(f"arch-gate: crate root {member!r} has no src/ under {d}")
+        roots[member] = src
+    if re.search(r"(?m)^\[package\]", open(os.path.join(app, "Cargo.toml"), encoding="utf-8").read()):
+        src = os.path.join(app, "src")
+        if not os.path.isdir(src):
+            die(f"arch-gate: root package at {app} has no src/")
+        roots[package_name(app)] = src
+    return roots
 
 
 def rust_files(root, tests=False):
@@ -58,22 +129,46 @@ def struct_fields(path, name):
     return len(re.findall(r"(?m)^\s*(?:pub(?:\([a-z:]+\))?\s+)?[a-z_][a-z_0-9]*\s*:", body))
 
 
-def test_ca_default_shared(app):
+def measured_file(path, what):
+    """A file the baseline measures must exist: a moved crate or a renamed
+    file is a hard error, never a silent 0 (issue #554)."""
+    if not os.path.exists(path):
+        die(f"arch-gate: measured file missing: {path} ({what})")
+    return path
+
+
+def test_files_of(crate_dir):
+    """A crate's test code: everything under tests/, plus unit-test files in
+    src/ (tests.rs / *_tests.rs and files mounted under #[cfg(test)])."""
+    out = []
+    src = os.path.join(crate_dir, "src")
+    gated = mc.cfg_test_mounted(src) if os.path.isdir(src) else set()
+    for base, want_all in ((os.path.join(crate_dir, "tests"), True), (src, False)):
+        if not os.path.isdir(base):
+            continue
+        for dirpath, dirnames, files in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d != "target"]
+            for f in sorted(files):
+                if not f.endswith(".rs"):
+                    continue
+                p = os.path.join(dirpath, f)
+                if want_all or mc.is_test_file(f) or any(p.startswith(g) for g in gated):
+                    out.append(p)
+    return out
+
+
+def test_ca_default_shared(app, roots):
     """Sites where a test could still resolve the real user CA.
 
     Tests must build `Shared` with `Shared::in_memory()` (or `with_ca_dir`).
-    The desktop crate's real entry points (`src/main.rs`, `src/bin/`) keep the
-    persisted CA and are not test code. A file that deliberately exercises the
-    constructor marks itself `// test-ca-exempt: <reason>`.
+    Covers every crate's tests and tests/ dirs. A file that deliberately
+    exercises the constructor marks itself `// test-ca-exempt: <reason>`;
+    tests/ca_isolation.rs exists for exactly that.
     """
-    roots = [os.path.join(app, "core", "tests"), os.path.join(app, "src")]
     sites = 0
-    for root in roots:
-        for f in rust_files(root, tests=True):
-            rel = os.path.relpath(f, app)
-            if rel in (os.path.join("src", "main.rs"), os.path.join("core", "tests", "ca_isolation.rs")):
-                continue
-            if rel.startswith(os.path.join("src", "bin")):
+    for crate_dir in [os.path.join(app, m) for m in workspace_members(app)] + [app]:
+        for f in test_files_of(crate_dir):
+            if os.path.basename(f) == "ca_isolation.rs":
                 continue
             raw = read(f, tests=True)
             if "test-ca-exempt" in raw:
@@ -83,27 +178,39 @@ def test_ca_default_shared(app):
 
 
 def measure(app):
-    core, desktop = os.path.join(app, "core", "src"), os.path.join(app, "src")
-    crates = [core, desktop, os.path.join(app, "support", "src"), os.path.join(app, "report", "src")]
-    modules, cycles, _ = mc.analyze(core)
-    if modules == 0:
-        sys.exit(f"arch-gate: no Rust modules under {core}")
+    roots = crate_roots(app)
+    all_src = sorted(roots.values())
+    member_src = [roots[m] for m in sorted(workspace_members(app))]
+    cycles = []
+    for crate, src in sorted(roots.items()):
+        modules, found, _ = mc.analyze(src)
+        if modules == 0:
+            die(f"arch-gate: no Rust modules under {src} (crate {crate!r})")
+        cycles.extend(sorted(f"{crate}:{m}" for m in c) for c in found)
+    engine = roots.get("engine")
+    if engine is None:
+        die("arch-gate: no 'engine' crate in the workspace members; "
+                 "net::Shared has no measured home (issue #554)")
+    desktop = roots[package_name(app)]
     return {
         "cycles": cycles,
         "metrics": {
             # net::Shared is the object ADR 0002 dissolves into owned subsystems.
-            "shared_fields": struct_fields(os.path.join(core, "net", "shared.rs"), "Shared"),
-            "app_fields": struct_fields(os.path.join(desktop, "main.rs"), "App"),
-            "thread_locals": count([core, desktop], r"\bthread_local!"),
-            "thread_spawns": count([core, desktop], r"\bthread::(?:spawn|Builder)\b"),
-            "thread_sleeps": count([core, desktop], r"\bthread::sleep\b"),
+            # After the crate split it lives in the engine crate.
+            "shared_fields": struct_fields(measured_file(os.path.join(engine, "net", "shared.rs"), "engine Shared"), "Shared"),
+            "app_fields": struct_fields(measured_file(os.path.join(desktop, "main.rs"), "desktop App"), "App"),
+            "thread_locals": count(all_src, r"\bthread_local!"),
+            "thread_spawns": count(all_src, r"\bthread::(?:spawn|Builder)\b"),
+            "thread_sleeps": count(all_src, r"\bthread::sleep\b"),
             # One level of nested generics is allowed (Result<Vec<T>, String>).
-            "result_string_core": count([core], r"Result<(?:[^<>;{}]|<[^<>;{}]*>)*,\s*String>"),
-            "console_prints_core": count([core], r"\b(?:e?println|dbg)!"),
-            "path_mounts_core": count([core], r"#\[path\s*="),
-            "allow_attributes": count(crates, r"#!?\[(?:cfg_attr\([^\]]*,\s*)?allow\(", tests=True),
+            # "_core" names stay so CI and baseline keys do not move; post-split
+            # they cover the member crates, which is what core became.
+            "result_string_core": count(member_src, r"Result<(?:[^<>;{}]|<[^<>;{}]*>)*,\s*String>"),
+            "console_prints_core": count(member_src, r"\b(?:e?println|dbg)!"),
+            "path_mounts_core": count(member_src, r"#\[path\s*="),
+            "allow_attributes": count(all_src, r"#!?\[(?:cfg_attr\([^\]]*,\s*)?allow\(", tests=True),
             # F13: no test may build the persisted CA (tests/ca_isolation.rs).
-            "test_ca_default_shared": test_ca_default_shared(app),
+            "test_ca_default_shared": test_ca_default_shared(app, roots),
         },
     }
 
