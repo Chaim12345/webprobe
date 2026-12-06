@@ -12,6 +12,69 @@ pub struct ClientCertRule {
     pub key_pem: String,
 }
 
+/// Why a client certificate could not be taken from the files named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientCertError {
+    NoHost,
+    Unreadable { path: String, why: String },
+    Invalid(String),
+}
+
+impl std::fmt::Display for ClientCertError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoHost => {
+                f.write_str("no destination host (for example api.example.com or *.example.com)")
+            }
+            Self::Unreadable { path, why } => write!(f, "{path}: {why}"),
+            Self::Invalid(why) => f.write_str(why),
+        }
+    }
+}
+
+impl ClientCertRule {
+    /// A rule from PEM files. Both are read and checked now, so a wrong file
+    /// is reported here and not as a failed handshake later. With no key
+    /// file the key is taken from the certificate file.
+    pub fn from_files(
+        host: &str,
+        cert_path: &str,
+        key_path: &str,
+    ) -> Result<Self, ClientCertError> {
+        let host = host.trim();
+        if host.is_empty() {
+            return Err(ClientCertError::NoHost);
+        }
+        let read = |path: &str| {
+            let path = path.trim();
+            std::fs::read_to_string(path).map_err(|e| ClientCertError::Unreadable {
+                path: path.to_string(),
+                why: e.to_string(),
+            })
+        };
+        let cert_pem = read(cert_path)?;
+        let key_pem = if key_path.trim().is_empty() {
+            String::new()
+        } else {
+            read(key_path)?
+        };
+        webprobe_support::tls::client_identity(&cert_pem, &key_pem)
+            .map_err(ClientCertError::Invalid)?;
+        Ok(Self {
+            host_pattern: host.to_string(),
+            cert_pem,
+            key_pem,
+        })
+    }
+
+    /// `HOST=CERT.pem[,KEY.pem]`, the form of the headless `--client-cert`.
+    pub fn from_option(spec: &str) -> Result<Self, ClientCertError> {
+        let (host, files) = spec.split_once('=').ok_or(ClientCertError::NoHost)?;
+        let (cert, key) = files.split_once(',').unwrap_or((files, ""));
+        Self::from_files(host, cert, key)
+    }
+}
+
 /// Exact host match or `*.suffix` wildcard (wildcard covers exactly one label).
 pub fn host_matches(pattern: &str, host: &str) -> bool {
     if pattern.eq_ignore_ascii_case(host) {

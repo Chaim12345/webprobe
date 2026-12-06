@@ -101,6 +101,105 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     );
 }
 
+// ================= Client TLS certificates =================
+
+/// Burp's Settings > Network > TLS > "Client TLS certificates": the
+/// certificate presented when a destination host asks for one.
+pub fn client_certificates(app: &mut App, ui: &mut Ui) {
+    ui.label(
+        RichText::new("Client TLS certificates")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    ui.label(
+        RichText::new("Presented when a matching host asks for a client certificate. The first matching entry is used. The private key is saved in the project file.")
+            .size(12.5)
+            .color(theme::ink_dim()),
+    );
+    let rules = app.shared.egress.client_certs.lock().clone();
+    let mut remove = None;
+    if !rules.is_empty() {
+        egui::Grid::new("client_certs")
+            .num_columns(4)
+            .striped(true)
+            .spacing([14.0, 4.0])
+            .show(ui, |ui| {
+                for h in ["Destination host", "Certificate", "SHA-256", ""] {
+                    ui.label(RichText::new(h).size(12.0).color(theme::ink_faint()));
+                }
+                ui.end_row();
+                for (i, r) in rules.iter().enumerate() {
+                    let (name, fingerprint) = crate::tls::describe_certificate(&r.cert_pem)
+                        .unwrap_or_else(|| ("(unreadable certificate)".into(), String::new()));
+                    ui.label(&r.host_pattern);
+                    ui.label(name);
+                    ui.label(
+                        RichText::new(fingerprint.chars().take(23).collect::<String>())
+                            .monospace()
+                            .size(11.5),
+                    )
+                    .on_hover_text(fingerprint);
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+    if let Some(i) = remove {
+        let mut certs = app.shared.egress.client_certs.lock();
+        if i < certs.len() {
+            certs.remove(i);
+        }
+    }
+    let form_id = ui.scope_id().with("client_cert_form");
+    let (mut host, mut cert_path, mut key_path): (String, String, String) =
+        ui.data_mut(|d| d.get_temp(form_id).unwrap_or_default());
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut host)
+                .hint_text("host or *.example.com")
+                .desired_width(170.0),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut cert_path)
+                .hint_text("certificate.pem")
+                .desired_width(190.0),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut key_path)
+                .hint_text("key.pem (blank: in the certificate file)")
+                .desired_width(230.0),
+        );
+        let ready = !host.trim().is_empty() && !cert_path.trim().is_empty();
+        if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
+            match net::ClientCertRule::from_files(&host, &cert_path, &key_path) {
+                Ok(rule) => {
+                    app.shared.egress.client_certs.lock().push(rule);
+                    crate::feedback::toast(
+                        crate::feedback::Level::Success,
+                        format!("Client certificate added for {}", host.trim()),
+                    );
+                    host.clear();
+                    cert_path.clear();
+                    key_path.clear();
+                }
+                Err(e) => crate::feedback::toast(
+                    crate::feedback::Level::Error,
+                    format!("Client certificate not added: {e}"),
+                ),
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(form_id, (host, cert_path, key_path)));
+    ui.label(
+        RichText::new("PEM files: a certificate (a chain is sent whole, leaf first) and a PKCS#8, RSA or EC private key. Convert a PKCS#12 file with: openssl pkcs12 -in file.p12 -out file.pem -nodes")
+            .size(12.0)
+            .color(theme::ink_faint()),
+    );
+}
+
 // ================= Upstream routing =================
 
 pub fn upstream_options(app: &mut App, ui: &mut Ui) {

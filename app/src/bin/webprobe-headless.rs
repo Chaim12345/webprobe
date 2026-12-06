@@ -25,6 +25,10 @@
 //!         apply to this run and are not written back into the project,
 //!         and neither is a client certificate used for the run.
 //!
+//!         --client-cert HOST=CERT.pem[,KEY.pem] (proxy and scan,
+//!         repeatable): the client TLS certificate for hosts matching HOST
+//!         (a name or *.example.com). Without KEY the key is read from CERT.
+//!
 //!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
@@ -52,7 +56,7 @@ use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -333,6 +337,30 @@ fn save_project(
     project::save(std::path::Path::new(path), &data).map_err(String::from)
 }
 
+/// `--client-cert HOST=CERT.pem[,KEY.pem]` (repeatable): the client TLS
+/// certificate presented to hosts matching HOST. A file that cannot be used
+/// ends the run before anything is sent.
+fn take_client_certs(args: &mut Vec<String>) -> Vec<net::ClientCertRule> {
+    let mut rules = Vec::new();
+    while let Some(spec) = take_opt(args, "--client-cert") {
+        match net::ClientCertRule::from_option(&spec) {
+            Ok(rule) => rules.push(rule),
+            Err(e) => {
+                eprintln!("--client-cert {spec}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    rules
+}
+
+/// Command-line certificates go before the project's: the first match wins.
+fn add_client_certs(shared: &net::Shared, rules: Vec<net::ClientCertRule>) {
+    if !rules.is_empty() {
+        shared.egress.client_certs.lock().splice(0..0, rules);
+    }
+}
+
 /// --project names a file that exists: open it, as Burp's --project-file
 /// does. Its settings and what it recorded go into the engine, and the run
 /// adds to it. A file that cannot be read as a project ends the run, so it
@@ -557,12 +585,14 @@ fn proxy(mut args: Vec<String>) {
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
     let scan_concurrency = take_scan_concurrency(&mut args);
     let static_js = take_static_js(&mut args);
+    let client_certs = take_client_certs(&mut args);
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let opened = open_project(&shared, project_file.as_deref());
+    add_client_certs(&shared, client_certs);
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
@@ -726,6 +756,7 @@ fn scan_urls(mut args: Vec<String>) {
         request_files.push(path);
     }
     let request_https = take_flag(&mut args, "--https");
+    let client_certs = take_client_certs(&mut args);
     if let Some(problem) = leftover_problem(&args, request_files.is_empty()) {
         usage_because(&problem);
     }
@@ -741,6 +772,7 @@ fn scan_urls(mut args: Vec<String>) {
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let opened = open_project(&shared, project_file.as_deref());
+    add_client_certs(&shared, client_certs);
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }

@@ -307,6 +307,26 @@ pub fn decode_message(text: &str, b64: Option<&str>) -> Vec<u8> {
         .unwrap_or_else(|| text.as_bytes().to_vec())
 }
 
+/// A client TLS certificate presented to the hosts `host` matches (an exact
+/// name or `*.example.com`). Both PEM texts; the key may be in the
+/// certificate text.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectClientCertificate {
+    pub host: String,
+    pub certificate_pem: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key_pem: String,
+}
+
+/// The key never goes into a log or a failed assertion.
+impl std::fmt::Debug for ProjectClientCertificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectClientCertificate")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One match-and-replace rule.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectRule {
@@ -963,6 +983,10 @@ pub struct ProjectProxy {
     /// TLS pass-through hosts (exact names or *.example.com).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tls_pass_through: Vec<String>,
+    /// Client TLS certificates, each for the hosts its pattern matches. The
+    /// private key is in the project file, as in a Burp project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client_certificates: Vec<ProjectClientCertificate>,
     /// Streaming responses (Burp's project_options.http.streaming_responses,
     /// same key names inside).
     #[serde(default)]
@@ -996,6 +1020,7 @@ pub struct ProjectProxy {
 impl Default for ProjectProxy {
     fn default() -> Self {
         Self {
+            client_certificates: Vec::new(),
             listeners: Vec::new(),
             ws_intercept_client: true,
             ws_intercept_server: true,
@@ -1870,6 +1895,7 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
         SettingsSection::Network => {
             out.upstream = d.upstream;
             out.upstream_rules = d.upstream_rules;
+            out.proxy.client_certificates = d.proxy.client_certificates;
         }
     }
     out
@@ -2292,6 +2318,16 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
         .strip_extensions
         .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
     *shared.egress.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
+    *shared.egress.client_certs.lock() = data
+        .proxy
+        .client_certificates
+        .iter()
+        .map(|c| crate::net::ClientCertRule {
+            host_pattern: c.host.clone(),
+            cert_pem: c.certificate_pem.clone(),
+            key_pem: c.key_pem.clone(),
+        })
+        .collect();
     shared
         .crawl
         .capture
@@ -2814,6 +2850,11 @@ mod tests {
                 ..Default::default()
             },
             proxy: ProjectProxy {
+                client_certificates: vec![ProjectClientCertificate {
+                    host: "*.mtls.test".into(),
+                    certificate_pem: "cert".into(),
+                    key_pem: "key".into(),
+                }],
                 listeners: vec![ProjectListener {
                     bind: "127.0.0.1".into(),
                     port: 18_090,
