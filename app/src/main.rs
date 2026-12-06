@@ -349,6 +349,25 @@ fn should_save_on_exit(autosave: bool, app: &App) -> bool {
     autosave && !app.proj.chooser.open && !app.proj.load_failed
 }
 
+/// Autosave once a minute when the project changed. While the project file
+/// failed to load the tick is inert: no save is queued, and neither the
+/// timer nor the latched signature moves, so a change made before the next
+/// successful load still autosaves afterwards instead of being swallowed by
+/// a latch.
+fn tick_minute_autosave(app: &mut App) {
+    if autosave_enabled()
+        && !app.proj.load_failed
+        && app.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
+    {
+        app.proj.autosave_at = std::time::Instant::now();
+        let sig = autosave_signature(app);
+        if sig != app.proj.autosave_sig {
+            app.proj.autosave_sig = sig;
+            project_io::autosave_project(app);
+        }
+    }
+}
+
 fn autosave_signature(app: &App) -> (usize, usize, usize) {
     (
         app.shared.history.len(),
@@ -394,16 +413,7 @@ impl eframe::App for App {
         }
         theme::apply_current(ctx);
         // Autosave once a minute when the project changed.
-        if autosave_enabled()
-            && self.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
-        {
-            self.proj.autosave_at = std::time::Instant::now();
-            let sig = autosave_signature(self);
-            if sig != self.proj.autosave_sig {
-                self.proj.autosave_sig = sig;
-                project_io::autosave_project(self);
-            }
-        }
+        tick_minute_autosave(self);
         project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
@@ -1295,6 +1305,8 @@ fn main() {
 
 #[cfg(test)]
 mod ar09_binary_tool_state_tests;
+#[cfg(test)]
+mod autosave_guard_tests;
 
 #[cfg(test)]
 mod tests {
