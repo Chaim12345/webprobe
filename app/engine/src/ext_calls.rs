@@ -591,6 +591,36 @@ pub fn dispatch(
             shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
+        // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
+        // API settings (user_options.misc.api), filtered by path.
+        "suite.user-options" => {
+            let api = crate::burp_config::api_state(shared).config.lock().clone();
+            let all = crate::burp_config::export_user_options(&api);
+            let paths: Vec<String> = args["paths"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let chosen = crate::burp_config::select_paths(&all, &paths);
+            Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
+        }
+        // The extension imports user options JSON. The modelled REST API
+        // settings are stored in the API state; the running API server is
+        // not rebound by an extension (starting it stays with the
+        // operator, as the desktop Load button starts a freshly enabled
+        // API itself).
+        "suite.import-user-options" => {
+            let text = args["json"].as_str().unwrap_or_default();
+            let tree: Value = serde_json::from_str(text)
+                .map_err(|e| CallError::Failed(format!("user options are not valid JSON: {e}")))?;
+            let state = crate::burp_config::api_state(shared);
+            let mut api = state.config.lock().clone();
+            let mut notes: Vec<String> = Vec::new();
+            crate::burp_config::apply_user_options(&tree, &mut api, &mut notes);
+            *state.config.lock() = api;
+            let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
+            shared.log(&format!("Extension {extension} imported user options (REST API settings stored; the running API server is not rebound){applied}"));
+            Ok(Value::Null)
+        }
         // A frame the extension sends over a proxied WebSocket, through the
         // channel WebSocket Repeater uses. A frame to the server is masked,
         // as a client's must be.
