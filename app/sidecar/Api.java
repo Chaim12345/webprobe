@@ -21,6 +21,13 @@ final class Api {
         Object call(Object[] a) throws Throwable;
     }
 
+    /** An implemented method that also sees its own object and proxy, for
+     *  builder-style interfaces whose later calls read earlier state
+     *  (RequestOptions.withHttpMode(...), RequestExecutionEngine.queue). */
+    interface ImplP {
+        Object call(Obj self, Object proxy, Object[] a) throws Throwable;
+    }
+
     /** Unsupported calls already reported (each is logged once). */
     static final Set<String> REPORTED = ConcurrentHashMap.newKeySet();
 
@@ -33,6 +40,8 @@ final class Api {
     /** Builder for one proxied object. */
     static final class Obj {
         final Map<String, Impl> impl = new HashMap<>();
+        final Map<String, ImplP> implP = new HashMap<>();
+        Object state;
         String text;
 
         /** Implement `name` for every arity. */
@@ -40,6 +49,14 @@ final class Api {
 
         /** Implement `name` for one arity only (overloads that differ). */
         Obj on(String name, int arity, Impl f) { impl.put(name + "/" + arity, f); return this; }
+
+        /** Implement `name` with the proxy-aware handler (builder objects). */
+        Obj onP(String name, ImplP f) { implP.put(name, f); return this; }
+
+        Obj onP(String name, int arity, ImplP f) { implP.put(name + "/" + arity, f); return this; }
+
+        /** Attach builder state, read back from a built proxy by stateOf. */
+        Obj state(Object s) { state = s; return this; }
 
         Obj text(String t) { text = t; return this; }
 
@@ -54,10 +71,17 @@ final class Api {
 
     static Obj obj() { return new Obj(); }
 
-    static Object make(Class<?>[] ifaces, Obj o) {
-        String name = ifaces[0].getSimpleName();
-        InvocationHandler h = (proxy, m, args) -> {
+    static final class Handler implements InvocationHandler {
+        final Obj o;
+        final String name;
+
+        Handler(Obj o, String name) { this.o = o; this.name = name; }
+
+        public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
             Object[] a = args == null ? new Object[0] : args;
+            ImplP fp = o.implP.get(m.getName() + "/" + a.length);
+            if (fp == null) fp = o.implP.get(m.getName());
+            if (fp != null) return fp.call(o, proxy, a);
             Impl f = o.impl.get(m.getName() + "/" + a.length);
             if (f == null) f = o.impl.get(m.getName());
             if (f != null) return f.call(a);
@@ -76,8 +100,21 @@ final class Api {
             }
             if (m.isDefault()) return InvocationHandler.invokeDefault(proxy, m, args);
             throw unsupported(declaringName(m, name), m.getName());
-        };
-        return Proxy.newProxyInstance(Api.class.getClassLoader(), ifaces, h);
+        }
+    }
+
+    static Object make(Class<?>[] ifaces, Obj o) {
+        String name = ifaces[0].getSimpleName();
+        return Proxy.newProxyInstance(Api.class.getClassLoader(), ifaces, new Handler(o, name));
+    }
+
+    /** The builder state attached to a proxy built by make(), or null. */
+    static Object stateOf(Object proxy) {
+        if (proxy != null && Proxy.isProxyClass(proxy.getClass())) {
+            InvocationHandler h = Proxy.getInvocationHandler(proxy);
+            if (h instanceof Handler hh) return hh.o.state;
+        }
+        return null;
     }
 
     private static String declaringName(Method m, String fallback) {

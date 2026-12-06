@@ -1385,6 +1385,22 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             if pick.is_some() {
                                 app.target.entry = pick;
                             }
+                            // Extension hotkeys of the site-map contents
+                            // table: on the selected row, while no text
+                            // field has the keyboard.
+                            if let Some(key) = app.target.entry
+                                && !ui.ctx().egui_wants_keyboard_input()
+                            {
+                                crate::ext_menu::hotkeys(ui, &app.shared, "SITE_MAP_CONTENTS_TABLE", None, || {
+                                    let entry = find_site_entry(entries, crawl_flags, key)?;
+                                    Some(webprobe_core::ext_host::MenuContext {
+                                        tool: "Target".into(),
+                                        invocation: "SITE_MAP_TABLE".into(),
+                                        messages: vec![crate::ext_menu::message_of(entry)],
+                                        editor: None,
+                                    })
+                                });
+                            }
                         });
                         col.cell(|ui| {
                             let e = app.target.entry.and_then(|key| find_site_entry(entries, crawl_flags, key).cloned());

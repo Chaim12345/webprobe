@@ -906,6 +906,27 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
 
 /// Saved request/response collection view. The tab name is jar-grounded:
 /// build 52685 `burp.Zr86` setText("Organizer") (Zr86.java:612).
+/// The service an Organizer item's request was sent to, from its Host
+/// header (items store raw request text only).
+fn organizer_service(request: &str) -> webprobe_core::ext_host::HttpService {
+    let host_line = request
+        .lines()
+        .find_map(|l| {
+            let (n, v) = l.split_once(':')?;
+            n.trim()
+                .eq_ignore_ascii_case("host")
+                .then(|| v.trim().to_string())
+        })
+        .unwrap_or_default();
+    let (host, port) = match host_line.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
+            (h.to_string(), p.parse().unwrap_or(80))
+        }
+        _ => (host_line, 80),
+    };
+    webprobe_core::ext_host::HttpService::new(&host, port, false)
+}
+
 pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
     organizer_modals(app, ui.ctx());
     // Burp's Organizer (Community 2026.11.2, measured): a Collections rail
@@ -1389,6 +1410,37 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             app.org.table = st;
                             if pick.is_some() {
                                 app.org.sel = pick;
+                            }
+                            // Extension hotkeys of the Organizer entries:
+                            // on the selected item, while no text field
+                            // has the keyboard.
+                            if let Some(id) = app.org.sel
+                                && !ui.ctx().egui_wants_keyboard_input()
+                                && let Some(item) = app
+                                    .shared
+                                    .organizer
+                                    .lock()
+                                    .items
+                                    .iter()
+                                    .find(|i| i.id == id)
+                                    .cloned()
+                            {
+                                crate::ext_menu::hotkeys(ui, &app.shared, "ORGANIZER_ENTRIES", None, move || {
+                                    Some(webprobe_core::ext_host::MenuContext {
+                                        tool: "Organizer".into(),
+                                        // No dedicated InvocationType for the
+                                        // Organizer in this Montoya build; the
+                                        // bridge falls back to PROXY_HISTORY.
+                                        invocation: "ORGANIZER_ENTRIES".into(),
+                                        messages: vec![webprobe_core::ext_host::MenuMessage {
+                                            request: item.request.as_bytes().to_vec(),
+                                            response: (!item.response.is_empty())
+                                                .then(|| item.response.as_bytes().to_vec()),
+                                            service: organizer_service(&item.request),
+                                        }],
+                                        editor: None,
+                                    })
+                                });
                             }
                             if let Some((id, status)) = status_set {
                                 app.shared.organizer.lock().set_status(id, status);

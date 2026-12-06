@@ -59,6 +59,8 @@ final class Factory {
                     return Messages.service(new Messages.Svc(String.valueOf(a[0]), secure ? 443 : 80, secure));
                 }
                 return Messages.service(new Messages.Svc(String.valueOf(a[0]), ((Number) a[1]).intValue(), (Boolean) a[2]));
+            case "requestOptions": return Bridge.requestOptions();
+            case "requestEngineOptions": return Bridge.requestEngineOptions();
             case "httpRequest":
                 if (a.length == 0) return Messages.request(new byte[0], new Messages.Svc("", 80, false), null, HttpRequest.class);
                 if (a.length == 1) return Messages.request(raw(a[0]), new Messages.Svc("", 80, false), null, HttpRequest.class);
