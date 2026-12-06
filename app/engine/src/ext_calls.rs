@@ -215,6 +215,18 @@ struct CrawlTable {
 #[derive(Clone, Default)]
 struct ExtensionCrawls(std::sync::Arc<webprobe_support::sync::Mutex<CrawlTable>>);
 
+/// Custom data an extension attached to a Collaborator payload
+/// (`generatePayload(customData)`), keyed by payload id so interactions
+/// that payload produces report it back (R-20).
+#[derive(Clone, Default)]
+struct CollabCustomData(
+    std::sync::Arc<webprobe_support::sync::Mutex<std::collections::HashMap<String, String>>>,
+);
+
+fn collab_custom_data(shared: &Shared) -> CollabCustomData {
+    shared.tool_state.get_or_insert()
+}
+
 /// Why a request an extension added to an audit was not queued.
 #[derive(Debug, thiserror::Error)]
 enum AuditAddError {
@@ -681,11 +693,32 @@ pub fn dispatch(
                 return Err(CallError::NoCollaboratorPayload);
             };
             let server = payload.split_once('.').map(|x| x.1.to_string()).unwrap_or_default();
-            Ok(json!({"id": id, "payload": payload, "server": server}))
+            let custom = args["customData"].as_str().unwrap_or_default();
+            if !custom.is_empty() {
+                collab_custom_data(shared)
+                    .0
+                    .lock()
+                    .insert(id.clone(), custom.to_string());
+            }
+            Ok(json!({"id": id, "payload": payload, "server": server, "customData": custom}))
         }
         "collab.interactions" => {
             let ids: Vec<String> = args["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            Ok(Value::Array(shared.oob.observed_for(&ids).iter().map(interaction_json).collect()))
+            let custom = collab_custom_data(shared).0.lock().clone();
+            Ok(Value::Array(
+                shared
+                    .oob
+                    .observed_for(&ids)
+                    .iter()
+                    .map(|i| {
+                        let mut v = interaction_json(i);
+                        if let Some(cd) = i.token.as_ref().and_then(|t| custom.get(t.as_str())) {
+                            v["customData"] = cd.clone().into();
+                        }
+                        v
+                    })
+                    .collect(),
+            ))
         }
         _ => Err(CallError::Unsupported(op.to_string())),
     }
@@ -721,6 +754,26 @@ fn interaction_json(i: &webprobe_collab::collaborator::Interaction) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-20: custom data from generatePayload(customData) is stored by
+    /// payload id so interactions for that payload can report it back.
+    #[test]
+    fn collab_custom_data_is_stored_by_payload_id() {
+        let shared = crate::net::Shared::new();
+        collab_custom_data(&shared)
+            .0
+            .lock()
+            .insert("tok1".into(), "marker".into());
+        assert_eq!(
+            collab_custom_data(&shared)
+                .0
+                .lock()
+                .get("tok1")
+                .map(String::as_str),
+            Some("marker")
+        );
+        assert!(collab_custom_data(&shared).0.lock().get("nope").is_none());
+    }
 
     /// R-20: an extension's send and close on a proxied WebSocket reach the
     /// relay's injection channel as well-formed frames.

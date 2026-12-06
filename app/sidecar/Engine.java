@@ -1059,18 +1059,29 @@ final class Engine {
 
     @SuppressWarnings("unchecked")
     static Object payload(String key, Object[] a) {
-        if (a.length > 0 && a[0] instanceof String) throw Api.unsupported("CollaboratorClient", "generatePayload(customData)");
-        Map<String, Object> r = (Map<String, Object>) Wire.call("collab.payload", null);
+        // generatePayload(customData, options...): the custom data travels
+        // with the payload (the engine stores it by payload id) and comes
+        // back on the payload and on interactions that payload produces.
+        String customData = null;
+        Object[] opts = a;
+        if (a.length > 0 && a[0] instanceof String) {
+            customData = (String) a[0];
+            opts = java.util.Arrays.copyOfRange(a, 1, a.length);
+        }
+        Map<String, Object> r = (Map<String, Object>) Wire.call("collab.payload",
+                customData == null ? null : "{\"customData\":" + Wire.Json.esc(customData) + "}");
         String id = Wire.str(r, "id", ""), full = Wire.str(r, "payload", ""), domain = Wire.str(r, "server", "");
         if (key != null) CLIENT_IDS.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>()).add(id);
         boolean bare = false;
-        for (Object o : Messages.many(a.length == 0 ? new Object[0] : new Object[] { a[a.length - 1] })) if (String.valueOf(o).equals("WITHOUT_SERVER_LOCATION")) bare = true;
+        for (Object o : Messages.many(opts.length == 0 ? new Object[0] : new Object[] { opts[opts.length - 1] })) if (String.valueOf(o).equals("WITHOUT_SERVER_LOCATION")) bare = true;
         String text = bare ? full.split("\\.")[0] : full;
         java.util.Optional<Object> payloadServer = bare ? java.util.Optional.empty() : java.util.Optional.of(server(domain));
+        String stored = Wire.str(r, "customData", "");
+        java.util.Optional<Object> payloadCustomData = stored.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(stored);
         Object idObj = Api.obj().text(id).as(burp.api.montoya.collaborator.InteractionId.class);
         return Api.obj()
                 .on("id", x -> idObj)
-                .on("customData", x -> java.util.Optional.empty())
+                .on("customData", x -> payloadCustomData)
                 .on("server", x -> payloadServer)
                 .text(text)
                 .as(burp.api.montoya.collaborator.CollaboratorPayload.class);
@@ -1113,7 +1124,10 @@ final class Engine {
                 .on("dnsDetails", a -> java.util.Optional.ofNullable(dns))
                 .on("httpDetails", a -> java.util.Optional.ofNullable(http))
                 .on("smtpDetails", a -> java.util.Optional.ofNullable(smtp))
-                .on("customData", a -> java.util.Optional.empty())
+                .on("customData", a -> {
+                    String cd = Wire.str(m, "customData", "");
+                    return cd.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(cd);
+                })
                 .as(burp.api.montoya.collaborator.Interaction.class);
     }
 
