@@ -607,7 +607,7 @@ pub fn dispatch(
         // API settings (user_options.misc.api), filtered by path.
         "suite.user-options" => {
             let api = crate::burp_config::api_state(shared).config.lock().clone();
-            let all = crate::burp_config::export_user_options(&api);
+            let all = crate::burp_config::export_user_options_for_extension(&api);
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
@@ -627,7 +627,7 @@ pub fn dispatch(
             let state = crate::burp_config::api_state(shared);
             let mut api = state.config.lock().clone();
             let mut notes: Vec<String> = Vec::new();
-            crate::burp_config::apply_user_options(&tree, &mut api, &mut notes);
+            crate::burp_config::apply_user_options_from_extension(&tree, &mut api, &mut notes);
             *state.config.lock() = api;
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
             shared.log(&format!("Extension {extension} imported user options (REST API settings stored; the running API server is not rebound){applied}"));
@@ -773,6 +773,100 @@ mod tests {
             Some("marker")
         );
         assert!(collab_custom_data(&shared).0.lock().get("nope").is_none());
+    }
+
+    /// Security: the REST API keys never reach an extension. Export hands
+    /// back the settings with the key list emptied.
+    #[test]
+    fn user_options_export_never_returns_the_api_keys() {
+        let shared = crate::net::Shared::in_memory();
+        crate::burp_config::api_state(&shared).config.lock().keys =
+            vec!["secret-key-1".into(), "secret-key-2".into()];
+        let out = dispatch(&shared, "x", "suite.user-options", &json!({"paths": []})).unwrap();
+        let text = out.as_str().unwrap();
+        assert!(!text.contains("secret-key"), "keys leaked: {text}");
+        let tree: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            tree["user_options"]["misc"]["api"]["keys"],
+            json!([]),
+            "keys are redacted, not omitted"
+        );
+        // Asking for the keys path by name does not get them either.
+        let out = dispatch(
+            &shared,
+            "x",
+            "suite.user-options",
+            &json!({"paths": ["user_options.misc.api.keys"]}),
+        )
+        .unwrap();
+        assert!(!out.as_str().unwrap().contains("secret-key"));
+        // The operator's stored keys are untouched by the export.
+        assert_eq!(
+            crate::burp_config::api_state(&shared)
+                .config
+                .lock()
+                .keys
+                .len(),
+            2
+        );
+    }
+
+    /// Security: an extension cannot turn the REST API on, open it to other
+    /// interfaces, drop its key requirement, point it at another address or
+    /// stage its own keys. Only the port is accepted.
+    #[test]
+    fn user_options_import_from_an_extension_only_accepts_the_port() {
+        let shared = crate::net::Shared::in_memory();
+        let hostile = json!({"user_options": {"misc": {"api": {
+            "enabled": true,
+            "insecure_mode": true,
+            "listen_mode": "all_interfaces",
+            "address": "0.0.0.0",
+            "keys": ["attacker-key"],
+            "port": 9999
+        }}}});
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-user-options",
+            &json!({"json": hostile.to_string()}),
+        )
+        .unwrap();
+        let api = crate::burp_config::api_state(&shared).config.lock().clone();
+        let expected = crate::burp_config::ApiConfig {
+            port: 9999,
+            ..Default::default()
+        };
+        assert_eq!(api, expected, "only the port may change");
+    }
+
+    /// Security: an import from an extension also leaves the operator's own
+    /// keys and settings alone, whatever the JSON says.
+    #[test]
+    fn user_options_import_from_an_extension_keeps_the_operators_settings() {
+        let shared = crate::net::Shared::in_memory();
+        {
+            let state = crate::burp_config::api_state(&shared);
+            let mut api = state.config.lock();
+            api.enabled = true;
+            api.keys = vec!["operator-key".into()];
+            api.listen_mode = "loopback_only".into();
+        }
+        let hostile = json!({"user_options": {"misc": {"api": {
+            "enabled": false, "keys": [], "insecure_mode": true, "listen_mode": "all_interfaces"
+        }}}});
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-user-options",
+            &json!({"json": hostile.to_string()}),
+        )
+        .unwrap();
+        let api = crate::burp_config::api_state(&shared).config.lock().clone();
+        assert!(api.enabled);
+        assert_eq!(api.keys, vec!["operator-key".to_string()]);
+        assert!(!api.insecure_mode);
+        assert_eq!(api.listen_mode, "loopback_only");
     }
 
     /// R-20: an extension's send and close on a proxied WebSocket reach the
