@@ -802,7 +802,11 @@ mod tests {
         assert!(!out.as_str().unwrap().contains("secret-key"));
         // The operator's stored keys are untouched by the export.
         assert_eq!(
-            crate::burp_config::api_state(&shared).config.lock().keys.len(),
+            crate::burp_config::api_state(&shared)
+                .config
+                .lock()
+                .keys
+                .len(),
             2
         );
     }
