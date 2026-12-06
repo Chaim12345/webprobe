@@ -906,6 +906,10 @@ fn main() {
     // Whether a --config-file named http.http2.enable_http2: only then does
     // it override the value a restored project saved.
     let mut http_explicit = false;
+    // --config-file's client TLS certificates, resolved now (a file that
+    // cannot be used notes itself and is skipped, like the other config
+    // keys) and put in front of the project's after the restore.
+    let mut config_client_certs: Vec<net::ClientCertRule> = Vec::new();
     for f in &config_files {
         let text = read_config(f);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -917,6 +921,20 @@ fn main() {
         burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
         for n in notes {
             eprintln!("{f}: {n}");
+        }
+        for cf in burp_config::client_cert_files(&json) {
+            for host in &cf.hosts {
+                match net::ClientCertRule::from_files(
+                    host,
+                    &cf.certificate_file,
+                    &cf.private_key_file,
+                ) {
+                    Ok(rule) => config_client_certs.push(rule),
+                    Err(e) => {
+                        eprintln!("{f}: client certificate for {host} not imported: {e}")
+                    }
+                }
+            }
         }
         match webprobe_core::scan_library::parse_config(f, text.as_bytes(), false) {
             Ok(mut c) => {
@@ -1178,6 +1196,9 @@ fn main() {
     app.shell.settings_open = settings_open;
     app.shell.settings_help = settings_help;
     app.proj.path = project_path;
+    // Remembered on the project view (not a new `App` field) so every later
+    // restore can put these back in front of the project's certificates.
+    app.proj.config_client_certs = config_client_certs;
     app.port_txt = port_txt;
     app.diag.screenshot = screenshot;
 
@@ -1193,6 +1214,10 @@ fn main() {
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }
+    // A successful restore already put `--config-file` certificates in front
+    // of the project's. This covers a skipped, deferred or failed restore,
+    // and a second call leaves a single copy.
+    project_io::install_config_client_certs(&app);
     // Burp opens on its project chooser. Not when a recovery prompt is
     // already up, nor in scripted runs (no autosave, a fixed tab, or
     // WEBPROBE_NO_START_SCREEN).

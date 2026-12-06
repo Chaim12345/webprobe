@@ -1530,6 +1530,155 @@ mod save_restore_tests {
         assert!(!legacy_cols.iter().any(|c| c == "error"));
     }
 
+    /// Issue #506: the Settings page's client TLS certificate list survives
+    /// a save/restore round trip, order and PEMs intact.
+    #[test]
+    fn client_certificate_list_round_trips() {
+        use webprobe_core::net::ClientCertRule;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        *app.shared.egress.client_certs.lock() = vec![
+            ClientCertRule {
+                host_pattern: "*.mtls.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+            },
+            ClientCertRule {
+                host_pattern: "exact.mtls.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: String::new(),
+            },
+        ];
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        let certs = fresh.shared.egress.client_certs.lock().clone();
+        assert_eq!(certs.len(), 2);
+        assert_eq!(certs[0].host_pattern, "*.mtls.test");
+        assert_eq!(certs[0].cert_pem, cert_pem);
+        assert_eq!(certs[0].key_pem, key_pem);
+        assert_eq!(certs[1].host_pattern, "exact.mtls.test");
+        assert!(certs[1].key_pem.is_empty(), "no key file: key in the cert");
+        // And a settings-only restore clears the list with the page's own
+        // defaults (Network section owns the certificates).
+        let mut app2 = crate::App::new(net::Shared::in_memory());
+        app2.shared.egress.client_certs.lock().push(ClientCertRule {
+            host_pattern: "x.test".into(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
+        });
+        let snap = crate::settings_dialog::snapshot(&mut app2).unwrap();
+        let defaults = project::with_section_defaults(&snap, project::SettingsSection::Network);
+        assert!(defaults.proxy.client_certificates.is_empty());
+    }
+
+    /// Issue #519: `--config-file` client certificates stay in front of the
+    /// project's when a project is restored or applied, and a second pass
+    /// does not stack another copy. Covers `restore_project` (startup, the
+    /// recovery prompt, Settings > Restore project) and `apply_project`
+    /// (Open, New project, settings import), including a project file that
+    /// already contains the config-file rules.
+    #[test]
+    fn config_client_certs_survive_project_restore() {
+        use webprobe_core::net::ClientCertRule;
+        let dir = std::env::temp_dir().join(format!(
+            "wp-cfg-certs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.json");
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let rule = |host: &str| ClientCertRule {
+            host_pattern: host.into(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
+        };
+        let from_config = vec![rule("*.from-config.test"), rule("api.from-config.test")];
+        let project_rule = rule("project.mtls.test");
+        *app.shared.egress.client_certs.lock() = vec![project_rule.clone()];
+        let data = project_snapshot(&mut app);
+        project::save(&path, &data).unwrap();
+
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        fresh.proj.path = path.to_string_lossy().into_owned();
+        fresh.proj.config_client_certs = from_config.clone();
+        fresh
+            .shared
+            .egress
+            .client_certs
+            .lock()
+            .push(rule("stale.test"));
+
+        let hosts = |app: &crate::App| -> Vec<String> {
+            app.shared
+                .egress
+                .client_certs
+                .lock()
+                .iter()
+                .map(|c| c.host_pattern.clone())
+                .collect()
+        };
+        let expect = vec![
+            "*.from-config.test".to_string(),
+            "api.from-config.test".to_string(),
+            "project.mtls.test".to_string(),
+        ];
+        restore_project(&mut fresh, true);
+        assert_eq!(hosts(&fresh), expect, "restore keeps config certs first");
+        assert_eq!(
+            fresh.shared.egress.client_certs.lock()[0].cert_pem,
+            cert_pem
+        );
+        restore_project(&mut fresh, true);
+        assert_eq!(
+            hosts(&fresh),
+            expect,
+            "a second restore does not duplicate config certs"
+        );
+
+        let mut other = crate::App::new(net::Shared::in_memory());
+        *other.shared.egress.client_certs.lock() = vec![rule("other.mtls.test")];
+        let other_data = project_snapshot(&mut other);
+        let other_expect = vec![
+            "*.from-config.test".to_string(),
+            "api.from-config.test".to_string(),
+            "other.mtls.test".to_string(),
+        ];
+        apply_project(&mut fresh, &other_data, true);
+        apply_project(&mut fresh, &other_data, true);
+        assert_eq!(
+            hosts(&fresh),
+            other_expect,
+            "apply_project (open / new) keeps one config-file copy in front"
+        );
+        apply_project(&mut fresh, &other_data, false);
+        assert_eq!(
+            hosts(&fresh),
+            other_expect,
+            "a settings-only apply keeps the config-file certificates"
+        );
+
+        let mut baked = crate::App::new(net::Shared::in_memory());
+        let mut absorbed = from_config.clone();
+        absorbed.push(project_rule);
+        *baked.shared.egress.client_certs.lock() = absorbed;
+        let baked_data = project_snapshot(&mut baked);
+        apply_project(&mut fresh, &baked_data, true);
+        apply_project(&mut fresh, &baked_data, true);
+        assert_eq!(
+            hosts(&fresh),
+            expect,
+            "config rules already stored in the project stay a single leading copy"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Issue #508: the display filters and the Organizer / Comparer view
     /// survive a save. The Organizer status menu is egui memory (issue #271)
     /// and is not part of this.
