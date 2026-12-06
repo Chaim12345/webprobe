@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
+use crate::ext_host::{RedirectMode, SendOpts};
 use crate::net::{HistEntry, Shared};
 use webprobe_support::util;
 
@@ -215,91 +216,16 @@ struct CrawlTable {
 #[derive(Clone, Default)]
 struct ExtensionCrawls(std::sync::Arc<webprobe_support::sync::Mutex<CrawlTable>>);
 
-/// Per-request send options from Burp's HttpMode / RequestOptions (R-20),
-/// installed as a thread-local by the sidecar send handler for one
-/// extension send and read by the host-link sender below. The response
-/// timeout is carried for logging only: this sender's own read deadlines
-/// govern (see send_with_opts).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct SendOpts {
-    pub mode: Option<crate::net::Http2Choice>,
-    pub sni: Option<String>,
-    pub timeout_ms: Option<u64>,
-    pub redirect: Option<RedirectMode>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RedirectMode {
-    Always,
-    SameHost,
-    InScope,
-}
-
-thread_local! {
-    static SEND_OPTS: std::cell::RefCell<Option<SendOpts>> = const { std::cell::RefCell::new(None) };
-}
-
-pub(crate) struct SendOptsGuard(Option<SendOpts>);
-
-impl Drop for SendOptsGuard {
-    fn drop(&mut self) {
-        SEND_OPTS.with(|o| *o.borrow_mut() = self.0.take());
-    }
-}
-
-/// Install `opts` for the calling thread until the guard drops.
-pub(crate) fn install_send_opts(opts: SendOpts) -> SendOptsGuard {
-    SendOptsGuard(SEND_OPTS.with(|o| o.borrow_mut().replace(opts)))
-}
-
-fn current_send_opts() -> SendOpts {
-    SEND_OPTS.with(|o| o.borrow().clone()).unwrap_or_default()
-}
-
-impl SendOpts {
-    /// Parse the wire fields the bridge sends with a `send` message.
-    pub(crate) fn from_wire(msg: &serde_json::Value) -> SendOpts {
-        let mode = match msg["httpMode"].as_str() {
-            Some("HTTP_1") => Some(crate::net::Http2Choice {
-                want_h2: Some(false),
-                strip_connection: false,
-                force_h2: false,
-            }),
-            Some("HTTP_2") => Some(crate::net::Http2Choice {
-                want_h2: Some(true),
-                strip_connection: false,
-                force_h2: false,
-            }),
-            Some("HTTP_2_IGNORE_ALPN") => Some(crate::net::Http2Choice {
-                want_h2: Some(true),
-                strip_connection: false,
-                force_h2: true,
-            }),
-            _ => None,
-        };
-        let redirect = match msg["redirectMode"].as_str() {
-            Some("ALWAYS") => Some(RedirectMode::Always),
-            Some("SAME_HOST") => Some(RedirectMode::SameHost),
-            Some("IN_SCOPE") => Some(RedirectMode::InScope),
-            _ => None,
-        };
-        SendOpts {
-            mode,
-            sni: msg["sni"].as_str().map(str::to_string),
-            timeout_ms: msg["responseTimeoutMs"].as_u64(),
-            redirect,
-        }
-    }
-}
-
-/// Send one extension request honoring the installed send options:
-/// HTTP mode and SNI as scopes, redirects followed per mode (max 10 hops).
+/// Send one extension request honoring the send options passed with it
+/// (`ext_host::SendOpts`): HTTP mode and SNI as scopes, redirects followed
+/// per mode (max 10 hops).
 fn send_with_opts(
     shared: &Shared,
     svc: &webprobe_support::ext::HttpService,
     req: &[u8],
+    opts: Option<&SendOpts>,
 ) -> Result<Vec<u8>, String> {
-    let opts = current_send_opts();
+    let opts = opts.cloned().unwrap_or_default();
     let _h2 = opts.mode.map(crate::net::http2_scope);
     let _sni = crate::net::sni_scope_opt(opts.sni.clone());
     if opts.timeout_ms.is_some() {
@@ -426,7 +352,7 @@ fn redirect_next(
     let mut tokens = first.split_whitespace();
     let method = tokens.next()?.to_string();
     let version = tokens.nth(1).unwrap_or("HTTP/1.1").to_string();
-    let new_method = if matches!(status, 301 | 302 | 303) && method != "HEAD" {
+    let new_method = if matches!(status, 301..=303) && method != "HEAD" {
         "GET".to_string()
     } else {
         method.clone()
@@ -592,9 +518,9 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         std::sync::Arc::downgrade(shared),
     );
     std::sync::Arc::new(crate::ext_host::HostLink {
-        send: Box::new(move |svc, req| {
+        send: Box::new(move |svc, req, opts| {
             let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
-            send_with_opts(&shared, svc, req)
+            send_with_opts(&shared, svc, req, opts)
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
@@ -1001,7 +927,7 @@ mod tests {
     /// 307 preserves method and body, relative Location resolves locally.
     #[test]
     fn redirect_next_gates_and_rebuilds() {
-        let shared = crate::net::Shared::new();
+        let shared = crate::net::Shared::in_memory();
         let svc = webprobe_support::ext::HttpService::new("127.0.0.1", 8080, false);
         let req = b"POST /old?q=1 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Length: 3\r\nContent-Type: text/plain\r\n\r\nabc";
         let resp302 = b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n";

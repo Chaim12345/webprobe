@@ -241,12 +241,70 @@ struct Router {
 /// (through WebProbe's sender, so upstream proxy and session settings
 /// apply) and `Logging.raise*Event` (the event log).
 /// `Http.sendRequest` through WebProbe's sender.
-pub type HostSend = Box<dyn Fn(&HttpService, &[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type HostSend =
+    Box<dyn Fn(&HttpService, &[u8], Option<&SendOpts>) -> Result<Vec<u8>, String> + Send + Sync>;
 /// `Logging.raise*Event` (the event log).
 pub type HostEvent = Box<dyn Fn(&str, &str) + Send + Sync>;
 /// Engine calls (the ext_calls module): (extension, op, args).
 pub type HostCall =
     Box<dyn Fn(&str, &str, &serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>;
+
+/// Per-request send options from Burp's HttpMode / RequestOptions (R-20):
+/// parsed from the bridge's `send` message in `serve_send` and passed
+/// explicitly to the [`HostSend`] sender for that one send, so no
+/// thread-local carries them to the sender's own thread. The response
+/// timeout is carried for logging only: the sender's own read deadlines
+/// govern (see `send_with_opts` in ext_calls).
+#[derive(Clone, Debug, Default)]
+pub struct SendOpts {
+    pub mode: Option<crate::net::Http2Choice>,
+    pub sni: Option<String>,
+    pub timeout_ms: Option<u64>,
+    pub redirect: Option<RedirectMode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedirectMode {
+    Always,
+    SameHost,
+    InScope,
+}
+
+impl SendOpts {
+    /// Parse the wire fields the bridge sends with a `send` message.
+    pub fn from_wire(msg: &serde_json::Value) -> SendOpts {
+        let mode = match msg["httpMode"].as_str() {
+            Some("HTTP_1") => Some(crate::net::Http2Choice {
+                want_h2: Some(false),
+                strip_connection: false,
+                force_h2: false,
+            }),
+            Some("HTTP_2") => Some(crate::net::Http2Choice {
+                want_h2: Some(true),
+                strip_connection: false,
+                force_h2: false,
+            }),
+            Some("HTTP_2_IGNORE_ALPN") => Some(crate::net::Http2Choice {
+                want_h2: Some(true),
+                strip_connection: false,
+                force_h2: true,
+            }),
+            _ => None,
+        };
+        let redirect = match msg["redirectMode"].as_str() {
+            Some("ALWAYS") => Some(RedirectMode::Always),
+            Some("SAME_HOST") => Some(RedirectMode::SameHost),
+            Some("IN_SCOPE") => Some(RedirectMode::InScope),
+            _ => None,
+        };
+        SendOpts {
+            mode,
+            sni: msg["sni"].as_str().map(str::to_string),
+            timeout_ms: msg["responseTimeoutMs"].as_u64(),
+            redirect,
+        }
+    }
+}
 
 pub struct HostLink {
     pub send: HostSend,
@@ -1038,11 +1096,10 @@ fn serve_send(
         .as_str()
         .and_then(|r| webprobe_support::util::b64_decode(r).ok())
         .unwrap_or_default();
-    let send_opts = crate::ext_calls::SendOpts::from_wire(msg);
+    let send_opts = SendOpts::from_wire(msg);
     webprobe_support::util::spawn_contained("ext_host", move || {
-        let _send_opts = crate::ext_calls::install_send_opts(send_opts);
         let result = match &link {
-            Some(l) => (l.send)(&svc, &raw),
+            Some(l) => (l.send)(&svc, &raw, Some(&send_opts)),
             None => Err("this extension host has no HTTP sender".into()),
         };
         let reply = match result {
@@ -2222,7 +2279,7 @@ mod tests {
         };
         let counter = AtomicU64::new(0);
         let link = Arc::new(HostLink {
-            send: Box::new(|_, _| Err("unused".into())),
+            send: Box::new(|_, _, _| Err("unused".into())),
             event: Box::new(|_, _| {}),
             call: Box::new(move |_, op, _| {
                 assert_eq!(op, "collab.payload");
@@ -2262,7 +2319,7 @@ mod tests {
         };
         let counter = AtomicU64::new(0);
         let link = Arc::new(HostLink {
-            send: Box::new(|_, _| Err("unused".into())),
+            send: Box::new(|_, _, _| Err("unused".into())),
             event: Box::new(|_, _| {}),
             call: Box::new(move |_, op, args| {
                 assert_eq!(op, "collab.payload");
@@ -2299,7 +2356,7 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = Arc::clone(&events);
         let link = Arc::new(HostLink {
-            send: Box::new(|_, _| Err("unused".into())),
+            send: Box::new(|_, _, _| Err("unused".into())),
             event: Box::new(move |l, m| seen.lock().push(format!("{l}: {m}"))),
             call: Box::new(|_, op, _| Err(format!("{op} unused"))),
         });
