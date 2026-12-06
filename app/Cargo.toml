@@ -13,6 +13,7 @@ workspace = true
 tracing.workspace = true
 # SIGTERM / SIGINT close the window cleanly (project saved, no crash prompt).
 signal-hook.workspace = true
+webprobe-browser = { path = "browser" }
 webprobe-core = { path = "core" }
 webprobe-report = { path = "report" }
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
@@ -81,6 +82,7 @@ debug = "line-tables-only"
 resolver = "3"
 members = [
     "analysis",
+    "browser",
     "codec",
     "core",
     "report",
