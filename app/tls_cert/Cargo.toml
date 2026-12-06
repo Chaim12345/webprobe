@@ -1,0 +1,19 @@
+[package]
+name = "webprobe-tls-cert"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-support = { path = "../support" }
+webprobe-upstream = { path = "../upstream" }
+rcgen.workspace = true
+ring.workspace = true
+rustls.workspace = true
+time.workspace = true
+x509-parser.workspace = true

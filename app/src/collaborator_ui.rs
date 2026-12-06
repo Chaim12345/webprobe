@@ -137,6 +137,18 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
         if ui.button("Poll now").clicked() {
             state.poll_now();
         }
+        if ui
+            .button("Export")
+            .on_hover_text("Copy the interactions table as CSV")
+            .clicked()
+        {
+            let csv = interactions_csv(&interactions, &state.comments);
+            ui.ctx().copy_text(csv);
+            crate::feedback::toast(
+                crate::feedback::Level::Success,
+                "Copied the interactions as CSV",
+            );
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
             if ui
@@ -239,7 +251,15 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                             (2, i.kind().label().to_string(), None),
                             (3, i.token.clone().unwrap_or_default(), None),
                             (4, i.source.clone(), None),
-                            (5, i.headline(), None),
+                            (
+                        5,
+                        state
+                            .comments
+                            .get(&i.id)
+                            .cloned()
+                            .unwrap_or_default(),
+                        None,
+                    ),
                         ]);
                     }).response.interact(egui::Sense::click());
                     if row.clicked() {
@@ -258,6 +278,25 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                 ui.horizontal(|ui| {
                     if let Some(v) = crate::msgpane::underline_tabs(ui, &["Description", "Request to Collaborator", "Response from Collaborator"], state.detail_tab, 13.0) {
                         state.detail_tab = v;
+                    }
+                });
+                let id = i.id;
+                let mut comment = state.comments.get(&id).cloned().unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Comment").size(12.5).color(theme::ink()));
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut comment)
+                                .desired_width(360.0)
+                                .hint_text("Note on this interaction"),
+                        )
+                        .changed()
+                    {
+                        if comment.is_empty() {
+                            state.comments.remove(&id);
+                        } else {
+                            state.comments.insert(id, comment);
+                        }
                     }
                 });
                 let _ = full;
@@ -282,6 +321,40 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
 
 /// Server and listener configuration (the gear in Burp's client).
 /// Report a finished background registration (called by both views).
+/// CSV of the interactions table, including comments typed in this session.
+pub(crate) fn interactions_csv(
+    rows: &[Interaction],
+    comments: &std::collections::HashMap<u64, String>,
+) -> String {
+    let mut out = String::from("#,Time,Type,Payload,Source IP address,Comment\n");
+    for i in rows {
+        let comment = comments.get(&i.id).map(String::as_str).unwrap_or("");
+        out.push_str(&format!(
+            "{},{},{},{},{},{}\n",
+            i.id,
+            crate::collaborator::interaction_time(i.at),
+            i.kind().label(),
+            csv_cell(&i.token.clone().unwrap_or_default()),
+            csv_cell(&i.source),
+            csv_cell(comment),
+        ));
+    }
+    out
+}
+
+fn csv_cell(value: &str) -> String {
+    let safe = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
+    }
+}
+
 fn poll_registration(state: &mut CollaboratorState, ui: &egui::Ui) {
     match state.finish_registration() {
         Some(Ok(d)) => crate::feedback::toast(
@@ -681,6 +754,46 @@ mod tests {
     fn dark_success_status_keeps_legacy_green() {
         assert_eq!(success_color(theme::Palette::Dark), c(theme::GOOD));
         assert_ne!(success_color(theme::Palette::Light), c(theme::GOOD));
+    }
+
+    #[test]
+    fn export_quotes_a_comment_that_contains_a_comma() {
+        let row = Interaction {
+            id: 3,
+            at: 0,
+            source: "127.0.0.1".into(),
+            token: Some("abc".into()),
+            detail: InteractionDetail::Http(crate::collaborator::HttpInteraction {
+                method: "GET".into(),
+                target: "/".into(),
+                ..Default::default()
+            }),
+        };
+        let mut comments = std::collections::HashMap::new();
+        comments.insert(3, "saw it, twice".into());
+        let csv = interactions_csv(&[row], &comments);
+        assert!(csv.starts_with("#,Time,Type,Payload,Source IP address,Comment\n"));
+        assert!(csv.contains("\"saw it, twice\""), "{csv}");
+        assert!(csv.contains(",HTTP,abc,127.0.0.1,"), "{csv}");
+
+        let formula = Interaction {
+            id: 4,
+            at: 0,
+            source: "=1+1".into(),
+            token: Some("tok".into()),
+            detail: InteractionDetail::Http(crate::collaborator::HttpInteraction {
+                method: "GET".into(),
+                target: "/".into(),
+                ..Default::default()
+            }),
+        };
+        let mut f_comments = std::collections::HashMap::new();
+        f_comments.insert(4, "+cmd,test".into());
+        let f_csv = interactions_csv(&[formula], &f_comments);
+        assert!(
+            f_csv.contains(",HTTP,tok,'=1+1,\"'+cmd,test\"\n"),
+            "{f_csv}"
+        );
     }
 
     /// #383: the generated payload stays on the tab, follows the "Include

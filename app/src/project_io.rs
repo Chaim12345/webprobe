@@ -344,6 +344,17 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         live_audit: app.shared.scan_cfg.enabled.load(Ordering::SeqCst),
         scans: project::ProjectScanTask::save_all(&app.shared.tasks.lock()),
     };
+    // Copy Collaborator settings out and drop the lock before the project
+    // value is built. The background pump locks the same state to mint
+    // payloads, and this snapshot must not hold it across the rest.
+    let (collab_server, collab_poll, collab_retention) = {
+        let collab = app.collab_state.lock();
+        (
+            collab.remote_choice.clone(),
+            collab.poll_secs(),
+            collab.retention_secs(),
+        )
+    };
     project::ProjectData {
         version: project::PROJECT_VERSION,
         saved_at: crate::util::now_secs(),
@@ -520,9 +531,9 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         // Target rows are derived from history + crawl items. Collaborator
         // interactions belong to the server session; its settings are kept.
         collaborator: project::ProjectCollaborator {
-            server: Some(app.collab_state.remote_choice.clone()),
-            poll_secs: Some(app.collab_state.poll_secs()),
-            retention_secs: Some(app.collab_state.retention_secs()),
+            server: Some(collab_server),
+            poll_secs: Some(collab_poll),
+            retention_secs: Some(collab_retention),
             ..Default::default()
         },
         // Issue #508: Repeater's send options survive a restart.
@@ -888,14 +899,17 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         *app.shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
     }
     let cs = &data.collaborator;
-    if let Some(server) = cs.server.as_ref().filter(|s| !s.trim().is_empty()) {
-        app.collab_state.remote_choice = server.clone();
-    }
-    if let Some(secs) = cs.poll_secs {
-        app.collab_state.set_poll_secs(secs);
-    }
-    if let Some(secs) = cs.retention_secs {
-        app.collab_state.set_retention_secs(secs);
+    {
+        let mut collab = app.collab_state.lock();
+        if let Some(server) = cs.server.as_ref().filter(|s| !s.trim().is_empty()) {
+            collab.remote_choice = server.clone();
+        }
+        if let Some(secs) = cs.poll_secs {
+            collab.set_poll_secs(secs);
+        }
+        if let Some(secs) = cs.retention_secs {
+            collab.set_retention_secs(secs);
+        }
     }
     let s = &data.scanner;
     let (library, selection) = (s.library.clone(), s.library_selection.clone());

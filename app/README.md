@@ -60,7 +60,7 @@ SIGTERM or SIGINT closes the app cleanly: the project is saved and no crash-reco
 
 ## UI automation
 
-Build with `--features mcp` to drive the app through [egui-mcp]. The vendored server and client are in
+A build with `--features mcp` (opt-in; the default build has no socket) listens for [egui-mcp]. The vendored server and client are in
 `../vendor/egui-mcp-{server,client}`. The app publishes its widget tree and accepts:
 
 - clicks and drags;
@@ -68,13 +68,14 @@ Build with `--features mcp` to drive the app through [egui-mcp]. The vendored se
 - screenshots;
 - frame statistics.
 
-`EGUI_MCP_SOCKET` gives each instance its own socket.
+`EGUI_MCP_SOCKET` gives each instance its own socket. Build it with
+`cargo build --features mcp`.
 
 ## Tests and CI
 
 ```
 WP_APP_DIR=$PWD wp-queue test                    # engine + desktop suites
-../scripts/ci.sh                                 # suites, headless binary, MCP build, vendored server tests
+../scripts/ci.sh                                 # suites, headless binary, desktop build, vendored server tests
 ```
 
 The suites include parser fuzzing (3000 seeded cases) and a live-proxy test with hostile connections.
