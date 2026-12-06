@@ -874,6 +874,28 @@ pub fn dispatch(
             }
             Ok(json!({"id": id, "payload": payload, "server": server, "customData": custom}))
         }
+        // scanner().bChecks().importBCheck(script): validate now (Burp
+        // refuses invalid BChecks at import); a valid script joins the
+        // configured bchecks the scanner already runs, passive and active.
+        // The boolean overload is accepted and ignored: an invalid script
+        // cannot run either way.
+        "scanner.import-bcheck" => {
+            let script = args["script"].as_str().unwrap_or_default().to_string();
+            match webprobe_bcheck::bcheck::parse(&script) {
+                Ok(_) => {
+                    let slot = crate::scan_config::shared_config(shared);
+                    let mut cfg = slot.lock();
+                    if !cfg.bchecks.iter().any(|s| s == &script) {
+                        cfg.bchecks.push(script);
+                    }
+                    Ok(json!({"status": "LOADED_WITHOUT_ERRORS", "errors": []}))
+                }
+                Err(errs) => Ok(json!({
+                    "status": "LOADED_WITH_ERRORS",
+                    "errors": errs.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
+                })),
+            }
+        }
         "collab.interactions" => {
             let ids: Vec<String> = args["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             let custom = collab_custom_data(shared).0.lock().clone();
