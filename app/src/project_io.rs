@@ -284,18 +284,18 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     let locked_upstream = app.shared.egress.upstream.lock().clone();
     let locked_upstream_rules = app.shared.egress.rules.lock().clone();
     let locked_site_links = app.shared.crawl.links.lock().iter().cloned().collect();
-    let scan_cfg = webprobe_core::scan_config::shared_config(&app.shared)
-        .lock()
-        .clone();
+    // AR-03: one settings snapshot for the scanner, HTTP and live-audit
+    // sections (was: a shared_config clone plus per-field atomic reads,
+    // with HTTP options locked a second time below).
+    let settings = webprobe_core::scan_config::settings_snapshot(&app.shared);
     let mut locked_scanner = project::ProjectScanner {
-        speed: app.shared.scan_cfg.speed.load(Ordering::SeqCst),
-        accuracy: app.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
-        extra_checks: app.shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
-        concurrency: Some(app.shared.scan_cfg.concurrency())
-            .filter(|n| *n != net::DEFAULT_SCAN_CONCURRENCY),
+        speed: settings.speed,
+        accuracy: settings.accuracy,
+        extra_checks: settings.extra_checks,
+        concurrency: Some(settings.concurrency).filter(|n| *n != net::DEFAULT_SCAN_CONCURRENCY),
         ..Default::default()
     };
-    scan_cfg.save_into(&mut locked_scanner);
+    settings.scan.save_into(&mut locked_scanner);
     locked_scanner.library = crate::scan_library_ui::project_entries(app);
     locked_scanner.library_selection = app.dash.scan_lib.launch.clone();
     let locked_proxy = project::ProjectProxy {
@@ -337,11 +337,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .collect(),
         streaming_responses: app.shared.streaming.lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
-        http2_enabled: webprobe_core::scan_config::shared_config(&app.shared)
-            .lock()
-            .http
-            .http2_enabled,
-        http1_keep_alive: app.shared.conn.keep_alive.load(Ordering::SeqCst),
+        http2_enabled: settings.scan.http.http2_enabled,
+        http1_keep_alive: settings.scan.http.keep_alive,
         ws_match_replace_rules: app.shared.ws.rules.lock().rules().to_vec(),
         ws_match_replace_disable_out_of_scope: app
             .shared
@@ -353,7 +350,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     };
     let locked_tasks = project::ProjectTasks {
         live_passive_crawl: app.shared.crawl.capture.load(Ordering::SeqCst),
-        live_audit: app.shared.scan_cfg.enabled.load(Ordering::SeqCst),
+        live_audit: settings.live_audit_enabled,
         scans: project::ProjectScanTask::save_all(&app.shared.tasks.lock()),
     };
     // Copy Collaborator settings out and drop the lock before the project

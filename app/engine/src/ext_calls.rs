@@ -594,11 +594,7 @@ pub fn dispatch(
             if listener.port != current_listener.port || listener.running != current_listener.running {
                 notes.push("proxy listener settings are not changed by an extension".to_string());
             }
-            slot.lock().http.http2_enabled = http.http2_enabled;
-            shared
-                .conn
-                .keep_alive
-                .store(http.keep_alive, std::sync::atomic::Ordering::SeqCst);
+            crate::scan_config::apply_http_options(shared, &http);
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
             shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)

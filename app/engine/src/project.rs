@@ -2299,14 +2299,13 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
         Ordering::SeqCst,
     );
     *shared.streaming.lock() = data.proxy.streaming_responses.clone();
-    crate::scan_config::shared_config(shared)
-        .lock()
-        .http
-        .http2_enabled = data.proxy.http2_enabled;
-    shared
-        .conn
-        .keep_alive
-        .store(data.proxy.http1_keep_alive, Ordering::SeqCst);
+    crate::scan_config::apply_http_options(
+        shared,
+        &crate::burp_config::HttpOptions {
+            http2_enabled: data.proxy.http2_enabled,
+            keep_alive: data.proxy.http1_keep_alive,
+        },
+    );
     *shared.ws.rules.lock() =
         webprobe_session::ws_rules::CompiledWsRules::new(data.proxy.ws_match_replace_rules.clone());
     shared.ws.rules_in_scope_only.store(
