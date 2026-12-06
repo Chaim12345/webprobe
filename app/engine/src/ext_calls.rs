@@ -833,8 +833,10 @@ mod tests {
         )
         .unwrap();
         let api = crate::burp_config::api_state(&shared).config.lock().clone();
-        let mut expected = crate::burp_config::ApiConfig::default();
-        expected.port = 9999;
+        let expected = crate::burp_config::ApiConfig {
+            port: 9999,
+            ..Default::default()
+        };
         assert_eq!(api, expected, "only the port may change");
     }
 
