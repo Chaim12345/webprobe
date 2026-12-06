@@ -227,21 +227,44 @@ public class MontoyaBridge {
     /** The extension classes: those named in META-INF/services, else (as
      *  Burp does) every class of the jar that implements BurpExtension. */
     static List<BurpExtension> discover(String jar) throws Exception {
-        URLClassLoader cl = new URLClassLoader(new URL[] { new File(jar).toURI().toURL() }, MontoyaBridge.class.getClassLoader());
+        // BApp-store downloads wrap the real jar (param-miner-all.jar plus
+        // BappManifest.bmf inside the downloaded file); Burp unpacks it, so
+        // nested jars join the classpath and the scan like top-level ones.
+        List<File> jars = new ArrayList<>();
+        List<java.net.URL> urls = new ArrayList<>();
+        File outer = new File(jar);
+        jars.add(outer);
+        urls.add(outer.toURI().toURL());
+        try (JarFile jf = new JarFile(outer)) {
+            for (Enumeration<JarEntry> en = jf.entries(); en.hasMoreElements();) {
+                JarEntry je = en.nextElement();
+                if (!je.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) continue;
+                File tmp = File.createTempFile("bapp-inner-", ".jar");
+                tmp.deleteOnExit();
+                try (var in = jf.getInputStream(je); var out = new java.io.FileOutputStream(tmp)) {
+                    in.transferTo(out);
+                }
+                jars.add(tmp);
+                urls.add(tmp.toURI().toURL());
+            }
+        }
+        URLClassLoader cl = new URLClassLoader(urls.toArray(new java.net.URL[0]), MontoyaBridge.class.getClassLoader());
         List<BurpExtension> out = new ArrayList<>();
         for (BurpExtension e : ServiceLoader.load(BurpExtension.class, cl)) out.add(e);
         if (!out.isEmpty()) return out;
         byte[] marker = "burp/api/montoya/BurpExtension".getBytes(StandardCharsets.ISO_8859_1);
-        try (JarFile jf = new JarFile(jar)) {
-            for (Enumeration<JarEntry> en = jf.entries(); en.hasMoreElements();) {
-                JarEntry je = en.nextElement();
-                String n = je.getName();
-                if (!n.endsWith(".class") || n.startsWith("burp/api/montoya/") || n.contains("META-INF/")) continue;
-                byte[] b = jf.getInputStream(je).readAllBytes();
-                if (Messages.find(b, marker, true, 0, b.length) < 0) continue;
-                Class<?> c = Class.forName(n.substring(0, n.length() - 6).replace('/', '.'), false, cl);
-                if (BurpExtension.class.isAssignableFrom(c) && !c.isInterface() && !java.lang.reflect.Modifier.isAbstract(c.getModifiers())) {
-                    out.add((BurpExtension) c.getDeclaredConstructor().newInstance());
+        for (File f : jars) {
+            try (JarFile jf = new JarFile(f)) {
+                for (Enumeration<JarEntry> en = jf.entries(); en.hasMoreElements();) {
+                    JarEntry je = en.nextElement();
+                    String n = je.getName();
+                    if (!n.endsWith(".class") || n.startsWith("burp/api/montoya/") || n.contains("META-INF/")) continue;
+                    byte[] b = jf.getInputStream(je).readAllBytes();
+                    if (Messages.find(b, marker, true, 0, b.length) < 0) continue;
+                    Class<?> c = Class.forName(n.substring(0, n.length() - 6).replace('/', '.'), false, cl);
+                    if (BurpExtension.class.isAssignableFrom(c) && !c.isInterface() && !java.lang.reflect.Modifier.isAbstract(c.getModifiers())) {
+                        out.add((BurpExtension) c.getDeclaredConstructor().newInstance());
+                    }
                 }
             }
         }
