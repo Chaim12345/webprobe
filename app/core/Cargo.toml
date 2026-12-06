@@ -91,6 +91,11 @@ oxc_ast_visit = "=0.146.0"
 oxc_syntax = "=0.146.0"
 
 [dev-dependencies]
+# Core's own tests call engine's Shared::new(), which picks the in-memory CA
+# only under engine's cfg(test) or test-ca feature; core test builds link the
+# normal engine copy, so enable test-ca here or plain
+# `cargo test -p webprobe-core` would load/create the real user CA.
+webprobe-engine = { path = "../engine", features = ["test-ca"] }
 bolero = "0.13"
 hmac = "0.12"
 md-5 = "0.10"
