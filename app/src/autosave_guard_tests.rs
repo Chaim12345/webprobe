@@ -1,0 +1,176 @@
+//! The minute autosave and every other background save must never write over
+//! a project file that failed to load, while explicit saves still land.
+
+use super::*;
+
+fn broken_project(dir: &std::path::Path) -> std::path::PathBuf {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let broken = dir.join("broken.json");
+    std::fs::write(&broken, "not a project").unwrap();
+    broken
+}
+
+fn load_failed_app(broken: &std::path::Path) -> App {
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.path = broken.display().to_string();
+    project_io::restore_project(&mut app, true);
+    assert!(app.proj.load_failed, "{}", app.proj.status);
+    app
+}
+
+/// One history entry: moves the autosave signature and, once saved, is
+/// visible in the file as its request path.
+fn push_history(app: &mut App) {
+    app.shared.history.push(net::HistEntry {
+        id: 1,
+        method: "GET".into(),
+        host: "h".into(),
+        port: 80,
+        path: "/edit".into(),
+        req_raw: b"GET /edit HTTP/1.1\r\nHost: h\r\n\r\n".to_vec().into(),
+        ..Default::default()
+    });
+}
+
+/// The notice queue is process-global: take the toasts a save raises so the
+/// feedback tests see the queue exactly as they left it.
+fn clear_notices() {
+    let mut t = crate::feedback::Toasts::new();
+    crate::feedback::drain(&mut t);
+}
+
+/// Red without the background guard in save_project_with: the autosave
+/// writes the live session over the unreadable file.
+#[test]
+fn autosave_after_a_failed_load_leaves_the_file_untouched() {
+    let dir = std::env::temp_dir().join(format!("wp-ag-autosave-{}", std::process::id()));
+    let broken = broken_project(&dir);
+    let mut app = load_failed_app(&broken);
+    push_history(&mut app);
+    project_io::autosave_project(&mut app);
+    webprobe_core::project::wait_for_saves();
+    assert_eq!(
+        std::fs::read_to_string(&broken).unwrap(),
+        "not a project",
+        "the unreadable file keeps its bytes"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Red without the load_failed gate on the minute tick: the tick consumes
+/// the timer and latches the signature, so the change made during the failed
+/// load never autosaves once the flag clears.
+#[test]
+fn the_minute_tick_neither_saves_nor_latches_during_a_failed_load() {
+    let dir = std::env::temp_dir().join(format!("wp-ag-tick-{}", std::process::id()));
+    let broken = broken_project(&dir);
+    let mut app = load_failed_app(&broken);
+    push_history(&mut app);
+    let sig0 = app.proj.autosave_sig;
+    app.proj.autosave_at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    let at0 = app.proj.autosave_at;
+    tick_minute_autosave(&mut app);
+    webprobe_core::project::wait_for_saves();
+    assert_eq!(
+        std::fs::read_to_string(&broken).unwrap(),
+        "not a project",
+        "the unreadable file keeps its bytes"
+    );
+    assert_eq!(app.proj.autosave_sig, sig0, "the change stays un-latched");
+    assert_eq!(
+        app.proj.autosave_at, at0,
+        "the minute timer is not consumed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The guard keys on background, so the user's own writes still land while
+/// the flag is set: explicit Save, Save copy, and the first save of a new
+/// project with a path.
+#[test]
+fn explicit_saves_still_write_during_a_failed_load() {
+    let dir = std::env::temp_dir().join(format!("wp-ag-explicit-{}", std::process::id()));
+    let broken = broken_project(&dir);
+    let mut app = load_failed_app(&broken);
+    push_history(&mut app);
+
+    // Project > Save.
+    project_io::save_project(&mut app, false).unwrap();
+    clear_notices();
+    let saved = std::fs::read_to_string(&broken).unwrap();
+    assert!(saved.contains("/edit"), "explicit Save writes the session");
+
+    // Project > Save copy.
+    std::fs::write(&broken, "not a project").unwrap();
+    app.proj.load_failed = true;
+    crate::menus::save_project_copy(&mut app);
+    clear_notices();
+    let copy = dir.join("broken-copy.json");
+    let copied = std::fs::read_to_string(&copy).unwrap();
+    assert!(copied.contains("/edit"), "Save copy writes its own target");
+    assert_eq!(
+        std::fs::read_to_string(&broken).unwrap(),
+        "not a project",
+        "Save copy leaves the original alone"
+    );
+
+    // New project with a path: its first save writes the new file even
+    // though the session being left is a failed load (which save_current
+    // correctly skips).
+    std::fs::write(&broken, "not a project").unwrap();
+    app.proj.load_failed = true;
+    let new_path = dir.join("new.json");
+    crate::project_start::new_project(&mut app, Some(&new_path.display().to_string())).unwrap();
+    clear_notices();
+    assert!(
+        webprobe_core::project::load(std::path::Path::new(&new_path)).is_ok(),
+        "the new project file was written"
+    );
+    assert!(!app.proj.load_failed, "the switch clears the flag");
+    assert_eq!(
+        std::fs::read_to_string(&broken).unwrap(),
+        "not a project",
+        "the failed-load file was not saved over"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Red without the tick gate: an ungated tick latches the edit made during
+/// the failed load, so the post-restore edit repeats the latched signature
+/// and no autosave ever writes it. With the gate the timer is still due
+/// after the restore and the edit lands.
+#[test]
+fn autosave_resumes_after_a_successful_restore() {
+    let dir = std::env::temp_dir().join(format!("wp-ag-resume-{}", std::process::id()));
+    let broken = broken_project(&dir);
+    let mut app = load_failed_app(&broken);
+    push_history(&mut app);
+    app.proj.autosave_at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+    tick_minute_autosave(&mut app);
+
+    // The file is repaired externally: a valid project appears at the path.
+    let good = dir.join("good.json");
+    let mut clean = App::new(net::Shared::in_memory());
+    clean.proj.path = good.display().to_string();
+    project_io::save_project(&mut clean, true).unwrap();
+    let valid = std::fs::read_to_string(&good).unwrap();
+    std::fs::write(&broken, &valid).unwrap();
+
+    project_io::restore_project(&mut app, true);
+    assert!(!app.proj.load_failed, "the repair loads");
+    // restore_project applies the file over the session: the edit made
+    // during the failed load is gone, replaced by the file's content.
+    assert_eq!(autosave_signature(&app), (0, 0, 0));
+
+    // The timer was never consumed, so the next tick writes the new edit.
+    push_history(&mut app);
+    tick_minute_autosave(&mut app);
+    webprobe_core::project::wait_for_saves();
+    let saved = std::fs::read_to_string(&broken).unwrap();
+    assert!(
+        saved.contains("/edit"),
+        "the post-restore edit autosaves: {saved}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
