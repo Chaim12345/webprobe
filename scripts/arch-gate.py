@@ -65,9 +65,16 @@ def package_name(app):
 def crate_roots(app):
     """{crate name: src dir} for every workspace member plus the root
     package. A member without a Cargo.toml or src/ is an empty crate root:
-    hard error, never silently skipped."""
+    hard error, never silently skipped. A crate dir on disk that is not in
+    the members list would hide from every metric: hard error too."""
+    members = workspace_members(app)
+    unlisted = sorted(
+        d for d in os.listdir(app)
+        if os.path.exists(os.path.join(app, d, "Cargo.toml")) and d not in members)
+    if unlisted:
+        die(f"arch-gate: crate dir(s) not in workspace members: {', '.join(unlisted)}")
     roots = {}
-    for member in workspace_members(app):
+    for member in members:
         d = os.path.normpath(os.path.join(app, member))
         src = os.path.join(d, "src")
         if not os.path.isdir(d) or not os.path.exists(os.path.join(d, "Cargo.toml")):

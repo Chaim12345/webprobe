@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Non-test `crate::` import graph of webprobe-core and its strongly
+"""Non-test `crate::` import graph of a crate and its strongly
 connected components (Tarjan).
 
 Usage: python3 scripts/module-cycles.py [core/src] [--json]
@@ -13,7 +13,59 @@ import json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_ROOT = os.path.join(HERE, "..", "app", "core", "src")
-CFG_TEST = "#[cfg(test)]"
+CFG_ATTR = re.compile(r"#\[cfg\(")
+
+
+def _cfg_is_test_only(expr):
+    """True when a cfg(...) expression can hold only on test builds: it
+    evaluates False with test=False and True with test=True, every other
+    predicate assumed True. So #[cfg(all(test, unix))] is test code, while
+    #[cfg(any(test, unix))] and #[cfg(not(test))] also gate production code
+    and are never stripped. An unparseable expression is kept (production).
+    """
+    def ev(test_value):
+        toks = re.findall(r'[A-Za-z_][A-Za-z_0-9]*|"[^"]*"|[(),=]', expr)
+        pos = [0]
+
+        def parse():
+            tok = toks[pos[0]]
+            pos[0] += 1
+            if tok in ("all", "any"):
+                pos[0] += 1  # (
+                vals = []
+                while pos[0] < len(toks) and toks[pos[0]] != ")":
+                    if toks[pos[0]] == ",":
+                        pos[0] += 1
+                    else:
+                        vals.append(parse())
+                pos[0] += 1  # )
+                return (all if tok == "all" else any)(vals)
+            if tok == "not":
+                pos[0] += 1  # (
+                val = parse()
+                pos[0] += 1  # )
+                return not val
+            while pos[0] < len(toks) and toks[pos[0]] in ("=",) or \
+                    (pos[0] < len(toks) and toks[pos[0]].startswith('"')):
+                pos[0] += 1
+            return test_value if tok == "test" else True
+        return parse()
+    try:
+        return not ev(False) and ev(True)
+    except (IndexError, TypeError):
+        return False
+
+
+def _cfg_attr_end(text, start):
+    """Index just past the `]` closing the #[cfg(...)] attribute at start."""
+    depth, k = 1, start + 2  # past `#[`
+    while k < len(text):
+        depth += text[k] == "["
+        depth -= text[k] == "]"
+        k += 1
+        if depth == 0:
+            return k
+    return len(text)
 
 
 ITEM_WORDS = {"mod", "fn", "use", "impl", "struct", "enum", "union", "type", "trait",
@@ -95,15 +147,22 @@ def _gated_end(text, j):
 
 
 def strip_tests(text):
-    """Drop everything a `#[cfg(test)]` attribute gates."""
-    out, pos = [], 0
+    """Drop everything a test-only cfg attribute gates: #[cfg(test)] and
+    compound forms such as #[cfg(all(test, unix))] that can hold only on
+    test builds."""
+    out, pos, scan = [], 0, 0
     while True:
-        at = text.find(CFG_TEST, pos)
-        if at < 0:
+        m = CFG_ATTR.search(text, scan)
+        if m is None:
             out.append(text[pos:])
             return "".join(out)
-        out.append(text[pos:at])
-        pos = _gated_end(text, at + len(CFG_TEST))
+        end = _cfg_attr_end(text, m.start())
+        expr = text[m.end():end - 2]  # between `#[cfg(` and `)]`
+        if not _cfg_is_test_only(expr):
+            scan = end  # kept: production cfg; look for the next attribute
+            continue
+        out.append(text[pos:m.start()])
+        pos = scan = _gated_end(text, end)
 
 
 def is_test_file(name):
@@ -143,7 +202,7 @@ def cfg_test_mounted(root):
     mounts scanner_io only under cfg(test))."""
     gated = set()
     decl = re.compile(
-        r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_0-9]+)\s*;")
+        r"#\[cfg\(([^]]*?)\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_0-9]+)\s*;")
     for dirpath, _, files in os.walk(root):
         for f in files:
             if not f.endswith(".rs"):
@@ -151,7 +210,9 @@ def cfg_test_mounted(root):
             with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
                 text = fh.read()
             base = dirpath if f == "mod.rs" else os.path.join(dirpath, f[:-3])
-            for name in decl.findall(text):
+            for expr, name in decl.findall(text):
+                if not _cfg_is_test_only(expr):
+                    continue
                 gated.add(os.path.join(base, name + ".rs"))
                 gated.add(os.path.join(base, name) + os.sep)
     return gated

@@ -62,6 +62,29 @@ kept = mc.strip_tests('#[cfg(test)]\nfn t() { let s = "}"; let c = \'{\'; }\nuse
 check("braces in string and char literals do not end an item", "crate::net::A" in kept and "let s" not in kept)
 check("grouped crate import is read", sorted(mc.crate_refs("use crate::{net::Shared, scan::{A, B}, util};")) == ["net", "scan", "util"])
 
+# compound cfg forms: all(test, ...) is test code; any(test, ...) and
+# not(test) also gate production code and are never stripped.
+kept = mc.strip_tests("#[cfg(all(test, unix))]\nmod tests {\n    use crate::scan::B;\n}\nuse crate::net::A;\n")
+check("cfg(all(test, unix)) item is dropped whole", "crate::net::A" in kept and "scan::B" not in kept)
+kept = mc.strip_tests("#[cfg(all(test, target_os = \"linux\"))]\nfn t() { std::thread::sleep(d); }\nuse crate::net::A;\n")
+check("cfg(all(test, target_os)) item is dropped", "crate::net::A" in kept and "thread::sleep" not in kept)
+kept = mc.strip_tests("#[cfg(any(test, unix))]\nfn f() { std::thread::sleep(d); }\nuse crate::net::A;\n")
+check("cfg(any(test, unix)) gates production too and stays", "thread::sleep" in kept and "crate::net::A" in kept)
+kept = mc.strip_tests("#[cfg(not(test))]\nfn f() { std::thread::sleep(d); }\nuse crate::net::A;\n")
+check("cfg(not(test)) is production and stays", "thread::sleep" in kept and "crate::net::A" in kept)
+kept = mc.strip_tests("#[cfg(all(not(test), unix))]\nfn f() { std::thread::sleep(d); }\nuse crate::net::A;\n")
+check("cfg(all(not(test), unix)) is production and stays", "thread::sleep" in kept)
+kept = mc.strip_tests("#[cfg(any(all(test, unix), all(test, windows)))]\nfn t() { std::thread::sleep(d); }\nuse crate::net::A;\n")
+check("cfg(any(all(test, ...), all(test, ...))) is dropped", "thread::sleep" not in kept and "crate::net::A" in kept)
+
+# a cfg(all(test, ...))-mounted file is test code even without a test name.
+import tempfile as _tf
+_mounted = os.path.join(_tf.mkdtemp(prefix="arch-gate-cfg-"), "src")
+os.makedirs(os.path.join(_mounted, "net"))
+open(os.path.join(_mounted, "mod.rs"), "w").write("#[cfg(all(test, unix))]\nmod helper;\n")
+open(os.path.join(_mounted, "helper.rs"), "w").write("use crate::net::A;\n")
+check("cfg(all(test, ...))-mounted file is gated", any(p.endswith("helper.rs") for p in mc.cfg_test_mounted(_mounted)))
+
 # The moved-root case: net::Shared lives in the engine crate, not core; the
 # gate must follow the workspace members and measure it there.
 acyclic = {
@@ -124,6 +147,8 @@ with open(os.path.join(app, "Cargo.toml"), "w") as fh:
     fh.write(MANIFEST.replace('"engine",', '"engine",\n    "extra",'))
 r = gate(app)
 check("a new crate dir is picked up", r.returncode == 1 and "WORSE   thread_sleeps: 0 -> 1" in r.stdout)
+import shutil
+shutil.rmtree(os.path.join(app, "extra"))
 
 # A member without a crate dir is a hard error, not a silent skip.
 with open(os.path.join(app, "Cargo.toml"), "w") as fh:
@@ -139,6 +164,23 @@ r = gate(app)
 check("a missing measured file is a hard error", r.returncode == 2 and "shared.rs" in (r.stdout + r.stderr))
 os.rename(os.path.join(app, "engine/src/net/shared.rs.bak"), os.path.join(app, "engine/src/net/shared.rs"))
 check("restored tree passes again", gate(app).returncode == 0)
+
+# A crate dir on disk that is not in the members list must not hide.
+os.makedirs(os.path.join(app, "rogue/src"))
+open(os.path.join(app, "rogue/Cargo.toml"), "w").write('[package]\nname = "webprobe-rogue"\nversion = "0.1.0"\n')
+open(os.path.join(app, "rogue/src/lib.rs"), "w").write("pub fn f() { std::thread::sleep(d); }\n")
+r = gate(app)
+check("an unlisted crate dir is a hard error", r.returncode == 2 and "rogue" in (r.stdout + r.stderr))
+shutil.rmtree(os.path.join(app, "rogue"))
+check("tree passes with the rogue crate gone", gate(app).returncode == 0)
+
+# Test code behind cfg(all(test, ...)) does not count as production.
+with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+    fh.write("pub struct B;\n#[cfg(all(test, unix))]\nmod b_tests {\n    fn t() { std::thread::sleep(d); eprintln!(\"x\"); }\n}\n")
+r = gate(app)
+check("cfg(all(test, ...)) code stays out of the counts", r.returncode == 0)
+with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+    fh.write("pub struct B;\n")
 
 mounted = tree({
     "core/src/scan/mod.rs": '#[path = "../checks.rs"]\nmod checks;\npub struct S;\n',
