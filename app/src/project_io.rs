@@ -502,6 +502,12 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| project::save(&path, &data)))
             .unwrap_or_else(|_| Err(project::ProjectError::SavePanicked { path: path.clone() }));
     report_save_result(app, &target, quiet, &result);
+    // The broken file has been overwritten with this session; the
+    // load-failure guard no longer protects anything. Keep it set when the
+    // save fails or went to a temporary file instead of the project.
+    if result.is_ok() && target == app.proj.path {
+        app.proj.load_failed = false;
+    }
     result.map_err(|e| e.to_string())
 }
 

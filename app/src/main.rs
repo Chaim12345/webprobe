@@ -414,6 +414,7 @@ impl eframe::App for App {
         theme::apply_current(ctx);
         // Autosave once a minute when the project changed.
         if autosave_enabled()
+            && !self.proj.load_failed
             && self.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
         {
             self.proj.autosave_at = std::time::Instant::now();
@@ -1331,6 +1332,29 @@ mod tests {
         project_io::restore_project(&mut app, true);
         assert!(!app.proj.load_failed);
         assert!(should_save_on_exit(true, &app));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A successful blocking save to the project file clears a prior
+    /// load-failure; a failed save keeps it.
+    #[test]
+    fn a_successful_save_clears_load_failed() {
+        let dir = std::env::temp_dir().join(format!("wp-save-clears-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("project.json");
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.path = path.display().to_string();
+        app.proj.load_failed = true;
+        project_io::save_project(&mut app, true).unwrap();
+        assert!(!app.proj.load_failed, "a successful save clears the guard");
+        // A save that cannot write keeps the guard.
+        app.proj.load_failed = true;
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        app.proj.path = blocker.join("x.json").display().to_string();
+        assert!(project_io::save_project(&mut app, true).is_err());
+        assert!(app.proj.load_failed, "a failed save keeps the guard");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
