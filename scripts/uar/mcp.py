@@ -172,11 +172,13 @@ def main(argv):
             print(content_text(res) or "ok")
             return 0
         if cmd == "key":
-            res = c.call("keyboard_input", {"text": argv[1]})
+            # The server reads `key`; `text` is not a field (#570).
+            res = c.call("keyboard_input", {"key": argv[1]})
             print(content_text(res) or "ok")
             return 0
         if cmd == "type":
-            res = c.call("keyboard_input", {"text": argv[1]})
+            # Literal text goes in `key` with a `text:` prefix, as driver.py sends it.
+            res = c.call("keyboard_input", {"key": "text:" + argv[1]})
             print(content_text(res) or "ok")
             return 0
         if cmd == "scroll":
