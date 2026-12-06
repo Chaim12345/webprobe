@@ -1262,6 +1262,187 @@ pub struct ProjectRepeaterOptions {
     pub process_cookies: bool,
 }
 
+fn default_hide_items() -> String {
+    // history_filter::DEFAULT_HIDE_EXT. Kept here so a project file does not
+    // depend on the UI crate.
+    "js,gif,jpg,png,ico,css,woff,woff2,ttf,svg".into()
+}
+
+fn default_show_status() -> [bool; 4] {
+    [true; 4]
+}
+
+fn default_compare_unit() -> String {
+    "Words".into()
+}
+
+/// Proxy HTTP history display filter (issue #508). The settings popup being
+/// open is session chrome and is not stored. Defaults match a new session:
+/// CSS and images hidden, the usual static extensions hidden.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectHistoryFilter {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub regex: bool,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub in_scope_only: bool,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default = "yes")]
+    pub show_html: bool,
+    #[serde(default = "yes")]
+    pub show_script: bool,
+    #[serde(default = "yes")]
+    pub show_xml: bool,
+    #[serde(default)]
+    pub show_css: bool,
+    #[serde(default = "yes")]
+    pub show_other_text: bool,
+    #[serde(default)]
+    pub show_images: bool,
+    #[serde(default = "yes")]
+    pub show_flash: bool,
+    #[serde(default = "yes")]
+    pub show_other_binary: bool,
+    #[serde(default = "default_show_status")]
+    pub show_status: [bool; 4],
+    #[serde(default = "yes")]
+    pub hide_specific: bool,
+    #[serde(default = "default_hide_items")]
+    pub hide_items: String,
+    #[serde(default)]
+    pub hide_without_response: bool,
+    #[serde(default)]
+    pub only_parameterized: bool,
+}
+
+impl Default for ProjectHistoryFilter {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            regex: false,
+            method: String::new(),
+            status: String::new(),
+            mime: String::new(),
+            in_scope_only: false,
+            enabled: true,
+            show_html: true,
+            show_script: true,
+            show_xml: true,
+            show_css: false,
+            show_other_text: true,
+            show_images: false,
+            show_flash: true,
+            show_other_binary: true,
+            show_status: default_show_status(),
+            hide_specific: true,
+            hide_items: default_hide_items(),
+            hide_without_response: false,
+            only_parameterized: false,
+        }
+    }
+}
+
+/// Logger's display filter, plus the "Logging on" capture switch that sits
+/// on the same bar (issue #508). A fresh session logs, and shows every row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectLoggerFilter {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_class: Option<u8>,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default = "yes")]
+    pub logging_on: bool,
+}
+
+impl Default for ProjectLoggerFilter {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            tool: None,
+            status_class: None,
+            mime: String::new(),
+            logging_on: true,
+        }
+    }
+}
+
+/// Target site map filter: the text box and the two checkboxes the map offers
+/// (issue #508).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSiteFilter {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub in_scope_only: bool,
+    #[serde(default)]
+    pub hide_unrequested: bool,
+}
+
+/// Organizer view (issue #508): which collection and item are open, the
+/// search box, and About versus Contents. The status menu stays in egui's
+/// memory on purpose (issue #271) and is not stored here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectOrganizerView {
+    /// Selected collection; 0 is the Inbox.
+    #[serde(default)]
+    pub collection: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<u64>,
+    #[serde(default)]
+    pub search: String,
+    /// 0 = About on a custom collection (Contents on the Inbox); 1 = Contents.
+    #[serde(default)]
+    pub tab: usize,
+}
+
+/// Comparer view (issue #508). The items themselves live in `editors`.
+/// `unit` is Words, Bytes or Characters. `bytes` is the window flag a Bytes
+/// compare sets (control characters are shown as dots); `hex` is the
+/// Text/Hex choice, which the user can change after the window opens.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectComparerView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sel1: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sel2: Option<usize>,
+    #[serde(default)]
+    pub sync: bool,
+    #[serde(default = "default_compare_unit")]
+    pub unit: String,
+    #[serde(default)]
+    pub hex: bool,
+    #[serde(default)]
+    pub bytes: bool,
+    #[serde(default)]
+    pub window_open: bool,
+}
+
+impl Default for ProjectComparerView {
+    fn default() -> Self {
+        Self {
+            sel1: None,
+            sel2: None,
+            sync: false,
+            unit: default_compare_unit(),
+            hex: false,
+            bytes: false,
+            window_open: false,
+        }
+    }
+}
+
 /// Everything the application persists in a project file.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectData {
@@ -1351,6 +1532,21 @@ pub struct ProjectData {
     /// defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeater_options: Option<ProjectRepeaterOptions>,
+    /// Proxy history display filter. Absent in older files: the session default.
+    #[serde(default)]
+    pub history_filter: ProjectHistoryFilter,
+    /// Logger display filter and the Logging on switch.
+    #[serde(default)]
+    pub logger_filter: ProjectLoggerFilter,
+    /// Target site map filter.
+    #[serde(default)]
+    pub site_filter: ProjectSiteFilter,
+    /// Organizer collection, selection, search and tab.
+    #[serde(default)]
+    pub organizer_view: ProjectOrganizerView,
+    /// Comparer selection and the open comparison.
+    #[serde(default)]
+    pub comparer_view: ProjectComparerView,
 }
 
 fn default_listener_port() -> u16 {
@@ -1396,6 +1592,11 @@ impl Default for ProjectData {
             editors: ProjectEditors::default(),
             ca_fingerprint: None,
             repeater_options: None,
+            history_filter: ProjectHistoryFilter::default(),
+            logger_filter: ProjectLoggerFilter::default(),
+            site_filter: ProjectSiteFilter::default(),
+            organizer_view: ProjectOrganizerView::default(),
+            comparer_view: ProjectComparerView::default(),
         }
     }
 }
@@ -1541,6 +1742,11 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         decoder: blank.decoder,
         editors: blank.editors,
         layout: blank.layout,
+        history_filter: blank.history_filter,
+        logger_filter: blank.logger_filter,
+        site_filter: blank.site_filter,
+        organizer_view: blank.organizer_view,
+        comparer_view: blank.comparer_view,
         cookie_jar: data.cookie_jar.as_ref().map(|j| ProjectCookieJar {
             cookies: Vec::new(),
             ..j.clone()
@@ -2676,6 +2882,55 @@ mod tests {
                 follow: 2,
                 process_cookies: true,
             }),
+            history_filter: ProjectHistoryFilter {
+                text: "admin".into(),
+                regex: true,
+                method: "POST".into(),
+                status: "500".into(),
+                mime: "JSON".into(),
+                in_scope_only: true,
+                enabled: false,
+                show_html: false,
+                show_script: true,
+                show_xml: false,
+                show_css: true,
+                show_other_text: false,
+                show_images: true,
+                show_flash: false,
+                show_other_binary: false,
+                show_status: [false, true, false, true],
+                hide_specific: false,
+                hide_items: "php".into(),
+                hide_without_response: true,
+                only_parameterized: true,
+            },
+            logger_filter: ProjectLoggerFilter {
+                text: "api".into(),
+                tool: Some("Repeater".into()),
+                status_class: Some(4),
+                mime: "json".into(),
+                logging_on: false,
+            },
+            site_filter: ProjectSiteFilter {
+                text: "shop".into(),
+                in_scope_only: true,
+                hide_unrequested: true,
+            },
+            organizer_view: ProjectOrganizerView {
+                collection: 3,
+                selected: Some(19),
+                search: "login".into(),
+                tab: 1,
+            },
+            comparer_view: ProjectComparerView {
+                sel1: Some(0),
+                sel2: Some(1),
+                sync: true,
+                unit: "Bytes".into(),
+                hex: true,
+                bytes: true,
+                window_open: true,
+            },
         }
     }
 
@@ -2734,6 +2989,15 @@ mod tests {
             .remove("hex");
         obj["intruder"].as_object_mut().unwrap().remove("results");
         obj.remove("repeater_options");
+        for k in [
+            "history_filter",
+            "logger_filter",
+            "site_filter",
+            "organizer_view",
+            "comparer_view",
+        ] {
+            obj.remove(k);
+        }
         let d = import_json(&serde_json::to_string(&v).unwrap()).unwrap();
         assert!(d.repeaters[0].history.is_empty());
         assert_eq!(d.logger[0].source, "");
@@ -2741,6 +3005,14 @@ mod tests {
         assert!(!d.decoder.steps[0].hex);
         assert!(d.intruder.results.is_empty());
         assert!(d.repeater_options.is_none());
+        assert_eq!(d.history_filter, ProjectHistoryFilter::default());
+        assert!(d.history_filter.hide_specific && !d.history_filter.show_css);
+        assert_eq!(d.logger_filter, ProjectLoggerFilter::default());
+        assert!(d.logger_filter.logging_on);
+        assert_eq!(d.site_filter, ProjectSiteFilter::default());
+        assert_eq!(d.organizer_view, ProjectOrganizerView::default());
+        assert_eq!(d.comparer_view, ProjectComparerView::default());
+        assert_eq!(d.comparer_view.unit, "Words");
     }
 
     /// J-01: a file written before the scanner / proxy / tasks / layout /

@@ -2351,6 +2351,28 @@ fn substring(input: &str, start: i64, end: i64) -> String {
     }
 }
 
+/// Copy the payloads an Extension set just fetched back onto the live sets.
+pub fn remember_extension_payloads(live: &mut [PayloadSource], fetched: &[PayloadSource]) {
+    // The attack fills a copy (`fill_extension_payloads`); without this the
+    // project still saves an empty list (issue #508). A set whose provider
+    // changed while the fetch ran is left as the user left it.
+    for (dst, src) in live.iter_mut().zip(fetched.iter()) {
+        let PayloadSource::Extension { provider, payloads } = dst else {
+            continue;
+        };
+        let PayloadSource::Extension {
+            provider: from,
+            payloads: got,
+        } = src
+        else {
+            continue;
+        };
+        if provider == from {
+            *payloads = got.clone();
+        }
+    }
+}
+
 /// The payload sources an attack uses (the Payloads panel): a "Simple
 /// list" takes its items from the set's text, one per line, trimmed, blank
 /// lines dropped; every other type is used as configured. A set without a
@@ -3551,6 +3573,59 @@ mod tests {
         }
         assert_eq!(capped.illegal_encodings().len(), 4);
         assert_eq!(capped.len(), 4);
+    }
+
+    #[test]
+    fn remember_extension_payloads_keeps_the_fetched_list() {
+        let mut live = vec![
+            PayloadSource::Extension {
+                provider: "gen".into(),
+                payloads: vec![],
+            },
+            PayloadSource::SimpleList {
+                items: vec!["keep".into()],
+            },
+            PayloadSource::Extension {
+                provider: "now".into(),
+                payloads: vec!["old".into()],
+            },
+        ];
+        let fetched = vec![
+            PayloadSource::Extension {
+                provider: "gen".into(),
+                payloads: vec!["a".into(), "b".into()],
+            },
+            PayloadSource::Extension {
+                provider: "other".into(),
+                payloads: vec!["no".into()],
+            },
+            PayloadSource::Extension {
+                provider: "then".into(),
+                payloads: vec!["new".into()],
+            },
+        ];
+        remember_extension_payloads(&mut live, &fetched);
+        assert_eq!(
+            live[0],
+            PayloadSource::Extension {
+                provider: "gen".into(),
+                payloads: vec!["a".into(), "b".into()],
+            }
+        );
+        assert_eq!(
+            live[1],
+            PayloadSource::SimpleList {
+                items: vec!["keep".into()]
+            }
+        );
+        assert_eq!(
+            live[2],
+            PayloadSource::Extension {
+                provider: "now".into(),
+                payloads: vec!["old".into()],
+            },
+            "a provider the user changed is not overwritten"
+        );
     }
 
     #[test]
