@@ -42,8 +42,8 @@ pub mod strict_request;
 // Stage A (#37): acyclic leaf modules extracted to the webprobe-support crate.
 // Re-exported so `webprobe_core::<module>` paths are unchanged.
 pub use webprobe_support::{
-    body, charset, compare, diagnostics, hash_list, intercept_rules, jwt, logger, mime, notice,
-    organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
+    body, charset, compare, diagnostics, gl_env, hash_list, intercept_rules, jwt, logger, mime,
+    notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
 };
 // Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
 // checks live in the webprobe-analysis crate downstream of support.

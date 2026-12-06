@@ -47,7 +47,7 @@ mod engagement;
 mod ext_menu;
 use webprobe_core::ext_host;
 mod feedback;
-mod gl_env;
+use webprobe_core::gl_env;
 use webprobe_core::interactsh;
 use webprobe_core::intercept_rules;
 mod history_filter;
