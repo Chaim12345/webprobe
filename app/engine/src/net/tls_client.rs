@@ -58,7 +58,7 @@ impl ClientCertRule {
         } else {
             read(key_path)?
         };
-        crate::tls::client_identity(&cert_pem, &key_pem).map_err(ClientCertError::Invalid)?;
+        webprobe_support::tls::client_identity(&cert_pem, &key_pem).map_err(ClientCertError::Invalid)?;
         Ok(Self {
             host_pattern: host.to_string(),
             cert_pem,
