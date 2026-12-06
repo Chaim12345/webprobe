@@ -19,6 +19,45 @@ struct Live {
     waker_set: std::cell::Cell<bool>,
     /// When this frame's UI started (get_frame_stats reports build time).
     frame_start: std::cell::Cell<Option<std::time::Instant>>,
+    /// The socket this app binds, removed again when the app exits (#569).
+    socket: std::path::PathBuf,
+    /// False when the listener could not start, e.g. another running app
+    /// already owns the socket: that file is not ours to remove.
+    owns_socket: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(feature = "mcp")]
+impl Drop for Live {
+    fn drop(&mut self) {
+        if self.owns_socket.load(std::sync::atomic::Ordering::SeqCst) {
+            remove_socket(&self.socket, &egui_mcp_client::fallback_socket_path());
+        }
+    }
+}
+
+/// Remove the socket file this app bound, and its private parent directory
+/// when that is the empty per-user fallback dir. Leaves any other file,
+/// a non-empty directory, and a shared `XDG_RUNTIME_DIR` alone.
+#[cfg(feature = "mcp")]
+fn remove_socket(path: &std::path::Path, fallback: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let is_socket = std::fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_socket())
+            .unwrap_or(false);
+        if is_socket {
+            let _ = std::fs::remove_file(path);
+        }
+        if path == fallback {
+            if let Some(dir) = path.parent() {
+                // Fails, and keeps the dir, unless it is empty.
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, fallback);
 }
 
 #[cfg(feature = "mcp")]
@@ -42,12 +81,15 @@ impl Mcp {
         );
         let client = egui_mcp_client::McpClient::new();
         let server = client.clone();
+        let owns = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let owned = owns.clone();
         rt.spawn(async move {
             if egui_mcp_client::IpcServer::run(server).await.is_err() {
+                owned.store(false, std::sync::atomic::Ordering::SeqCst);
                 tracing::warn!(target: "webprobe", event_code = "ui.mcp.unavailable", "UI automation endpoint unavailable");
             }
         });
-        Self::from_live(client, rt)
+        Self::from_live(client, rt, owns)
     }
 
     /// `App::new` entry. `cargo test` compiles this crate with `cfg(test)`,
@@ -79,11 +121,15 @@ impl Mcp {
     fn from_live(
         client: egui_mcp_client::McpClient,
         rt: std::sync::Arc<tokio::runtime::Runtime>,
+        owns_socket: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
+        let socket = rt.block_on(client.socket_path());
         Mcp {
             live: Some(Live {
                 client,
                 rt,
+                socket,
+                owns_socket,
                 staged: Default::default(),
                 waker_set: Default::default(),
                 frame_start: Default::default(),
@@ -101,7 +147,21 @@ impl Mcp {
         let client = egui_mcp_client::McpClient::with_socket_path(std::path::PathBuf::from(
             "/tmp/webprobe-mcp-idle-not-bound.sock",
         ));
-        Self::from_live(client, rt)
+        Self::from_live(client, rt, Default::default())
+    }
+
+    /// Client for `socket`, with the owner flag a real listener would hold.
+    #[cfg(test)]
+    fn for_socket_test(socket: &std::path::Path, owns_socket: bool) -> Self {
+        let rt = std::sync::Arc::new(
+            tokio::runtime::Runtime::new().expect("tokio runtime for egui-mcp tests"),
+        );
+        let client = egui_mcp_client::McpClient::with_socket_path(socket.to_path_buf());
+        Self::from_live(
+            client,
+            rt,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(owns_socket)),
+        )
     }
 
     #[cfg(test)]
@@ -587,6 +647,86 @@ mod tests {
             & 0o777;
         assert_eq!(mode, 0o600, "egui-mcp socket must be owner-only");
         drop(listener);
+    }
+
+    /// #569: the socket the listener bound is removed when the app exits.
+    #[cfg(all(unix, feature = "mcp"))]
+    #[test]
+    fn mcp_socket_is_unlinked_when_the_app_exits() {
+        let dir = std::env::temp_dir().join(format!(
+            "webprobe-mcp-exit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _cleanup = RmDir(dir.clone());
+        let path = dir.join("egui-mcp.sock");
+        let mcp = Mcp::for_socket_test(&path, true);
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let listener = rt
+            .block_on(egui_mcp_client::bind_listener(&path))
+            .expect("bind test socket");
+        // Dropping a listener leaves the file behind: that is the leak.
+        drop(listener);
+        assert!(path.exists(), "a dropped listener leaves its socket file");
+        drop(mcp);
+        assert!(!path.exists(), "the socket file is gone after exit");
+    }
+
+    /// #569: a socket this app did not bind (another app owns it) stays.
+    #[cfg(all(unix, feature = "mcp"))]
+    #[test]
+    fn mcp_exit_keeps_a_socket_the_app_does_not_own() {
+        let dir = std::env::temp_dir().join(format!(
+            "webprobe-mcp-notours-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _cleanup = RmDir(dir.clone());
+        let path = dir.join("egui-mcp.sock");
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let listener = rt
+            .block_on(egui_mcp_client::bind_listener(&path))
+            .expect("bind test socket");
+        drop(Mcp::for_socket_test(&path, false));
+        assert!(path.exists(), "another app's socket is not removed");
+        drop(listener);
+    }
+
+    /// #569: only a socket is removed, and the private fallback dir goes
+    /// only when empty.
+    #[cfg(all(unix, feature = "mcp"))]
+    #[test]
+    fn mcp_remove_socket_leaves_other_files_and_cleans_the_private_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "webprobe-mcp-rm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _cleanup = RmDir(dir.clone());
+        let path = dir.join("egui-mcp.sock");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(&path, b"not a socket").expect("file");
+        remove_socket(&path, &path);
+        assert!(path.exists(), "a regular file is not removed");
+        assert!(dir.exists(), "a non-empty private dir is kept");
+        std::fs::remove_file(&path).expect("rm file");
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let listener = rt
+            .block_on(egui_mcp_client::bind_listener(&path))
+            .expect("bind test socket");
+        drop(listener);
+        remove_socket(&path, &path);
+        assert!(!path.exists());
+        assert!(!dir.exists(), "the empty private dir is removed");
     }
 
     #[cfg(all(unix, feature = "mcp"))]
