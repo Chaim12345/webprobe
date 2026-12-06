@@ -227,33 +227,43 @@ public class MontoyaBridge {
     /** The extension classes: those named in META-INF/services, else (as
      *  Burp does) every class of the jar that implements BurpExtension. */
     static List<BurpExtension> discover(String jar) throws Exception {
-        // BApp-store downloads wrap the real jar (param-miner-all.jar plus
-        // BappManifest.bmf inside the downloaded file); Burp unpacks it, so
-        // nested jars join the classpath and the scan like top-level ones.
         List<File> jars = new ArrayList<>();
         List<java.net.URL> urls = new ArrayList<>();
         File outer = new File(jar);
         jars.add(outer);
         urls.add(outer.toURI().toURL());
-        try (JarFile jf = new JarFile(outer)) {
-            for (Enumeration<JarEntry> en = jf.entries(); en.hasMoreElements();) {
-                JarEntry je = en.nextElement();
-                if (!je.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) continue;
-                File tmp = File.createTempFile("bapp-inner-", ".jar");
-                tmp.deleteOnExit();
-                try (var in = jf.getInputStream(je); var out = new java.io.FileOutputStream(tmp)) {
-                    in.transferTo(out);
-                }
-                jars.add(tmp);
-                urls.add(tmp.toURI().toURL());
-            }
-        }
         URLClassLoader cl = new URLClassLoader(urls.toArray(new java.net.URL[0]), MontoyaBridge.class.getClassLoader());
         List<BurpExtension> out = new ArrayList<>();
         for (BurpExtension e : ServiceLoader.load(BurpExtension.class, cl)) out.add(e);
         if (!out.isEmpty()) return out;
+        // BApp-store downloads wrap the real jar (param-miner-all.jar plus
+        // BappManifest.bmf inside the downloaded file); Burp unpacks it, so
+        // nested jars join the classpath and the scan like top-level ones.
+        // Only regular files can be bundles: a class directory (the stage
+        // tests pass one) has no nested jars and is not a zip to open.
+        if (outer.isFile()) {
+            try (JarFile jf = new JarFile(outer)) {
+                for (Enumeration<JarEntry> en = jf.entries(); en.hasMoreElements();) {
+                    JarEntry je = en.nextElement();
+                    if (!je.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) continue;
+                    File tmp = File.createTempFile("bapp-inner-", ".jar");
+                    tmp.deleteOnExit();
+                    try (var in = jf.getInputStream(je); var out2 = new java.io.FileOutputStream(tmp)) {
+                        in.transferTo(out2);
+                    }
+                    jars.add(tmp);
+                    urls.add(tmp.toURI().toURL());
+                }
+            }
+            if (jars.size() > 1) {
+                cl = new URLClassLoader(urls.toArray(new java.net.URL[0]), MontoyaBridge.class.getClassLoader());
+                for (BurpExtension e : ServiceLoader.load(BurpExtension.class, cl)) out.add(e);
+                if (!out.isEmpty()) return out;
+            }
+        }
         byte[] marker = "burp/api/montoya/BurpExtension".getBytes(StandardCharsets.ISO_8859_1);
         for (File f : jars) {
+            if (!f.isFile()) continue;
             try (JarFile jf = new JarFile(f)) {
                 for (Enumeration<JarEntry> en = jf.entries(); en.hasMoreElements();) {
                     JarEntry je = en.nextElement();
