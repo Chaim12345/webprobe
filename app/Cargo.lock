@@ -5560,6 +5560,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "webprobe-browser",
  "webprobe-core",
  "webprobe-glenv",
  "webprobe-report",
@@ -5575,6 +5576,14 @@ dependencies = [
  "serde_json",
  "similar",
  "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-browser"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "webprobe-core",
 ]
 
 [[package]]
