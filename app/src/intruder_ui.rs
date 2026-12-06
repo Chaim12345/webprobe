@@ -1134,6 +1134,32 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
             .intr
             .row_sel
             .and_then(|n| rows.iter().find(|r| r.number == n).cloned());
+        // Extension hotkeys of the attack results: on the selected row,
+        // while no text field has the keyboard.
+        if let Some(r) = &chosen
+            && !ui.ctx().egui_wants_keyboard_input()
+        {
+            let (host, port, https) = state.target.clone();
+            let message = webprobe_core::ext_host::MenuMessage {
+                request: r.request.clone(),
+                response: r.response.clone(),
+                service: webprobe_core::ext_host::HttpService::new(&host, port, https),
+            };
+            crate::ext_menu::hotkeys(
+                ui,
+                &app.shared,
+                "INTRUDER_ATTACK_RESULTS",
+                None,
+                move || {
+                    Some(webprobe_core::ext_host::MenuContext {
+                        tool: "Intruder".into(),
+                        invocation: "INTRUDER_ATTACK_RESULTS".into(),
+                        messages: vec![message.clone()],
+                        editor: None,
+                    })
+                },
+            );
+        }
         let h = (ui.available_height() - 8.0).clamp(160.0, (screen.height() - 420.0).max(160.0));
         egui_extras::StripBuilder::new(ui)
             .size(egui_extras::Size::remainder())
