@@ -1816,7 +1816,9 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let shared = crate::net::Shared::new();
+        let shared = crate::net::Shared::in_memory();
+        crate::burp_config::api_state(&shared).config.lock().keys =
+            vec!["operator-secret-key".into()];
         let sc = JavaSidecar::spawn_with(
             dir.to_str().unwrap(),
             Some(crate::ext_calls::host_link(&shared)),
@@ -1829,6 +1831,10 @@ mod tests {
                 .any(|line| line.contains("user options regression passed")),
             "user options checks did not finish: {log:#?}"
         );
+        let api = crate::burp_config::api_state(&shared).config.lock().clone();
+        assert_eq!(api.port, 9999);
+        assert!(!api.enabled && !api.insecure_mode);
+        assert_eq!(api.keys, vec!["operator-secret-key".to_string()]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

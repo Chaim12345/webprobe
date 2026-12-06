@@ -359,6 +359,40 @@ pub fn export_user_options(api: &ApiConfig) -> Value {
     )])
 }
 
+/// User options as an extension sees them: the operator's export with the
+/// API keys redacted. An extension must never read the REST API keys.
+pub fn export_user_options_for_extension(api: &ApiConfig) -> Value {
+    let mut redacted = api.clone();
+    redacted.keys.clear();
+    export_user_options(&redacted)
+}
+
+/// User options imported by an extension. Only the API port is accepted.
+/// `enabled`, `insecure_mode`, `listen_mode`, `address` and `keys` change
+/// who can reach the REST API and stay with the operator, so they are
+/// refused and noted.
+pub fn apply_user_options_from_extension(
+    json: &Value,
+    api: &mut ApiConfig,
+    notes: &mut Vec<String>,
+) {
+    let mut scratch = api.clone();
+    apply_user_options(json, &mut scratch, notes);
+    api.port = scratch.port;
+    let refused = [
+        ("enabled", scratch.enabled != api.enabled),
+        ("insecure_mode", scratch.insecure_mode != api.insecure_mode),
+        ("listen_mode", scratch.listen_mode != api.listen_mode),
+        ("address", scratch.address != api.address),
+        ("keys", scratch.keys != api.keys),
+    ];
+    for (name, changed) in refused {
+        if changed {
+            notes.push(format!("api `{name}` change from an extension refused"));
+        }
+    }
+}
+
 /// Read a user options JSON into `api`; unknown sections are noted.
 pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<String>) {
     let Some(user_options) = json.get("user_options").and_then(Value::as_object) else {
