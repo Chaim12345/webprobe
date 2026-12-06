@@ -49,11 +49,11 @@ fn remove_socket(path: &std::path::Path, fallback: &std::path::Path) {
         if is_socket {
             let _ = std::fs::remove_file(path);
         }
-        if path == fallback {
-            if let Some(dir) = path.parent() {
-                // Fails, and keeps the dir, unless it is empty.
-                let _ = std::fs::remove_dir(dir);
-            }
+        if path == fallback
+            && let Some(dir) = path.parent()
+        {
+            // Fails, and keeps the dir, unless it is empty.
+            let _ = std::fs::remove_dir(dir);
         }
     }
     #[cfg(not(unix))]
