@@ -709,7 +709,30 @@ final class Engine {
          .on("registerAuditIssueHandler", a -> issueHandler((burp.api.montoya.scanner.audit.AuditIssueHandler) a[0]))
          .on("startCrawl", a -> startCrawl((burp.api.montoya.scanner.CrawlConfiguration) a[0]))
          .on("startAudit", a -> startAudit())
-         .on("generateReport", a -> { report((List<AuditIssue>) a[0], String.valueOf(a[1]), (java.nio.file.Path) a[2]); return null; });
+         .on("generateReport", a -> { report((List<AuditIssue>) a[0], String.valueOf(a[1]), (java.nio.file.Path) a[2]); return null; })
+         .on("bChecks", a -> bchecks());
+    }
+
+    static Object bchecks() {
+        return Api.obj()
+                .on("importBCheck", a -> importBCheck(a))
+                .as(burp.api.montoya.scanner.bchecks.BChecks.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    static Object importBCheck(Object[] a) {
+        String script = String.valueOf(a[0]);
+        boolean loadAnyway = a.length > 1 && Boolean.TRUE.equals(a[1]);
+        Map<String, Object> r = (Map<String, Object>) Wire.call("scanner.import-bcheck",
+                "{\"script\":" + Wire.Json.esc(script) + ",\"loadAnyway\":" + loadAnyway + "}");
+        String status = Wire.str(r, "status", "LOADED_WITH_ERRORS");
+        List<String> errors = new ArrayList<>();
+        Object errs = r.get("errors");
+        if (errs instanceof List<?> l) for (Object e : l) errors.add(String.valueOf(e));
+        return Api.obj()
+                .on("status", x -> burp.api.montoya.scanner.bchecks.BCheckImportResult.Status.valueOf(status))
+                .on("importErrors", x -> List.copyOf(errors))
+                .as(burp.api.montoya.scanner.bchecks.BCheckImportResult.class);
     }
 
     /** Scanner.startAudit: an audit the extension feeds with requests. Each

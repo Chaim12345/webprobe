@@ -1803,6 +1803,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// R-20: scanner().bChecks().importBCheck validates at import: a valid
+    /// script joins the configured bchecks, an invalid one is refused with
+    /// errors and not stored.
+    #[test]
+    fn montoya_bchecks_import() {
+        let Some(dir) = stage_extension("BChecksExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let before = crate::scan_config::shared_config(&shared)
+            .lock()
+            .bchecks
+            .len();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("bchecks extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("bchecks regression passed")),
+            "bchecks checks did not finish: {log:#?}"
+        );
+        let after = crate::scan_config::shared_config(&shared)
+            .lock()
+            .bchecks
+            .clone();
+        assert_eq!(after.len(), before + 1, "valid import appended one script");
+        assert!(
+            after.iter().any(|s| s.contains("Imported passive check")),
+            "imported script stored: {after:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-20: websockets().createWebSocket connects, sends text and binary
     /// frames, delivers the replies and the close to the handler, and
     /// reports a failed connection.
