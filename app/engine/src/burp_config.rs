@@ -45,9 +45,14 @@ pub struct ClientCertFile {
     /// `destination_hosts`: every host gets its own rule.
     pub hosts: Vec<String>,
     /// `certificate_file`; the key comes from it when no key file is named.
+    /// A `.p12` or `.pfx` path is a PKCS#12 archive.
     pub certificate_file: String,
     /// `private_key_file`; empty in Burp's JSON when the key is embedded.
+    /// Unused when `certificate_file` is PKCS#12.
     pub private_key_file: String,
+    /// `password` for a PKCS#12 archive. Empty when the file is PEM, and
+    /// empty is a valid PKCS#12 password.
+    pub password: String,
 }
 
 /// The client TLS certificates of Burp's
@@ -75,6 +80,7 @@ pub fn client_cert_files(json: &Value) -> Vec<ClientCertFile> {
                             hosts,
                             certificate_file,
                             private_key_file: get_str(e, "private_key_file").unwrap_or_default(),
+                            password: get_str(e, "password").unwrap_or_default(),
                         }
                     })
                 })
@@ -553,7 +559,8 @@ mod tests {
                         },
                         {
                             "destination_hosts": ["embedded.example"],
-                            "certificate_file": "/p/embedded.pem",
+                            "certificate_file": "/p/embedded.p12",
+                            "password": "secret",
                         },
                         {"certificate_file": "/p/no-hosts.pem"},
                         {"destination_hosts": ["/p/no-file.pem"]},
@@ -569,11 +576,13 @@ mod tests {
                     hosts: vec!["api.example.com".into(), "*.mtls.example".into()],
                     certificate_file: "/p/client.pem".into(),
                     private_key_file: "/p/client.key".into(),
+                    password: String::new(),
                 },
                 ClientCertFile {
                     hosts: vec!["embedded.example".into()],
-                    certificate_file: "/p/embedded.pem".into(),
+                    certificate_file: "/p/embedded.p12".into(),
                     private_key_file: String::new(),
+                    password: "secret".into(),
                 },
             ],
             "entries without a host list or a certificate file are skipped"

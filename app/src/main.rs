@@ -928,6 +928,7 @@ fn main() {
                     host,
                     &cf.certificate_file,
                     &cf.private_key_file,
+                    &cf.password,
                 ) {
                     Ok(rule) => config_client_certs.push(rule),
                     Err(e) => {
