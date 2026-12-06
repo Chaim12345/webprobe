@@ -135,3 +135,31 @@ WEBPROBE_REQUIRE_JAVA=1 cargo test -p webprobe-core --locked ext_host::tests::mo
 The API jar is downloaded only into the runner's temporary directory, not
 vendored or shipped in WebProbe. The older checked-in demo extension jar needs
 Java 25; the two new regressions compile from source and work on Java 21.
+
+## BApp load check (2026-12-06)
+
+Ten popular store BApps downloaded unmodified (Param Miner, Reshaper,
+Hackvertor, InQL, Turbo Intruder, HTTP Request Smuggler, Stepper, Backslash
+Powered Scanner, Sharpener, WebSocket Turbo Intruder) and loaded headless via
+`bapp_compat_survey` (`WEBPROBE_BAPP_JARS=... --ignored --nocapture`).
+Store downloads are bundles wrapping the real jar (`<name>-all.jar` plus
+`BappManifest.bmf`); the bridge unpacks nested jars when discovering
+extensions, as Burp does (without this, nothing store-downloaded is found).
+Six load healthy with no unsupported calls: Backslash Powered Scanner,
+HTTP Request Smuggler (2 scan checks registered), Param Miner, Turbo
+Intruder and WebSocket Turbo Intruder (context menus registered), Stepper
+(one editor and a session handler; it logs a headless tab-registration
+error but stays healthy). Four fail to load: Hackvertor and InQL die with
+`NoClassDefFoundError: burp/IBurpExtender` — legacy-only entry classes
+(WebProbe's Montoya-only bridge provides no legacy extender API); Reshaper
+dies headless building Swing components (`HeadlessException` in its UI
+init); Sharpener walks Burp's root tabbed pane and dies with a
+`NullPointerException` when the bridge's frame has none (it needs Burp's
+own Swing tree).
+
+Montoya-native BApps already on disk load in the same survey: JWT Monitor
+1.1.1 (healthy, "JWT Monitor" tab registered, no unsupported calls) and
+burp-mcp (healthy, "MCP" tab, no unsupported calls). JWT Editor 2.6.2 fails
+headless by design: its `initialize()` calls `swingUtils().suiteFrame()`,
+which the bridge refuses while running headless (it loads in the desktop
+GUI; see the 2026-11-18 QA display).
