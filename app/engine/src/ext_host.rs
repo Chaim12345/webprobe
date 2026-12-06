@@ -2570,7 +2570,13 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        webprobe_core::register_runtime();
+        // Register into THIS (test) copy of the engine: webprobe-core is a
+        // dev-dependency, so its register_runtime() would store the ops in
+        // the separate non-test engine copy linked through core, and the
+        // runner driven by this test's Shared would never see them.
+        crate::scan::register_scan_hooks();
+        crate::scan::register_task_ops();
+        crate::scan::register_type_checks();
         let shared = crate::net::Shared::new();
         let port = echo_responder();
         shared.history.push(crate::net::HistEntry {
