@@ -1509,6 +1509,10 @@ mod save_restore_tests {
         );
         assert_eq!(fresh.org.search, "login");
         assert_eq!(fresh.org.tab, 1);
+        assert_eq!(
+            fresh.org.tab_coll, fresh.org.coll,
+            "the restored tab stays with the restored collection"
+        );
         assert_eq!(fresh.org.sel, Some(1), "the saved item stays selected");
         let name = fresh
             .shared
@@ -1531,6 +1535,37 @@ mod save_restore_tests {
         assert!(
             fresh.comparer.result.is_some(),
             "the open comparison is rebuilt"
+        );
+    }
+
+    /// A restore is a project switch: when the saved project had no comparison
+    /// window, a window left open in the previous project must not survive.
+    #[test]
+    fn comparer_window_clears_when_restored_project_has_none() {
+        let mut source = crate::App::new(net::Shared::in_memory());
+        source.comparer.items = vec!["left".into(), "right".into()];
+        source.comparer.sel1 = Some(0);
+        source.comparer.sel2 = Some(1);
+        // No window set: the snapshot records `window_open: false`.
+        let data = project_snapshot(&mut source);
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.comparer.window = Some((0, 1, false));
+        app.comparer.result = Some(crate::compare::compare(
+            b"one two",
+            b"one three",
+            crate::compare::Unit::Words,
+        ));
+        app.comparer.scroll = egui::Vec2::new(12.0, 34.0);
+
+        apply_project(&mut app, &data, true);
+
+        assert!(app.comparer.window.is_none(), "stale window cleared");
+        assert!(app.comparer.result.is_none(), "stale result cleared");
+        assert_eq!(
+            app.comparer.scroll,
+            egui::Vec2::ZERO,
+            "stale scroll cleared"
         );
     }
 

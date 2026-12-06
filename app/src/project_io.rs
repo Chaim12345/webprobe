@@ -1174,6 +1174,9 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.org.sel = view
         .selected
         .filter(|id| org.items.iter().any(|i| i.id == *id));
+    // The first Organizer render resets `tab` unless `tab_coll` matches the
+    // selected collection; pin it to the restored one so the saved tab survives.
+    app.org.tab_coll = app.org.coll;
     drop(org);
     apply_history_filter(&mut app.hist.filter, &data.history_filter);
     app.log.filter.text = data.logger_filter.text.clone();
@@ -1292,6 +1295,11 @@ fn apply_history_filter(
 /// The comparison window is derived: the saved choice is which items, which
 /// unit, Text or Hex, and whether it was open. The diff is computed again.
 fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
+    // A restore switches projects: clear the previous project's comparison
+    // before deciding whether this one had any window to rebuild.
+    app.comparer.window = None;
+    app.comparer.result = None;
+    app.comparer.scroll = egui::Vec2::ZERO;
     let n = app.comparer.items.len();
     app.comparer.sel1 = view.sel1.filter(|i| *i < n);
     app.comparer.sel2 = view.sel2.filter(|i| *i < n);

@@ -2349,15 +2349,11 @@ fn substring(input: &str, start: i64, end: i64) -> String {
     }
 }
 
-/// The payload sources an attack uses (the Payloads panel): a "Simple
-/// list" takes its items from the set's text, one per line, trimmed, blank
-/// lines dropped; every other type is used as configured. A set without a
-/// configured type is a simple list (the panel's default).
-/// Copy payloads an Extension set just fetched back onto the live sets.
-/// The attack fills a copy (`fill_extension_payloads`); without this the
-/// project still saves an empty list (issue #508). A set whose provider
-/// changed while the fetch ran is left as the user left it.
+/// Copy the payloads an Extension set just fetched back onto the live sets.
 pub fn remember_extension_payloads(live: &mut [PayloadSource], fetched: &[PayloadSource]) {
+    // The attack fills a copy (`fill_extension_payloads`); without this the
+    // project still saves an empty list (issue #508). A set whose provider
+    // changed while the fetch ran is left as the user left it.
     for (dst, src) in live.iter_mut().zip(fetched.iter()) {
         let PayloadSource::Extension { provider, payloads } = dst else {
             continue;
@@ -2375,6 +2371,10 @@ pub fn remember_extension_payloads(live: &mut [PayloadSource], fetched: &[Payloa
     }
 }
 
+/// The payload sources an attack uses (the Payloads panel): a "Simple
+/// list" takes its items from the set's text, one per line, trimmed, blank
+/// lines dropped; every other type is used as configured. A set without a
+/// configured type is a simple list (the panel's default).
 pub fn effective_sources(set_texts: &[String], sources: &[PayloadSource]) -> Vec<PayloadSource> {
     set_texts
         .iter()
