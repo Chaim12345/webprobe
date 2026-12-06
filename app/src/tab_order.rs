@@ -9,6 +9,41 @@ struct Saved {
     tabs: Vec<String>,
 }
 
+/// Where a dragged tool tab is released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabDrop {
+    /// Index in the full ordered list: a visible tab, or a row in the "»" menu.
+    Slot(usize),
+    /// The "»" button. The tab moves to the first overflow slot.
+    OverflowButton,
+}
+
+/// Index for [`TabOrder::move_tab`] when a drag ends on `drop`.
+///
+/// `shown` is how many tabs fit in the visible row. The overflow button
+/// uses that index, or the last index when `shown` is past the end.
+/// The dragged tab's own slot returns [`None`].
+pub fn tab_drop_index(from: usize, drop: TabDrop, shown: usize, len: usize) -> Option<usize> {
+    if len == 0 || from >= len {
+        return None;
+    }
+    let to = match drop {
+        TabDrop::OverflowButton => {
+            if shown >= len {
+                len - 1
+            } else {
+                shown
+            }
+        }
+        TabDrop::Slot(index) => index,
+    };
+    if to >= len || to == from {
+        None
+    } else {
+        Some(to)
+    }
+}
+
 /// Positions into the default tab list, in the order the user left them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TabOrder {
@@ -136,6 +171,44 @@ mod tests {
         assert_eq!(o.indices(4), [0, 1, 3, 2]);
         assert!(!o.move_tab(1, 1));
         assert!(!o.move_tab(9, 0));
+    }
+
+    /// The "»" button and its rows are drop targets. The button inserts at
+    /// `shown` (the first overflow slot). A row uses its index in the full
+    /// list. The dragged tab's own slot is not a move.
+    #[test]
+    fn dropping_on_the_overflow_lands_in_the_full_list() {
+        const NAMES: [&str; 6] = ["A", "B", "C", "D", "E", "F"];
+        let shown = 4;
+        let len = NAMES.len();
+
+        let mut order = TabOrder::from_names(&[], &NAMES);
+        let from = shown - 1;
+        let to = tab_drop_index(from, TabDrop::OverflowButton, shown, len).expect("button");
+        assert_eq!(to, shown, "the overflow button inserts at shown");
+        assert!(order.move_tab(from, to));
+        assert_eq!(order.indices(len), [0, 1, 2, 4, 3, 5]);
+        assert_eq!(order.indices(len)[shown], from);
+
+        let mut order = TabOrder::from_names(&[], &NAMES);
+        let row = shown + 1;
+        let to = tab_drop_index(0, TabDrop::Slot(row), shown, len).expect("row");
+        assert_eq!(to, row, "an overflow row uses its full-list index");
+        assert!(order.move_tab(0, to));
+        assert_eq!(order.indices(len), [1, 2, 3, 4, 5, 0]);
+        assert_eq!(order.indices(len)[row], 0);
+
+        let mut order = TabOrder::from_names(&[], &NAMES);
+        assert!(tab_drop_index(2, TabDrop::Slot(2), shown, len).is_none());
+        assert!(!order.move_tab(2, 2));
+        assert_eq!(order.indices(len), [0, 1, 2, 3, 4, 5]);
+
+        assert_eq!(
+            tab_drop_index(1, TabDrop::OverflowButton, len, len),
+            Some(len - 1),
+            "shown past the end lands on the last index"
+        );
+        assert!(tab_drop_index(len - 1, TabDrop::OverflowButton, len + 3, len).is_none());
     }
 
     #[test]
