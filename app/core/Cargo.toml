@@ -27,7 +27,6 @@ thiserror = "2"
 # Accept-loop readiness: wake the primary listener on OS readiness instead of
 # a fixed 50 ms sleep (perf: ~318 -> ~2200 conn/s; qa/accept-readiness).
 polling = "3"
-brotli = "7"
 flate2.workspace = true
 # RustSec RUSTSEC-2023-0085: same API, fallible dynamic table updates.
 hpack = { package = "hpack-patched", version = "=0.3.0" }
@@ -60,7 +59,6 @@ yaml_serde = "0.10.7"
 # as futures on a dedicated tokio thread, a semaphore probe pool and
 # queued-task aborts and cooperative blocking-body cancellation (core/src/rt.rs).
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
-ruzstd = "0.9"
 psl = "2"
 ntlmclient = "0.2"
 oxc_parser = { version = "=0.146.0", default-features = false }
