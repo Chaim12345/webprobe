@@ -110,6 +110,44 @@ pub fn shared_config(
     shared.tool_state.get_or_insert()
 }
 
+/// Version of [`SettingsSnapshot`]'s shape. Bump when a field is added or
+/// repurposed; project files keep their own format version.
+pub const SETTINGS_SNAPSHOT_VERSION: u32 = 1;
+
+/// AR-03 (F5), first slice: the settings a project save persists, captured
+/// as one value. `scan` is cloned under the `shared_config` lock and the
+/// `net::ScanSettings` atomics are read at capture, so a save no longer
+/// reaches across `Shared` field by field (and no longer locks
+/// `shared_config` twice for the scanner and HTTP sections).
+#[derive(Clone, Debug)]
+pub struct SettingsSnapshot {
+    pub version: u32,
+    pub scan: ScanConfig,
+    /// `net::ScanSettings` switches (0 fast, 1 normal, 2 thorough).
+    pub speed: u8,
+    /// 0 minimise false negatives, 1 normal, 2 minimise false positives.
+    pub accuracy: u8,
+    pub extra_checks: bool,
+    /// Insertion points audited at once, clamped as on the live settings.
+    pub concurrency: usize,
+    /// Live passive audit on/off.
+    pub live_audit_enabled: bool,
+}
+
+/// Capture the current settings snapshot from `shared`.
+pub fn settings_snapshot(shared: &crate::net::Shared) -> SettingsSnapshot {
+    use std::sync::atomic::Ordering;
+    SettingsSnapshot {
+        version: SETTINGS_SNAPSHOT_VERSION,
+        scan: shared_config(shared).lock().clone(),
+        speed: shared.scan_cfg.speed.load(Ordering::SeqCst),
+        accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+        extra_checks: shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
+        concurrency: shared.scan_cfg.concurrency(),
+        live_audit_enabled: shared.scan_cfg.enabled.load(Ordering::SeqCst),
+    }
+}
+
 use std::collections::BTreeSet;
 
 /// Burp's insertion point types, one table with the Settings label and the
@@ -483,6 +521,37 @@ mod concurrency_setting_tests {
 
     /// AR-05: the setting is absent from older projects and from projects
     /// that keep the default; a chosen value survives a save and a load.
+    /// AR-03: one snapshot carries the scan config (with the HTTP
+    /// options) and the ScanSettings switches, and `http_options`
+    /// reads back exactly what `apply_http_options` put in force.
+    #[test]
+    fn settings_snapshot_carries_http_and_scan_switches() {
+        let shared = crate::net::Shared::in_memory();
+        let http = crate::burp_config::HttpOptions {
+            http2_enabled: false,
+            keep_alive: true,
+        };
+        crate::scan_config::apply_http_options(&shared, &http);
+        shared
+            .scan_cfg
+            .speed
+            .store(2, std::sync::atomic::Ordering::SeqCst);
+        shared
+            .scan_cfg
+            .concurrency
+            .store(5, std::sync::atomic::Ordering::SeqCst);
+        let snapshot = crate::scan_config::settings_snapshot(&shared);
+        assert_eq!(
+            snapshot.version,
+            crate::scan_config::SETTINGS_SNAPSHOT_VERSION
+        );
+        assert_eq!(snapshot.scan.http, http);
+        assert_eq!(crate::scan_config::http_options(&shared), http);
+        assert_eq!(snapshot.speed, 2);
+        assert_eq!(snapshot.concurrency, 5);
+        assert!(snapshot.live_audit_enabled);
+    }
+
     #[test]
     fn scan_concurrency_is_optional_in_the_project_file() {
         let default_json = serde_json::to_string(&ProjectScanner::default()).unwrap();
@@ -506,19 +575,17 @@ mod concurrency_setting_tests {
 }
 
 /// The HTTP options in force on `shared` (HTTP/2, HTTP/1 keep-alive).
+/// Both fields live in `ScanConfig::http` under the one `shared_config`
+/// lock (AR-03 single source; the `conn.keep_alive` atomic is only the
+/// runtime mirror `apply_http_options` keeps for the connection pool).
 pub fn http_options(shared: &crate::net::Shared) -> crate::burp_config::HttpOptions {
-    crate::burp_config::HttpOptions {
-        http2_enabled: shared_config(shared).lock().http.http2_enabled,
-        keep_alive: shared
-            .conn
-            .keep_alive
-            .load(std::sync::atomic::Ordering::SeqCst),
-    }
+    shared_config(shared).lock().http.clone()
 }
 
-/// Put `http` in force on `shared`.
+/// Put `http` in force on `shared`: both fields in `ScanConfig::http`,
+/// with the keep-alive atomic mirrored for the connection-reuse readers.
 pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config::HttpOptions) {
-    shared_config(shared).lock().http.http2_enabled = http.http2_enabled;
+    shared_config(shared).lock().http = http.clone();
     shared
         .conn
         .keep_alive

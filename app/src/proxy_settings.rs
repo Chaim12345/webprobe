@@ -590,10 +590,7 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
 /// still offer h2; this is the check's gate, not a transport switch.
 pub fn http2_setting(app: &mut App, ui: &mut Ui) {
     heading(ui, "HTTP/2");
-    let mut on = webprobe_core::scan_config::shared_config(&app.shared)
-        .lock()
-        .http
-        .http2_enabled;
+    let mut on = webprobe_core::scan_config::http_options(&app.shared).http2_enabled;
     if ui
         .checkbox(&mut on, "Enable HTTP/2")
         .on_hover_text(
@@ -602,18 +599,13 @@ pub fn http2_setting(app: &mut App, ui: &mut Ui) {
         )
         .changed()
     {
-        webprobe_core::scan_config::shared_config(&app.shared)
-            .lock()
-            .http
-            .http2_enabled = on;
+        let mut http = webprobe_core::scan_config::http_options(&app.shared);
+        http.http2_enabled = on;
+        webprobe_core::scan_config::apply_http_options(&app.shared, &http);
     }
     ui.add_space(10.0);
     heading(ui, "HTTP/1");
-    let mut keep = app
-        .shared
-        .conn
-        .keep_alive
-        .load(std::sync::atomic::Ordering::SeqCst);
+    let mut keep = webprobe_core::scan_config::http_options(&app.shared).keep_alive;
     if ui
         .checkbox(&mut keep, "Use keep-alive for HTTP/1 if the server supports it")
         .on_hover_text(
@@ -621,7 +613,9 @@ pub fn http2_setting(app: &mut App, ui: &mut Ui) {
         )
         .changed()
     {
-        app.shared.conn.keep_alive.store(keep, std::sync::atomic::Ordering::SeqCst);
+        let mut http = webprobe_core::scan_config::http_options(&app.shared);
+        http.keep_alive = keep;
+        webprobe_core::scan_config::apply_http_options(&app.shared, &http);
     }
     ui.add_space(10.0);
 }
