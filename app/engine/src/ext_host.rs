@@ -1803,6 +1803,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// R-20: burpSuite().exportUserOptionsAsJson / importUserOptionsFromJson
+    /// answer from the engine's modelled REST API settings, invalid JSON is
+    /// refused, and shutdown() stays unsupported.
+    #[test]
+    fn montoya_export_user_options() {
+        let Some(dir) = stage_extension("UserOptionsExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("user options extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("user options regression passed")),
+            "user options checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-20: websockets().createWebSocket connects, sends text and binary
     /// frames, delivers the replies and the close to the handler, and
     /// reports a failed connection.
@@ -2186,6 +2215,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// R-20: CollaboratorClient.generatePayload(customData) carries the
+    /// custom data on the payload (also through the default generator and
+    /// combined with WITHOUT_SERVER_LOCATION), via a fake host link that
+    /// echoes the op's customData argument like the engine does.
+    #[test]
+    fn montoya_collaborator_custom_data() {
+        let Some(dir) = stage_extension("CollaboratorCustomDataExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let counter = AtomicU64::new(0);
+        let link = Arc::new(HostLink {
+            send: Box::new(|_, _| Err("unused".into())),
+            event: Box::new(|_, _| {}),
+            call: Box::new(move |_, op, args| {
+                assert_eq!(op, "collab.payload");
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                let custom = args["customData"].as_str().unwrap_or_default();
+                Ok(serde_json::json!({
+                    "id": format!("custom{n}"),
+                    "payload": format!("custom{n}.oast.test"),
+                    "server": "oast.test",
+                    "customData": custom,
+                }))
+            }),
+        });
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link))
+            .expect("collaborator custom data extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("collaborator custom data regression passed")),
+            "collaborator custom data checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-03 stage 1: setName, the unloading handler, every logging()
     /// channel, burpSuite(), and Unsupported for what is not bridged.
     #[test]
@@ -2213,7 +2284,7 @@ mod tests {
             "[out] version=WebProbe edition=COMMUNITY_EDITION".into(),
             "[out] state=PAUSED args=0".into(),
             "[out] caught: MontoyaApi.bambda is not supported by WebProbe".into(),
-            "[out] caught: BurpSuite.importUserOptionsFromJson is not supported by WebProbe".into(),
+            "[out] caught: BurpSuite.shutdown is not supported by WebProbe".into(),
             "[event info] stage1 event".into(),
             "[out] stage1 unloaded".into(),
         ] {

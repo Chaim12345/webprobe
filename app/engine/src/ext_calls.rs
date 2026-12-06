@@ -215,6 +215,18 @@ struct CrawlTable {
 #[derive(Clone, Default)]
 struct ExtensionCrawls(std::sync::Arc<webprobe_support::sync::Mutex<CrawlTable>>);
 
+/// Custom data an extension attached to a Collaborator payload
+/// (`generatePayload(customData)`), keyed by payload id so interactions
+/// that payload produces report it back (R-20).
+#[derive(Clone, Default)]
+struct CollabCustomData(
+    std::sync::Arc<webprobe_support::sync::Mutex<std::collections::HashMap<String, String>>>,
+);
+
+fn collab_custom_data(shared: &Shared) -> CollabCustomData {
+    shared.tool_state.get_or_insert()
+}
+
 /// Why a request an extension added to an audit was not queued.
 #[derive(Debug, thiserror::Error)]
 enum AuditAddError {
@@ -591,6 +603,36 @@ pub fn dispatch(
             shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
+        // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
+        // API settings (user_options.misc.api), filtered by path.
+        "suite.user-options" => {
+            let api = crate::burp_config::api_state(shared).config.lock().clone();
+            let all = crate::burp_config::export_user_options(&api);
+            let paths: Vec<String> = args["paths"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let chosen = crate::burp_config::select_paths(&all, &paths);
+            Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
+        }
+        // The extension imports user options JSON. The modelled REST API
+        // settings are stored in the API state; the running API server is
+        // not rebound by an extension (starting it stays with the
+        // operator, as the desktop Load button starts a freshly enabled
+        // API itself).
+        "suite.import-user-options" => {
+            let text = args["json"].as_str().unwrap_or_default();
+            let tree: Value = serde_json::from_str(text)
+                .map_err(|e| CallError::Failed(format!("user options are not valid JSON: {e}")))?;
+            let state = crate::burp_config::api_state(shared);
+            let mut api = state.config.lock().clone();
+            let mut notes: Vec<String> = Vec::new();
+            crate::burp_config::apply_user_options(&tree, &mut api, &mut notes);
+            *state.config.lock() = api;
+            let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
+            shared.log(&format!("Extension {extension} imported user options (REST API settings stored; the running API server is not rebound){applied}"));
+            Ok(Value::Null)
+        }
         // A frame the extension sends over a proxied WebSocket, through the
         // channel WebSocket Repeater uses. A frame to the server is masked,
         // as a client's must be.
@@ -651,11 +693,32 @@ pub fn dispatch(
                 return Err(CallError::NoCollaboratorPayload);
             };
             let server = payload.split_once('.').map(|x| x.1.to_string()).unwrap_or_default();
-            Ok(json!({"id": id, "payload": payload, "server": server}))
+            let custom = args["customData"].as_str().unwrap_or_default();
+            if !custom.is_empty() {
+                collab_custom_data(shared)
+                    .0
+                    .lock()
+                    .insert(id.clone(), custom.to_string());
+            }
+            Ok(json!({"id": id, "payload": payload, "server": server, "customData": custom}))
         }
         "collab.interactions" => {
             let ids: Vec<String> = args["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            Ok(Value::Array(shared.oob.observed_for(&ids).iter().map(interaction_json).collect()))
+            let custom = collab_custom_data(shared).0.lock().clone();
+            Ok(Value::Array(
+                shared
+                    .oob
+                    .observed_for(&ids)
+                    .iter()
+                    .map(|i| {
+                        let mut v = interaction_json(i);
+                        if let Some(cd) = i.token.as_ref().and_then(|t| custom.get(t.as_str())) {
+                            v["customData"] = cd.clone().into();
+                        }
+                        v
+                    })
+                    .collect(),
+            ))
         }
         _ => Err(CallError::Unsupported(op.to_string())),
     }
@@ -691,6 +754,26 @@ fn interaction_json(i: &webprobe_collab::collaborator::Interaction) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-20: custom data from generatePayload(customData) is stored by
+    /// payload id so interactions for that payload can report it back.
+    #[test]
+    fn collab_custom_data_is_stored_by_payload_id() {
+        let shared = crate::net::Shared::new();
+        collab_custom_data(&shared)
+            .0
+            .lock()
+            .insert("tok1".into(), "marker".into());
+        assert_eq!(
+            collab_custom_data(&shared)
+                .0
+                .lock()
+                .get("tok1")
+                .map(String::as_str),
+            Some("marker")
+        );
+        assert!(collab_custom_data(&shared).0.lock().get("nope").is_none());
+    }
 
     /// R-20: an extension's send and close on a proxied WebSocket reach the
     /// relay's injection channel as well-formed frames.
