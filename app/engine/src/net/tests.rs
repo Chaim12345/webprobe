@@ -2420,7 +2420,7 @@ fn host_matching_exact_and_wildcard() {
 #[test]
 fn ten_concurrent_mtls_connections_all_get_the_client_certificate() {
     const CLIENTS: usize = 10;
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(shared.mitm.ca_der()).unwrap();
