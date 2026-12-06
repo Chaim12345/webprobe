@@ -1133,6 +1133,58 @@ mod tests {
         assert_eq!(api.listen_mode, "loopback_only");
     }
 
+    /// R-20, end to end: customData given to collab.payload comes back on
+    /// the interaction that collab.interactions reports for that payload,
+    /// and only on that one.
+    #[test]
+    fn collab_custom_data_round_trips_through_interactions() {
+        use webprobe_collab::collaborator::{DnsInteraction, Interaction, InteractionDetail};
+        let shared = crate::net::Shared::in_memory();
+        shared.oob.stock(vec![
+            ("tokB".to_string(), "tokB.oast.test".to_string()),
+            ("tokA".to_string(), "tokA.oast.test".to_string()),
+        ]);
+        // the pool hands out tokens from the end: tokA is drawn first
+        let with = dispatch(
+            &shared,
+            "x",
+            "collab.payload",
+            &json!({"customData": "marker-7"}),
+        )
+        .unwrap();
+        assert_eq!(with["id"], "tokA");
+        assert_eq!(with["customData"], "marker-7");
+        let without = dispatch(&shared, "x", "collab.payload", &json!({})).unwrap();
+        assert_eq!(without["id"], "tokB");
+        let dns = |id: u64, token: &str| Interaction {
+            id,
+            at: 0,
+            source: "192.0.2.1".into(),
+            token: Some(token.into()),
+            detail: InteractionDetail::Dns(DnsInteraction {
+                qname: format!("{token}.oast.test"),
+                qtype: 1,
+                raw_query: Vec::new(),
+            }),
+        };
+        shared.oob.observe(&[dns(1, "tokA"), dns(2, "tokB")]);
+        let got = dispatch(
+            &shared,
+            "x",
+            "collab.interactions",
+            &json!({"ids": ["tokA", "tokB"]}),
+        )
+        .unwrap();
+        let got = got.as_array().unwrap();
+        assert_eq!(got.len(), 2, "both interactions reported: {got:?}");
+        let for_token = |t: &str| got.iter().find(|v| v["token"] == t).unwrap();
+        assert_eq!(for_token("tokA")["customData"], "marker-7");
+        assert!(
+            for_token("tokB").get("customData").is_none(),
+            "a payload made without customData reports none"
+        );
+    }
+
     /// R-20: an extension's send and close on a proxied WebSocket reach the
     /// relay's injection channel as well-formed frames.
     #[test]
