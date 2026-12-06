@@ -1005,17 +1005,17 @@ pub(crate) fn python_for_tab(req: &str, svc: &Service) -> String {
 }
 
 /// The request sent before the latest one in a tab's send history.
-pub fn previous_request(history: &[(String, Option<Vec<u8>>, String)]) -> Option<String> {
-    history.iter().rev().nth(1).map(|(req, _, _)| req.clone())
+pub fn previous_request(history: &[net::RepHistoryEntry]) -> Option<String> {
+    history.iter().rev().nth(1).map(|e| e.request.clone())
 }
 
 /// The response before the latest one in a tab's send history.
-pub fn previous_response(history: &[(String, Option<Vec<u8>>, String)]) -> Option<Vec<u8>> {
+pub fn previous_response(history: &[net::RepHistoryEntry]) -> Option<Vec<u8>> {
     history
         .iter()
         .rev()
         .skip(1)
-        .find_map(|(_, resp, _)| resp.clone())
+        .find_map(|e| e.response.clone())
 }
 
 fn py_str(text: &str) -> String {
@@ -1128,7 +1128,7 @@ pub struct ClosedTab {
     pub request: String,
     pub response: Option<Vec<u8>>,
     pub result_line: String,
-    pub history: Vec<(String, Option<Vec<u8>>, String)>,
+    pub history: Vec<net::RepHistoryEntry>,
     pub response_sources: Vec<Option<net::RepResponseSource>>,
 }
 
@@ -3783,12 +3783,11 @@ mod tests {
 
     #[test]
     fn previous_response_is_the_one_before_the_latest() {
-        let h = |r: Option<&str>| {
-            (
-                "req".to_string(),
-                r.map(|s| s.as_bytes().to_vec()),
-                String::new(),
-            )
+        let h = |r: Option<&str>| net::RepHistoryEntry {
+            request: "req".to_string(),
+            response: r.map(|s| s.as_bytes().to_vec()),
+            status: String::new(),
+            request_body: None,
         };
         assert_eq!(previous_response(&[]), None);
         assert_eq!(previous_response(&[h(Some("one"))]), None);
@@ -3801,7 +3800,12 @@ mod tests {
             previous_response(&[h(Some("one")), h(None), h(Some("three"))]),
             Some(b"one".to_vec())
         );
-        let r = |q: &str| (q.to_string(), None, String::new());
+        let r = |q: &str| net::RepHistoryEntry {
+            request: q.to_string(),
+            response: None,
+            status: String::new(),
+            request_body: None,
+        };
         assert_eq!(previous_request(&[r("a")]), None);
         assert_eq!(
             previous_request(&[r("a"), r("b"), r("c")]),
@@ -3943,6 +3947,7 @@ mod tests {
             result_line: "Done".into(),
             response_b64: None,
             request_body_b64: None,
+            history: Vec::new(),
         };
         let d = crate::project::ProjectData {
             repeaters: vec![

@@ -9,8 +9,90 @@
 use crate::{McpClient, PendingInput};
 use base64::Engine;
 use egui_mcp_protocol::{ProtocolError, Request, Response, read_request, write_response};
+use std::path::Path;
 use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
+
+/// Bind the egui-mcp Unix socket and restrict it to the owning user.
+///
+/// A stale socket file is replaced. A socket another live process still
+/// accepts is left alone. On Unix the socket file is mode `0o600`. When
+/// `XDG_RUNTIME_DIR` is unset and this is the private fallback path, the
+/// parent directory is mode `0o700`. `EGUI_MCP_SOCKET` and
+/// `$XDG_RUNTIME_DIR/egui-mcp.sock` are not moved.
+pub async fn bind_listener(socket_path: &Path) -> Result<UnixListener, ProtocolError> {
+    if socket_path.exists() {
+        if UnixStream::connect(socket_path).await.is_ok() {
+            tracing::warn!(
+                "{:?} belongs to another running app; MCP is off here (set EGUI_MCP_SOCKET)",
+                socket_path
+            );
+            return Err(ProtocolError::Io(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                format!(
+                    "{} is in use by another running app; set EGUI_MCP_SOCKET",
+                    socket_path.display()
+                ),
+            )));
+        }
+        std::fs::remove_file(socket_path)?;
+    }
+
+    if let Some(parent) = socket_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            #[cfg(unix)]
+            if parent_should_be_private(socket_path) {
+                restrict_to_owner_dir(parent)?;
+            } else {
+                std::fs::create_dir_all(parent)?;
+            }
+            #[cfg(not(unix))]
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let listener = UnixListener::bind(socket_path)?;
+    #[cfg(unix)]
+    restrict_socket_to_owner(socket_path)?;
+    Ok(listener)
+}
+
+/// `true` only for the user-private fallback (no `EGUI_MCP_SOCKET`, no
+/// `XDG_RUNTIME_DIR`). Explicit overrides and the XDG runtime dir are left
+/// alone so a shared runtime directory is never chmod'd.
+#[cfg(unix)]
+fn parent_should_be_private(socket_path: &Path) -> bool {
+    if std::env::var_os("EGUI_MCP_SOCKET").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|v| !v.is_empty())
+    {
+        return false;
+    }
+    socket_path == crate::fallback_socket_path()
+}
+
+/// Directory mode `0o700` (owner can traverse, nobody else can).
+#[cfg(unix)]
+pub fn restrict_to_owner_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if let Some(parent) = dir.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Socket mode `0o600` after bind, so other local users cannot connect.
+#[cfg(unix)]
+pub fn restrict_socket_to_owner(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
 
 /// IPC server that listens for MCP requests
 pub struct IpcServer;
@@ -24,23 +106,7 @@ impl IpcServer {
         // running app still listens on is not taken over (that used to cut
         // the first app off from its agent). Run a second app with its own
         // EGUI_MCP_SOCKET instead.
-        if socket_path.exists() {
-            if tokio::net::UnixStream::connect(&socket_path).await.is_ok() {
-                tracing::warn!("{:?} belongs to another running app; MCP is off here (set EGUI_MCP_SOCKET)", socket_path);
-                return Err(ProtocolError::Io(std::io::Error::new(
-                    std::io::ErrorKind::AddrInUse,
-                    format!("{} is in use by another running app; set EGUI_MCP_SOCKET", socket_path.display()),
-                )));
-            }
-            std::fs::remove_file(&socket_path)?;
-        }
-
-        // Create parent directory if needed
-        if let Some(parent) = socket_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let listener = UnixListener::bind(&socket_path)?;
+        let listener = bind_listener(&socket_path).await?;
         tracing::info!("IPC server listening on {:?}", socket_path);
 
         loop {
@@ -276,23 +342,38 @@ impl IpcServer {
         for _ in 0..6 {
             let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
             if encoded.len() <= BUDGET {
-                return Response::Screenshot { data: encoded, format: "png".to_string() };
+                return Response::Screenshot {
+                    data: encoded,
+                    format: "png".to_string(),
+                };
             }
             match Self::half_size(&png) {
                 Ok(smaller) => png = smaller,
-                Err(e) => return Response::Error { message: format!("Screenshot too large and could not be scaled: {e}") },
+                Err(e) => {
+                    return Response::Error {
+                        message: format!("Screenshot too large and could not be scaled: {e}"),
+                    };
+                }
             }
         }
-        Response::Error { message: "Screenshot too large for the 1 MiB message limit".to_string() }
+        Response::Error {
+            message: "Screenshot too large for the 1 MiB message limit".to_string(),
+        }
     }
 
     fn half_size(png: &[u8]) -> Result<Vec<u8>, String> {
         use image::GenericImageView;
         let img = image::load_from_memory(png).map_err(|e| e.to_string())?;
         let (w, h) = img.dimensions();
-        let small = img.resize((w / 2).max(1), (h / 2).max(1), image::imageops::FilterType::Triangle);
+        let small = img.resize(
+            (w / 2).max(1),
+            (h / 2).max(1),
+            image::imageops::FilterType::Triangle,
+        );
         let mut out = std::io::Cursor::new(Vec::new());
-        small.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        small
+            .write_to(&mut out, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
         Ok(out.into_inner())
     }
 
@@ -342,5 +423,53 @@ impl IpcServer {
             .map_err(|e| format!("Failed to encode PNG: {}", e))?;
 
         Ok(buf)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod bind_tests {
+    use super::bind_listener;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn unix_socket_file_mode_is_0600() {
+        let dir = std::env::temp_dir().join(format!(
+            "egui-mcp-sock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let path = dir.join("egui-mcp.sock");
+        let listener = bind_listener(&path).await.expect("bind");
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(listener);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn private_dir_mode_is_0700() {
+        let dir = std::env::temp_dir().join(format!(
+            "egui-mcp-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        super::restrict_to_owner_dir(&dir).expect("chmod");
+        let mode = std::fs::metadata(&dir)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

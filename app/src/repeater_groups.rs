@@ -400,11 +400,14 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
                     // send has no follow-redirect source).
                     t.response_sources.resize_with(t.history.len(), || None);
                     t.response_sources.push(None);
-                    t.history.push((
-                        String::from_utf8_lossy(&r.sent).into_owned(),
-                        t.response.clone(),
-                        t.result_line.clone(),
-                    ));
+                    t.history.push(net::RepHistoryEntry {
+                        request: String::from_utf8_lossy(&r.sent).into_owned(),
+                        response: t.response.clone(),
+                        status: t.result_line.clone(),
+                        // The group's own wire bytes: another entry with
+                        // the same lossy text must not take them over.
+                        request_body: crate::util::binary_body_of_raw(&r.sent),
+                    });
                     t.hist_pos = t.history.len() - 1;
                 }
             }
