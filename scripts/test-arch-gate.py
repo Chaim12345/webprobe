@@ -182,6 +182,34 @@ check("cfg(all(test, ...)) code stays out of the counts", r.returncode == 0)
 with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
     fh.write("pub struct B;\n")
 
+# A baselined cycle ratchets by membership, not size: a joining module or a
+# swapped member must fail even though the cycle count stays the same.
+with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+    fh.write("use crate::a::A;\npub struct B;\n")
+check("baseline accepts a first cycle", gate(app, "--update").returncode == 0)
+with open(os.path.join(app, "core/src/lib.rs"), "w") as fh:
+    fh.write("pub mod a;\npub mod b;\npub mod c;\n")
+with open(os.path.join(app, "core/src/c.rs"), "w") as fh:
+    fh.write("use crate::a::A;\npub struct C;\n")
+with open(os.path.join(app, "core/src/a.rs"), "w") as fh:
+    fh.write("use crate::{b::B, c::C};\npub struct A;\n")
+r = gate(app)
+check("an extra module joining a baselined cycle fails",
+      r.returncode == 1 and "module cycle grew or is new" in r.stdout and "core:c" in r.stdout)
+with open(os.path.join(app, "core/src/a.rs"), "w") as fh:
+    fh.write("use crate::c::C;\npub struct A;\n")
+r = gate(app)
+check("a swapped cycle member fails",
+      r.returncode == 1 and "module cycle grew or is new" in r.stdout and "core:c" in r.stdout)
+os.remove(os.path.join(app, "core/src/c.rs"))
+with open(os.path.join(app, "core/src/lib.rs"), "w") as fh:
+    fh.write("pub mod a;\npub mod b;\n")
+with open(os.path.join(app, "core/src/a.rs"), "w") as fh:
+    fh.write("use crate::b::B;\npub struct A;\n")
+with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+    fh.write("pub struct B;\n")
+check("baseline is back at the clean state after the cycle tests", gate(app, "--update").returncode == 0)
+
 mounted = tree({
     "core/src/scan/mod.rs": '#[path = "../checks.rs"]\nmod checks;\npub struct S;\n',
     "core/src/checks.rs": "use crate::scan::S;\n",
