@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Self-test of scripts/module-cycles.py and scripts/arch-gate.py on a
-throwaway tree: the gate must see a new cycle, a higher count, a lower count
-and an empty tree. Run: python3 scripts/test-arch-gate.py"""
+throwaway tree: the gate must derive crate roots from the workspace members,
+follow a moved measured file, see a new cycle, a higher count, a lower count,
+pick up a newly added crate, and hard-error on an empty tree, a nonexistent
+member and a missing measured file. Run: python3 scripts/test-arch-gate.py"""
 import importlib.util, json, os, subprocess, sys, tempfile
 
 sys.dont_write_bytecode = True
@@ -25,8 +27,13 @@ def check(label, ok):
         failures.append(label)
 
 
-def tree(files):
+MANIFEST = '[package]\nname = "webprobe"\nversion = "0.1.0"\n\n[workspace]\nmembers = [\n    "core",\n    "engine",\n]\n'
+
+
+def tree(files, manifest=MANIFEST):
     root = tempfile.mkdtemp(prefix="arch-gate-")
+    files = dict(files)
+    files["Cargo.toml"] = manifest
     for rel, text in files.items():
         path = os.path.join(root, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -55,19 +62,25 @@ kept = mc.strip_tests('#[cfg(test)]\nfn t() { let s = "}"; let c = \'{\'; }\nuse
 check("braces in string and char literals do not end an item", "crate::net::A" in kept and "let s" not in kept)
 check("grouped crate import is read", sorted(mc.crate_refs("use crate::{net::Shared, scan::{A, B}, util};")) == ["net", "scan", "util"])
 
+# The moved-root case: net::Shared lives in the engine crate, not core; the
+# gate must follow the workspace members and measure it there.
 acyclic = {
+    "core/Cargo.toml": '[package]\nname = "webprobe-core"\nversion = "0.1.0"\n',
     "core/src/lib.rs": "pub mod a;\npub mod b;\n",
     "core/src/a.rs": "use crate::b::B;\npub struct A;\n",
     "core/src/b.rs": "pub struct B;\n",
-    "core/src/net/shared.rs": "pub struct Shared {\n    pub one: u8,\n    two: Vec<u8>,\n}\n",
+    "engine/Cargo.toml": '[package]\nname = "webprobe-engine"\nversion = "0.1.0"\n',
+    "engine/src/lib.rs": "pub mod net;\n",
+    "engine/src/net/mod.rs": "pub mod shared;\n",
+    "engine/src/net/shared.rs": "pub struct Shared {\n    pub one: u8,\n    two: Vec<u8>,\n}\n",
     "src/main.rs": "pub struct App {\n    x: u8,\n}\nfn main() {}\n",
 }
 app = tree(acyclic)
 count, cycles, _ = mc.analyze(os.path.join(app, "core", "src"))
-check("acyclic tree has no cycle", count == 4 and cycles == [])
+check("acyclic tree has no cycle", count == 3 and cycles == [])
 check("baseline is written", gate(app, "--update").returncode == 0)
 base = json.load(open(os.path.join(app, "baseline.json")))
-check("struct fields are counted", base["metrics"]["shared_fields"] == 2 and base["metrics"]["app_fields"] == 1)
+check("struct fields are counted at the moved root", base["metrics"]["shared_fields"] == 2 and base["metrics"]["app_fields"] == 1)
 check("unchanged tree passes", gate(app).returncode == 0)
 
 check("the test CA metric starts at zero", base["metrics"]["test_ca_default_shared"] == 0)
@@ -87,7 +100,7 @@ os.remove(ca_test)
 with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
     fh.write("use crate::{a::A};\npub struct B;\n")
 r = gate(app)
-check("a new cycle fails", r.returncode == 1 and "module cycle grew or is new: a, b" in r.stdout)
+check("a new cycle fails", r.returncode == 1 and "module cycle grew or is new: core:a, core:b" in r.stdout)
 
 with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
     fh.write("pub struct B;\nfn f() { std::thread::sleep(d); }\n")
@@ -99,6 +112,33 @@ with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
     fh.write("pub struct B;\n")
 r = gate(app)
 check("a lower count asks for a baseline update", r.returncode == 1 and "BETTER  thread_sleeps: 1 -> 0" in r.stdout and "--update" in r.stdout)
+check("baseline is back at the clean state", gate(app, "--update").returncode == 0)
+
+# A crate root added to the workspace members is picked up by construction.
+os.makedirs(os.path.join(app, "extra/src"))
+with open(os.path.join(app, "extra/Cargo.toml"), "w") as fh:
+    fh.write('[package]\nname = "webprobe-extra"\nversion = "0.1.0"\n')
+with open(os.path.join(app, "extra/src/lib.rs"), "w") as fh:
+    fh.write("pub fn f() { std::thread::sleep(d); }\n")
+with open(os.path.join(app, "Cargo.toml"), "w") as fh:
+    fh.write(MANIFEST.replace('"engine",', '"engine",\n    "extra",'))
+r = gate(app)
+check("a new crate dir is picked up", r.returncode == 1 and "WORSE   thread_sleeps: 0 -> 1" in r.stdout)
+
+# A member without a crate dir is a hard error, not a silent skip.
+with open(os.path.join(app, "Cargo.toml"), "w") as fh:
+    fh.write(MANIFEST.replace('"engine",', '"engine",\n    "ghost",'))
+r = gate(app)
+check("a nonexistent member path is a hard error", r.returncode == 2 and "ghost" in (r.stdout + r.stderr))
+with open(os.path.join(app, "Cargo.toml"), "w") as fh:
+    fh.write(MANIFEST)
+
+# A missing measured file is a hard error, never a silent 0.
+os.rename(os.path.join(app, "engine/src/net/shared.rs"), os.path.join(app, "engine/src/net/shared.rs.bak"))
+r = gate(app)
+check("a missing measured file is a hard error", r.returncode == 2 and "shared.rs" in (r.stdout + r.stderr))
+os.rename(os.path.join(app, "engine/src/net/shared.rs.bak"), os.path.join(app, "engine/src/net/shared.rs"))
+check("restored tree passes again", gate(app).returncode == 0)
 
 mounted = tree({
     "core/src/scan/mod.rs": '#[path = "../checks.rs"]\nmod checks;\npub struct S;\n',
