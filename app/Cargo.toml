@@ -13,7 +13,9 @@ workspace = true
 tracing.workspace = true
 # SIGTERM / SIGINT close the window cleanly (project saved, no crash prompt).
 signal-hook.workspace = true
+webprobe-browser = { path = "browser" }
 webprobe-core = { path = "core" }
+webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
 egui_glow = "0.37"
@@ -31,10 +33,10 @@ egui-pop-phosphor = "0.15"
 egui_extras = { version = "0.37", default-features = false }
 html2text = "0.12"
 # Render tab: image responses are shown as pictures, as in Burp.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 # UI automation over MCP (egui-mcp-server): screenshots, clicks, typing.
-# Off by default; build with `--features mcp` to drive the app from an agent.
+# Opt-in (QA/CI build with `--features mcp`); the default build leaves it out.
 egui-mcp-client = { version = "0.0.5", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"], optional = true }
 
@@ -43,6 +45,7 @@ name = "webprobe-headless"
 path = "src/bin/webprobe-headless.rs"
 
 [features]
+# The egui-mcp UI-automation socket is opt-in (QA/CI): `--features mcp`.
 default = []
 mcp = ["dep:egui-mcp-client", "dep:tokio"]
 # `cargo test --features test-ca` keeps every test CA in memory, core
@@ -74,11 +77,42 @@ debug = "line-tables-only"
 [profile.test]
 debug = "line-tables-only"
 
-# The engine is its own crate (core/), with no UI dependency; the desktop app
-# is this package. `cargo build` / `cargo test` here cover both.
+# The engine is its own crate (engine/), with no UI dependency; webprobe-core
+# is the tool and API layer above it, and the desktop app is this package.
+# `cargo build` / `cargo test` here cover all of them.
 [workspace]
 resolver = "3"
-members = ["core", "support", "report"]
+members = [
+    "analysis",
+    "bambda",
+    "bcheck",
+    "browser",
+    "codec",
+    "collab",
+    "core",
+    "crawl",
+    "engine",
+    "ext_process",
+    "glenv",
+    "h2",
+    "inspector",
+    "intruder",
+    "js_static",
+    "primitives",
+    "repeater_run",
+    "report",
+    "rt",
+    "scan_state",
+    "session",
+    "setup_page",
+    "stored",
+    "support",
+    "tls_cert",
+    "upstream",
+    "url_payloads",
+    "variations",
+    "xss",
+]
 default-members = [".", "core"]
 
 # Versions shared by webprobe and webprobe-core live here once; members

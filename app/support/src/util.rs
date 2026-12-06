@@ -567,10 +567,42 @@ mod process_tree_tests {
             .count()
     }
 
+    fn live_in_group(pgid: u32) -> usize {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+            .filter(|p| *p != std::process::id())
+            .filter(|p| {
+                let st = std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap_or_default();
+                let Some(rest) = st.rfind(')').map(|i| &st[i + 1..]) else {
+                    return false;
+                };
+                let mut fields = rest.split_whitespace();
+                let state = fields.next().unwrap_or("");
+                let _ppid = fields.next();
+                let pgrp: u32 = fields.next().unwrap_or("0").parse().unwrap_or(0);
+                pgrp == pgid && state != "Z"
+            })
+            .count()
+    }
+
     #[test]
     fn a_forking_child_is_ended_with_all_its_descendants() {
         let marker = format!("wp-tree-test-{}", std::process::id());
-        let mut cmd = std::process::Command::new("sh");
+        // dash has no `exec -a`; bash does. Prefer a shell that can set
+        // argv[0], and skip where none can rather than fail on the shell.
+        let Some(shell) = ["bash", "sh"].into_iter().find(|s| {
+            std::process::Command::new(s)
+                .args(["-c", "exec -a wp-probe true"])
+                .status()
+                .map(|st| st.success())
+                .unwrap_or(false)
+        }) else {
+            eprintln!("skipping: no shell supports `exec -a`");
+            return;
+        };
+        let mut cmd = std::process::Command::new(shell);
         cmd.args([
             "-c",
             &format!("sleep 300 & sleep 300 & exec -a {marker} sleep 300"),
@@ -580,13 +612,13 @@ mod process_tree_tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         super::kill_process_tree(child.id(), Some(&marker), std::time::Duration::from_secs(2));
         let _ = child.wait();
-        let pgid_left = std::process::Command::new("kill")
-            .args(["-0", "--", &format!("-{}", child.id())])
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(!pgid_left, "the background sleeps must be gone too");
+        // Killed orphans reparented to a PID 1 that does not reap stay as
+        // zombies; a zombie still answers `kill -0`, so count live members.
+        assert_eq!(
+            live_in_group(child.id()),
+            0,
+            "the background sleeps must be gone too"
+        );
         assert_eq!(alive_with(&marker), 0);
     }
 }
@@ -748,6 +780,8 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
 /// The worker threads now running: every thread started through
 /// [`spawn_named`] is entered here and leaves when its closure returns or
 /// panics (AR-06). The condition variable is signalled on every exit.
+/// The acceptance bar is the shipped behaviour (a project switch ends the
+/// old session's work), not one shared cancel-token type.
 struct Workers {
     live: std::sync::Mutex<Vec<(u64, String, std::time::Instant)>>,
     left: std::sync::Condvar,
@@ -1070,6 +1104,15 @@ const BINARY_BODIES_MAX_BYTES: usize = 64 << 20;
 
 fn body_start(raw: &[u8]) -> Option<usize> {
     raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+}
+
+/// The body of raw request bytes when it is binary (its text view would
+/// lose bytes), else `None`. Used where the exact wire bytes are at hand,
+/// so a saved entry keeps its own body instead of a lookup by text.
+pub fn binary_body_of_raw(raw: &[u8]) -> Option<Vec<u8>> {
+    let start = body_start(raw)?;
+    let body = &raw[start..];
+    (!body.is_empty() && std::str::from_utf8(body).is_err()).then(|| body.to_vec())
 }
 
 /// Remember `raw`'s body when its text form would lose bytes.

@@ -235,10 +235,21 @@ fn handle(
 ) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
-    let Some((method, path, body)) = read_request(&mut stream) else {
+    let Some(request) = read_request(&mut stream) else {
         return;
     };
-    let Some(rest) = authorized(api, &path) else {
+    // DNS rebinding: a page loaded from another origin can point this host
+    // at the loopback listener. Reject any Host that is not loopback before
+    // the request is acted on. All-interfaces mode is authenticated instead.
+    if api.listen_mode == "loopback_only" && !host_is_loopback(&request.headers) {
+        return respond(
+            &mut stream,
+            403,
+            "Forbidden",
+            json!({"error": "the Host header must name a loopback address"}),
+        );
+    }
+    let Some(rest) = authorized(api, &request.path) else {
         // The error never echoes the attempted path: it may carry a key.
         return respond(
             &mut stream,
@@ -247,9 +258,19 @@ fn handle(
             json!({"error": "a valid API key is required"}),
         );
     };
+    // A cross-origin form POST cannot set application/json. Require it on
+    // every POST so insecure_mode on loopback is not a drive-by scan trigger.
+    if request.method.eq_ignore_ascii_case("POST") && !content_type_is_json(&request.headers) {
+        return respond(
+            &mut stream,
+            415,
+            "Unsupported Media Type",
+            json!({"error": "Content-Type must be application/json"}),
+        );
+    }
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-    match (method.as_str(), segments.as_slice()) {
-        ("POST", ["v0.1", "scan"]) => start_scan(&mut stream, shared, state, &body),
+    match (request.method.as_str(), segments.as_slice()) {
+        ("POST", ["v0.1", "scan"]) => start_scan(&mut stream, shared, state, &request.body),
         ("GET", ["v0.1", "scan", id]) => scan_status(&mut stream, shared, state, id),
         ("GET", ["v0.1", "knowledge_base", "issue_definitions"]) => {
             respond(&mut stream, 200, "OK", issue_definitions(defs))
@@ -265,23 +286,106 @@ fn handle(
 
 /// The key is a path prefix (Burp's API style). Returns the path without
 /// the key prefix when authorized. With insecure_mode every path passes.
+/// The key bytes are compared with `ring`'s constant-time equality so a
+/// timing probe cannot walk the key one byte at a time.
+#[expect(
+    deprecated,
+    reason = "ring 0.17 only offers verify_slices_are_equal on this deprecated module; that is the comparison issue #523 requires"
+)]
 fn authorized(api: &ApiConfig, path: &str) -> Option<String> {
     if api.insecure_mode {
         return Some(path.to_string());
     }
+    let rest = path.strip_prefix('/')?;
+    let (segment, tail) = rest
+        .split_once('/')
+        .map(|(segment, tail)| (segment, Some(tail)))
+        .unwrap_or((rest, None));
+    let mut matched = false;
     for key in &api.keys {
         if !crate::burp_config::valid_api_key(key) {
             continue;
         }
-        let with_slash = format!("/{key}/");
-        if let Some(rest) = path.strip_prefix(&with_slash) {
-            return Some(format!("/{rest}"));
-        }
-        if path == format!("/{key}") {
-            return Some("/".to_string());
+        if ring::constant_time::verify_slices_are_equal(segment.as_bytes(), key.as_bytes()).is_ok()
+        {
+            matched = true;
         }
     }
-    None
+    if !matched {
+        return None;
+    }
+    Some(match tail {
+        Some(tail) => format!("/{tail}"),
+        None => "/".to_string(),
+    })
+}
+
+/// Every `Host` header must be `localhost`, `127.0.0.1` or `[::1]`, with an
+/// optional numeric port. A missing header is rejected.
+fn host_is_loopback(headers: &[(String, String)]) -> bool {
+    let mut saw = false;
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case("host") {
+            continue;
+        }
+        saw = true;
+        if !host_value_is_loopback(value) {
+            return false;
+        }
+    }
+    saw
+}
+
+fn host_value_is_loopback(host: &str) -> bool {
+    let host = host.trim();
+    if host.is_empty() {
+        return false;
+    }
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        let Some((name, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if !(after.is_empty() || port_suffix_ok(after)) {
+            return false;
+        }
+        name
+    } else if let Some((name, port)) = host.rsplit_once(':') {
+        if name.is_empty() || name.contains(':') || !port_ok(port) {
+            return false;
+        }
+        name
+    } else {
+        host
+    };
+    name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "::1"
+}
+
+fn port_suffix_ok(after: &str) -> bool {
+    let Some(port) = after.strip_prefix(':') else {
+        return false;
+    };
+    port_ok(port)
+}
+
+fn port_ok(port: &str) -> bool {
+    !port.is_empty() && port.parse::<u16>().is_ok()
+}
+
+/// POST bodies must be `application/json`, optionally followed by parameters
+/// such as `; charset=utf-8`. A missing header is rejected.
+fn content_type_is_json(headers: &[(String, String)]) -> bool {
+    let mut saw = false;
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
+        saw = true;
+        let media = value.split(';').next().unwrap_or(value).trim();
+        if !media.eq_ignore_ascii_case("application/json") {
+            return false;
+        }
+    }
+    saw
 }
 
 fn start_scan(
@@ -322,14 +426,20 @@ fn start_scan(
             }),
         );
     }
-    let id = {
+    // A desktop scan holds the same scanner. Starting an API task then would
+    // wait for it and, without the generation check below, copy its issues.
+    if shared.scan.is_busy() {
+        return respond(
+            stream,
+            409,
+            "Conflict",
+            json!({"error": "a scan is already running"}),
+        );
+    }
+    let (id, generation) = {
         let mut st = state.lock();
-        match reserve_task(&mut st) {
-            Ok(id) => {
-                // Only one API scan runs at a time, so one collection.
-                shared.scan.begin_collect();
-                id
-            }
+        let id = match reserve_task(&mut st) {
+            Ok(id) => id,
             Err(TaskAdmissionError::ScanAlreadyRunning) => {
                 return respond(
                     stream,
@@ -346,13 +456,24 @@ fn start_scan(
                     json!({"error": "scan task history is full; restart webprobe to clear it"}),
                 );
             }
+        };
+        if shared.scan.is_busy() {
+            st.tasks.truncate(id);
+            return respond(
+                stream,
+                409,
+                "Conflict",
+                json!({"error": "a scan is already running"}),
+            );
         }
+        let generation = shared.scan.begin_collect();
+        (id, generation)
     };
     let shared2 = shared.clone();
     let state2 = state.clone();
     crate::util::spawn_named("rest-api-scan", move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            scan::crawl_and_audit(&shared2, &urls, true);
+            scan::crawl_and_audit_collecting(&shared2, &urls, true, generation);
             shared2.scan.wait_idle(None);
         }));
         let events = shared2.scan.end_collect();
@@ -479,10 +600,18 @@ fn respond(stream: &mut std::net::TcpStream, code: u16, reason: &str, body: Valu
     let _ = stream.write_all(body.as_bytes());
 }
 
+struct IncomingRequest {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
 /// Read one HTTP/1.1 request: request line, headers, Content-Length body.
 /// Chunked bodies are not part of Burp's simple client contract; a client
 /// sending one gets no response (the connection closes on the timeout).
-fn read_request(stream: &mut std::net::TcpStream) -> Option<(String, String, Vec<u8>)> {
+/// A body shorter than Content-Length is a truncated request and is rejected.
+fn read_request(stream: &mut std::net::TcpStream) -> Option<IncomingRequest> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let header_end = loop {
@@ -503,10 +632,14 @@ fn read_request(stream: &mut std::net::TcpStream) -> Option<(String, String, Vec
     let mut parts = lines.next()?.split_whitespace();
     let method = parts.next()?.to_string();
     let path = parts.next()?.to_string();
-    let content_length = lines
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+        .collect();
+    let content_length = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.parse::<usize>().ok())
         .unwrap_or(0);
     // a client may claim any length; the API's payloads are scan configs
     // and keys, so anything past this is an error, not a bigger buffer
@@ -518,12 +651,17 @@ fn read_request(stream: &mut std::net::TcpStream) -> Option<(String, String, Vec
     while body.len() < content_length {
         let n = stream.read(&mut chunk).ok()?;
         if n == 0 {
-            break;
+            return None;
         }
         body.extend_from_slice(&chunk[..n]);
     }
     body.truncate(content_length);
-    Some((method, path, body))
+    Some(IncomingRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
 }
 
 #[cfg(test)]
@@ -551,7 +689,7 @@ mod tests {
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let body = body.unwrap_or_default();
         let req = format!(
-            "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         );
         s.write_all(req.as_bytes()).unwrap();
@@ -938,5 +1076,275 @@ mod tests {
         assert_eq!(code, 404);
         let (code, _) = request(port, "POST", "/test-key/v0.1/scan", Some("{}"));
         assert_eq!(code, 400);
+    }
+
+    /// The key check accepts only the configured bytes: a same-length
+    /// neighbour and a different-length prefix both fail, and a later key
+    /// still matches. insecure_mode does not consult the keys.
+    #[test]
+    fn api_key_match_rejects_near_misses_of_either_length() {
+        let mut api = keyed_api();
+        api.keys.push("second-key".into());
+        assert_eq!(
+            authorized(&api, "/test-key/v0.1/scan").as_deref(),
+            Some("/v0.1/scan")
+        );
+        assert_eq!(authorized(&api, "/second-key").as_deref(), Some("/"));
+        assert!(authorized(&api, "/test-kez/v0.1/scan").is_none());
+        assert!(authorized(&api, "/test-key-longer/v0.1/scan").is_none());
+        assert!(authorized(&api, "/x/v0.1/scan").is_none());
+        assert!(authorized(&api, "test-key/v0.1/scan").is_none());
+        api.insecure_mode = true;
+        assert_eq!(
+            authorized(&api, "/v0.1/scan").as_deref(),
+            Some("/v0.1/scan")
+        );
+    }
+
+    #[test]
+    fn loopback_hosts_are_only_localhost_and_loopback_literals() {
+        let host = |value: &str| host_is_loopback(&[("Host".into(), value.into())]);
+        assert!(host("localhost"));
+        assert!(host("LOCALHOST"));
+        assert!(host("localhost:1337"));
+        assert!(host("127.0.0.1"));
+        assert!(host("127.0.0.1:80"));
+        assert!(host("[::1]"));
+        assert!(host("[::1]:1337"));
+        assert!(!host(""));
+        assert!(!host("evil.test"));
+        assert!(!host("127.0.0.1.evil.test"));
+        assert!(!host("127.0.0.2"));
+        assert!(!host("localhost.evil.test"));
+        assert!(!host("[::1"));
+        assert!(!host("127.0.0.1:99999"));
+        assert!(!host_is_loopback(&[]));
+        assert!(content_type_is_json(&[(
+            "Content-Type".into(),
+            "application/json; charset=utf-8".into()
+        )]));
+        assert!(content_type_is_json(&[(
+            "content-type".into(),
+            "Application/JSON".into()
+        )]));
+        assert!(!content_type_is_json(&[(
+            "Content-Type".into(),
+            "text/plain".into()
+        )]));
+        assert!(!content_type_is_json(&[(
+            "Content-Type".into(),
+            "application/jsonp".into()
+        )]));
+        assert!(!content_type_is_json(&[]));
+    }
+
+    /// insecure_mode on loopback still refuses a rebinding Host and a
+    /// cross-origin form body. A JSON POST with a charset reaches the
+    /// handler (400 here: the body has no urls).
+    #[test]
+    fn insecure_loopback_rejects_foreign_host_and_non_json_post() {
+        let api = ApiConfig {
+            enabled: true,
+            port: 0,
+            insecure_mode: true,
+            keys: vec![],
+            ..Default::default()
+        };
+        let (_shared, port) = start_test_server(&api);
+        let (code, body) = exchange(
+            port,
+            "GET /v0.1/knowledge_base/issue_definitions HTTP/1.1\r\nhost: evil.test\r\nconnection: close\r\n\r\n",
+        );
+        assert_eq!(code, 403, "{body}");
+        let (code, _) = exchange(
+            port,
+            "GET /v0.1/knowledge_base/issue_definitions HTTP/1.1\r\nhost: 127.0.0.1.evil.test\r\nconnection: close\r\n\r\n",
+        );
+        assert_eq!(code, 403);
+        let (code, _) = exchange(
+            port,
+            "GET /v0.1/knowledge_base/issue_definitions HTTP/1.1\r\nconnection: close\r\n\r\n",
+        );
+        assert_eq!(code, 403);
+        let (code, _) = exchange(
+            port,
+            "GET /v0.1/knowledge_base/issue_definitions HTTP/1.1\r\nhost: localhost:1337\r\nconnection: close\r\n\r\n",
+        );
+        assert_eq!(code, 200);
+        let (code, _) = exchange(
+            port,
+            "GET /v0.1/knowledge_base/issue_definitions HTTP/1.1\r\nhost: [::1]\r\nconnection: close\r\n\r\n",
+        );
+        assert_eq!(code, 200);
+        let (code, body) = exchange(
+            port,
+            "POST /v0.1/scan HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: text/plain\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        );
+        assert_eq!(code, 415, "{body}");
+        let (code, _) = exchange(
+            port,
+            "POST /v0.1/scan HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        );
+        assert_eq!(code, 415);
+        let (code, body) = exchange(
+            port,
+            "POST /v0.1/scan HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json; charset=utf-8\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        );
+        assert_eq!(code, 400, "{body}");
+    }
+
+    /// A desktop scan already holds the scanner: the API must not start a
+    /// task that would wait for it and harvest its issues.
+    #[test]
+    fn post_scan_is_conflict_when_any_scan_is_busy() {
+        let (shared, port) = start_test_server(&keyed_api());
+        let _guard = crate::scan_run::try_claim(&shared.scan).expect("claim");
+        let (code, body) = request(
+            port,
+            "POST",
+            "/test-key/v0.1/scan",
+            Some(r#"{"urls":["http://127.0.0.1/"]}"#),
+        );
+        assert_eq!(code, 409, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("already running"),
+            "{body}"
+        );
+        let (code, _) = request(port, "GET", "/test-key/v0.1/scan/0", None);
+        assert_eq!(code, 404, "a refused scan must not reserve a task");
+    }
+
+    /// Only the scan that owns the collection generation is recorded.
+    /// `end_collect` clears that generation, so a later report is dropped.
+    #[test]
+    fn api_collection_ignores_another_scans_reports() {
+        let shared = net::Shared::new();
+        let generation = shared.scan.begin_collect();
+        assert_ne!(generation, 0);
+        let desktop = scan_context(shared.clone(), 0);
+        let other = scan_context(shared.clone(), generation.wrapping_add(1));
+        let api = scan_context(shared.clone(), generation);
+        desktop.report(vec![sqli("desktop.test")]);
+        other.report(vec![sqli("other.test")]);
+        shared
+            .scan
+            .collect(0, std::slice::from_ref(&sqli("direct-zero.test")));
+        shared
+            .scan
+            .collect(generation.wrapping_add(3), &[sqli("direct-other.test")]);
+        assert!(
+            shared.scan.collected().is_empty(),
+            "a report from another generation leaked into the API collection"
+        );
+        api.report(vec![sqli("api.test")]);
+        let live = shared.scan.collected();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].host, "api.test");
+        let finished = shared.scan.end_collect();
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].host, "api.test");
+        api.report(vec![sqli("after-end.test")]);
+        assert!(
+            shared.scan.collected().is_empty(),
+            "end_collect must clear the generation"
+        );
+    }
+
+    #[test]
+    fn read_request_rejects_a_truncated_body_and_keeps_a_complete_one() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        client
+            .write_all(b"POST /v0.1/scan HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 20\r\n\r\n{\"urls\":")
+            .unwrap();
+        client.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(client);
+        assert!(
+            read_request(&mut server).is_none(),
+            "a body shorter than Content-Length must be rejected"
+        );
+
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        client
+            .write_all(
+                b"POST /v0.1/scan HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello",
+            )
+            .unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let got = read_request(&mut server).expect("complete body");
+        assert_eq!(got.method, "POST");
+        assert_eq!(got.path, "/v0.1/scan");
+        assert_eq!(got.body, b"hello");
+    }
+
+    fn exchange(port: u16, raw: &str) -> (u16, Value) {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(raw.as_bytes()).unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let text = String::from_utf8_lossy(&resp);
+        let code = text
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0")
+            .parse()
+            .unwrap_or(0);
+        let json = serde_json::from_str(text.split("\r\n\r\n").nth(1).unwrap_or("{}"))
+            .unwrap_or(Value::Null);
+        (code, json)
+    }
+
+    fn sqli(host: &str) -> crate::scan::ScanIssue {
+        crate::scan::ScanIssue {
+            name: "SQL injection".into(),
+            host: host.into(),
+            sev: "high".into(),
+            path: "/".into(),
+            ..Default::default()
+        }
+    }
+
+    fn scan_context(shared: Arc<net::Shared>, collect_gen: u64) -> crate::scan::checks::ScanCtx {
+        let raw = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_string();
+        crate::scan::checks::ScanCtx {
+            shared: Arc::clone(&shared),
+            entry: net::HistEntry {
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port: 80,
+                path: "/".into(),
+                ..Default::default()
+            },
+            req: raw.clone(),
+            parts: crate::util::parse_http(raw.as_bytes()),
+            host: "127.0.0.1".into(),
+            port: 80,
+            host_hdr: "127.0.0.1".into(),
+            settings: crate::scan::checks::Settings {
+                speed: crate::scan::ScanSpeed::from_u8(0),
+                accuracy: crate::variations::Accuracy::from_u8(0),
+            },
+            baseline: crate::scan::checks::Baseline {
+                resp: None,
+                raw: Vec::new(),
+                body: String::new(),
+            },
+            oob: Vec::new(),
+            smtp: Vec::new(),
+            item: 0,
+            stored_report: false,
+            http2_enabled: false,
+            host_scope: crate::host_probe_state::experimental_scope(&shared),
+            collect_gen,
+        }
     }
 }

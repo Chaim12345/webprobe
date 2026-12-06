@@ -131,18 +131,33 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             .add_enabled(!busy && pos + 1 < len, egui::Button::new(">"))
             .on_hover_text("Next request");
         if back.clicked() || fwd.clicked() {
-            let mut reps = app.shared.repeaters.lock();
-            let i = app.repeater.sel.min(reps.len().saturating_sub(1));
-            let r = &mut reps[i];
-            r.hist_pos = if back.clicked() {
-                r.hist_pos - 1
-            } else {
-                r.hist_pos + 1
+            let (tab_id, req, body) = {
+                let mut reps = app.shared.repeaters.lock();
+                let i = app.repeater.sel.min(reps.len().saturating_sub(1));
+                let r = &mut reps[i];
+                r.hist_pos = if back.clicked() {
+                    r.hist_pos - 1
+                } else {
+                    r.hist_pos + 1
+                };
+                let e = r.history[r.hist_pos].clone();
+                r.request = e.request.clone();
+                r.response = e.response;
+                r.result_line = e.status;
+                (r.id, r.request.clone(), e.request_body)
             };
-            let (req, resp, line) = r.history[r.hist_pos].clone();
-            r.request = req;
-            r.response = resp;
-            r.result_line = line;
+            // AR-09: the selected entry's own bytes become this tab's, so
+            // Send and the Hex view replay them even when another entry
+            // with the same lossy text holds different bytes.
+            match body {
+                Some(b) => {
+                    app.repeater.bodies.insert(tab_id, b);
+                }
+                None => {
+                    app.repeater.bodies.remove(&tab_id);
+                }
+            }
+            app.repeater.sync_body(tab_id, &req);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(6.0);
@@ -549,6 +564,9 @@ pub(crate) fn repeater_send(app: &mut App) {
     // AR-09: the worker restores the body from what is remembered for this
     // text; make that this tab's bytes.
     app.repeater.sync_body(tab_id, &request);
+    // The history entry keeps these bytes: a later entry with the same
+    // lossy text must not take them over.
+    let own_body = app.repeater.body_of(tab_id, &request);
     let r#gen = app.shared.rep.begin(tab_id);
     let sh = app.shared.clone();
     // E-02: Repeater settings > Follow redirections / Process cookies.
@@ -631,7 +649,12 @@ pub(crate) fn repeater_send(app: &mut App) {
                 };
                 r.response_sources.resize_with(r.history.len(), || None);
                 r.response_sources.push(Some(source));
-                r.history.push((sent_req, r.response.clone(), r.result_line.clone()));
+                r.history.push(net::RepHistoryEntry {
+                    request: sent_req,
+                    response: r.response.clone(),
+                    status: r.result_line.clone(),
+                    request_body: own_body,
+                });
                 r.hist_pos = r.history.len() - 1;
             }
             line = reps.iter().find(|r| r.id == tab_id).map(|r| r.result_line.clone()).unwrap_or_default();

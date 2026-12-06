@@ -1,0 +1,128 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/ui/scanner.rs
+  - app/src/issue_view.rs
+  - app/src/report.rs
+  - app/src/settings_dialog.rs
+
+flows:
+  - id: scanner.configuration-and-run
+    title: Scanner configuration, live passive auditing, and active scan lifecycle
+    entry: Scanner or Settings > Project > Tasks
+    preconditions:
+      - Use the local seed fixture and a disposable project.
+      - Active scan, JavaScript crawling, and any non-loopback destination require explicit approval.
+    cases:
+      - id: scanner.settings
+        status: partially_exercised
+        evidence:
+          - qa/mcp-uat-shots/128-scanner-tab.png
+        actions:
+          - control: Scan speed
+            do: Select Fast, Normal, Thorough, then restore the original.
+            expect: Selected label/state persists and is reflected in scan configuration.
+            risk: temporary_project_write
+          - control: Scan accuracy
+            do: Select each available accuracy mode and restore the original.
+            expect: Selected label/state matches the setting.
+            risk: temporary_project_write
+          - control: WebProbe extra checks
+            do: Toggle on/off and inspect the explanatory tooltip; restore the original.
+            expect: State is explicit; additional non-Burp checks are opt-in.
+            risk: temporary_project_write
+          - control: Live passive scan of proxied traffic
+            do: Toggle with only local seed traffic.
+            expect: Passive scan state and event log update; no active probes are sent.
+            risk: localhost_network
+      - id: scanner.active-scan
+        status: not_run
+        actions:
+          - control: Run active scan on selected request
+            do: With no row selected, activate and verify the selection prompt; with a selected row, run only when explicitly approved and target is loopback.
+            expect: Missing selection produces a clear warning; approved local run reports progress/results.
+            risk: network_gated
+          - control: progress cancel / Stop
+            do: Stop a long-running local fixture scan.
+            expect: Work stops, cancellation is reported, and completed evidence remains.
+            risk: localhost_network
+          - control: New scan > Crawl and audit / Audit selected items
+            do: Use the dashboard dialog with local fixture URLs only; test Cancel before start.
+            expect: Crawl-and-audit honors local robots/sitemap/limits; audit-selected processes only listed fixture URLs; Cancel creates no task.
+            risk: network_gated
+      - id: scanner.issue-list
+        status: partially_exercised
+        actions:
+          - control: issue filter text
+            do: Search a present title/host/path and an absent string; clear.
+            expect: Rows narrow and restore without deleting findings.
+            risk: ui_only
+          - control: severity and confidence filters; False positives
+            do: Toggle each category and the false-positive inclusion control.
+            expect: Visible rows match filters and counts update consistently.
+            risk: ui_only
+          - control: grouping / column chooser / sort / scroll
+            do: Change group-by mode; hide/restore each column; sort columns; scroll rows.
+            expect: Grouping, visible columns, sort indicator, and row alignment are correct.
+            risk: ui_only
+          - control: issue row selection and details
+            do: Select an issue and visit Advisory, Request, Response, and other available detail tabs.
+            expect: Title, severity, confidence, advisory text, and captured evidence belong to the selected issue.
+            risk: ui_only
+          - control: false-positive toggle / severity/confidence assignment
+            do: Change a disposable issue and restore its original state.
+            expect: Updated status/ratings appear consistently in row and detail pane.
+            risk: temporary_project_write
+        known_history:
+          - "Issue search/severity/grouping/column visibility was exercised and restored in the 2026-11-29 UAT."
+          - "Group by was clipped at 800x600."
+      - id: scanner.issue-actions
+        status: not_run
+        actions:
+          - control: Report issues / Report selected issues
+            do: Open report configuration for all or selected disposable fixture issues; cancel before saving unless a QA path is approved.
+            expect: All-versus-selected issue scope is correct and report configuration opens.
+            risk: destructive_gated
+          - control: Set severity / Set confidence
+            do: Apply each menu value to a disposable selected issue and restore.
+            expect: Displayed severity/confidence matches the selected value.
+            risk: temporary_project_write
+          - control: Copy URL
+            do: Copy selected local issue URL and paste into scratch text.
+            expect: Clipboard matches the selected finding URL.
+            risk: ui_only
+          - control: Delete issue
+            do: Delete only a disposable selected issue after confirming selection.
+            expect: Only selected issue is removed.
+            risk: destructive_gated
+          - control: Clear issues
+            do: Use only after preserving evidence in a disposable project.
+            expect: Issue list empties; history and project files are unchanged.
+            risk: destructive_gated
+      - id: scanner.report-export
+        status: not_run
+        actions:
+          - control: report title, organization, table of contents
+            do: Set a QA title and inspect available organization/TOC choices.
+            expect: Preview/output metadata uses the selected values.
+            risk: ui_only
+          - control: summary table and summary bar chart
+            do: Toggle independently.
+            expect: Report sections include/exclude each selected summary element.
+            risk: ui_only
+          - control: severity/confidence selection and false positives
+            do: Toggle each category and false-positive inclusion.
+            expect: Included issues match the selected criteria.
+            risk: ui_only
+          - control: issue/remediation backgrounds, issue detail, request/response, references
+            do: Toggle each content section and inspect generated report options.
+            expect: Output includes only selected sections and does not lose finding metadata.
+            risk: ui_only
+          - control: HTML/XML mode and output path
+            do: Choose each format, target a fresh QA temp path, save once, inspect output, then clean up only with confirmation.
+            expect: Valid file is produced in chosen format at the requested path.
+            risk: destructive_gated
+          - control: Cancel/close
+            do: Close without saving.
+            expect: No output file is created.
+            risk: ui_only
