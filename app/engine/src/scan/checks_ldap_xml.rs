@@ -29,7 +29,7 @@ pub fn ldap_payload(prefix: &str, k: usize) -> String {
 pub struct LdapHit {
     pub positive: String,
     pub negative: String,
-    pub attributes: Vec<webprobe_variations::variations::Attr>,
+    pub attributes: Vec<webprobe_variations::Attr>,
 }
 
 /// burp.Zp7s.Zq: appended to the value (insertion mode 1, base + payload).
@@ -56,11 +56,11 @@ pub const XML_INJECTION_MARKERS: [&str; 14] = [
 ];
 
 /// burp.Zp7s.Zq: repetitions by audit accuracy (1, 2 or 3).
-pub fn xml_injection_rounds(a: webprobe_variations::variations::Accuracy) -> usize {
+pub fn xml_injection_rounds(a: webprobe_variations::Accuracy) -> usize {
     match a {
-        webprobe_variations::variations::Accuracy::MinimizeFalseNegatives => 1,
-        webprobe_variations::variations::Accuracy::Normal => 2,
-        webprobe_variations::variations::Accuracy::MinimizeFalsePositives => 3,
+        webprobe_variations::Accuracy::MinimizeFalseNegatives => 1,
+        webprobe_variations::Accuracy::Normal => 2,
+        webprobe_variations::Accuracy::MinimizeFalsePositives => 3,
     }
 }
 
@@ -147,7 +147,7 @@ pub fn run_ldap_check<F: FnMut(&str) -> Option<Vec<u8>>>(
     value: &str,
     baseline: &[u8],
     speed: ScanSpeed,
-    accuracy: webprobe_variations::variations::Accuracy,
+    accuracy: webprobe_variations::Accuracy,
     mut send: F,
 ) -> Option<LdapHit> {
     if !ldap_applicable(value) {
@@ -170,7 +170,7 @@ pub fn run_ldap_check<F: FnMut(&str) -> Option<Vec<u8>>>(
         let (mut kp, mut kn) = (0usize, 1usize);
         let (mut first_p, mut first_n) = (None, None);
         let sent = std::cell::RefCell::new(&mut send);
-        let attrs = webprobe_variations::variations::differential(
+        let attrs = webprobe_variations::differential(
             Some(baseline),
             accuracy,
             || {

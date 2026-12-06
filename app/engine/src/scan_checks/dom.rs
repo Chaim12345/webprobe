@@ -825,7 +825,7 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
         host_hdr: format!("127.0.0.1:{port}"),
         settings: Settings {
             speed: ScanSpeed::from_u8(0),
-            accuracy: webprobe_variations::variations::Accuracy::from_u8(0),
+            accuracy: webprobe_variations::Accuracy::from_u8(0),
         },
         host_scope: crate::host_probe_state::experimental_scope(&shared),
         baseline: Baseline {
@@ -964,7 +964,7 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
         host_hdr: format!("127.0.0.1:{port}"),
         settings: Settings {
             speed: ScanSpeed::from_u8(0),
-            accuracy: webprobe_variations::variations::Accuracy::from_u8(0),
+            accuracy: webprobe_variations::Accuracy::from_u8(0),
         },
         host_scope: crate::host_probe_state::experimental_scope(&shared),
         baseline: Baseline {

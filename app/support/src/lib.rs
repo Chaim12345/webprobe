@@ -21,13 +21,13 @@ pub mod io_traits;
 pub mod issues;
 pub mod jwt;
 pub mod logger;
+pub mod math;
 pub mod mime;
 pub mod notice;
 pub mod organizer;
 pub mod paths;
 #[cfg(test)]
 mod property_tests;
-pub mod rules;
 pub mod sandbox;
 pub mod scan_filter;
 pub mod seq_bits;

@@ -1,5 +1,8 @@
-//! webprobe-analysis: deterministic analysis helpers for the Sequencer,
-//! Comparer and Search tools, extracted from webprobe-support (crate split
-//! phase 1). Pure functions with no dependency beyond serde and std.
+//! webprobe-analysis: analysis logic extracted from webprobe-support and
+//! webprobe-core (phase 1 crate split). Token/entropy analysis, search,
+//! match/replace rules and the Burp audit checks as pure logic over
+//! webprobe-support helpers; no dependency on webprobe-core or the UI.
 
 pub mod analysis;
+pub mod burp_checks;
+pub mod rules;

@@ -35,8 +35,8 @@ pub struct Shared {
     /// The scan task queue (`tasks.rs`).
     pub tasks: Mutex<Vec<webprobe_support::tasks::ScanTask>>,
     /// Match and replace rule lists (Proxy options; separate request/response sets)
-    pub mr_request: Mutex<Arc<webprobe_support::rules::CompiledMrRules>>,
-    pub mr_response: Mutex<Arc<webprobe_support::rules::CompiledMrRules>>,
+    pub mr_request: Mutex<Arc<webprobe_analysis::rules::CompiledMrRules>>,
+    pub mr_response: Mutex<Arc<webprobe_analysis::rules::CompiledMrRules>>,
     /// Target scope entries; include/exclude patterns can be literal or regex.
     pub scope: Mutex<ScopeRules>,
     /// WebSocket Repeater connections.
@@ -166,8 +166,12 @@ impl Shared {
             tasks: Mutex::new(Vec::new()),
 
             // AuditDefaults.json: scan_speed / scan_accuracy "normal"
-            mr_request: Mutex::new(Arc::new(webprobe_support::rules::CompiledMrRules::default())),
-            mr_response: Mutex::new(Arc::new(webprobe_support::rules::CompiledMrRules::default())),
+            mr_request: Mutex::new(Arc::new(
+                webprobe_analysis::rules::CompiledMrRules::default(),
+            )),
+            mr_response: Mutex::new(Arc::new(
+                webprobe_analysis::rules::CompiledMrRules::default(),
+            )),
             scope: Mutex::new(ScopeRules::default()),
             ws: WsState::default(),
             listen: ListenState::default(),

@@ -9,7 +9,7 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub speed: ScanSpeed,
-    pub accuracy: webprobe_variations::variations::Accuracy,
+    pub accuracy: webprobe_variations::Accuracy,
 }
 
 /// The base request's own response, fetched once before any check runs.

@@ -9,6 +9,20 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Test builds keep the CA in memory: no test reads or writes the user CA.
+test-ca = []
+
+# Phase 1 crate split: analysis logic (token/entropy analysis, search,
+# match/replace rules, Burp audit checks) extracted from webprobe-support and
+# webprobe-core. Depends only on webprobe-support; nothing here reaches back
+# into webprobe-core or the UI.
 [dependencies]
+webprobe-support = { path = "../support" }
 serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+rand.workspace = true
+# Comparer diff (analysis.rs): same version/features support already used.
 similar = { version = "3.2.1", default-features = false, features = ["std"] }

@@ -324,7 +324,7 @@ pub struct ProjectRule {
 }
 
 impl ProjectRule {
-    pub fn from_rule(kind: &str, rule: &webprobe_support::rules::MrRule) -> Self {
+    pub fn from_rule(kind: &str, rule: &webprobe_analysis::rules::MrRule) -> Self {
         ProjectRule {
             enabled: rule.enabled,
             kind: kind.into(),
@@ -338,13 +338,13 @@ impl ProjectRule {
 
     /// The live rule. A scope of the other side (a hand-edited file) would
     /// never apply in this list, so it falls back to the side's default.
-    pub fn to_rule(&self) -> webprobe_support::rules::MrRule {
+    pub fn to_rule(&self) -> webprobe_analysis::rules::MrRule {
         let request_side = self.kind != "response";
-        let scope = webprobe_support::rules::MrScope::for_side(request_side)
+        let scope = webprobe_analysis::rules::MrScope::for_side(request_side)
             .into_iter()
             .find(|s| s.label() == self.scope)
-            .unwrap_or(webprobe_support::rules::MrScope::default_for(request_side));
-        webprobe_support::rules::MrRule {
+            .unwrap_or(webprobe_analysis::rules::MrScope::default_for(request_side));
+        webprobe_analysis::rules::MrRule {
             enabled: self.enabled,
             match_: self.match_text.clone(),
             replacement: self.replacement.clone(),
@@ -1996,7 +1996,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
 pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
     use std::sync::atomic::Ordering;
     let rules_of = |list: &[ProjectRule], kind: &str| {
-        std::sync::Arc::new(webprobe_support::rules::CompiledMrRules::new(
+        std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(
             list.iter()
                 .filter(|r| r.kind == kind)
                 .map(ProjectRule::to_rule)
@@ -3838,7 +3838,7 @@ mod engine_restore_tests {
 #[cfg(test)]
 mod rule_scope_tests {
     use super::*;
-    use webprobe_support::rules::{MrRule, MrScope};
+    use webprobe_analysis::rules::{MrRule, MrScope};
 
     #[test]
     fn every_rule_type_survives_a_save_and_load() {

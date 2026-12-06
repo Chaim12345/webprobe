@@ -192,9 +192,7 @@ impl Override {
     fn control(self, cx: &ScanCtx) -> Vec<(&'static str, String)> {
         let v = match self {
             Override::Url => cx.entry.path.clone(),
-            Override::Host
-                if cx.settings.accuracy == webprobe_variations::variations::Accuracy::Normal =>
-            {
+            Override::Host if cx.settings.accuracy == webprobe_variations::Accuracy::Normal => {
                 if cx.host_hdr.is_empty() {
                     cx.host.clone()
                 } else {
@@ -407,7 +405,7 @@ impl WebCachePoisoning {
 
     /// burp.Zg0y.ZN for one override family.
     fn run_family(&self, cx: &ScanCtx, kind: Override, base_status: u16) {
-        use webprobe_variations::variations::Accuracy;
+        use webprobe_variations::Accuracy;
         let (scheme, _) = origin_of(cx);
         let key = format!("{scheme}|{}:{}|{}", cx.host, cx.port, kind.label());
         // Zg0y.ZT: one attempt once the host is known to honour the

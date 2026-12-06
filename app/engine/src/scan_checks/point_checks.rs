@@ -182,31 +182,31 @@ impl PointCheck for JwtAttacks {
             };
             rec.send(cx, t, inject_payload(&cx.req, ip, &v).as_bytes())
         };
-        let base = webprobe_variations::variations::fingerprint(&cx.baseline.raw);
+        let base = webprobe_variations::fingerprint(&cx.baseline.raw);
         // Zu4y.Zx: the control token must be told apart from the original.
         let control = webprobe_support::jwt::control_token(&token);
         let Some(control_resp) = send(&control) else {
             cx.progress();
             return;
         };
-        let control_fp = webprobe_variations::variations::fingerprint(&control_resp);
-        if !webprobe_variations::variations::Comparator::new(&base, &control_fp).distinguishable() {
+        let control_fp = webprobe_variations::fingerprint(&control_resp);
+        if !webprobe_variations::Comparator::new(&base, &control_fp).distinguishable() {
             cx.progress();
             return;
         }
         let rounds = cx.settings.accuracy.rounds();
         let accepted = |attack: &str| -> bool {
-            let mut c = webprobe_variations::variations::Comparator::new(&base, &control_fp);
+            let mut c = webprobe_variations::Comparator::new(&base, &control_fp);
             for _ in 0..rounds {
                 let Some(a) = send(attack) else { return false };
-                c.add_a(&webprobe_variations::variations::fingerprint(&a));
+                c.add_a(&webprobe_variations::fingerprint(&a));
                 if !c.distinguishable() {
                     return false;
                 }
                 let Some(o) = send(&token.raw) else {
                     return false;
                 };
-                c.add_a(&webprobe_variations::variations::fingerprint(&o));
+                c.add_a(&webprobe_variations::fingerprint(&o));
                 if !c.distinguishable() {
                     return false;
                 }
@@ -573,17 +573,17 @@ pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
 
 pub fn xpath_boolean_detection(
     baseline: &[u8],
-    accuracy: webprobe_variations::variations::Accuracy,
+    accuracy: webprobe_variations::Accuracy,
     value: &str,
     send: impl Fn(&str) -> Option<Vec<u8>>,
-) -> Option<(String, String, Vec<webprobe_variations::variations::Attr>)> {
+) -> Option<(String, String, Vec<webprobe_variations::Attr>)> {
     let clean_baseline = strip_reflection(baseline, value);
     for (positive, negative) in xpath_boolean_pairs(value) {
         let mut positive_send =
             || send(&positive).map(|response| strip_reflection(&response, &positive));
         let mut negative_send =
             || send(&negative).map(|response| strip_reflection(&response, &negative));
-        if let Some(attributes) = webprobe_variations::variations::differential(
+        if let Some(attributes) = webprobe_variations::differential(
             Some(&clean_baseline),
             accuracy,
             &mut positive_send,

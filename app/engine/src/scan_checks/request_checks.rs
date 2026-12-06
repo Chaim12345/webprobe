@@ -9,10 +9,10 @@ pub const BURP_GROUP: &str = "burp-request";
 /// Host-level probes: TRACE echo and OPTIONS (SCANNER_ACTIVE_CHECKS_SERVER_LEVEL_ISSUES).
 pub const SERVER_GROUP: &str = "server-level";
 
-pub fn origin_of(cx: &ScanCtx) -> (String, webprobe_burp_checks::burp_checks::Origin) {
+pub fn origin_of(cx: &ScanCtx) -> (String, webprobe_analysis::burp_checks::Origin) {
     let scheme = if cx.entry.https { "https" } else { "http" };
     let default_port = if cx.entry.https { 443 } else { 80 };
-    let own = webprobe_burp_checks::burp_checks::Origin::parse(&if cx.port == default_port {
+    let own = webprobe_analysis::burp_checks::Origin::parse(&if cx.port == default_port {
         format!("{scheme}://{}", cx.host)
     } else {
         format!("{scheme}://{}:{}", cx.host, cx.port)
@@ -44,7 +44,7 @@ impl RequestCheck for Cors {
         Some(BURP_GROUP)
     }
     fn run(&self, cx: &ScanCtx) {
-        use webprobe_burp_checks::burp_checks as bc;
+        use webprobe_analysis::burp_checks as bc;
         let (_, own) = origin_of(cx);
         let req = &cx.req;
         let mut issues = Vec::new();
@@ -94,12 +94,12 @@ impl RequestCheck for PathRelativeStyleSheet {
         Some(BURP_GROUP)
     }
     fn run(&self, cx: &ScanCtx) {
-        if let Some((flags, hrefs)) = webprobe_burp_checks::burp_checks::prssi(&cx.baseline.raw) {
+        if let Some((flags, hrefs)) = webprobe_analysis::burp_checks::prssi(&cx.baseline.raw) {
             let mut i = mk(
                 "info",
                 "Path-relative style sheet import",
                 &cx.entry,
-                webprobe_burp_checks::burp_checks::prssi_detail(flags, &hrefs),
+                webprobe_analysis::burp_checks::prssi_detail(flags, &hrefs),
             );
             i.confidence = "Tentative".into();
             cx.report(vec![i.with_evidence(vec![ScanEvidence::new(
@@ -127,7 +127,7 @@ impl RequestCheck for TraceEnabled {
         Some(BURP_GROUP)
     }
     fn run(&self, cx: &ScanCtx) {
-        use webprobe_burp_checks::burp_checks as bc;
+        use webprobe_analysis::burp_checks as bc;
         let (scheme, _) = origin_of(cx);
         let trace_key = format!("trace|{scheme}://{}:{}", cx.host, cx.port);
         if cx.state().openapi_hosts.lock().insert(trace_key) && !cx.stopped() {
@@ -179,7 +179,7 @@ impl RequestCheck for OpenApiDefinition {
         Some(BURP_GROUP)
     }
     fn run(&self, cx: &ScanCtx) {
-        use webprobe_burp_checks::burp_checks as bc;
+        use webprobe_analysis::burp_checks as bc;
         let (scheme, _) = origin_of(cx);
         let thorough = cx.settings.speed >= ScanSpeed::Thorough;
         let key = format!("{scheme}://{}:{}|{}", cx.host, cx.port, thorough);
@@ -249,14 +249,14 @@ pub fn react2shell_hit(status: &str, body: &str) -> bool {
 /// (burp.Zudv / burp.Zebv). One code path; the kind picks the path, the
 /// element and the issue name. Bounded: one GET per host and policy file.
 pub struct CrossDomainPolicy {
-    pub kind: webprobe_burp_checks::burp_checks::CrossDomainKind,
+    pub kind: webprobe_analysis::burp_checks::CrossDomainKind,
 }
 
 impl CrossDomainPolicy {
     fn path(&self) -> &'static str {
         match self.kind {
-            webprobe_burp_checks::burp_checks::CrossDomainKind::Flash => "/crossdomain.xml",
-            webprobe_burp_checks::burp_checks::CrossDomainKind::Silverlight => {
+            webprobe_analysis::burp_checks::CrossDomainKind::Flash => "/crossdomain.xml",
+            webprobe_analysis::burp_checks::CrossDomainKind::Silverlight => {
                 "/clientaccesspolicy.xml"
             }
         }
@@ -266,20 +266,18 @@ impl CrossDomainPolicy {
 impl RequestCheck for CrossDomainPolicy {
     fn id(&self) -> &'static str {
         match self.kind {
-            webprobe_burp_checks::burp_checks::CrossDomainKind::Flash => {
+            webprobe_analysis::burp_checks::CrossDomainKind::Flash => {
                 "active.flash-cross-domain-policy"
             }
-            webprobe_burp_checks::burp_checks::CrossDomainKind::Silverlight => {
+            webprobe_analysis::burp_checks::CrossDomainKind::Silverlight => {
                 "active.silverlight-cross-domain-policy"
             }
         }
     }
     fn issue(&self) -> &'static str {
         match self.kind {
-            webprobe_burp_checks::burp_checks::CrossDomainKind::Flash => {
-                "Flash cross-domain policy"
-            }
-            webprobe_burp_checks::burp_checks::CrossDomainKind::Silverlight => {
+            webprobe_analysis::burp_checks::CrossDomainKind::Flash => "Flash cross-domain policy",
+            webprobe_analysis::burp_checks::CrossDomainKind::Silverlight => {
                 "Silverlight cross-domain policy"
             }
         }
@@ -310,7 +308,7 @@ impl RequestCheck for CrossDomainPolicy {
             return;
         };
         let found =
-            webprobe_burp_checks::burp_checks::crossdomain_findings(&resp, &cx.host, self.kind);
+            webprobe_analysis::burp_checks::crossdomain_findings(&resp, &cx.host, self.kind);
         if found.is_empty() {
             return;
         }

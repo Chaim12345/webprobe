@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start a private X display + D-Bus session + AT-SPI, then launch WebProbe with
-# the MCP automation endpoint (feature `mcp`) so an agent can drive the UI.
+# the MCP automation endpoint (opt-in feature `mcp`: the binary must be built
+# with `cargo build --features mcp`) so an agent can drive the UI.
 #
 #   scripts/uar/up.sh [WEBPROBE_TAB=proxy ...]
 #   source /tmp/uar/env   # to reuse DISPLAY / DBUS_SESSION_BUS_ADDRESS
@@ -54,7 +55,7 @@ if ! curl -s -o /dev/null --max-time 2 http://127.0.0.1:8008/; then
 fi
 
 BIN="${UAR_BIN:-$ROOT/app/target/debug/webprobe}"
-[ -x "$BIN" ] || { echo "missing $BIN (cargo build --features mcp)" >&2; exit 1; }
+[ -x "$BIN" ] || { echo "missing $BIN (the socket is opt-in: cargo build --features mcp)" >&2; exit 1; }
 
 # Scripted runs: no autosave, no recovery prompt, fixed proxy ports.
 pkill -f "$BIN" 2>/dev/null || true

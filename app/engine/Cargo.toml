@@ -16,7 +16,7 @@ test-ca = ["webprobe-support/test-ca"]
 
 [dependencies]
 webprobe-bcheck = { path = "../bcheck" }
-webprobe-burp-checks = { path = "../burp_checks" }
+webprobe-analysis = { path = "../analysis" }
 webprobe-codec = { path = "../codec" }
 webprobe-crawl = { path = "../crawl" }
 webprobe-collab = { path = "../collab" }

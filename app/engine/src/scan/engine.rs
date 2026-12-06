@@ -124,7 +124,7 @@ pub fn start_active_scan_collecting(
 
     let settings = checks::Settings {
         speed: ScanSpeed::from_u8(shared.scan_cfg.speed.load(Ordering::SeqCst)),
-        accuracy: webprobe_variations::variations::Accuracy::from_u8(
+        accuracy: webprobe_variations::Accuracy::from_u8(
             shared.scan_cfg.accuracy.load(Ordering::SeqCst),
         ),
     };
@@ -397,7 +397,7 @@ impl ExperimentalEngine {
             let points = audit_points(&req, &config);
             let settings = checks::Settings {
                 speed: ScanSpeed::from_u8(shared.scan_cfg.speed.load(Ordering::SeqCst)),
-                accuracy: webprobe_variations::variations::Accuracy::from_u8(
+                accuracy: webprobe_variations::Accuracy::from_u8(
                     shared.scan_cfg.accuracy.load(Ordering::SeqCst),
                 ),
             };
@@ -450,12 +450,8 @@ impl ExperimentalEngine {
 /// paths, plus up to three CSRF variants (remove / empty / static token)
 /// when the request qualifies. An estimate; checks advance it as they go.
 pub fn planned_progress(entry: &HistEntry, points: usize, oob: usize) -> usize {
-    let total = points * 16
-        + 1
-        + oob
-        + 5
-        + 8
-        + webprobe_burp_checks::burp_checks::openapi_paths(false).len();
+    let total =
+        points * 16 + 1 + oob + 5 + 8 + webprobe_analysis::burp_checks::openapi_paths(false).len();
     let csrf_parts = util::parse_http(&entry.req_raw);
     let csrf_ct = util::get_header(&csrf_parts.headers, "Content-Type").unwrap_or_default();
     let csrf_body =

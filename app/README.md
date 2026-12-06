@@ -60,7 +60,7 @@ SIGTERM or SIGINT closes the app cleanly: the project is saved and no crash-reco
 
 ## UI automation
 
-A normal build listens for [egui-mcp]. The vendored server and client are in
+A build with `--features mcp` (opt-in; the default build has no socket) listens for [egui-mcp]. The vendored server and client are in
 `../vendor/egui-mcp-{server,client}`. The app publishes its widget tree and accepts:
 
 - clicks and drags;
@@ -68,7 +68,8 @@ A normal build listens for [egui-mcp]. The vendored server and client are in
 - screenshots;
 - frame statistics.
 
-`EGUI_MCP_SOCKET` gives each instance its own socket.
+`EGUI_MCP_SOCKET` gives each instance its own socket. Build it with
+`cargo build --features mcp`.
 
 ## Tests and CI
 

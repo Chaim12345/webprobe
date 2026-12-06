@@ -9,6 +9,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+# Crate split (2026-12-03): Burp's response-variation engine, extracted from
+# webprobe-support so it compiles on its own. Depends only on support (for
+# util::parse_http) and std/flate2; webprobe-core re-exports it as
+# webprobe_core::variations so caller paths are unchanged.
 [dependencies]
-webprobe-support = { path = "../support" }
 flate2.workspace = true
+webprobe-support = { path = "../support" }

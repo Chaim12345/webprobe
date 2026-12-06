@@ -9,6 +9,9 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+# Crate split phase 1: the XSS reflection-context classifier and breakout
+# engine, moved out of webprobe-support unchanged. Depends only on
+# webprobe-support (util) and rand; nothing engine-facing.
 [dependencies]
 webprobe-support = { path = "../support" }
 rand.workspace = true

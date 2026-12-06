@@ -728,7 +728,7 @@ fn file_path_manip_detects_a_file_selector() {
         run_file_path_manip_check(
             "img/logo.png",
             &baseline,
-            webprobe_variations::variations::Accuracy::Normal,
+            webprobe_variations::Accuracy::Normal,
             serve
         )
         .is_some()
@@ -739,7 +739,7 @@ fn file_path_manip_detects_a_file_selector() {
         run_file_path_manip_check(
             "img/logo.png",
             &fixed(""[..].as_ref()).unwrap(),
-            webprobe_variations::variations::Accuracy::Normal,
+            webprobe_variations::Accuracy::Normal,
             fixed
         )
         .is_none()
@@ -911,7 +911,7 @@ fn ldap_check_detects_a_filter_sink() {
         "smith",
         &baseline,
         ScanSpeed::Normal,
-        webprobe_variations::variations::Accuracy::Normal,
+        webprobe_variations::Accuracy::Normal,
         |p| {
             let negs = p.matches("!(").count();
             Some(page(negs % 2 == 0))
@@ -926,7 +926,7 @@ fn ldap_check_detects_a_filter_sink() {
             "smith",
             &baseline,
             ScanSpeed::Normal,
-            webprobe_variations::variations::Accuracy::Normal,
+            webprobe_variations::Accuracy::Normal,
             |_| Some(page(true))
         )
         .is_none()
@@ -1158,7 +1158,7 @@ fn sql_boolean_check_detects_a_quoted_sink() {
         "bob",
         &baseline,
         ScanSpeed::Normal,
-        webprobe_variations::variations::Accuracy::Normal,
+        webprobe_variations::Accuracy::Normal,
         sink,
     )
     .expect("quoted sink must report");
@@ -1169,7 +1169,7 @@ fn sql_boolean_check_detects_a_quoted_sink() {
             "bob",
             &baseline,
             ScanSpeed::Normal,
-            webprobe_variations::variations::Accuracy::Normal,
+            webprobe_variations::Accuracy::Normal,
             |_| Some(page(1))
         )
         .is_none()
@@ -2820,7 +2820,7 @@ fn characterisation_issues(concurrency: usize) -> (Arc<net::Shared>, u16, Vec<Is
         "5",
         &item_base,
         ScanSpeed::Normal,
-        webprobe_variations::variations::Accuracy::from_u8(1),
+        webprobe_variations::Accuracy::from_u8(1),
         |p| {
             send_one(
                 &shared,
@@ -5281,7 +5281,7 @@ fn url_encoded_echo_of_a_boolean_payload_is_not_xpath_injection() {
     let echo_server = |p: &str| Some(page(&encode_query_payload(p)));
     let found = xpath_boolean_detection(
         &page("1"),
-        webprobe_variations::variations::Accuracy::from_u8(1),
+        webprobe_variations::Accuracy::from_u8(1),
         "1",
         echo_server,
     );

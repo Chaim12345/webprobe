@@ -84,7 +84,7 @@ pub fn file_path_variants(value: &str) -> Option<(String, Vec<String>, Vec<Strin
 pub struct FilePathManipHit {
     pub valid: String,
     pub invalid: String,
-    pub attributes: Vec<webprobe_variations::variations::Attr>,
+    pub attributes: Vec<webprobe_variations::Attr>,
 }
 
 /// burp.Zsl1: for a path-like value, the redundant-path variants (same file)
@@ -93,7 +93,7 @@ pub struct FilePathManipHit {
 pub fn run_file_path_manip_check<F: FnMut(&str) -> Option<Vec<u8>>>(
     value: &str,
     baseline: &[u8],
-    accuracy: webprobe_variations::variations::Accuracy,
+    accuracy: webprobe_variations::Accuracy,
     mut send: F,
 ) -> Option<FilePathManipHit> {
     // Only applies to a value that looks like a path (burp.Zsl1 gate).
@@ -103,7 +103,7 @@ pub fn run_file_path_manip_check<F: FnMut(&str) -> Option<Vec<u8>>>(
     let (_, valid, invalid) = file_path_variants(value)?;
     let (vi, ii) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
     let sent = std::cell::RefCell::new(&mut send);
-    let attrs = webprobe_variations::variations::differential(
+    let attrs = webprobe_variations::differential(
         Some(baseline),
         accuracy,
         || {

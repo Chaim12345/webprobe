@@ -66,6 +66,7 @@ cargo test  --offline --manifest-path vendor/egui-mcp-server/Cargo.toml
 cargo install --path vendor/egui-mcp-server --offline --locked --force --root /root/.cargo
 ```
 
+- The app must be built with `--features mcp` (opt-in; the default build opens no socket).
 - It needs `EGUI_MCP_APP_NAME=WebProbe` in the MCP client env; the app-name match is case-insensitive.
 - Every IPC exchange is bounded by `EGUI_MCP_IPC_TIMEOUT_MS` (default 10 000 ms). A timeout or a
   mismatched reply drops the connection and returns a message naming the request, the socket and

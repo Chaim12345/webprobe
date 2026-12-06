@@ -411,11 +411,11 @@ impl RequestCheck for SpoofableClientIp {
         let without = without_header(cx.req.as_bytes(), "X-Forwarded-For");
         let with =
             webprobe_support::util::replace_or_add_header(&without, "X-Forwarded-For", "127.0.0.1");
-        let fp = webprobe_variations::variations::fingerprint;
+        let fp = webprobe_variations::fingerprint;
         let (Some(a0), Some(b0)) = (burp_send(cx, &without), burp_send(cx, &with)) else {
             return;
         };
-        let mut c = webprobe_variations::variations::Comparator::new(&fp(&a0), &fp(&b0));
+        let mut c = webprobe_variations::Comparator::new(&fp(&a0), &fp(&b0));
         c.add_a(&fp(&cx.baseline.raw));
         if !c.distinguishable() {
             return;
@@ -703,11 +703,11 @@ impl RequestCheck for HeaderDependent {
         };
         let base = cx.req.as_bytes().to_vec();
         let changed = webprobe_support::util::replace_or_add_header(&base, header, &swapped);
-        let fp = webprobe_variations::variations::fingerprint;
+        let fp = webprobe_variations::fingerprint;
         let (Some(a0), Some(b0)) = (burp_send(cx, &base), burp_send(cx, &changed)) else {
             return;
         };
-        let mut c = webprobe_variations::variations::Comparator::new(&fp(&a0), &fp(&b0));
+        let mut c = webprobe_variations::Comparator::new(&fp(&a0), &fp(&b0));
         c.add_a(&fp(&cx.baseline.raw));
         if !c.distinguishable() {
             return;
@@ -825,7 +825,7 @@ impl RequestCheck for BackupFile {
             _ => (file, ""),
         };
         let random = rnd_letters(10);
-        let fp = webprobe_variations::variations::fingerprint;
+        let fp = webprobe_variations::fingerprint;
         for (k, name) in backup_names(stem, ext).into_iter().enumerate() {
             if cx.stopped() {
                 return;
@@ -849,7 +849,7 @@ impl RequestCheck for BackupFile {
             // differently; compare with each name's own echo removed.
             let own = |r: &[u8]| fp(&strip_reflection(r, &name));
             let ctl = |r: &[u8]| fp(&strip_reflection(r, &control_name));
-            let mut c = webprobe_variations::variations::Comparator::new(&own(&resp), &ctl(&cresp));
+            let mut c = webprobe_variations::Comparator::new(&own(&resp), &ctl(&cresp));
             if !c.distinguishable() {
                 continue;
             }
@@ -1605,7 +1605,7 @@ impl PointCheck for ReflectedXss {
             let new_req = inject_payload(&cx.req, ip, payload);
             rec.send(cx, payload, new_req.as_bytes())
         };
-        if let Some(hit) = webprobe_xss::xss::run_xss_check(&ip.value, send) {
+        if let Some(hit) = webprobe_xss::run_xss_check(&ip.value, send) {
             cx.report(vec![
                 mk_point(
                     "Cross-site scripting (reflected)",

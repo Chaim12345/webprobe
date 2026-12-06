@@ -126,10 +126,10 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &TlsCertificate,
     &OpenApiDefinition,
     &CrossDomainPolicy {
-        kind: webprobe_burp_checks::burp_checks::CrossDomainKind::Flash,
+        kind: webprobe_analysis::burp_checks::CrossDomainKind::Flash,
     },
     &CrossDomainPolicy {
-        kind: webprobe_burp_checks::burp_checks::CrossDomainKind::Silverlight,
+        kind: webprobe_analysis::burp_checks::CrossDomainKind::Silverlight,
     },
     &CollaboratorEverywhere,
     &ServerTrace,

@@ -217,7 +217,7 @@ where
     let marker = rnd_lower(10);
     send(&format!("{value}{marker}"))?;
     let at = (0..retrievals).find(|&i| retrieve(i).is_some_and(|r| contains(&r, &marker)))?;
-    let hit = webprobe_xss::xss::run_xss_check(value, |p| {
+    let hit = webprobe_xss::run_xss_check(value, |p| {
         send(p)?;
         retrieve(at)
     })?;
@@ -338,7 +338,7 @@ fn scoped_reflections(body: &str, marker: &str) -> Vec<usize> {
         .filter(|&p| {
             in_ranges(p, &scopes)
                 && !in_ranges(p, &nonbind)
-                && csti_context_ok(webprobe_xss::xss::classify(body, p))
+                && csti_context_ok(webprobe_xss::classify(body, p))
         })
         .collect()
 }

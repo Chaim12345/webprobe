@@ -10,7 +10,6 @@ pub use webprobe_bambda::bambda_library;
 pub mod bambda_rows;
 pub mod bambda_scan;
 pub use webprobe_bcheck::bcheck;
-pub use webprobe_burp_checks::burp_checks;
 pub use webprobe_engine::burp_config;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
@@ -46,10 +45,18 @@ pub use webprobe_codec::codec;
 pub use webprobe_codec::decoder_ops;
 pub use webprobe_support::{
     body, charset, compare, diagnostics, hash_list, intercept_rules, jwt, logger, mime, notice,
-    organizer, paths, rules, sandbox, seq_bits, streaming, sync, tls, util,
+    organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
 };
-pub use webprobe_variations::variations;
-pub use webprobe_xss::xss;
+// Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
+// checks live in the webprobe-analysis crate downstream of support.
+// Re-exported so `webprobe_core::<module>` paths are unchanged.
+pub use webprobe_analysis::{burp_checks, rules};
+pub use webprobe_xss as xss;
+// Crate split (2026-12-03): variations is its own crate now (it uses
+// webprobe_support::util, so the re-export shim lives here, not in support,
+// to keep the dependency graph acyclic). `webprobe_core::variations` paths
+// are unchanged.
+pub use webprobe_variations as variations;
 
 pub mod group_exchange;
 pub(crate) mod h2_group;

@@ -231,7 +231,7 @@ fn xpath_boolean_detection_requires_a_repeated_true_false_difference() {
     let baseline = xpath_response("baseline");
     let found = xpath_boolean_detection(
         &baseline,
-        webprobe_variations::variations::Accuracy::Normal,
+        webprobe_variations::Accuracy::Normal,
         "1",
         |payload| {
             let body = if payload.contains("true()") && !payload.contains("not(true())") {
@@ -245,14 +245,14 @@ fn xpath_boolean_detection_requires_a_repeated_true_false_difference() {
     assert!(found.is_some());
     let absent = xpath_boolean_detection(
         &baseline,
-        webprobe_variations::variations::Accuracy::Normal,
+        webprobe_variations::Accuracy::Normal,
         "1",
         |_| Some(xpath_response("same")),
     );
     assert!(absent.is_none());
     let reflected = xpath_boolean_detection(
         &baseline,
-        webprobe_variations::variations::Accuracy::Normal,
+        webprobe_variations::Accuracy::Normal,
         "1",
         |payload| Some(xpath_response(&format!("echo {payload}"))),
     );
@@ -566,7 +566,7 @@ fn every_burp_issue_name_has_a_type() {
         issue_type_id("Active probe: TRACE method enabled (cross-site tracing)"),
         0
     );
-    use webprobe_burp_checks::burp_checks::CorsKind;
+    use webprobe_analysis::burp_checks::CorsKind;
     for k in [
         CorsKind::Generic,
         CorsKind::Arbitrary,

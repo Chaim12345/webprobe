@@ -1012,7 +1012,7 @@ fn openapi(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         .split_once("://")
         .and_then(|(_, r)| r.find('/').map(|i| r[i..].to_string()))
         .unwrap_or_else(|| e.path.clone());
-    if webprobe_burp_checks::burp_checks::openapi_passive(&path, cx.resp) {
+    if webprobe_analysis::burp_checks::openapi_passive(&path, cx.resp) {
         v.push(mk_check(
             CH_OPENAPI_PASSIVE,
             e,

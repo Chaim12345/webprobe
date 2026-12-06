@@ -282,7 +282,7 @@ impl SqlBoolGen {
 pub struct SqlBoolHit {
     pub positive: String,
     pub negative: String,
-    pub attributes: Vec<webprobe_variations::variations::Attr>,
+    pub attributes: Vec<webprobe_variations::Attr>,
 }
 
 /// burp.Zppj.Zi -> ZL(""), ZL("'"), then the numeric pairs (Zppj.Zh).
@@ -295,7 +295,7 @@ pub fn run_sql_boolean_check<F: FnMut(&str) -> Option<Vec<u8>>>(
     value: &str,
     baseline: &[u8],
     speed: ScanSpeed,
-    accuracy: webprobe_variations::variations::Accuracy,
+    accuracy: webprobe_variations::Accuracy,
     mut send: F,
 ) -> Option<SqlBoolHit> {
     let numeric = !value.is_empty() && value.chars().all(|c| c.is_ascii_digit());
@@ -316,7 +316,7 @@ pub fn run_sql_boolean_check<F: FnMut(&str) -> Option<Vec<u8>>>(
                 std::cell::RefCell::new(None::<String>),
                 std::cell::RefCell::new(None::<String>),
             );
-            let attrs = webprobe_variations::variations::differential(
+            let attrs = webprobe_variations::differential(
                 Some(baseline),
                 accuracy,
                 || {
@@ -344,7 +344,7 @@ pub fn run_sql_boolean_check<F: FnMut(&str) -> Option<Vec<u8>>>(
         const T: [&str; 4] = ["(select abs(1))", "(select 1)", "1", "000001"];
         const F: [&str; 4] = ["(select sba(1))", "(seletc 1)", "0", "100000"];
         let (ip, ineg) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
-        let attrs = webprobe_variations::variations::differential(
+        let attrs = webprobe_variations::differential(
             Some(baseline),
             accuracy,
             || {
