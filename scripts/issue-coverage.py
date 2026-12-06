@@ -41,12 +41,12 @@ DYNAMIC = {
         ("scan/issue_types.rs", "type_id: issue_type_id(MANUAL_ISSUE_TYPE)"),
     ],
     "External service interaction (HTTP)": [
-        ("oob.rs", 'format!("External service interaction ({kind})")'),
-        ("collaborator.rs", 'Self::Http => "HTTP"'),
+        ("collab/oob.rs", 'format!("External service interaction ({kind})")'),
+        ("collab/collaborator.rs", 'Self::Http => "HTTP"'),
     ],
     "External service interaction (SMTP)": [
-        ("oob.rs", 'format!("External service interaction ({kind})")'),
-        ("collaborator.rs", 'Self::Smtp => "SMTP"'),
+        ("collab/oob.rs", 'format!("External service interaction ({kind})")'),
+        ("collab/collaborator.rs", 'Self::Smtp => "SMTP"'),
     ],
 }
 STATUSES = ("todo", "decision", "excluded")
@@ -54,7 +54,10 @@ STATUSES = ("todo", "decision", "excluded")
 
 def measure(app):
     core = os.path.join(app, "core", "src")
-    with open(os.path.join(core, "kb_issue_names.txt"), encoding="utf-8") as fh:
+    names = os.path.join(app, "engine", "src", "kb_issue_names.txt")
+    if not os.path.exists(names):
+        names = os.path.join(core, "kb_issue_names.txt")
+    with open(names, encoding="utf-8") as fh:
         names = [line.strip() for line in fh if line.strip()]
     texts = {}
     # Phase 1 crate split: checks may live in any workspace crate, not only

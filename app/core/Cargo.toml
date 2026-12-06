@@ -12,7 +12,7 @@ workspace = true
 [features]
 default = []
 # Test builds keep the CA in memory (forwarded by the desktop crate tests).
-test-ca = ["webprobe-support/test-ca"]
+test-ca = ["webprobe-support/test-ca", "webprobe-engine/test-ca"]
 
 [dependencies]
 # S-04: resolving a <script src> against its page.
@@ -20,9 +20,29 @@ url = "2"
 tracing.workspace = true
 webprobe-analysis = { path = "../analysis" }
 webprobe-support = { path = "../support" }
-webprobe-codec = { path = "../codec" }
+webprobe-crawl = { path = "../crawl" }
 webprobe-variations = { path = "../variations" }
 webprobe-xss = { path = "../xss" }
+webprobe-js-static = { path = "../js_static" }
+webprobe-intruder = { path = "../intruder" }
+webprobe-codec = { path = "../codec" }
+webprobe-engine = { path = "../engine" }
+webprobe-collab = { path = "../collab" }
+webprobe-upstream = { path = "../upstream" }
+webprobe-tls-cert = { path = "../tls_cert" }
+webprobe-setup-page = { path = "../setup_page" }
+webprobe-repeater-run = { path = "../repeater_run" }
+webprobe-rt = { path = "../rt" }
+webprobe-scan-state = { path = "../scan_state" }
+webprobe-session = { path = "../session" }
+webprobe-inspector = { path = "../inspector" }
+webprobe-stored = { path = "../stored" }
+webprobe-bambda = { path = "../bambda" }
+webprobe-ext-process = { path = "../ext_process" }
+webprobe-url-payloads = { path = "../url_payloads" }
+webprobe-bcheck = { path = "../bcheck" }
+webprobe-h2 = { path = "../h2" }
+webprobe-primitives = { path = "../primitives" }
 thiserror = "2"
 # Accept-loop readiness: wake the primary listener on OS readiness instead of
 # a fixed 50 ms sleep (perf: ~318 -> ~2200 conn/s; qa/accept-readiness).
@@ -71,6 +91,11 @@ oxc_ast_visit = "=0.146.0"
 oxc_syntax = "=0.146.0"
 
 [dev-dependencies]
+# Core's own tests call engine's Shared::new(), which picks the in-memory CA
+# only under engine's cfg(test) or test-ca feature; core test builds link the
+# normal engine copy, so enable test-ca here or plain
+# `cargo test -p webprobe-core` would load/create the real user CA.
+webprobe-engine = { path = "../engine", features = ["test-ca"] }
 bolero = "0.13"
 hmac = "0.12"
 md-5 = "0.10"

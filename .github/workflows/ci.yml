@@ -104,7 +104,7 @@ jobs:
         env:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
-        run: cargo test -p webprobe-core --locked ext_host::tests::montoya_ -- --test-threads=1
+        run: cargo test -p webprobe-engine --locked ext_host::tests::montoya_ -- --test-threads=1
       - name: Active Bambda scan check in a real JVM (required)
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
         env:
