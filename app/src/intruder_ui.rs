@@ -21,7 +21,7 @@ use crate::theme;
 /// (generator / processor calls into the sidecar): its result, and the
 /// flag Stop sets so it never starts.
 type Preparing = (
-    std::sync::mpsc::Receiver<Result<Arc<RunState>, String>>,
+    std::sync::mpsc::Receiver<Result<(Arc<RunState>, Vec<PayloadSource>), String>>,
     Arc<std::sync::atomic::AtomicBool>,
 );
 
@@ -575,9 +575,13 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         app.intr.ext_proc.clone(),
     );
     let request = request.to_string();
-    let prepare = move || -> Result<Arc<RunState>, String> {
+    let prepare = move || -> Result<(Arc<RunState>, Vec<PayloadSource>), String> {
         let mut sources = sources;
         webprobe_core::ext_calls::fill_extension_payloads(&shared, &request, &mut sources)?;
+        // The fetched list is what the project saves. expand_runtime below
+        // turns Collaborator sets into plain lists; those stay out of the
+        // saved source (issue #508).
+        let fetched = sources.clone();
         // Collaborator payloads are minted now, from the same pool the
         // scanner draws from; a dry pool fails the attack, it never shrinks it.
         let sources = intruder::expand_runtime(&sources, &|n| {
@@ -588,7 +592,8 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         webprobe_core::ext_calls::apply_extension_processors(
             &shared, &template, &mut specs, &procs,
         )?;
-        run::start(shared, &request, kind, specs, target, settings)
+        let state = run::start(shared, &request, kind, specs, target, settings)?;
+        Ok((state, fetched))
     };
     // Extension calls and Collaborator minting can both wait on a slow
     // supplier: those attacks are prepared on a worker thread, never the UI.
@@ -599,7 +604,9 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         )
     }) || app.intr.ext_proc.iter().any(|p| !p.is_empty());
     if !uses_extension {
-        install_attack(app, prepare()?);
+        let (state, fetched) = prepare()?;
+        intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
+        install_attack(app, state);
         return Ok(());
     }
     let (tx, rx) = std::sync::mpsc::channel();
@@ -610,7 +617,7 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         // Stop before the payloads arrive: the attack never starts.
         let result = prepare();
         if cancelled.load(Ordering::SeqCst) {
-            if let Ok(r) = &result {
+            if let Ok((r, _)) = &result {
                 r.stop.store(true, Ordering::SeqCst);
             }
             return;
@@ -629,8 +636,9 @@ pub fn poll_preparing(app: &mut App) {
         return;
     };
     match rx.try_recv() {
-        Ok(Ok(state)) => {
+        Ok(Ok((state, fetched))) => {
             app.intr.x.preparing = None;
+            intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
             install_attack(app, state);
         }
         Ok(Err(e)) => {

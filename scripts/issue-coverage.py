@@ -25,6 +25,10 @@ mc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mc)
 
 REGISTRIES = {os.path.join("scan_library.rs")}
+# The shared issue vocabulary (name -> flag table, pure data): a name match
+# there is the type being defined, not a check raising it, so it never
+# credits coverage.
+VOCABULARY = {os.path.join("support", "issues.rs")}
 # Types whose name is assembled at run time. Each is covered while every
 # listed fragment is still in the named file (non-test code).
 DYNAMIC = {
@@ -37,12 +41,12 @@ DYNAMIC = {
         ("scan/issue_types.rs", "type_id: issue_type_id(MANUAL_ISSUE_TYPE)"),
     ],
     "External service interaction (HTTP)": [
-        ("oob.rs", 'format!("External service interaction ({kind})")'),
-        ("collaborator.rs", 'Self::Http => "HTTP"'),
+        ("collab/oob.rs", 'format!("External service interaction ({kind})")'),
+        ("collab/collaborator.rs", 'Self::Http => "HTTP"'),
     ],
     "External service interaction (SMTP)": [
-        ("oob.rs", 'format!("External service interaction ({kind})")'),
-        ("collaborator.rs", 'Self::Smtp => "SMTP"'),
+        ("collab/oob.rs", 'format!("External service interaction ({kind})")'),
+        ("collab/collaborator.rs", 'Self::Smtp => "SMTP"'),
     ],
 }
 STATUSES = ("todo", "decision", "excluded")
@@ -50,16 +54,32 @@ STATUSES = ("todo", "decision", "excluded")
 
 def measure(app):
     core = os.path.join(app, "core", "src")
-    with open(os.path.join(core, "kb_issue_names.txt"), encoding="utf-8") as fh:
+    names = os.path.join(app, "engine", "src", "kb_issue_names.txt")
+    if not os.path.exists(names):
+        names = os.path.join(core, "kb_issue_names.txt")
+    with open(names, encoding="utf-8") as fh:
         names = [line.strip() for line in fh if line.strip()]
     texts = {}
-    for dirpath, _, files in os.walk(core):
-        for f in sorted(files):
-            path = os.path.join(dirpath, f)
-            rel = os.path.relpath(path, core)
-            if f.endswith(".rs") and not mc.is_test_file(f) and rel not in REGISTRIES:
-                with open(path, encoding="utf-8") as fh:
-                    texts[rel] = mc.strip_tests(fh.read())
+    # Phase 1 crate split: checks may live in any workspace crate, not only
+    # webprobe-core. Walk every app/*/src; non-core paths are prefixed with
+    # the crate dir so they never collide with a core file of the same name.
+    roots = [(core, "")]
+    roots += sorted(
+        (os.path.join(app, d, "src"), d + "/")
+        for d in os.listdir(app)
+        if d != "core" and os.path.isdir(os.path.join(app, d, "src"))
+    )
+    for root, prefix in roots:
+        for dirpath, _, files in os.walk(root):
+            for f in sorted(files):
+                path = os.path.join(dirpath, f)
+                rel = os.path.relpath(path, root)
+                if f.endswith(".rs") and not mc.is_test_file(f) and rel not in REGISTRIES:
+                    key = prefix + rel
+                    if key in VOCABULARY:
+                        continue
+                    with open(path, encoding="utf-8") as fh:
+                        texts[key] = mc.strip_tests(fh.read())
     blob = "\n".join(texts.values())
 
     def covered(name):

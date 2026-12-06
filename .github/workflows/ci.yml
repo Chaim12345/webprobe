@@ -15,9 +15,8 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# app/.cargo/config.toml pins a machine-local rustc, sccache and ld.lld-22.
-# These overrides make the repo build on a fresh runner. (An empty
-# RUSTFLAGS replaces the linker flags from that file.)
+# Pin the runner to the plain toolchain and linker even when a developer's
+# environment file is present (see scripts/fast-build-env.sh, opt-in locally).
 env:
   # CI builds each commit once: incremental state only adds to the cache.
   CARGO_INCREMENTAL: "0"
@@ -76,15 +75,13 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component clippy && rustup default ${{ matrix.toolchain }}
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/target
-          key: cargo-${{ runner.os }}-${{ matrix.toolchain }}-${{ hashFiles('app/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-${{ matrix.toolchain }}-
+          workspaces: app
+          # Long-lived branches save the cache; pull requests restore the one
+          # their base branch saved (a PR-only cache cannot warm another PR).
+          save-if: ${{ github.event_name == 'push' }}
       # Clippy type-checks everything it lints, so no separate cargo check
       # runs first. Zero-warning policy (issue #33): clippy is blocking.
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ${{ matrix.clippy_extra }}
@@ -107,7 +104,7 @@ jobs:
         env:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
-        run: cargo test -p webprobe-core --locked ext_host::tests::montoya_ -- --test-threads=1
+        run: cargo test -p webprobe-engine --locked ext_host::tests::montoya_ -- --test-threads=1
       - name: Active Bambda scan check in a real JVM (required)
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
         env:
@@ -147,21 +144,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
-      - name: Identify Rust cache toolchain
-        id: rust-cache-toolchain
-        run: echo "fingerprint=$(rustc -vV | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Cache Bambda Rust dependencies
-        uses: actions/cache@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/target
-          key: bambda-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-cache-toolchain.outputs.fingerprint }}-${{ hashFiles('app/Cargo.lock', '**/Cargo.toml', '**/.cargo/config.toml') }}
-          restore-keys: |
-            bambda-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-cache-toolchain.outputs.fingerprint }}-
-            cargo-${{ runner.os }}-stable-${{ hashFiles('app/Cargo.lock') }}
-            cargo-${{ runner.os }}-stable-
+          workspaces: app
+          # Long-lived branches save the cache; pull requests restore the one
+          # their base branch saved (a PR-only cache cannot warm another PR).
+          save-if: ${{ github.event_name == 'push' }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

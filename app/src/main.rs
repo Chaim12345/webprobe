@@ -39,6 +39,7 @@ use webprobe_core::collaborator;
 use webprobe_core::compare;
 use webprobe_core::cookie_jar;
 use webprobe_core::crawl;
+mod collab_runtime;
 mod collaborator_ui;
 use webprobe_core::decoder_ops;
 mod discovery;
@@ -46,9 +47,9 @@ mod engagement;
 mod ext_menu;
 use webprobe_core::ext_host;
 mod feedback;
-mod gl_env;
 use webprobe_core::interactsh;
 use webprobe_core::intercept_rules;
+use webprobe_glenv as gl_env;
 mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
@@ -63,11 +64,11 @@ mod msgpane;
 use webprobe_core::net;
 use webprobe_core::notice;
 mod onboarding;
+pub(crate) use webprobe_browser as browser_launch;
 use webprobe_core::organizer;
 use webprobe_core::project;
 use webprobe_core::project_files;
 use webprobe_core::rest_api;
-mod browser_launch;
 mod extensions_ui;
 mod project_io;
 mod project_start;
@@ -128,8 +129,8 @@ pub struct App {
     pub proxy_sub: usize,
     /// Whether the engine's wake-up calls point at this window yet.
     pub waker_installed: bool,
-    /// UI automation hook. Present in a normal build; a no-op only when the
-    /// `mcp` default feature was turned off.
+    /// UI automation hook. Live only in a build with the opt-in `mcp` feature
+    /// (QA/CI); a no-op in the default build, and idle during `cargo test`.
     pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
@@ -142,7 +143,7 @@ pub struct App {
     pub event_log_table: table::TableState,
     pub scope_only: bool,
     pub comparer_state: analysis::ComparerState,
-    pub collab_state: collaborator::CollaboratorState,
+    pub collab_state: collab_runtime::SharedCollaborator,
     pub macro_name: String,
     pub macro_request: String,
     /// Repeater/intercept/WebSockets state (E-02..E-06, P-06, B-09).
@@ -209,26 +210,6 @@ type HistRow = (
 );
 
 impl App {
-    /// While a scan off the UI thread asks for them, keep a stock of
-    /// Collaborator payloads in the engine's pool.
-    fn refill_oob_pool(&mut self) {
-        if !self.shared.oob.is_wanted() {
-            return;
-        }
-        let collab = &mut self.collab_state;
-        self.shared.oob.refill(200, 500, || {
-            let p = collab.generate_payload();
-            (p.token, p.dns_name)
-        });
-    }
-
-    /// Raise the issues proved by Collaborator interactions, every frame
-    /// whatever view is open (it used to run only while the Scanner or
-    /// Dashboard was visible). The matching itself lives in the engine.
-    fn match_oob(&mut self) {
-        scan::match_new_interactions(&self.shared, &self.collab_state);
-    }
-
     /// Mirror proxy history into the Logger, once per history id.
     ///
     /// Rows are copied out under the history lock, the lock is dropped, and
@@ -426,13 +407,17 @@ impl eframe::App for App {
         project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
+        for text in crate::ext_menu::drain_status() {
+            feedback::toast(feedback::Level::Info, text);
+        }
         feedback::drain(&mut self.shell.toasts);
         self.shell.toasts.tick(std::time::Instant::now());
         // Mirror new proxy traffic before drawing, so the Logger view and the
         // history table show the same frame's entries.
         self.sync_logger();
-        self.refill_oob_pool();
-        self.match_oob();
+        // Collaborator refill and interaction matching run on the
+        // collaborator-pump thread, not here. A minimized window does not
+        // repaint, and a scan would otherwise skip its out-of-band probes.
         ui::show(self, ui);
         self.shell.toasts.show(ctx);
         // After the UI: frame-time stats cover the whole build, highlights
@@ -580,6 +565,16 @@ pub fn send_internal_probe(port: u16, request: &[u8]) -> Vec<u8> {
     out
 }
 
+/// RGBA byte count for a GL viewport grab. `None` when `w` or `h` is not
+/// positive, or when `w * h * 4` does not fit in `usize`: a minimized window
+/// reports a zero or negative size, and casting that to `usize` would wrap.
+fn gl_grab(w: i32, h: i32) -> Option<usize> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    (w as usize).checked_mul(h as usize)?.checked_mul(4)
+}
+
 fn schedule_grab(
     ctx: &egui::Context,
     path: &std::path::Path,
@@ -598,9 +593,14 @@ fn schedule_grab(
         let ppp = info.pixels_per_point;
         let w = ((info.viewport.width()) * ppp).round() as i32;
         let h = ((info.viewport.height()) * ppp).round() as i32;
+        let Some(nbytes) = gl_grab(w, h) else {
+            *done.lock() = false;
+            return;
+        };
+        let stride = nbytes / h as usize;
         let ok = unsafe {
             gl.flush();
-            let mut pixels = vec![0u8; w as usize * h as usize * 4];
+            let mut pixels = vec![0u8; nbytes];
             gl.read_pixels(
                 0,
                 0,
@@ -611,7 +611,6 @@ fn schedule_grab(
                 eframe::glow::PixelPackData::Slice(Some(&mut pixels)),
             );
             // flip rows (GL reads bottom-up) and force opaque alpha if the surface has none
-            let stride = w as usize * 4;
             let mut flipped = pixels.clone();
             for y in 0..h as usize {
                 let (dst, src) = (y * stride, (h as usize - 1 - y) * stride);
@@ -643,6 +642,7 @@ impl App {
     /// an `App` the same way.
     pub fn new(shared: Arc<net::Shared>) -> Self {
         let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
+        let collab_state = collab_runtime::SharedCollaborator::start(Arc::clone(&shared));
         App {
             bambdas: bambda_ui::State::default(),
             shared,
@@ -657,7 +657,7 @@ impl App {
             // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
             // highlight can be inspected without a pointer.
             waker_installed: false,
-            mcp: mcp_hook::Mcp::start(),
+            mcp: mcp_hook::Mcp::for_app(),
             // Proxy history opens newest-first, like Burp's HTTP history.
             ai: ai::AiChat::default(),
             browser_url: None,
@@ -670,7 +670,7 @@ impl App {
             // Burp starts with no Intruder request (its "To get started" state).
             scope_only: false,
             comparer_state: analysis::ComparerState::default(),
-            collab_state: collaborator::CollaboratorState::new(),
+            collab_state,
             macro_name: "Macro 1".to_string(),
             // Empty: a prefilled example host would get real traffic from Test macro.
             macro_request: String::new(),
@@ -1003,13 +1003,6 @@ fn main() {
         }
     }
     *webprobe_core::burp_config::api_state(&shared).config.lock() = api;
-    let mut collab_state = collaborator::CollaboratorState::new();
-    if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")
-        .ok()
-        .and_then(|v| v.trim().parse::<u16>().ok())
-    {
-        collab_state.http.port = p;
-    }
     // Test hook: seed synthetic history, e.g. WEBPROBE_SEED_HISTORY=10000.
     // Used by the performance checks (N-02) and by screenshot runs that need a
     // populated table without network access.
@@ -1088,7 +1081,9 @@ fn main() {
         }
     }
     load_startup_extensions(&shared, disable_extensions, |k| std::env::var(k).ok());
-    // This front end refills the Collaborator payload pool (refill_oob_pool).
+    // The desktop Collaborator pump (started with App) is the payload
+    // supplier. Mark it before the window exists so a scan at startup waits
+    // for the pool instead of skipping out-of-band probes.
     shared.oob.set_supplier(true);
     net::start_proxy(shared.clone());
 
@@ -1172,12 +1167,17 @@ fn main() {
         sel: 0,
     };
     let mut app = App::new(shared);
+    if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+    {
+        app.collab_state.lock().http.port = p;
+    }
     app.tab = tab;
     app.shell.palette = palette;
     app.shell.settings_open = settings_open;
     app.shell.settings_help = settings_help;
     app.proj.path = project_path;
-    app.collab_state = collab_state;
     app.port_txt = port_txt;
     app.diag.screenshot = screenshot;
 
@@ -1273,6 +1273,29 @@ mod ar09_binary_tool_state_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_app_new_skips_hook_during_tests() {
+        let app = App::new(net::Shared::in_memory());
+        assert!(
+            !app.mcp.is_running(),
+            "App::new under cfg(test) must not bind the egui-mcp socket"
+        );
+    }
+
+    #[test]
+    fn gl_grab_rejects_non_positive_and_overflowing_viewports() {
+        assert_eq!(super::gl_grab(0, 10), None);
+        assert_eq!(super::gl_grab(10, 0), None);
+        assert_eq!(super::gl_grab(-1, 8), None);
+        assert_eq!(super::gl_grab(8, -3), None);
+        assert_eq!(super::gl_grab(1, 1), Some(4));
+        assert_eq!(super::gl_grab(2, 3), Some(24));
+        let widest = (i32::MAX as usize)
+            .checked_mul(i32::MAX as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        assert_eq!(super::gl_grab(i32::MAX, i32::MAX), widest);
+    }
 
     #[test]
     fn explicit_project_skips_startup_chooser() {

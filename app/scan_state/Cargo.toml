@@ -1,0 +1,15 @@
+[package]
+name = "webprobe-scan-state"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-js-static = { path = "../js_static" }
+webprobe-support = { path = "../support" }
+time.workspace = true

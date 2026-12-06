@@ -256,7 +256,9 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         }
         SettingsPane::Collaborator => {
             title(ui, "Collaborator");
-            crate::collaborator_ui::settings_panel(&mut app.collab_state, ui, &app.shared);
+            let shared = &app.shared;
+            let mut state = app.collab_state.lock();
+            crate::collaborator_ui::settings_panel(&mut state, ui, shared);
         }
         SettingsPane::Tasks => {
             title(ui, "Tasks");

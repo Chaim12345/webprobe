@@ -7,6 +7,7 @@ use crate::net;
 /// scheme default.
 pub(crate) use crate::net::history_host;
 use crate::scan;
+use crate::tab_order::{TabDrop, tab_drop_index};
 use crate::table;
 use crate::theme::{self, c};
 use crate::util;
@@ -97,6 +98,36 @@ pub fn tab_names() -> Vec<&'static str> {
 const UTILITIES_WIDTH: f32 = 290.0;
 /// Width of the "»" button that holds the tabs that did not fit.
 const OVERFLOW_WIDTH: f32 = 34.0;
+
+/// Orange line on the left or right edge of a tab in the horizontal strip.
+fn tab_drop_line(ui: &egui::Ui, rect: egui::Rect, from: usize, to: usize) {
+    let x = if to > from { rect.right() } else { rect.left() };
+    ui.painter().vline(
+        x,
+        rect.y_range(),
+        egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
+    );
+}
+
+/// Orange line on the top or bottom edge of a row in the vertical "»" menu.
+fn tab_drop_hline(ui: &egui::Ui, rect: egui::Rect, from: usize, to: usize) {
+    let y = if to > from { rect.bottom() } else { rect.top() };
+    // The open menu fades in, which would tint this marker. The tab strip's
+    // line is solid orange, so this one is too.
+    let mut painter = ui.painter().clone();
+    painter.set_opacity(1.0);
+    painter.hline(
+        rect.x_range(),
+        y,
+        egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
+    );
+}
+
+/// Where the pointer is for a tool-tab drop. On release, `hover_pos` can be
+/// empty while `interact_pos` still holds the point.
+fn tab_drag_pointer(ui: &egui::Ui) -> Option<egui::Pos2> {
+    ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()))
+}
 
 /// How many of the tabs, with these widths, fit in `room`. When not all do,
 /// the "»" button's width comes out of the room first.
@@ -409,49 +440,76 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.tab = *tab;
                     }
                 }
-                // Drop on another tab's slot: a line marks where it lands.
-                if let Some(from) = app.shell.tab_order.drag_from {
-                    let pointer = ui.input(|i| i.pointer.hover_pos());
-                    let target = pointer
-                        .and_then(|p| rects.iter().position(|r| r.x_range().contains(p.x)))
-                        .filter(|t| *t != from);
-                    if let Some(t) = target {
-                        let r = rects[t];
-                        let x = if t > from { r.right() } else { r.left() };
-                        ui.painter().vline(
-                            x,
-                            r.y_range(),
-                            egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
-                        );
-                    }
-                    if ui.input(|i| i.pointer.any_released()) {
-                        app.shell.tab_order.drag_from = None;
-                        if let Some(t) = target
-                            && app.shell.tab_order.move_tab(from, t)
-                        {
-                            app.shell.tab_order.save(&tab_names());
-                        }
-                    }
-                }
+                let mut overflow_rect: Option<egui::Rect> = None;
+                let mut overflow_rows: Vec<(usize, egui::Rect)> = Vec::new();
+                let mut menu_rect: Option<egui::Rect> = None;
                 if shown < ordered.len() {
                     let hidden_selected = ordered[shown..].iter().any(|(_, t)| app.tab == *t);
+                    let drag_from = app.shell.tab_order.drag_from;
+                    let pointer = tab_drag_pointer(ui);
                     let more = ui
-                        .menu_button(
+                        .add(egui::Button::new(
                             RichText::new("\u{bb}")
                                 .size(15.0)
                                 .strong()
                                 .color(theme::ink()),
-                            |ui| {
-                                for (name, tab) in &ordered[shown..] {
-                                    if ui.selectable_label(app.tab == *tab, *name).clicked() {
-                                        app.tab = *tab;
-                                        ui.close();
-                                    }
-                                }
-                            },
-                        )
-                        .response
+                        ))
                         .on_hover_text("More tools");
+                    // menu_button opens only on click, and a drag starts with a
+                    // press outside the popup, which closes it. While the pointer
+                    // is on "»" or inside the menu, keep the popup open so a row
+                    // can be the drop target.
+                    let popup_id = egui::Popup::default_response_id(&more);
+                    let menu_memory = more.id.with("overflow_drag_menu");
+                    let last_menu = ui.ctx().data(|d| d.get_temp::<egui::Rect>(menu_memory));
+                    let over_button = pointer.is_some_and(|p| more.rect.contains(p));
+                    let over_menu =
+                        pointer.is_some_and(|p| last_menu.is_some_and(|rect| rect.contains(p)));
+                    let hold_open = drag_from.is_some() && (over_button || over_menu);
+                    if hold_open {
+                        egui::Popup::open_id(ui.ctx(), popup_id);
+                    } else if drag_from.is_some() {
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                    }
+                    let mut popup = egui::Popup::menu(&more);
+                    if hold_open {
+                        // `.open(true)` ignores the click-outside close for this frame.
+                        popup = popup.open(true);
+                    }
+                    let _ = popup.show(|ui| {
+                        for (offset, (name, tab)) in ordered[shown..].iter().enumerate() {
+                            let index = shown + offset;
+                            let resp = ui.selectable_label(app.tab == *tab, *name);
+                            // A row in the open menu is a drop target at
+                            // its index in the full ordered list.
+                            if let Some(from) = drag_from {
+                                overflow_rows.push((index, resp.rect));
+                                if pointer.is_some_and(|p| resp.rect.contains(p))
+                                    && let Some(to) = tab_drop_index(
+                                        from,
+                                        TabDrop::Slot(index),
+                                        shown,
+                                        ordered.len(),
+                                    )
+                                {
+                                    tab_drop_hline(ui, resp.rect, from, to);
+                                }
+                            }
+                            if resp.clicked() {
+                                app.tab = *tab;
+                                ui.close();
+                            }
+                        }
+                        menu_rect = Some(ui.min_rect());
+                    });
+                    if let Some(rect) = menu_rect {
+                        // The union covers the gap between the button and the rows.
+                        let union = rect.union(more.rect);
+                        ui.ctx().data_mut(|d| d.insert_temp(menu_memory, union));
+                    } else {
+                        ui.ctx().data_mut(|d| d.remove::<egui::Rect>(menu_memory));
+                    }
+                    overflow_rect = Some(more.rect);
                     if hidden_selected {
                         let rect = more.rect;
                         ui.painter().line_segment(
@@ -461,6 +519,57 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             ],
                             egui::Stroke::new(3.0, c(theme::ORANGE_1)),
                         );
+                    }
+                }
+                // Drop on a visible tab, on the "»" button (first overflow
+                // slot), or on a row of the open "»" menu.
+                if let Some(from) = app.shell.tab_order.drag_from {
+                    let pointer = tab_drag_pointer(ui);
+                    let on_row = pointer.and_then(|p| {
+                        overflow_rows
+                            .iter()
+                            .find(|(_, rect)| rect.contains(p))
+                            .map(|(index, _)| *index)
+                    });
+                    let on_button =
+                        pointer.is_some_and(|p| overflow_rect.is_some_and(|rect| rect.contains(p)));
+                    let in_menu =
+                        pointer.is_some_and(|p| menu_rect.is_some_and(|rect| rect.contains(p)));
+                    // The tab's own rect. Matching x alone also hits the tool
+                    // pane under that tab, and a release there would reorder.
+                    let on_visible = if in_menu {
+                        None
+                    } else {
+                        pointer.and_then(|p| rects.iter().position(|rect| rect.contains(p)))
+                    };
+                    let drop_on = if let Some(index) = on_row {
+                        Some(TabDrop::Slot(index))
+                    } else if on_button {
+                        Some(TabDrop::OverflowButton)
+                    } else {
+                        on_visible.map(TabDrop::Slot)
+                    };
+                    let landed = drop_on.and_then(|drop_on| {
+                        tab_drop_index(from, drop_on, shown, ordered.len()).map(|to| (drop_on, to))
+                    });
+                    if let Some((drop_on, to)) = landed {
+                        let rect = match drop_on {
+                            TabDrop::OverflowButton => overflow_rect,
+                            TabDrop::Slot(index) if index < rects.len() => Some(rects[index]),
+                            // The menu row draws its own line, on the menu layer.
+                            TabDrop::Slot(_) => None,
+                        };
+                        if let Some(rect) = rect {
+                            tab_drop_line(ui, rect, from, to);
+                        }
+                    }
+                    if ui.input(|i| i.pointer.any_released()) {
+                        app.shell.tab_order.drag_from = None;
+                        if let Some((_, to)) = landed
+                            && app.shell.tab_order.move_tab(from, to)
+                        {
+                            app.shell.tab_order.save(&tab_names());
+                        }
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -666,7 +775,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Tab::Decoder => decoder(app, ui),
             Tab::Search => crate::tools::search(app, ui),
             Tab::Collaborator => {
-                crate::collaborator_ui::show(&mut app.collab_state, ui, &app.shared)
+                let shared = &app.shared;
+                let mut state = app.collab_state.lock();
+                crate::collaborator_ui::show(&mut state, ui, shared)
             }
             Tab::Extensions => crate::extensions_ui::extensions(app, ui),
             Tab::BurpAi => burp_ai(app, ui),
