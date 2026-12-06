@@ -216,6 +216,14 @@ struct CrawlTable {
 #[derive(Clone, Default)]
 struct ExtensionCrawls(std::sync::Arc<webprobe_support::sync::Mutex<CrawlTable>>);
 
+/// Why an extension send produced no response. The host-link sender maps
+/// it to the wire's error string at the `HostSend` boundary.
+#[derive(Debug, thiserror::Error)]
+enum SendError {
+    #[error("{0}")]
+    NoResponse(String),
+}
+
 /// Send one extension request honoring the send options passed with it
 /// (`ext_host::SendOpts`): HTTP mode and SNI as scopes, redirects followed
 /// per mode (max 10 hops).
@@ -224,7 +232,7 @@ fn send_with_opts(
     svc: &webprobe_support::ext::HttpService,
     req: &[u8],
     opts: Option<&SendOpts>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, SendError> {
     let opts = opts.cloned().unwrap_or_default();
     let _h2 = opts.mode.map(crate::net::http2_scope);
     let _sni = crate::net::sni_scope_opt(opts.sni.clone());
@@ -240,9 +248,9 @@ fn send_with_opts(
         } else {
             crate::net::send_raw(shared, &svc_cur.host, svc_cur.port, &body)
         };
-        let resp = up
-            .resp
-            .ok_or_else(|| up.error.unwrap_or_else(|| "no response".into()))?;
+        let resp = up.resp.ok_or_else(|| {
+            SendError::NoResponse(up.error.unwrap_or_else(|| "no response".to_string()))
+        })?;
         let Some((next_svc, next_req)) =
             redirect_next(shared, svc, &svc_cur, &body, &resp, opts.redirect)
         else {
@@ -520,7 +528,7 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
     std::sync::Arc::new(crate::ext_host::HostLink {
         send: Box::new(move |svc, req, opts| {
             let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
-            send_with_opts(&shared, svc, req, opts)
+            send_with_opts(&shared, svc, req, opts).map_err(|e| e.to_string())
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
