@@ -9,7 +9,7 @@
     "shared_fields": 0,
     "test_ca_default_shared": 0,
     "thread_locals": 4,
-    "thread_sleeps": 6,
+    "thread_sleeps": 5,
     "thread_spawns": 0
   }
 }

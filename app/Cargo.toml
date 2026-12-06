@@ -13,6 +13,7 @@ workspace = true
 tracing.workspace = true
 # SIGTERM / SIGINT close the window cleanly (project saved, no crash prompt).
 signal-hook.workspace = true
+webprobe-browser = { path = "browser" }
 webprobe-core = { path = "core" }
 webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
@@ -85,6 +86,7 @@ members = [
     "analysis",
     "bambda",
     "bcheck",
+    "browser",
     "codec",
     "collab",
     "core",

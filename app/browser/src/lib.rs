@@ -109,9 +109,13 @@ fn browser_profile(port: u16) -> std::path::PathBuf {
 
 /// Close the browsers WebProbe opened (whole process trees). Burp's browser
 /// closes when Burp exits; leaving them would keep tens of processes running.
-pub fn close_launched_browsers(shared: &crate::net::Shared) {
+pub fn close_launched_browsers(shared: &webprobe_core::net::Shared) {
     for (pid, profile) in shared.browsers.lock().drain(..) {
-        crate::util::kill_process_tree(pid, Some(&profile), std::time::Duration::from_secs(2));
+        webprobe_core::util::kill_process_tree(
+            pid,
+            Some(&profile),
+            std::time::Duration::from_secs(2),
+        );
     }
 }
 
@@ -278,9 +282,9 @@ fn browser_args(port: u16, root: bool) -> Vec<String> {
 /// tried; a quick clean exit means the window opened in this proxy's running
 /// instance.
 pub fn launch_preconfigured_browser(
-    shared: &std::sync::Arc<crate::net::Shared>,
+    shared: &std::sync::Arc<webprobe_core::net::Shared>,
 ) -> Result<String, String> {
-    let port = crate::net::browser_listener(shared)?;
+    let port = webprobe_core::net::browser_listener(shared)?;
     clear_old_profiles(port);
     let args = browser_args(port, running_as_root());
     let profile = browser_profile(port);
@@ -296,7 +300,7 @@ pub fn launch_preconfigured_browser(
     for name in browser_candidates() {
         let log = std::fs::File::create(&log_path).ok();
         let mut cmd = std::process::Command::new(&name);
-        crate::util::own_process_group(&mut cmd);
+        webprobe_core::util::own_process_group(&mut cmd);
         cmd.args(&args).stdout(std::process::Stdio::null());
         if let Some(h) = &home {
             // The X server cookie is found through HOME by default; keep it.
