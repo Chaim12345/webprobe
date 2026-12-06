@@ -227,7 +227,8 @@ impl Drop for ToolScope {
 
 /// What a sending thread carries in thread-locals: the tool its requests
 /// are logged and session-handled under, the HTTP/2 choice, an SNI
-/// override, and whether session handling is suspended. A worker thread
+/// override, whether session handling is suspended, and the port of the
+/// listener its connection arrived on. A worker thread
 /// starts with none of it, so work handed to one sends as "no tool" unless
 /// the context is captured where the work is handed over and installed
 /// where it runs (AR-04: the first, explicit form of the send context).
@@ -237,6 +238,7 @@ pub struct SendContext {
     http2: Option<Http2Choice>,
     sni: Option<String>,
     in_session: bool,
+    listener_port: Option<u16>,
 }
 
 impl SendContext {
@@ -247,6 +249,7 @@ impl SendContext {
             http2: H2_CHOICE.with(|c| c.get()),
             sni: super::sni::sni_override(),
             in_session: IN_SESSION.with(|s| s.get()),
+            listener_port: LISTENER_PORT.with(|p| p.get()),
         }
     }
 
@@ -258,6 +261,9 @@ impl SendContext {
             _http2: Http2Scope(H2_CHOICE.with(|c| c.replace(self.http2))),
             _sni: super::sni::sni_scope_opt(self.sni.clone()),
             in_session: IN_SESSION.with(|s| s.replace(self.in_session)),
+            _listener_port: ListenerPortScope(
+                LISTENER_PORT.with(|p| p.replace(self.listener_port)),
+            ),
         }
     }
 }
@@ -268,6 +274,16 @@ pub struct SendContextGuard {
     _http2: Http2Scope,
     _sni: super::sni::SniScope,
     in_session: bool,
+    _listener_port: ListenerPortScope,
+}
+
+/// Restores the thread's previous listener port when dropped.
+struct ListenerPortScope(Option<u16>);
+
+impl Drop for ListenerPortScope {
+    fn drop(&mut self) {
+        LISTENER_PORT.with(|p| p.set(self.0));
+    }
 }
 
 impl Drop for SendContextGuard {
