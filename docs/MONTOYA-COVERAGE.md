@@ -13,7 +13,7 @@ so WebProbe does not ship it.
 |---|---|---|
 | ai | partial | `isEnabled` returns false; `prompt` unsupported |
 | bambda | unsupported | |
-| burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener, the HTTP/2 switch and HTTP/1 keep-alive (other paths come back empty); `importProjectOptionsFromJson` applies the HTTP/2 switch and HTTP/1 keep-alive only, read at the top level or under `project_options`: a proxy listener change (an extension would rebind the proxy) and every other setting are reported in the event log and left alone, and text that is not JSON throws; import of user options and `shutdown` are unsupported; setting the task engine state is recorded only |
+| burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener, the HTTP/2 switch and HTTP/1 keep-alive (other paths come back empty); `importProjectOptionsFromJson` applies the HTTP/2 switch and HTTP/1 keep-alive only, read at the top level or under `project_options`: a proxy listener change (an extension would rebind the proxy) and every other setting are reported in the event log and left alone, and text that is not JSON throws; import of user options is bridged with extension-boundary hardening (REST API keys redacted on export, only the API port accepted on import from an extension), and `shutdown` is unsupported; setting the task engine state is recorded only |
 | collaborator | full | custom-data payloads |
 | comparer | full | |
 | decoder | full | |
