@@ -1816,7 +1816,7 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let shared = crate::net::Shared::new();
+        let shared = crate::net::Shared::in_memory();
         let before = crate::scan_config::shared_config(&shared)
             .lock()
             .bchecks
