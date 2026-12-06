@@ -183,6 +183,184 @@ final class Bridge {
         return o.as(burp.api.montoya.proxy.Proxy.class);
     }
 
+
+    // ------------------------------------------------------------ http() request options + execution engine (R-20)
+
+    /** RequestOptions state: what sendRequest(req, options) adds over the
+     *  plain overload. connectionId is accepted and logged (this sender
+     *  pools by route, it does not pin connections); upstream TLS
+     *  verification is always on here; the response timeout is carried to
+     *  the sender, whose own read deadlines still govern (logged if set). */
+    static final class ReqOpts {
+        burp.api.montoya.http.HttpMode mode;
+        String connectionId;
+        boolean upstreamTls;
+        burp.api.montoya.http.RedirectionMode redirect;
+        String sni;
+        long timeoutMs = -1;
+
+        ReqOpts copy() {
+            ReqOpts o = new ReqOpts();
+            o.mode = mode; o.connectionId = connectionId; o.upstreamTls = upstreamTls;
+            o.redirect = redirect; o.sni = sni; o.timeoutMs = timeoutMs;
+            return o;
+        }
+    }
+
+    static ReqOpts optsOf(Object options) {
+        Object s = Api.stateOf(options);
+        return s instanceof ReqOpts r ? r : new ReqOpts();
+    }
+
+    static ReqOpts modeOpts(burp.api.montoya.http.HttpMode m) {
+        ReqOpts o = new ReqOpts();
+        o.mode = m;
+        return o;
+    }
+
+    static Object requestOptions() { return reqOptsObj(new ReqOpts()); }
+
+    static Object reqOptsObj(ReqOpts st) {
+        Api.Obj o = Api.obj().state(st);
+        o.onP("withHttpMode", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.mode = (burp.api.montoya.http.HttpMode) a[0]; return reqOptsObj(n); });
+        o.onP("withConnectionId", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.connectionId = String.valueOf(a[0]); return reqOptsObj(n); });
+        o.onP("withUpstreamTLSVerification", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.upstreamTls = true; return reqOptsObj(n); });
+        o.onP("withRedirectionMode", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.redirect = (burp.api.montoya.http.RedirectionMode) a[0]; return reqOptsObj(n); });
+        o.onP("withServerNameIndicator", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.sni = String.valueOf(a[0]); return reqOptsObj(n); });
+        o.onP("withResponseTimeout", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.timeoutMs = ((Number) a[0]).longValue(); return reqOptsObj(n); });
+        return o.as(burp.api.montoya.http.RequestOptions.class);
+    }
+
+    static final class EngOpts {
+        String name;
+        EngOpts copy() { EngOpts o = new EngOpts(); o.name = name; return o; }
+    }
+
+    static Object requestEngineOptions() { return engOptsObj(new EngOpts()); }
+
+    static Object engOptsObj(EngOpts st) {
+        Api.Obj o = Api.obj().state(st);
+        o.onP("withName", (self, px, a) -> { EngOpts n = ((EngOpts) self.state).copy(); n.name = String.valueOf(a[0]); return engOptsObj(n); });
+        // Resource pools are not modelled (sends run on WebProbe's own pools).
+        o.onP("withResourcePool", (self, px, a) -> engOptsObj(((EngOpts) self.state).copy()));
+        return o.as(burp.api.montoya.http.execution.RequestEngineOptions.class);
+    }
+
+    static final class EngineState {
+        final List<HttpRequest> queued = new ArrayList<>();
+        final List<String> labels = new ArrayList<>();
+    }
+
+    static final class ExecState {
+        int requested, completed, failed;
+        long startedNanos;
+        boolean finished;
+        final List<Object> results = new ArrayList<>();
+    }
+
+    static Object createRequestEngine(Object options) {
+        // RequestEngineOptions (name/resource pool) are accepted and not
+        // modelled: sends run synchronously with default request options.
+        return engineObj(new EngineState());
+    }
+
+    static Object engineObj(EngineState st) {
+        Api.Obj o = Api.obj().state(st);
+        o.onP("queue", (self, px, a) -> {
+            EngineState s = (EngineState) self.state;
+            s.queued.add((HttpRequest) a[0]);
+            s.labels.add(a.length > 1 ? String.valueOf(a[1]) : "");
+            return null;
+        });
+        o.onP("sendAll", 0, (self, px, a) -> executionObj(sendAll(((EngineState) self.state), null)));
+        o.onP("sendAll", 1, (self, px, a) -> {
+            if (!(a[0] instanceof java.time.Duration d)) throw Api.unsupported("RequestExecutionEngine", "sendAll");
+            return executionObj(sendAll(((EngineState) self.state), d));
+        });
+        return o.as(burp.api.montoya.http.execution.RequestExecutionEngine.class);
+    }
+
+    static ExecState sendAll(EngineState st, java.time.Duration deadline) {
+        ExecState ex = new ExecState();
+        ex.startedNanos = System.nanoTime();
+        List<HttpRequest> todo;
+        List<String> labels;
+        synchronized (st.queued) {
+            todo = new ArrayList<>(st.queued);
+            labels = new ArrayList<>(st.labels);
+            st.queued.clear();
+            st.labels.clear();
+        }
+        ex.requested = todo.size();
+        long end = deadline == null ? Long.MAX_VALUE : System.nanoTime() + deadline.toNanos();
+        for (int i = 0; i < todo.size(); i++) {
+            HttpRequest req = todo.get(i);
+            String label = labels.get(i);
+            if (System.nanoTime() > end) {
+                ex.failed++;
+                ex.results.add(requestResult(label, burp.api.montoya.http.execution.RequestStatus.TIMED_OUT,
+                        Messages.requestResponse(req, null, Messages.annotations("", HighlightColor.NONE))));
+                continue;
+            }
+            HttpRequestResponse rr = sendWith(req, new ReqOpts());
+            boolean responded = rr.response() != null;
+            if (responded) ex.completed++; else ex.failed++;
+            ex.results.add(requestResult(label,
+                    responded ? burp.api.montoya.http.execution.RequestStatus.RESPONDED
+                              : burp.api.montoya.http.execution.RequestStatus.CONNECTION_FAILED, rr));
+        }
+        ex.finished = true;
+        return ex;
+    }
+
+    static Object requestResult(String label, burp.api.montoya.http.execution.RequestStatus status, HttpRequestResponse rr) {
+        return Api.obj()
+                .on("label", a -> label)
+                .on("status", a -> status)
+                .on("requestResponse", a -> rr)
+                .as(burp.api.montoya.http.execution.RequestResult.class);
+    }
+
+    static Object executionObj(ExecState ex) {
+        Object stats = Api.obj()
+                .on("requested", a -> ex.requested)
+                .on("completed", a -> ex.completed)
+                .on("failed", a -> ex.failed)
+                .on("inFlight", a -> 0)
+                .on("pending", a -> 0)
+                .on("elapsed", a -> java.time.Duration.ofNanos(Math.max(0, System.nanoTime() - ex.startedNanos)))
+                .as(burp.api.montoya.http.execution.ExecutionStats.class);
+        Object result = Api.obj()
+                .on("results", a -> List.copyOf(ex.results))
+                .on("stats", a -> stats)
+                .on("cancelled", a -> false)
+                .as(burp.api.montoya.http.execution.RequestExecutionResult.class);
+        Object lifetime = Api.obj()
+                .on("pause", a -> null)
+                .on("resume", a -> null)
+                .on("cancel", a -> null)
+                .on("finished", a -> ex.finished)
+                .on("awaitCompletion", a -> result)
+                .on("onComplete", a -> { throw Api.unsupported("RequestExecutionLifetime", "onComplete"); })
+                .as(burp.api.montoya.http.execution.RequestExecutionLifetime.class);
+        return Api.obj()
+                .on("queue", a -> { throw Api.unsupported("RequestExecution", "queue"); })
+                .on("stats", a -> stats)
+                .on("lifetime", a -> lifetime)
+                .as(burp.api.montoya.http.execution.RequestExecution.class);
+    }
+
+    static ReqOpts optsFromSendArgs(Object[] a) {
+        ReqOpts o = new ReqOpts();
+        if (a.length > 1) {
+            if (a[1] instanceof burp.api.montoya.http.HttpMode m) o.mode = m;
+            else if (a[1] instanceof String cid) o.connectionId = cid;
+            else if (a[1] instanceof burp.api.montoya.http.RequestOptions) o = optsOf(a[1]);
+        }
+        if (a.length > 2 && a[2] instanceof String cid) o.connectionId = cid;
+        return o;
+    }
+
     static Http http() {
         return Api.obj()
                 .on("registerHttpHandler", a -> register(HTTP_HANDLERS, (HttpHandler) a[0]))
@@ -190,12 +368,14 @@ final class Bridge {
                 .on("createResponseKeywordsAnalyzer", a -> keywordAnalyzer(a[0]))
                 .on("createResponseVariationsAnalyzer", a -> new VariationAnalysis())
                 .on("registerSessionHandlingAction", a -> Engine.reg(Engine.SESSION_ACTIONS, (burp.api.montoya.http.sessions.SessionHandlingAction) a[0]))
-                .on("sendRequest", a -> send((HttpRequest) a[0]))
+                .on("sendRequest", a -> sendWith((HttpRequest) a[0], optsFromSendArgs(a)))
                 .on("sendRequests", a -> {
+                    ReqOpts o = a.length > 1 && a[1] instanceof burp.api.montoya.http.HttpMode m ? modeOpts(m) : new ReqOpts();
                     List<HttpRequestResponse> out = new ArrayList<>();
-                    for (Object r : Messages.many(new Object[] { a[0] })) out.add(send((HttpRequest) r));
+                    for (Object r : Messages.many(new Object[] { a[0] })) out.add(sendWith((HttpRequest) r, o));
                     return out;
                 })
+                .on("createRequestEngine", a -> createRequestEngine(a.length > 0 ? a[0] : null))
                 .as(Http.class);
     }
 
@@ -208,9 +388,17 @@ final class Bridge {
      *  session rules and cookie jar as for any WebProbe tool). A failed send
      *  gives a request/response with no response, as in Burp. */
     static HttpRequestResponse send(HttpRequest req) {
+        return sendWith(req, new ReqOpts());
+    }
+
+    static HttpRequestResponse sendWith(HttpRequest req, ReqOpts o) {
         burp.api.montoya.http.HttpService svc = req.httpService();
+        if (o.connectionId != null) Logs.error("sendRequest: connectionId is not pinned by this sender; the pooled connection is used");
+        if (o.upstreamTls) Logs.error("sendRequest: withUpstreamTLSVerification is always on in this sender");
         String[] err = { null };
-        byte[] resp = Wire.sendRequest(req.toByteArray().getBytes(), svc.host(), svc.port(), svc.secure(), err);
+        byte[] resp = Wire.sendRequest(req.toByteArray().getBytes(), svc.host(), svc.port(), svc.secure(), err,
+                o.mode == null ? null : o.mode.name(), o.sni, o.timeoutMs < 0 ? null : o.timeoutMs,
+                o.redirect == null ? null : o.redirect.name());
         if (resp == null) Logs.error("sendRequest to " + svc + " failed: " + err[0]);
         HttpResponse response = resp == null ? null : (HttpResponse) Messages.response(resp, null, HttpResponse.class);
         return Messages.requestResponse(req, response, Messages.annotations("", HighlightColor.NONE));
