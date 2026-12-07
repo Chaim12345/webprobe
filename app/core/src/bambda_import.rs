@@ -37,7 +37,8 @@ mod tests {
     use webprobe_bambda::bambda_library::Function;
 
     fn temp_store(tag: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!("wp-bambda-import-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wp-bambda-import-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Store::new(dir)
     }
@@ -55,7 +56,10 @@ mod tests {
         let loaded = store.load().unwrap();
         assert_eq!(loaded.scripts.len(), 1);
         assert_eq!(loaded.scripts[0].id, script.id);
-        assert!(!store.is_enabled(&loaded.scripts[0]), "an imported script starts off");
+        assert!(
+            !store.is_enabled(&loaded.scripts[0]),
+            "an imported script starts off"
+        );
         let again = import_into(&store, &text);
         assert_eq!(again.len(), 1, "{again:?}");
         assert!(again[0].contains("already in the library"), "{again:?}");

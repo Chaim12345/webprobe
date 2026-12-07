@@ -990,7 +990,10 @@ mod tests {
         if text.starts_with("id:") {
             Vec::new()
         } else {
-            vec![format!("not a bambda: {}", text.lines().next().unwrap_or_default())]
+            vec![format!(
+                "not a bambda: {}",
+                text.lines().next().unwrap_or_default()
+            )]
         }
     }
 
