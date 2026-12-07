@@ -2942,7 +2942,9 @@ mod tests {
             "{log:#?}"
         );
         assert!(
-            seen("unmatched: No insertion point overlaps the ranges given: nothing was attacked points=0"),
+            seen(
+                "unmatched: No insertion point overlaps the ranges given: nothing was attacked points=0"
+            ),
             "{log:#?}"
         );
         assert!(seen("ranged: Audit finished points=1"), "{log:#?}");

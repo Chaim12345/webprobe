@@ -439,10 +439,7 @@ enum AuditAddError {
 
 /// The audit configuration an extension chose: `passive` or `active`.
 /// Anything else is refused (and logged), never run as an active audit.
-fn audit_mode(
-    shared: &Shared,
-    name: Option<&str>,
-) -> Result<crate::audit_plan::Mode, CallError> {
+fn audit_mode(shared: &Shared, name: Option<&str>) -> Result<crate::audit_plan::Mode, CallError> {
     name.and_then(crate::audit_plan::Mode::parse).ok_or_else(|| {
         let msg = format!(
             "startAudit: the audit configuration {} is not supported by WebProbe; the audit was not started",
@@ -459,7 +456,8 @@ fn audit_mode(
 /// audit compares against the response. Returns the task id.
 fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, AuditAddError> {
     let mut entry = entry_of(args).ok_or(AuditAddError::NoRequest)?;
-    let mode = audit_mode(shared, args["mode"].as_str()).map_err(|e| AuditAddError::Refused(e.to_string()))?;
+    let mode = audit_mode(shared, args["mode"].as_str())
+        .map_err(|e| AuditAddError::Refused(e.to_string()))?;
     // Ranges: none (or an empty list) means the whole request.
     let ranges: Option<Vec<(usize, usize)>> = args["ranges"]
         .as_array()
@@ -1019,9 +1017,16 @@ mod tests {
         for mode in ["passive", "active"] {
             assert!(dispatch(&shared, "x", "scanner.audit-start", &json!({"mode": mode})).is_ok());
         }
-        for bad in [json!({"mode": "LEGACY_OTHER"}), json!({"mode": "None"}), json!({})] {
+        for bad in [
+            json!({"mode": "LEGACY_OTHER"}),
+            json!({"mode": "None"}),
+            json!({}),
+        ] {
             let err = dispatch(&shared, "x", "scanner.audit-start", &bad).unwrap_err();
-            assert!(err.to_string().contains("not supported by WebProbe"), "{err}");
+            assert!(
+                err.to_string().contains("not supported by WebProbe"),
+                "{err}"
+            );
         }
     }
 

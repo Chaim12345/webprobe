@@ -110,4 +110,3 @@ pub fn totals(shared: &Shared, ids: &[u64]) -> (usize, String) {
     }
     (points, note)
 }
-

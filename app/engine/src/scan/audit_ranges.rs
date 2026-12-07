@@ -318,7 +318,8 @@ mod tests {
     }
 
     fn entry(port: u16, path: &str, with_response: bool) -> HistEntry {
-        let resp: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhello";
+        let resp: &[u8] =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhello";
         HistEntry {
             id: 1,
             method: "GET".into(),
@@ -353,11 +354,19 @@ mod tests {
     fn finished(shared: &Shared, id: u64) {
         let t0 = Instant::now();
         loop {
-            let state = shared.tasks.lock().iter().find(|t| t.id == id).map(|t| t.state);
+            let state = shared
+                .tasks
+                .lock()
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.state);
             if state == Some(TaskState::Finished) {
                 return;
             }
-            assert!(t0.elapsed() < Duration::from_secs(120), "task {id} is {state:?}");
+            assert!(
+                t0.elapsed() < Duration::from_secs(120),
+                "task {id} is {state:?}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -376,7 +385,11 @@ mod tests {
             None,
         );
         finished(&shared, id);
-        assert_eq!(hits.load(Ordering::SeqCst), 0, "a passive audit sends no request");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "a passive audit sends no request"
+        );
         let (points, note) = totals(&shared, &[id]);
         assert_eq!(points, 0);
         assert!(note.contains("no request was sent"), "{note}");
@@ -431,7 +444,11 @@ mod tests {
             Some(vec![(0, 2)]),
         );
         finished(&shared, id);
-        assert_eq!(hits.load(Ordering::SeqCst), 0, "no fall-back to a full scan");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "no fall-back to a full scan"
+        );
         let (points, note) = totals(&shared, &[id]);
         assert_eq!(points, 0);
         assert!(note.contains("nothing was attacked"), "{note}");
@@ -444,7 +461,10 @@ mod tests {
         let shared = Shared::new();
         let e = entry(1, "/s?a=111&b=222", true);
         let req = String::from_utf8_lossy(&e.req_raw).into_owned();
-        let (sa, sb) = (span_named(&req, "a").unwrap(), span_named(&req, "b").unwrap());
+        let (sa, sb) = (
+            span_named(&req, "a").unwrap(),
+            span_named(&req, "b").unwrap(),
+        );
         // Plans are inserted directly: no runner may touch running_task.
         let plans: AuditPlans = shared.tool_state.get_or_insert();
         let (a, b) = (9001, 9002);
