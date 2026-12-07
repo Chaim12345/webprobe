@@ -91,3 +91,16 @@ Read this way so far (build 51467, `/root/burp-re/in/burpsuite.jar`):
 |---|---|---|
 | `burp.Zx8l` | `Zw`, `Zm`, `ZH`, `ZZ`, `Za`: the byte strings that must not follow an echoed token; `a(-14821, 18843)` = "echo" | OS command injection, echo-based |
 | `burp.Zebr` | `ZD` (20 archive extensions), `Zg` (backup suffixes) | Backup file, appended extension |
+| `burp.Zxlg` | `Zx`: `http://<10 random a-z0-9>.com/`, made once per process | Referer-dependent response |
+| `burp.Zu8k` | `ZN`: `/<10 random>.txt`; `Zt`: a 10-character marker; once per process | HTTP PUT method is enabled |
+| `burp.Zut6` | `ZQ`: accepted content types as numeric ids 257, 1, 2, 1025, 259, 258 (meaning not traced) | Robots.txt file |
+| `burp.Zi9s` | four tag-to-attribute maps, below | the burp.Zb_5 family (link manipulation, CSS injection, form action hijacking) |
+
+`burp.Zi9s` (which reflected position counts for which check; a `link` entry with a word is "`link` whose `rel` is that word"):
+
+- `ZV` (27 tags): note src; img src, srcset; code codebase; bgsound src; fig src; sound src; link (any rel), rel; del cite; source src; video src; body background, location; isindex src; ul src; html xmlns, manifest; table background; area href; a href; image href, xlink:href, src; blockquote cite; svg src; ins cite; td background; input src; feimage xlink:href; meta url; li src; base href.
+- `Zn` (7 tags): link rel=import; iframe src; embed src; script src, href, xlink:href; applet code, codebase, archive, object; object code, data, codebase; frame src.
+- `Zk`: link rel=stylesheet.
+- `ZK`: form action.
+
+Not yet compared line by line with `scan/engine.rs` (`g11_*`): WebProbe's CSS injection also accepts `<style>` text and a `style` attribute, which `Zk` does not list; whether Burp covers those elsewhere was not traced.

@@ -34,12 +34,19 @@ public class RuntimeStatics {
             for (Object e : arr) sb.append(show(e, depth + 1)).append(", ");
             return sb.append(']').toString();
         }
+        if (o instanceof java.util.Map<?, ?> map) {
+            StringBuilder sb = new StringBuilder("(" + map.size() + ") {");
+            for (java.util.Map.Entry<?, ?> e : map.entrySet()) {
+                sb.append("\n    ").append(show(e.getKey(), depth + 1)).append(" -> ").append(show(e.getValue(), depth + 1));
+            }
+            return sb.append("\n  }").toString();
+        }
         if (o instanceof Collection<?> col) {
             StringBuilder sb = new StringBuilder("(" + col.size() + ") [");
             for (Object e : col) sb.append("\n    ").append(show(e, depth + 1));
             return sb.append("\n  ]").toString();
         }
-        if (depth > 2) return o.getClass().getSimpleName();
+        if (depth > 4) return o.getClass().getSimpleName();
         StringBuilder sb = new StringBuilder(o.getClass().getSimpleName() + "{");
         for (Class<?> c = o.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
             for (Field f : c.getDeclaredFields()) {
