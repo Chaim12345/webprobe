@@ -46,8 +46,6 @@ pub fn sni_name_ok(name: &str) -> bool {
         && !name.ends_with(['.', '-'])
 }
 
-/// The TLS server name for a connection to `host`: the thread's SNI
-/// override when Burp would use it, else the host.
 /// The TLS server name for `host` under an explicit SNI override
 /// (AR-04: the send cores pass their captured context instead of
 /// reading the thread-local; a `None` override means the connect host).

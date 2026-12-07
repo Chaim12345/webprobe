@@ -27,7 +27,6 @@ thread_local! {
     /// self-delimited response with nothing left over (the authoritative
     /// `read_message` outcome). False until an exchange proves it.
     static LAST_EXCHANGE_REUSABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static LAST_PROTOCOL: std::cell::Cell<&'static str> = const { std::cell::Cell::new("HTTP/1.1") };
 }
 
 thread_local! {

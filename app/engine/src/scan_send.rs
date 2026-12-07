@@ -15,19 +15,44 @@ pub fn send_one(
     port: u16,
     raw: &[u8],
 ) -> Option<Vec<u8>> {
+    exchange_one(shared, https, host, port, raw).resp
+}
+
+/// [`send_one`] without dropping the exchange metadata: checks that branch
+/// on the protocol actually used read it from here (AR-04: the sender
+/// returns it instead of writing a thread-local).
+pub fn exchange_one(
+    shared: &Arc<Shared>,
+    https: bool,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> net::Upstream {
+    exchange_one_with(shared, &net::SendContext::capture(), https, host, port, raw)
+}
+
+/// [`exchange_one`] under an explicit send context (custom SNI, http2 choice).
+pub fn exchange_one_with(
+    shared: &Arc<Shared>,
+    ctx: &net::SendContext,
+    https: bool,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> net::Upstream {
     #[cfg(test)]
     if let Some(context) = crate::scan_lifecycle::captured() {
         // Check the inherited owner before entering legacy pause machinery.
         // Never allow a reset shared stop flag to revive a retired owner.
         loop {
             if context.validate(shared).is_err() {
-                return None;
+                return net::Upstream::default();
             }
             let wait = match &context {
                 crate::scan_lifecycle::ExecutionContext::Budgeted(p) => {
                     match p.ledger().remaining(std::time::Duration::from_millis(10)) {
                         Ok(wait) => wait,
-                        Err(_) => return None,
+                        Err(_) => return net::Upstream::default(),
                     }
                 }
                 crate::scan_lifecycle::ExecutionContext::Legacy(_) => {
@@ -35,7 +60,7 @@ pub fn send_one(
                 }
             };
             if shared.scan.stop.load(Ordering::SeqCst) {
-                return None;
+                return net::Upstream::default();
             }
             if !shared.scan.paused.load(Ordering::SeqCst) {
                 break;
@@ -47,12 +72,11 @@ pub fn send_one(
     }
     #[cfg(not(test))]
     crate::tasks::wait_while_paused(shared);
-    let up = if https {
-        net::send_tls_raw(shared, host, port, raw)
+    if https {
+        net::send_tls_raw_with(shared, ctx, host, port, raw, None)
     } else {
-        net::send_raw(shared, host, port, raw)
-    };
-    up.resp
+        net::send_raw_with(shared, ctx, host, port, raw, None)
+    }
 }
 
 /// The origin-form path of `url` when it points at the scanned origin:

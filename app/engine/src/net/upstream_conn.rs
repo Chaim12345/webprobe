@@ -79,6 +79,21 @@ impl UpstreamConn {
 pub struct Upstream {
     pub resp: Option<Vec<u8>>,
     pub error: Option<String>,
+    /// The protocol the exchange actually used: `"HTTP/1.1"`, `"HTTP/2"`
+    /// (ALPN agreed) or [`HTTP2_WITHOUT_ALPN`]. Returned here instead of
+    /// written to a thread-local (AR-04, F6), so a sender on another thread
+    /// still reports its own protocol.
+    pub protocol: &'static str,
+}
+
+impl Default for Upstream {
+    fn default() -> Self {
+        Upstream {
+            resp: None,
+            error: None,
+            protocol: "HTTP/1.1",
+        }
+    }
 }
 
 /// One proxy listener: a bind address and port, and Burp's listener option

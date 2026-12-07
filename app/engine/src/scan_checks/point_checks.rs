@@ -957,13 +957,21 @@ impl RequestCheck for HiddenHttp2 {
             return;
         }
         let resp = {
-            let _forced = crate::net::http2_scope(crate::net::Http2Choice {
-                want_h2: Some(true),
-                strip_connection: true,
-                force_h2: true,
-            });
-            burp_send(cx, cx.req.as_bytes())
-                .filter(|_| crate::net::last_protocol() == crate::net::HTTP2_WITHOUT_ALPN)
+            // Explicit context: the forced choice is the probe's own, not a
+            // thread scope another send on this thread could inherit.
+            let ctx = crate::net::SendContext {
+                http2: Some(crate::net::Http2Choice {
+                    want_h2: Some(true),
+                    strip_connection: true,
+                    force_h2: true,
+                }),
+                ..crate::net::SendContext::capture()
+            };
+            let up = cx.exchange_with(cx.req.as_bytes(), &ctx);
+            cx.progress();
+            (up.protocol == crate::net::HTTP2_WITHOUT_ALPN)
+                .then_some(up.resp)
+                .flatten()
         };
         let Some(resp) = resp else {
             return;

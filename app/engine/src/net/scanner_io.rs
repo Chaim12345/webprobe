@@ -160,6 +160,7 @@ impl Write for Metered<'_> {
 }
 pub fn exchange(
     shared: &Shared,
+    ctx: &SendContext,
     permit: &BudgetedExecution,
     host: &str,
     port: u16,
@@ -168,7 +169,7 @@ pub fn exchange(
     let mut buffer = Vec::new();
     let result = (|| -> Result<Vec<u8>, String> {
         exact(shared, permit)?;
-        supported(shared, &SendContext::capture(), host, false)?;
+        supported(shared, ctx, host, false)?;
         permit
             .ledger()
             .reserve(&[(Resource::Input, request.len() as u64)])
@@ -308,6 +309,28 @@ pub fn send_budgeted(
     port: u16,
     request: &[u8],
 ) -> PartialExchange {
+    send_budgeted_with(
+        shared,
+        &SendContext::capture(),
+        permit,
+        https,
+        host,
+        port,
+        request,
+    )
+}
+
+/// [`send_budgeted`] under an explicit send context (the send core threads
+/// its own context through the budgeted test transport).
+pub fn send_budgeted_with(
+    shared: &Shared,
+    ctx: &SendContext,
+    permit: &BudgetedExecution,
+    https: bool,
+    host: &str,
+    port: u16,
+    request: &[u8],
+) -> PartialExchange {
     if https {
         permit.mark_incomplete();
         return PartialExchange {
@@ -316,7 +339,7 @@ pub fn send_budgeted(
             diagnostic: Some("TLS unsupported".into()),
         };
     }
-    exchange(shared, permit, host, port, request)
+    exchange(shared, ctx, permit, host, port, request)
 }
 enum Assessment {
     Need,
@@ -702,6 +725,7 @@ mod tests {
             finish(&shared, config, |p| {
                 let outcome = exchange(
                     &shared,
+                    &SendContext::capture(),
                     p,
                     "127.0.0.1",
                     port,
@@ -732,6 +756,7 @@ mod tests {
             finish(&shared, config, |p| {
                 let out = exchange(
                     &shared,
+                    &SendContext::capture(),
                     p,
                     "127.0.0.1",
                     port,

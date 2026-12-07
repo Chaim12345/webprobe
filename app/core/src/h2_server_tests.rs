@@ -844,7 +844,8 @@ fn repeater_sends_with_the_protocol_the_request_asks_for() {
             port,
             format!("{line}\r\nHost: localhost\r\n\r\n").as_bytes(),
         );
-        (up, crate::net::last_protocol())
+        let proto = up.protocol;
+        (up, proto)
     };
     // HTTP/2 asked for, the server offers it.
     let (port, t) = lab(&shared, both());

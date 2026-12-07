@@ -237,7 +237,8 @@ fn multi_step_macro_derives_a_token_and_carries_cookies() {
     assert!(
         body(&Upstream {
             resp: results[1].response.clone(),
-            error: None
+            error: None,
+            ..Upstream::default()
         })
         .contains("accepted"),
         "{}",
