@@ -24,6 +24,164 @@ pub(crate) fn hint(ui: &mut Ui, text: &str) {
 pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     // No heading here: the Target > Scope tab and the Settings page already
     // name it (the label used to repeat under the tab of the same name).
+    // Burp's checkbox (live build 52685): the advanced rules decide when it
+    // is ticked; each list keeps its rules while the other is in use.
+    let was_advanced = app.shared.scope.lock().advanced_mode();
+    let mut advanced = was_advanced;
+    ui.checkbox(&mut advanced, "Use advanced scope control");
+    if advanced != was_advanced {
+        let mut scope = app.shared.scope.lock();
+        *scope = net::ScopeRules::with_advanced(
+            scope.rules().to_vec(),
+            scope.advanced_rules().to_vec(),
+            advanced,
+        );
+        drop(scope);
+        webprobe_core::ext_host::scope_changed(&app.shared);
+        return;
+    }
+    if advanced {
+        advanced_scope_editor(app, ui);
+    } else {
+        simple_scope_editor(app, ui);
+    }
+}
+
+/// The rule table of "Use advanced scope control": Enabled, include or
+/// exclude, Protocol, Host / IP range, Port and File (Burp's columns).
+fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
+    let saved = app.shared.scope.lock().advanced_rules().to_vec();
+    let mut rules = saved.clone();
+    let mut remove = None;
+    let field = |ui: &mut Ui, text: &mut String, width: f32, hint: &str| {
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .desired_width(width)
+                .hint_text(hint)
+                .font(egui::TextStyle::Monospace),
+        );
+    };
+    egui::Grid::new("scope_adv_grid")
+        .striped(true)
+        .num_columns(7)
+        .show(ui, |ui| {
+            for head in [
+                "Enabled",
+                "",
+                "Protocol",
+                "Host / IP range",
+                "Port",
+                "File",
+                "",
+            ] {
+                ui.label(RichText::new(head).size(12.0).color(theme::ink_faint()));
+            }
+            ui.end_row();
+            for (i, rule) in rules.iter_mut().enumerate() {
+                ui.checkbox(&mut rule.enabled, "");
+                let mode = if rule.include { "include" } else { "exclude" };
+                if ui
+                    .selectable_label(
+                        false,
+                        RichText::new(mode).size(12.0).color(theme::ink_faint()),
+                    )
+                    .clicked()
+                {
+                    rule.include = !rule.include;
+                }
+                egui::ComboBox::from_id_salt(("scope_adv_protocol", i))
+                    .selected_text(rule.protocol.label())
+                    .width(70.0)
+                    .show_ui(ui, |ui| {
+                        for p in net::ScopeProtocol::ALL {
+                            ui.selectable_value(&mut rule.protocol, p, p.label());
+                        }
+                    });
+                field(ui, &mut rule.host, 170.0, "regex or 10.0.0.0/24");
+                field(ui, &mut rule.port, 60.0, "regex");
+                field(ui, &mut rule.file, 150.0, "regex");
+                if ui.button("x").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = remove {
+        rules.remove(i);
+    }
+    // An invalid expression never matches: say so, or the rule silently
+    // selects nothing.
+    for (i, rule) in rules.iter().enumerate().filter(|(_, r)| r.enabled) {
+        for (name, text) in [
+            ("host", &rule.host),
+            ("port", &rule.port),
+            ("file", &rule.file),
+        ] {
+            if let Err(e) = regex::Regex::new(text) {
+                ui.colored_label(
+                    c(theme::ORANGE),
+                    format!(
+                        "Rule {}: invalid {name} expression, never matches ({e})",
+                        i + 1
+                    ),
+                );
+            }
+        }
+    }
+    // Burp's "Paste URL": the rule for exactly that host and port and
+    // everything under that path.
+    let url_id = ui.scope_id().with("scope_adv_url");
+    let mut url: String = ui.data_mut(|d| d.get_temp(url_id).unwrap_or_default());
+    ui.horizontal(|ui| {
+        if ui.button("+ scope rule").clicked() {
+            rules.push(net::AdvancedScopeRule {
+                enabled: true,
+                include: true,
+                ..Default::default()
+            });
+        }
+        field(ui, &mut url, 260.0, "https://host/path");
+        for (label, include) in [("Include URL", true), ("Exclude URL", false)] {
+            if ui
+                .add_enabled(!url.trim().is_empty(), egui::Button::new(label))
+                .clicked()
+            {
+                match net::AdvancedScopeRule::from_url(&url, include) {
+                    Some(rule) => {
+                        if !rules.contains(&rule) {
+                            rules.push(rule);
+                        }
+                        url.clear();
+                    }
+                    None => crate::feedback::toast(
+                        crate::feedback::Level::Warn,
+                        "Not a URL: give http:// or https:// and a host".to_string(),
+                    ),
+                }
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(url_id, url));
+    // Recompile only on an actual edit: this runs every frame.
+    if rules != saved {
+        // The edit was made on `saved`. A rule added meanwhile (an
+        // extension, "Add to scope") must not be overwritten: the edit is
+        // then dropped and made again on the next frame's copy.
+        let mut scope = app.shared.scope.lock();
+        if scope.advanced_rules() != saved.as_slice() || !scope.advanced_mode() {
+            return;
+        }
+        *scope = net::ScopeRules::with_advanced(scope.rules().to_vec(), rules, true);
+        drop(scope);
+        webprobe_core::ext_host::scope_changed(&app.shared);
+    }
+    hint(
+        ui,
+        "Every filled part of a rule must match; an empty part matches anything. Host, port and file are regular expressions searched without regard to case; a host may also be an IPv4 range (10.0.0.5, 10.0.0-3.1, 10.0.0.0/24), which selects IP-address hosts only. File is the path with its query string. With no include rules everything is in scope. A matching exclude rule always wins.",
+    );
+}
+
+fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     let saved = app.shared.scope.lock().rules().to_vec();
     let mut rules = saved.clone();
     let mut remove = None;
@@ -93,7 +251,14 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     }
     // Recompile only on an actual edit: this runs every frame.
     if rules != saved {
-        *app.shared.scope.lock() = net::ScopeRules::new(rules);
+        // As in the advanced editor: never onto a scope that changed
+        // since this frame's copy was taken.
+        let mut scope = app.shared.scope.lock();
+        if scope.rules() != saved.as_slice() || scope.advanced_mode() {
+            return;
+        }
+        *scope = net::ScopeRules::with_advanced(rules, scope.advanced_rules().to_vec(), false);
+        drop(scope);
         webprobe_core::ext_host::scope_changed(&app.shared);
     }
     hint(
