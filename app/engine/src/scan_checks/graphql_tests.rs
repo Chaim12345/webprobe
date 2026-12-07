@@ -144,12 +144,25 @@ fn without_header_returns_input_without_a_complete_head() {
 #[test]
 fn backup_names_cover_the_four_mutation_families() {
     let n = backup_names("index", ".html");
-    assert_eq!(n.len(), 6 + 13 + 1);
+    assert_eq!(n.len(), 6 + 13 + 20 + 1 + 12);
     assert_eq!(n.first().map(String::as_str), Some("bak_index.html"));
     assert!(n.contains(&"Copy%20of%20Copy%20of%20index.html".to_string()));
     assert!(n.contains(&"index_old.html".to_string()));
     assert!(n.contains(&"index%20-%20Copy%20-%20Copy.html".to_string()));
-    assert_eq!(n.last().map(String::as_str), Some("index.html~"));
+    // burp.Zem7: archive extensions, "~", then the backup suffixes, each
+    // appended to the whole file name.
+    for appended in [
+        "index.html.tar.gz",
+        "index.html~",
+        "index.html.bak",
+        "index.html_old",
+        "index.htmlbak",
+    ] {
+        assert!(n.contains(&appended.to_string()), "{appended}");
+    }
+    let at = |name: &str| n.iter().position(|x| x == name).unwrap();
+    assert!(at("index.html.zip") < at("index.html~") && at("index.html~") < at("index.html.old"));
+    assert_eq!(n.last().map(String::as_str), Some("index.htmlinc"));
     // No duplicates, and the plain name itself is never a candidate.
     let mut sorted = n.clone();
     sorted.sort();
@@ -164,7 +177,7 @@ fn backup_names_add_jsp_variants_only_for_jsp_in_any_case() {
     for x in ["login.jspa", "login.jspx", "login.jspf"] {
         assert!(jsp.contains(&x.to_string()), "{x}");
     }
-    assert_eq!(jsp.len(), 6 + 13 + 3 + 1);
+    assert_eq!(jsp.len(), 6 + 13 + 3 + 20 + 1 + 12);
     assert!(backup_names("login", ".JSP").contains(&"login.jspa".to_string()));
     assert!(
         !backup_names("login", ".php")
@@ -173,12 +186,35 @@ fn backup_names_add_jsp_variants_only_for_jsp_in_any_case() {
     );
 }
 
+/// Candidate and control are the same mutation, also when a name repeats
+/// for one stem and not for the other.
+#[test]
+fn backup_pairs_keep_candidate_and_control_on_the_same_mutation() {
+    for (stem, ext) in [
+        ("README", ""),
+        ("index", ".html"),
+        ("x_old", ""),
+        ("login", ".jsp"),
+    ] {
+        let pairs = backup_pairs(stem, "qqqqqqqqqq", ext);
+        let names: Vec<&String> = pairs.iter().map(|(n, _)| n).collect();
+        assert_eq!(names.len(), backup_names(stem, ext).len(), "{stem}{ext}");
+        for (name, control) in &pairs {
+            // The control is the candidate with the stem swapped.
+            assert_eq!(&name.replacen(stem, "qqqqqqqqqq", 1), control, "{name}");
+        }
+    }
+}
+
 #[test]
 fn backup_names_without_an_extension_still_mutate_the_stem() {
     let n = backup_names("README", "");
     assert!(n.contains(&"bak_README".to_string()));
     assert!(n.contains(&"README_bak".to_string()));
-    assert_eq!(n.last().map(String::as_str), Some("README~"));
+    assert!(n.contains(&"README~".to_string()) && n.contains(&"README.bak".to_string()));
+    // "_old", "_bak" and "_backup" would repeat here: each name once.
+    assert_eq!(n.len(), 6 + 13 + 20 + 1 + 12 - 3);
+    assert_eq!(n.iter().filter(|x| *x == "README_bak").count(), 1);
 }
 
 #[test]
