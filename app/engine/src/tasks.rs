@@ -31,6 +31,10 @@ pub struct ScanOps {
     pub pooled_oob: fn(&Shared, &[u8]) -> OobSlots,
     /// Open the stored-input batch for one task (dropped as the task ends).
     pub open_stored_batch: fn(&Arc<Shared>) -> Box<dyn Any>,
+    /// Before an audit item is scanned: true to scan it, false when the
+    /// audit's plan leaves nothing to attack (passive, or no point under
+    /// its ranges). M4 rows 9-10.
+    pub audit_gate: fn(&Shared, u64, &HistEntry) -> bool,
 }
 
 static SCAN_OPS: OnceLock<ScanOps> = OnceLock::new();
@@ -98,6 +102,18 @@ pub fn enqueue(shared: &Arc<Shared>, name: impl Into<String>, kind: TaskKind) ->
     notify_change(shared);
     shared.wake();
     id
+}
+
+/// Queue an extension audit of one request under its plan (M4 rows 9-10).
+pub fn enqueue_audit(
+    shared: &Arc<Shared>,
+    name: String,
+    entry: HistEntry,
+    plan: crate::audit_plan::AuditPlan,
+) -> u64 {
+    crate::audit_plan::register(shared, plan, || {
+        enqueue(shared, name, TaskKind::Audit(vec![entry]))
+    })
 }
 
 fn set_state(shared: &Shared, id: u64, state: TaskState) {
@@ -257,11 +273,10 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             // so waiting for idle cannot miss the scan it just started.
             // An extension audit may be passive (nothing is sent) or have
             // no insertion point left under its ranges (M4 rows 9-10).
-            let next = crate::audit_plan::before_scan(shared, id, &e);
-            if next == crate::audit_plan::Next::Scan {
-                if let Some(ops) = scan_ops() {
-                    (ops.start_active_scan)(shared.clone(), e, &oob, &smtp);
-                }
+            if let Some(ops) = scan_ops()
+                && (ops.audit_gate)(shared, id, &e)
+            {
+                (ops.start_active_scan)(shared.clone(), e, &oob, &smtp);
                 wait_idle(shared);
             }
             // Read the issue count first: `tasks` is never held while

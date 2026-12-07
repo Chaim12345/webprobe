@@ -439,14 +439,17 @@ enum AuditAddError {
 
 /// The audit configuration an extension chose: `passive` or `active`.
 /// Anything else is refused (and logged), never run as an active audit.
-fn audit_mode(shared: &Shared, name: Option<&str>) -> Result<crate::audit_plan::Mode, String> {
+fn audit_mode(
+    shared: &Shared,
+    name: Option<&str>,
+) -> Result<crate::audit_plan::Mode, CallError> {
     name.and_then(crate::audit_plan::Mode::parse).ok_or_else(|| {
         let msg = format!(
             "startAudit: the audit configuration {} is not supported by WebProbe; the audit was not started",
             name.unwrap_or("(none)")
         );
         shared.log(&msg);
-        msg
+        CallError::Failed(msg)
     })
 }
 
@@ -456,7 +459,7 @@ fn audit_mode(shared: &Shared, name: Option<&str>) -> Result<crate::audit_plan::
 /// audit compares against the response. Returns the task id.
 fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, AuditAddError> {
     let mut entry = entry_of(args).ok_or(AuditAddError::NoRequest)?;
-    let mode = audit_mode(shared, args["mode"].as_str()).map_err(AuditAddError::Refused)?;
+    let mode = audit_mode(shared, args["mode"].as_str()).map_err(|e| AuditAddError::Refused(e.to_string()))?;
     // Ranges: none (or an empty list) means the whole request.
     let ranges: Option<Vec<(usize, usize)>> = args["ranges"]
         .as_array()
@@ -485,7 +488,17 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
         crate::net::history_host(&entry),
         entry.path
     );
-    let id = crate::audit_plan::enqueue(shared, name, entry, mode, ranges);
+    let id = crate::tasks::enqueue_audit(
+        shared,
+        name,
+        entry,
+        crate::audit_plan::AuditPlan {
+            mode,
+            ranges,
+            points: 0,
+            note: String::new(),
+        },
+    );
     Ok(json!(id))
 }
 
@@ -743,8 +756,7 @@ pub fn dispatch(
         // Scanner.startAudit(configuration): check the configuration before
         // any request is added.
         "scanner.audit-start" => audit_mode(shared, args["mode"].as_str())
-            .map(|_| Value::Null)
-            .map_err(CallError::Failed),
+            .map(|_| Value::Null),
         // Progress of the audit tasks an extension queued, summed.
         "scanner.audit-status" | "scanner.audit-delete" => {
             let ids: Vec<u64> = args["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
