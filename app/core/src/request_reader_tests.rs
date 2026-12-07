@@ -839,6 +839,54 @@ fn a_failed_early_frame_write_aborts_without_retrying_the_frame() {
     );
 }
 
+/// #644: a frame an extension sends reaches the server through the relay's
+/// parser, so it is recorded in WebSockets history as the client's message.
+#[test]
+fn an_extension_frame_goes_through_the_relay_and_is_recorded() {
+    let shared = Shared::new();
+    let setup = crate::net::ws_setup(&shared, 3, "h", 80, false, b"GET / HTTP/1.1\r\n\r\n", b"");
+    let frame = ws_frame(0x81, b"from ext", true);
+    shared
+        .ws
+        .live
+        .lock()
+        .get(&3)
+        .unwrap()
+        .ext_inject
+        .send((true, frame.clone()))
+        .unwrap();
+    let mut client = FailingWriter {
+        feed: Vec::new(),
+        cap: 1000,
+        written: 0,
+        calls_after_error: 0,
+        failed: false,
+    };
+    let mut upstream = FailingWriter {
+        feed: Vec::new(),
+        cap: 1000,
+        written: 0,
+        calls_after_error: 0,
+        failed: false,
+    };
+    crate::net::relay_ws_tls(&shared, &mut client, &mut upstream, "h".into(), setup);
+    assert_eq!(
+        upstream.written,
+        frame.len(),
+        "the frame reached the server"
+    );
+    let rows = shared.ws.history.with_rows(|rows| {
+        rows.iter()
+            .filter(|r| r.socket == 3 && r.opcode == "text")
+            .map(|r| (r.direction.clone(), r.payload.to_vec()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        rows,
+        [("client -> server".to_string(), b"from ext".to_vec())]
+    );
+}
+
 // ------------------------------------------------- inbound ambiguity guard
 
 use crate::strict_request::{RequestFramingError as E, inbound_ambiguity};

@@ -665,6 +665,9 @@ pub struct WsSetup {
     pub socket: u64,
     pub deflate: Option<(bool, bool)>,
     pub inject: Option<mpsc::Receiver<(bool, Vec<u8>)>>,
+    /// Frames an extension sends (`ProxyWebSocket.send*`): relayed as if the
+    /// peer had sent them, so handlers and the intercept see them.
+    pub ext_inject: Option<mpsc::Receiver<(bool, Vec<u8>)>>,
 }
 
 impl WsSetup {
@@ -686,6 +689,10 @@ pub struct LiveWs {
     pub handshake: Vec<u8>,
     /// Frames to write: (to the server, the whole frame).
     pub inject: mpsc::Sender<(bool, Vec<u8>)>,
+    /// Frames an extension sends: the relay runs them through the same
+    /// handlers, match and replace and intercept as the peer's own frames,
+    /// and records them itself. (to the server, the whole frame).
+    pub ext_inject: mpsc::Sender<(bool, Vec<u8>)>,
 }
 
 /// The handshake is done: what the relay needs. The connection is listed
@@ -700,6 +707,7 @@ pub fn ws_setup(
     response: &[u8],
 ) -> WsSetup {
     let (tx, rx) = mpsc::channel();
+    let (ext_tx, ext_rx) = mpsc::channel();
     shared.ws.live.lock().insert(
         socket,
         LiveWs {
@@ -708,6 +716,7 @@ pub fn ws_setup(
             tls: secure,
             handshake: req_out.to_vec(),
             inject: tx,
+            ext_inject: ext_tx,
         },
     );
     WsSetup {
@@ -715,6 +724,7 @@ pub fn ws_setup(
         socket,
         deflate: ws_deflate_agreed(response),
         inject: Some(rx),
+        ext_inject: Some(ext_rx),
     }
 }
 
@@ -849,7 +859,13 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
     let mut client_open = true;
     let mut upstream_open = true;
     let (mut client_pending, mut upstream_pending) = setup.streams();
-    let (socket, inject) = (setup.socket, setup.inject);
+    let (socket, inject, ext_inject) = (setup.socket, setup.inject, setup.ext_inject);
+    // Extension frames are whole and uncompressed: their own parser state per
+    // direction, so they never splice into a half-read frame of the peer.
+    let (mut ext_to_server, mut ext_to_client) = (
+        WsStream::new(&setup.watch, socket, None),
+        WsStream::new(&setup.watch, socket, None),
+    );
     drop(setup.watch);
     let mut chunk = [0u8; 16384];
     let mut backoff = IdleBackoff::standard();
@@ -865,6 +881,44 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
                     write_nonblocking(client, &frame)
                 };
                 if sent.is_err() {
+                    break;
+                }
+            }
+        }
+        // Messages an extension sends: relayed as the peer's own, so the
+        // handlers, match and replace and the intercept see them.
+        if let Some(rx) = &ext_inject {
+            while let Ok((to_server, frame)) = rx.try_recv() {
+                progressed = true;
+                let alive = || !client.peer_closed() && !upstream.peer_closed();
+                let out = ws_relay_chunk_alive(
+                    shared,
+                    &host,
+                    &frame,
+                    if to_server {
+                        &mut ext_to_server
+                    } else {
+                        &mut ext_to_client
+                    },
+                    to_server,
+                    &alive,
+                );
+                let (forwarded, wrote_back) = if to_server {
+                    (
+                        write_nonblocking(upstream, &out.forward),
+                        write_nonblocking(client, &out.back),
+                    )
+                } else {
+                    (
+                        write_nonblocking(client, &out.forward),
+                        write_nonblocking(upstream, &out.back),
+                    )
+                };
+                let _ = wrote_back;
+                if forwarded.is_err() {
+                    break;
+                }
+                if out.closed {
                     break;
                 }
             }
