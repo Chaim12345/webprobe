@@ -214,7 +214,8 @@ fn https_request(
 ) -> Result<(u16, Vec<u8>), String> {
     // Production TLS for our own service: WebPKI roots plus any operator
     // extra roots (WEBPROBE_EXTRA_CA, for a private-server CA; #610).
-    let mut cfg = (*webprobe_support::tls::verified_service_config()?).clone();
+    let mut cfg =
+        (*webprobe_support::tls::verified_service_config().map_err(|e| e.to_string())?).clone();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     https_request_with(host, port, route, Arc::new(cfg), auth, method, path, body)
 }

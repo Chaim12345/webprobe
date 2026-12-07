@@ -697,21 +697,50 @@ pub fn verified_client_config() -> Arc<ClientConfig> {
 /// read once per process; see `app/docs/collaborator-private-server.md`.
 pub const EXTRA_CA_ENV: &str = "WEBPROBE_EXTRA_CA";
 
+/// Why the verified service config could not be built. Typed rather than a
+/// `String` (ADR 0002 phase 6 direction), and never a reason to fall back
+/// to WebPKI-only or unverified TLS.
+#[derive(Clone, Debug)]
+pub enum ServiceConfigError {
+    /// The [`EXTRA_CA_ENV`] file could not be read. The io error is kept
+    /// as its rendered form so the cached result stays `Clone`.
+    ReadExtraCa { path: String, reason: String },
+    /// The extra-roots PEM is malformed or empty (`upstream_roots`).
+    ExtraCa(String),
+}
+
+impl std::fmt::Display for ServiceConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadExtraCa { path, reason } => {
+                write!(f, "read extra CA file {path}: {reason}")
+            }
+            Self::ExtraCa(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceConfigError {}
+
 /// The production verified config for WebProbe's own services: WebPKI roots
 /// plus the operator-configured extra roots from [`EXTRA_CA_ENV`], if set.
 /// Cached, because polls would otherwise rebuild the root store (and reread
 /// the file) on every request. A configured-but-unreadable or malformed CA
 /// file is an error surfaced to the caller — never a fall back to
 /// WebPKI-only, and never to unverified TLS.
-pub fn verified_service_config() -> Result<Arc<ClientConfig>, String> {
-    static CONFIG: std::sync::OnceLock<Result<Arc<ClientConfig>, String>> =
+pub fn verified_service_config() -> Result<Arc<ClientConfig>, ServiceConfigError> {
+    static CONFIG: std::sync::OnceLock<Result<Arc<ClientConfig>, ServiceConfigError>> =
         std::sync::OnceLock::new();
     CONFIG
         .get_or_init(|| match std::env::var_os(EXTRA_CA_ENV) {
             None => verified_service_config_from(None),
             Some(path) => {
-                let pem = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("read extra CA file {}: {e}", path.to_string_lossy()))?;
+                let pem = std::fs::read_to_string(&path).map_err(|e| {
+                    ServiceConfigError::ReadExtraCa {
+                        path: path.to_string_lossy().into_owned(),
+                        reason: e.to_string(),
+                    }
+                })?;
                 verified_service_config_from(Some(&pem))
             }
         })
@@ -720,10 +749,12 @@ pub fn verified_service_config() -> Result<Arc<ClientConfig>, String> {
 
 /// The verified service config for a PEM supplied directly (tests, and the
 /// [`EXTRA_CA_ENV`] wrapper above).
-pub fn verified_service_config_from(extra_pem: Option<&str>) -> Result<Arc<ClientConfig>, String> {
-    Ok(verified_client_config_with_roots(upstream_roots(
-        extra_pem,
-    )?))
+pub fn verified_service_config_from(
+    extra_pem: Option<&str>,
+) -> Result<Arc<ClientConfig>, ServiceConfigError> {
+    upstream_roots(extra_pem)
+        .map(verified_client_config_with_roots)
+        .map_err(ServiceConfigError::ExtraCa)
 }
 
 #[derive(Debug)]
