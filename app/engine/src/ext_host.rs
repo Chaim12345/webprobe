@@ -4599,7 +4599,8 @@ mod send_panic_reply_tests {
             call: Box::new(|_, _, _| Err("unused".into())),
         });
         let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let msg = serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
+        let msg =
+            serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
         serve_send(&pool, &msg, Some(link), tx);
         let reply = rx
             .recv_timeout(std::time::Duration::from_secs(10))
@@ -4608,7 +4609,9 @@ mod send_panic_reply_tests {
         assert_eq!(reply["sid"], 7);
         assert_eq!(reply["type"], "sent");
         assert!(
-            reply["error"].as_str().is_some_and(|e| e.contains("failed unexpectedly")),
+            reply["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("failed unexpectedly")),
             "{reply}"
         );
     }
