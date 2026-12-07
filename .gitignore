@@ -8,6 +8,7 @@ capture/
 app/graphify-out/
 /webprobe-project.json
 .claude/settings.local.json
+__pycache__/
 
 # BApp harness run output
 qa/bapps/results-*/

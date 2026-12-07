@@ -26,7 +26,7 @@ so WebProbe does not ship it.
 | project | full | `name` is the open project file's name without its extension ("WebProbe project" when no file is open or it is the temporary recovery project); `id` is a UUID derived from the file's path: stable while the file stays where it is, different for a moved or copied file, and not stored in the project file (a stored id is follow-up #642) |
 | proxy | full | a message an extension sends over a proxied WebSocket is written as given and listed in WebSockets history; it is not shown to message handlers or the intercept |
 | repeater | full | |
-| scanner | partial | `bChecks().importBCheck(script, loadAnyway)` accepts `loadAnyway` and ignores it on purpose (#561); `bChecks`; `startAudit` queues each added request as an active-scan task under WebProbe's own scan settings (the built-in configuration and the ranges of `addRequest(request, ranges)` are ignored; request count is audited items; error and insertion-point counts are 0); `startCrawl` crawls without auditing (its requests are sent and logged as the Scanner's), reports items found as its request count, never reports errors, and `delete` forgets the task: a running crawl finishes the seed URL it is on and does not start the next; `generateReport` writes the issues it is given with their requests and responses (XML `requestresponse` elements in Burp's DTD shape, base64; HTML as escaped blocks; `responseRedirected` is always false); an audit issue handler hears of a new issue within about a second (the issue list is polled) |
+| scanner | partial | `bChecks().importBCheck(script, loadAnyway)` accepts `loadAnyway` and ignores it on purpose (#561); `bChecks`; `startAudit` queues each added request as a Dashboard task. The built-in configuration is read from the pinned Montoya API 2026.7 (`BuiltInAuditConfiguration` has two values): `LEGACY_PASSIVE_AUDIT_CHECKS` runs WebProbe's passive checks on the request and the response given and sends no request at all (WebProbe's own definition of passive; not compared with real Burp), and the status message says so, also when no response was given; `LEGACY_ACTIVE_AUDIT_CHECKS` is the active scan under WebProbe's own scan settings. Any other configuration value is refused with an error and an event-log line, never run as an active audit. The ranges of `addRequest(request, ranges)` keep only the insertion points whose span in the request overlaps a range; spans are found by injecting a marker with the scan's own injector and diffing the request, so they are heuristic where points share bytes, and a point whose span cannot be located is dropped when ranges are given. A range set that matches no point attacks nothing, and the task status and the event log say so (no full-scan fallback); an empty range list means the whole request. Request count is audited items; `insertionPointCount` is the number of points attacked (0 for passive); `errorCount` is always 0 (not planned: the scanner counts no failed probe requests, #661); `startCrawl` crawls without auditing (its requests are sent and logged as the Scanner's), reports items found as its request count, never reports errors, and `delete` forgets the task: a running crawl finishes the seed URL it is on and does not start the next; `generateReport` writes the issues it is given with their requests and responses (XML `requestresponse` elements in Burp's DTD shape, base64; HTML as escaped blocks; `responseRedirected` is always false); an audit issue handler hears of a new issue within about a second (the issue list is polled) |
 | scope | full | the change handler fires only for changes made through the API |
 | siteMap | full | |
 | userInterface | partial | `registerHotKeyHandler` hotkeys fire in every context: the Repeater request editor (`HTTP_MESSAGE_EDITOR`, while its text has the keyboard), the selected Proxy history row (`PROXY_HTTP_HISTORY`), the selected Intruder attack-results row (`INTRUDER_ATTACK_RESULTS`), the selected Organizer entry (`ORGANIZER_ENTRIES`; no dedicated InvocationType in this Montoya build, so the event reports PROXY_HISTORY) and the selected site-map contents row (`SITE_MAP_CONTENTS_TABLE`, reported as SITE_MAP_TABLE); key names WebProbe does not know are ignored; WebSocket message editors are accepted but not shown; Swing shows in the extension's own window, not inside WebProbe's |
@@ -158,6 +158,18 @@ dies headless building Swing components (`HeadlessException` in its UI
 init); Sharpener walks Burp's root tabbed pane and dies with a
 `NullPointerException` when the bridge's frame has none (it needs Burp's
 own Swing tree).
+
+Update (legacy entry shim, slice 1, lane-measured against real BApps, JDK 21):
+dual-entry and legacy-only extensions get `registerExtenderCallbacks` first,
+with real helpers, then `initialize`, matching real Burp 2026.3.3
+(`docs/specs/legacy-shim-probe.md`). Hackvertor now loads (its legacy
+`registerIntruderPayloadProcessor` and `addSuiteTab` are logged as
+unsupported and do not stop it, #656). InQL gets past the legacy entry and
+then stops on `HttpRequest.withDefaultHeaders` (#657); it is not working. The
+shim does not change what the bridge reports as its Burp version; that claim
+belongs to #637. Legacy scan checks and proxy listeners are accepted and logged
+as "not run" until slice 2. Lane run log: `docs/specs/legacy-shim-lane-gate.md`
+(CI does not run those tests).
 
 Montoya-native BApps already on disk load in the same survey: JWT Monitor
 1.1.1 ("JWT Monitor" tab registered) and burp-mcp ("MCP" tab). JWT Editor 2.6.2 fails

@@ -96,6 +96,10 @@ import java.util.jar.JarFile;
 public class MontoyaBridge {
 
     public static void main(String[] args) throws Exception {
+        // First, before any extension code runs (ServiceLoader constructs
+        // extensions before the first log call): Logs captures the real
+        // stderr in its class initializer.
+        Logs.captureSink();
         Wire.start();
         String jar = null;
         for (int i = 0; i < args.length; i++) {
@@ -120,19 +124,43 @@ public class MontoyaBridge {
         Bridge.jarPath = new File(jar).getAbsolutePath();
         ObjectFactoryLocator.FACTORY = Factory.create();
         List<BurpExtension> exts = discover(jar);
-        if (exts.isEmpty()) {
-            Logs.error("[bridge] no burp.api.montoya.BurpExtension implementation found in " + jar);
+        List<Object> entries = new ArrayList<>();
+        Set<Class<?>> seen = new HashSet<>();
+        for (BurpExtension e : exts) if (seen.add(e.getClass())) entries.add(e);
+        Object legacyOnly = Legacy.findLegacyOnly(entries);
+        if (legacyOnly != null) entries.add(legacyOnly);
+        if (entries.isEmpty()) {
+            Logs.error("[bridge] no burp.api.montoya.BurpExtension or burp.BurpExtender (burp.IBurpExtender) implementation found in " + jar);
             System.exit(2);
         }
-        for (BurpExtension ext : exts) {
+        // Order as real Burp does it for a class with both entries (probe in
+        // docs/specs/legacy-shim-probe.md, Burp Community 2026.3.3 build
+        // 47134): one instance, registerExtenderCallbacks first, then
+        // initialize(MontoyaApi). A failure of one entry does not stop the
+        // other; the bridge exits only when no entry loaded.
+        int loaded = 0;
+        for (Object ext : entries) {
             Logs.output("[bridge] initializing " + ext.getClass().getName());
-            try {
-                ext.initialize(Bridge.api());
-            } catch (Throwable t) {
-                Logs.error("[bridge] the extension's initialize() failed: " + Logs.trace(t));
-                Wire.out.flush();
-                System.exit(3);
+            if (Legacy.isLegacy(ext)) {
+                try {
+                    Legacy.enter(ext);
+                    loaded++;
+                } catch (Throwable t) {
+                    Logs.error("[bridge] the extension's registerExtenderCallbacks() failed: " + Logs.trace(t));
+                }
             }
+            if (ext instanceof BurpExtension be) {
+                try {
+                    be.initialize(Bridge.api());
+                    loaded++;
+                } catch (Throwable t) {
+                    Logs.error("[bridge] the extension's initialize() failed: " + Logs.trace(t));
+                }
+            }
+        }
+        if (loaded == 0) {
+            Wire.out.flush();
+            System.exit(3);
         }
         Logs.output("[bridge] ready: " + Bridge.HTTP_HANDLERS.size() + " HTTP handler(s), " + Bridge.PROXY_REQUEST.size()
                 + " proxy request handler(s), " + Bridge.PROXY_RESPONSE.size() + " proxy response handler(s)");
@@ -237,6 +265,7 @@ public class MontoyaBridge {
         jars.add(outer);
         urls.add(outer.toURI().toURL());
         URLClassLoader cl = new URLClassLoader(urls.toArray(new java.net.URL[0]), MontoyaBridge.class.getClassLoader());
+        Legacy.loader = cl;
         List<BurpExtension> out = new ArrayList<>();
         for (BurpExtension e : ServiceLoader.load(BurpExtension.class, cl)) out.add(e);
         if (!out.isEmpty()) return out;
@@ -267,6 +296,7 @@ public class MontoyaBridge {
                 // extensions' classes were defined by it.
                 cl.close();
                 cl = nested;
+                Legacy.loader = cl;
                 for (BurpExtension e : ServiceLoader.load(BurpExtension.class, cl)) out.add(e);
                 if (!out.isEmpty()) return finishDiscovery(out, nestedTmps);
             }
@@ -279,6 +309,9 @@ public class MontoyaBridge {
                     JarEntry je = en.nextElement();
                     String n = je.getName();
                     if (!n.endsWith(".class") || n.startsWith("burp/api/montoya/") || n.contains("META-INF/")) continue;
+                    // A class file is never this big; skip it instead of
+                    // reading a hostile or odd entry whole into memory.
+                    if (je.getSize() > (8L << 20)) continue;
                     byte[] b = jf.getInputStream(je).readAllBytes();
                     if (Messages.find(b, marker, true, 0, b.length) < 0) continue;
                     Class<?> c = Class.forName(n.substring(0, n.length() - 6).replace('/', '.'), false, cl);
