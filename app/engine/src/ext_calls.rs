@@ -316,6 +316,15 @@ fn resolve_location(
     ))
 }
 
+/// Same origin: scheme, host (case-insensitive) and port all equal. A
+/// different port is a different origin.
+fn same_origin(
+    a: &webprobe_support::ext::HttpService,
+    b: &webprobe_support::ext::HttpService,
+) -> bool {
+    a.secure == b.secure && a.port == b.port && a.host.eq_ignore_ascii_case(&b.host)
+}
+
 /// The next hop for a redirect response under `opts` redirect mode, or
 /// None when this response is final. 301/302/303 become GET without a
 /// body (HEAD stays HEAD); 307/308 preserve method and body.
@@ -373,6 +382,9 @@ fn redirect_next(
         format!("{}:{}", next_svc.host, next_svc.port)
     };
     let mut out = format!("{new_method} {next_path} {version}\r\nHost: {authority}\r\n");
+    // A hop to another origin (host, port or scheme) must not carry the
+    // caller's credentials to a server it never named (#581).
+    let cross_origin = !same_origin(svc_cur, &next_svc);
     for line in parts {
         let name = line
             .split(':')
@@ -383,6 +395,11 @@ fn redirect_next(
         if name == "host"
             || name == "content-length"
             || (!keep_body && (name == "content-type" || name == "transfer-encoding"))
+            || (cross_origin
+                && matches!(
+                    name.as_str(),
+                    "cookie" | "authorization" | "proxy-authorization"
+                ))
         {
             continue;
         }
@@ -1019,6 +1036,127 @@ mod tests {
         assert!(redirect_next(&shared, &svc, &svc, req, ok, Some(RedirectMode::Always)).is_none());
         assert!(redirect_next(&shared, &svc, &svc, req, resp302, None).is_none());
     }
+    fn cred_req(host_line: &str) -> Vec<u8> {
+        format!(
+            "GET /old HTTP/1.1\r\nHost: {host_line}\r\nCookie: sid=secret\r\nAuthorization: Bearer tok\r\nProxy-Authorization: Basic cHJveHk=\r\nX-Keep: yes\r\n\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn redirect_to(location: &str) -> Vec<u8> {
+        format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n")
+            .into_bytes()
+    }
+
+    fn hop_text(
+        shared: &Shared,
+        svc: &webprobe_support::ext::HttpService,
+        location: &str,
+        mode: RedirectMode,
+    ) -> Option<String> {
+        let req = cred_req("127.0.0.1:8080");
+        redirect_next(shared, svc, svc, &req, &redirect_to(location), Some(mode))
+            .map(|(_, bytes)| String::from_utf8_lossy(&bytes).to_ascii_lowercase())
+    }
+
+    const CREDENTIALS: [&str; 3] = ["cookie:", "authorization:", "proxy-authorization:"];
+
+    /// #581: a hop to another host, port or scheme does not carry Cookie,
+    /// Authorization or Proxy-Authorization; other headers still go.
+    #[test]
+    fn redirect_cross_origin_hop_drops_credentials() {
+        let shared = crate::net::Shared::in_memory();
+        let svc = webprobe_support::ext::HttpService::new("127.0.0.1", 8080, false);
+        for location in [
+            "http://other.test/x",
+            "http://127.0.0.1:9090/x",
+            "https://127.0.0.1:8080/x",
+            "http://127.0.0.2:8080/x",
+        ] {
+            let text = hop_text(&shared, &svc, location, RedirectMode::Always)
+                .unwrap_or_else(|| panic!("{location} is followed under ALWAYS"));
+            for name in CREDENTIALS {
+                assert!(!text.contains(name), "{location} carried {name}: {text}");
+            }
+            assert!(!text.contains("secret"), "{location}: {text}");
+            assert!(text.contains("x-keep: yes"), "{location}: {text}");
+        }
+    }
+
+    /// #581: a hop to the same origin keeps the credentials, relative or
+    /// absolute, any redirect mode that follows it, host case ignored.
+    #[test]
+    fn redirect_same_origin_hop_keeps_credentials() {
+        let shared = crate::net::Shared::in_memory();
+        let svc = webprobe_support::ext::HttpService::new("127.0.0.1", 8080, false);
+        for mode in [
+            RedirectMode::Always,
+            RedirectMode::SameHost,
+            RedirectMode::InScope,
+        ] {
+            for location in ["/final", "http://127.0.0.1:8080/final"] {
+                let text = hop_text(&shared, &svc, location, mode)
+                    .unwrap_or_else(|| panic!("{location} is followed"));
+                for name in CREDENTIALS {
+                    assert!(text.contains(name), "{location} lost {name}: {text}");
+                }
+            }
+        }
+        let named = webprobe_support::ext::HttpService::new("Example.test", 80, false);
+        let req = cred_req("Example.test");
+        let (_, next) = redirect_next(
+            &shared,
+            &named,
+            &named,
+            &req,
+            &redirect_to("http://EXAMPLE.TEST/y"),
+            Some(RedirectMode::Always),
+        )
+        .unwrap();
+        let text = String::from_utf8_lossy(&next).to_ascii_lowercase();
+        assert!(
+            text.contains("cookie:"),
+            "host case is not a new origin: {text}"
+        );
+    }
+
+    /// #581 (the issue also asks for IN_SCOPE coverage): IN_SCOPE follows a
+    /// cross-host hop only into scope, and strips credentials on it.
+    #[test]
+    fn redirect_in_scope_follows_only_into_scope_and_strips_cross_host() {
+        let shared = crate::net::Shared::in_memory();
+        let svc = webprobe_support::ext::HttpService::new("127.0.0.1", 8080, false);
+        shared
+            .scope
+            .lock()
+            .push(crate::net::ScopeRule::include("http://other.test/", false));
+        let text = hop_text(&shared, &svc, "http://other.test/x", RedirectMode::InScope)
+            .expect("an in-scope target is followed");
+        assert!(text.contains("x-keep: yes"), "{text}");
+        for name in CREDENTIALS {
+            assert!(!text.contains(name), "carried {name}: {text}");
+        }
+        assert!(
+            hop_text(
+                &shared,
+                &svc,
+                "http://elsewhere.test/x",
+                RedirectMode::InScope
+            )
+            .is_none(),
+            "an out-of-scope target is not followed"
+        );
+        shared.scope.lock().push(crate::net::ScopeRule::include(
+            "http://127.0.0.1:8080/",
+            false,
+        ));
+        let same = hop_text(&shared, &svc, "/final", RedirectMode::InScope)
+            .expect("same-origin in scope is followed");
+        for name in CREDENTIALS {
+            assert!(same.contains(name), "same-origin hop lost {name}: {same}");
+        }
+    }
+
     /// R-20: custom data from generatePayload(customData) is stored by
     /// payload id so interactions for that payload can report it back.
     #[test]
