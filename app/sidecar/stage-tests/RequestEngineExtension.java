@@ -338,6 +338,13 @@ public class RequestEngineExtension implements BurpExtension {
             RequestExecutionResult ended = uexec.lifetime().awaitCompletion();
             api.logging().logToOutput("unloading handler saw the run end: cancelled=" + ended.cancelled()
                     + " dropped=" + (count(ended, RequestStatus.DROPPED) > 0));
+            // #713 h: a run started during unload, after stopEngines took
+            // its snapshot, is stopped at once and sends nothing.
+            RequestExecutionEngine due = api.http().createRequestEngine();
+            due.queue(reqGate(svc, "duringUnload"), "DU");
+            RequestExecutionResult du = due.sendAll().lifetime().awaitCompletion();
+            api.logging().logToOutput("sendAll during unload: cancelled=" + du.cancelled()
+                    + " sent=" + hits("duringUnload"));
         });
 
         api.logging().logToOutput("request engine regression passed");

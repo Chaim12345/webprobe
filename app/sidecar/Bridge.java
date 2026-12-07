@@ -629,7 +629,16 @@ final class Bridge {
             run.fireHandlers(none);
             return run;
         }
-        synchronized (RUNS) { RUNS.add(run); }
+        boolean startedDuringUnload;
+        synchronized (RUNS) {
+            RUNS.add(run);
+            startedDuringUnload = unloading;
+        }
+        // #713 h: a run registered after stopEngines took its snapshot (an
+        // unloading handler that calls sendAll) is stopped here, before its
+        // workers start. Outside the RUNS lock: stop takes the run's lock,
+        // and completeLocked takes RUNS while holding it.
+        if (startedDuringUnload) run.stop();
         int threads = Math.min(st.workers, todo.size());
         int id = ENGINE_IDS.incrementAndGet();
         for (int k = 0; k < threads; k++) {
@@ -683,10 +692,18 @@ final class Bridge {
         run.finish(i, rr, rr.response() != null, fire);
     }
 
+    /** Set when unload begins, under RUNS. A run registered after that is
+     *  stopped as it registers (#713 h). Never reset: an extension that
+     *  unloaded does not load again in this process. */
+    private static boolean unloading;
+
     /** Called when the extension is unloading: stop every running execution. */
     static void stopEngines() {
         List<Run> runs;
-        synchronized (RUNS) { runs = new ArrayList<>(RUNS); }
+        synchronized (RUNS) {
+            unloading = true;
+            runs = new ArrayList<>(RUNS);
+        }
         for (Run r : runs) r.stop();
     }
 

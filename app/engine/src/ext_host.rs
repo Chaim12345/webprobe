@@ -2359,6 +2359,13 @@ mod tests {
                 .any(|line| line.contains("completion handler ran during unload")),
             "{log:#?}"
         );
+        // #713 h: a run started from an unloading handler is stopped at once
+        // and its request never reaches the server.
+        assert!(
+            log.iter()
+                .any(|line| line.contains("sendAll during unload: cancelled=true sent=0")),
+            "a sendAll during unload was not stopped: {log:#?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
