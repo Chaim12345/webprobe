@@ -1139,6 +1139,9 @@ pub fn crawl_and_audit_collecting(
     let mut audited = std::collections::BTreeSet::new();
     // The pages whose links an earlier crawl of this run followed (#786).
     let mut expanded = std::collections::BTreeSet::new();
+    // Origins whose robots.txt and sitemap.xml an earlier crawl of this run
+    // already fetched (#763), keyed as the crawler keys them (#827 review).
+    let mut extras_done = std::collections::BTreeSet::new();
     for url in start_urls {
         // A start URL is not fetched again when an earlier one already did
         // what it would do: see `seed_is_covered`.
@@ -1156,7 +1159,8 @@ pub fn crawl_and_audit_collecting(
         let mut items = if audit_only {
             crate::crawl::crawl_single(shared, url)
         } else {
-            let (items, pages) = crate::crawl::crawl_expanding(shared, url);
+            let first_of_origin = extras_done.insert(crate::crawl::origin_key(url));
+            let (items, pages) = crate::crawl::crawl_expanding_with(shared, url, first_of_origin);
             expanded.extend(pages);
             items
         };
