@@ -3340,8 +3340,12 @@ mod tests {
         got.sort();
         assert_eq!(
             got,
-            ["GET /i?q=x&r=x-pb HTTP/1.1", "GET /i?q=y&r=y-pb HTTP/1.1"],
-            "the copy position is processed (base of position 2), the source is not"
+            [
+                "GET /i?q=a&r=b HTTP/1.1",
+                "GET /i?q=x&r=x-pb HTTP/1.1",
+                "GET /i?q=y&r=y-pb HTTP/1.1"
+            ],
+            "the baseline request first, then the copy position processed (base of position 2) and the source not"
         );
         // A processor that skips a copied value is refused before any request.
         let mut specs = webprobe_intruder::intruder::resolve_specs(
