@@ -38,6 +38,17 @@ impl std::fmt::Display for ClientCertError {
     }
 }
 
+/// Whether `pem` holds a private key block (PKCS#8, RSA, EC, encrypted).
+pub fn has_private_key(pem: &str) -> bool {
+    pem.lines().any(is_private_key_begin)
+}
+
+/// A PEM line that opens a private key block.
+pub fn is_private_key_begin(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("-----BEGIN ") && line.ends_with("PRIVATE KEY-----")
+}
+
 fn pkcs12_file(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -45,7 +56,57 @@ fn pkcs12_file(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("p12") || ext.eq_ignore_ascii_case("pfx"))
 }
 
+/// The path as it is saved with the rule: absolute, so that reopening the
+/// project from another directory finds the same file (a project's saved
+/// relative path is not read, see `project::read_saved_pem`). Empty stays
+/// empty. A path that is not valid UTF-8 once absolute (the working
+/// directory's name can be any bytes) is refused: saving it with replaced
+/// bytes would name another file.
+fn absolute_path(path: &str) -> Result<String, ClientCertError> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(String::new());
+    }
+    let unreadable = |why: String| ClientCertError::Unreadable {
+        path: path.to_string(),
+        why,
+    };
+    std::path::absolute(path)
+        .map_err(|e| unreadable(e.to_string()))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| {
+            unreadable("its absolute path is not valid UTF-8 and cannot be saved".to_string())
+        })
+}
+
 impl ClientCertRule {
+    /// This rule has no private key (a project opened without its key
+    /// file): it matches its hosts and presents nothing.
+    pub fn keyless(&self) -> bool {
+        self.key_pem.is_empty() && !has_private_key(&self.cert_pem)
+    }
+
+    /// Add `rule` to the list the user edits. A keyless entry for the same
+    /// host pattern is replaced in place: the first matching rule wins, so
+    /// a rule appended after it would never be used (#698 h). True when an
+    /// entry was replaced.
+    pub fn add_to(rules: &mut Vec<ClientCertRule>, rule: ClientCertRule) -> bool {
+        let stale = rules
+            .iter()
+            .position(|r| r.keyless() && r.host_pattern.eq_ignore_ascii_case(&rule.host_pattern));
+        match stale {
+            Some(i) => {
+                rules[i] = rule;
+                true
+            }
+            None => {
+                rules.push(rule);
+                false
+            }
+        }
+    }
+
     /// A rule from PEM files, or from a `.p12` / `.pfx` archive.
     ///
     /// PEM: both files are read and checked now, so a wrong file is reported
@@ -80,7 +141,7 @@ impl ClientCertRule {
                 host_pattern: host.to_string(),
                 cert_pem,
                 key_pem,
-                cert_path: cert_path_trimmed.to_string(),
+                cert_path: absolute_path(cert_path_trimmed)?,
                 key_path: String::new(),
             });
         }
@@ -103,8 +164,8 @@ impl ClientCertRule {
             host_pattern: host.to_string(),
             cert_pem,
             key_pem,
-            cert_path: cert_path.trim().to_string(),
-            key_path: key_path.trim().to_string(),
+            cert_path: absolute_path(cert_path)?,
+            key_path: absolute_path(key_path)?,
         })
     }
 
@@ -428,5 +489,64 @@ mod tests {
         assert_eq!(p12_chain[0].as_ref(), pem_chain[0].as_ref());
         let pem_flag = ClientCertRule::from_option(&format!("mtls.test={cert},{key}")).unwrap();
         assert_eq!(pem_flag.cert_pem, pem.cert_pem);
+
+        // #698 d, e: the paths saved with a rule are absolute, and a project
+        // reads a key file only from an absolute path to a regular file of
+        // at most SAVED_PEM_MAX bytes.
+        assert!(std::path::Path::new(&pem.key_path).is_absolute());
+        assert!(std::path::Path::new(&pem.cert_path).is_absolute());
+        let cert_only = crate::project::strip_private_keys(&pem.cert_pem);
+        let saved = |key_path: &str| {
+            let load = crate::project::load_client_certificates(
+                &[crate::project::ProjectClientCertificate {
+                    host: "mtls.test".into(),
+                    certificate_pem: cert_only.clone(),
+                    key_pem: String::new(),
+                    cert_path: String::new(),
+                    key_path: key_path.to_string(),
+                }],
+                false,
+            );
+            (!load.rules[0].key_pem.is_empty(), load.key_missing.len())
+        };
+        assert_eq!(saved(&pem.key_path), (true, 0), "the key file is read");
+        assert_eq!(saved("key.pem"), (false, 1), "a relative path is not read");
+        assert_eq!(
+            saved(dir.to_str().unwrap()),
+            (false, 1),
+            "a directory is not a key file"
+        );
+        let big = std::env::temp_dir().join(format!("webprobe-big-key-{}.pem", std::process::id()));
+        let mut text = std::fs::read_to_string(&pem.key_path).unwrap();
+        text.push_str(&"\n".repeat(crate::project::SAVED_PEM_MAX as usize));
+        std::fs::write(&big, text).unwrap();
+        assert_eq!(
+            saved(big.to_str().unwrap()),
+            (false, 1),
+            "a file over the size limit is not read"
+        );
+        let _ = std::fs::remove_file(big);
+
+        // #698 h: adding the certificate again replaces the keyless entry
+        // the project left, so the new rule is the one that matches.
+        let keyless = ClientCertRule {
+            host_pattern: "MTLS.test".into(),
+            cert_pem: cert_only.clone(),
+            ..Default::default()
+        };
+        assert!(keyless.keyless() && !pem.keyless());
+        let other = ClientCertRule {
+            host_pattern: "other.test".into(),
+            cert_pem: cert_only.clone(),
+            ..Default::default()
+        };
+        let mut rules = vec![other.clone(), keyless];
+        assert!(ClientCertRule::add_to(&mut rules, pem.clone()), "replaced");
+        assert_eq!(rules.len(), 2);
+        assert!(!rules[1].keyless() && rules[1].host_pattern == "mtls.test");
+        assert!(rules[0].keyless(), "another host's entry is untouched");
+        // A working entry for the host is not replaced: the new one is added.
+        assert!(!ClientCertRule::add_to(&mut rules, pem.clone()));
+        assert_eq!(rules.len(), 3);
     }
 }
