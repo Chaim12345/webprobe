@@ -155,6 +155,59 @@ pub fn message_of(e: &HistEntry) -> MenuMessage {
     }
 }
 
+/// The menu context of a WebSockets history row (Montoya
+/// `WebSocketContextMenuEvent`). The invocation is `WEBSOCKET_HISTORY:client`
+/// or `:server` for the message's direction; the one message carries the
+/// connection's upgrade request as `request` and the message payload as
+/// `response`.
+pub fn ws_menu_context(shared: &Shared, e: &webprobe_core::net::WsEntry) -> MenuContext {
+    let (live_tls, live_port) = shared
+        .ws
+        .live
+        .lock()
+        .get(&e.socket)
+        .map(|l| (l.tls, l.port))
+        .unwrap_or((false, 0));
+    let (host, port) = webprobe_core::net::split_h_p(&e.host, if live_tls { 443 } else { 80 });
+    let port = if live_port != 0 { live_port } else { port };
+    let upgrade = shared.ws.history.with_rows(|rows| {
+        rows.iter()
+            .find(|r| {
+                r.socket == e.socket
+                    && e.socket != 0
+                    && r.direction == "handshake"
+                    && r.opcode == "request"
+            })
+            .map(|r| r.payload.to_vec())
+    });
+    let upgrade = upgrade.unwrap_or_else(|| {
+        format!(
+            "GET / HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            e.host
+        )
+        .into_bytes()
+    });
+    let side = if e.direction == "client -> server" {
+        "client"
+    } else {
+        "server"
+    };
+    MenuContext {
+        tool: "Proxy".into(),
+        invocation: format!("WEBSOCKET_HISTORY:{side}"),
+        messages: vec![MenuMessage {
+            request: upgrade,
+            response: Some(e.payload.to_vec()),
+            service: webprobe_core::ext_host::HttpService::new(
+                &host,
+                port,
+                live_tls || port == 443,
+            ),
+        }],
+        editor: None,
+    }
+}
+
 fn key(ctx: &MenuContext) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();

@@ -2776,6 +2776,16 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 if resp.clicked() {
                     st.ws_sel = Some(e.id);
                 }
+                // Right-click: Send to Repeater, and the items Montoya
+                // extensions add for a WebSocket message.
+                resp.context_menu(|ui| {
+                    if ui.button("Send to Repeater").clicked() {
+                        send_ws_to_repeater(&shared, e);
+                        ui.close();
+                    }
+                    let ctx = crate::ext_menu::ws_menu_context(&shared, e);
+                    crate::ext_menu::submenu(ui, &shared, &ctx, None);
+                });
             }
         });
     ui.add_space(4.0);
