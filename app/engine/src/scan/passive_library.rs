@@ -945,6 +945,15 @@ pub struct Misstated {
 /// other than the stated one (`!Zmlg.ZC(inferred)` and Zf9p.ZZ), and some
 /// browser that may render it as HTML (Zf9p.Zr). `path` is the request
 /// path (burp.Zin1.Zh).
+/// The request target as burp.Zmac.Zt gives it: cut at the start of the
+/// query, or, when there is none, at a '#'.
+fn path_without_query(path: &str) -> &str {
+    match path.find('?') {
+        Some(q) => &path[..q],
+        None => path.split('#').next().unwrap_or(path),
+    }
+}
+
 pub fn misstated_type(resp: &[u8], path: &str) -> Option<Misstated> {
     let p = util::parse_http(resp);
     if (300..400).contains(&status_code(&p)) {
@@ -985,8 +994,10 @@ pub fn misstated_type(resp: &[u8], path: &str) -> Option<Misstated> {
                 .to_lowercase()
                 .contains("attachment")
         });
-    // burp.Zw8c.ZD: the path ends with ".html", ignoring case.
-    let at_html = path.to_lowercase().ends_with(".html");
+    // burp.Zw8c.ZD: the path ends with ".html", ignoring case. The path is
+    // Burp's request path without the query (burp.Zmac.Zt: the target up
+    // to the start of the query; with no query, up to a '#').
+    let at_html = path_without_query(path).to_lowercase().ends_with(".html");
     let browsers = sniffing_browsers(&stated, nosniff, attachment, at_html);
     let html_browsers = sniffing_browsers(&stated, nosniff, attachment, true);
     (browsers != 0 || html_browsers != 0).then(|| Misstated {
@@ -995,4 +1006,39 @@ pub fn misstated_type(resp: &[u8], path: &str) -> Option<Misstated> {
         browsers,
         html_browsers,
     })
+}
+
+#[cfg(test)]
+mod misstated_path_tests {
+    use super::*;
+
+    /// burp.Zw8c.ZD tests the ".html" ending on the path without its query
+    /// (burp.Zmac.Zt), so a query does not hide the ending and cannot fake
+    /// it.
+    #[test]
+    fn the_html_ending_is_tested_on_the_path_without_the_query() {
+        assert_eq!(path_without_query("/a.html?x=1"), "/a.html");
+        assert_eq!(path_without_query("/a?x=1.html"), "/a");
+        assert_eq!(path_without_query("/a.html#frag"), "/a.html");
+        assert_eq!(path_without_query("/a?x=1#y.html"), "/a");
+        assert_eq!(path_without_query("/a"), "/a");
+
+        // A stated type without "/" (burp.Zr1o.ZX): more browsers sniff at
+        // a ".html" path, so the two paths give different browser sets.
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
+        let mut resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: plain\r\nContent-Length: {}\r\n\r\n",
+            png.len()
+        )
+        .into_bytes();
+        resp.extend_from_slice(png);
+        let browsers = |path: &str| misstated_type(&resp, path).map(|m| m.browsers);
+        assert_ne!(
+            browsers("/a.html"),
+            browsers("/a"),
+            "the ending matters here"
+        );
+        assert_eq!(browsers("/a.HTML?x=1"), browsers("/a.html"));
+        assert_eq!(browsers("/a?x=1.html"), browsers("/a"));
+    }
 }
