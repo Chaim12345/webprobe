@@ -3346,6 +3346,65 @@ mod tests {
             ],
             "processor appends, and skips the second"
         );
+        // M4 row 17: the generator is asked with each position's base value.
+        {
+            use webprobe_intruder::intruder::{AttackType, PayloadSource, SetSpec, Template};
+            let two = format!(
+                "GET /i?q=\u{a7}one\u{a7}&r=\u{a7}two\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+            );
+            let template = Template::parse(&two).unwrap();
+            let mut sources = vec![PayloadSource::Extension {
+                provider: "Stage4 generator".into(),
+                payloads: Vec::new(),
+            }];
+            crate::ext_calls::fill_extension_payloads(&shared, &two, &mut sources).unwrap();
+            let specs_for = |kind: AttackType, sources: &[PayloadSource]| {
+                let mut specs =
+                    webprobe_intruder::intruder::resolve_specs(&template, kind, sources).unwrap();
+                crate::ext_calls::apply_extension_generators(
+                    &shared, &two, &template, kind, sources, &mut specs,
+                )
+                .unwrap();
+                specs
+            };
+            assert_eq!(
+                specs_for(AttackType::Sniper, &sources),
+                vec![SetSpec::PerPosition(vec![
+                    vec!["one-1-2".to_string(), "one-2-2".into(), "one-3-2".into()],
+                    vec!["two-1-2".to_string(), "two-2-2".into(), "two-3-2".into()],
+                ])],
+                "each sniper position gets payloads from its own base value"
+            );
+            assert_eq!(
+                specs_for(AttackType::BatteringRam, &sources),
+                vec![SetSpec::List(vec![
+                    "one-1-2".to_string(),
+                    "one-2-2".into(),
+                    "one-3-2".into()
+                ])],
+                "battering ram uses the first position's base"
+            );
+            let two_sets = [sources[0].clone(), sources[0].clone()];
+            let mut filled = two_sets.to_vec();
+            crate::ext_calls::fill_extension_payloads(&shared, &two, &mut filled).unwrap();
+            let specs = specs_for(AttackType::Pitchfork, &filled);
+            assert_eq!(
+                specs,
+                vec![
+                    SetSpec::List(vec![
+                        "one-1-2".to_string(),
+                        "one-2-2".into(),
+                        "one-3-2".into()
+                    ]),
+                    SetSpec::List(vec![
+                        "two-1-2".to_string(),
+                        "two-2-2".into(),
+                        "two-3-2".into()
+                    ]),
+                ],
+                "set i is asked with position i's base"
+            );
+        }
         // A session rule invokes the extension's session handling action.
         let mut rule = crate::net::SessionRule::new();
         (rule.action, rule.value, rule.tools) = (

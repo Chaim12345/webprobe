@@ -49,8 +49,9 @@ impl From<PayloadError> for String {
 }
 
 /// Fetch the payloads of every "Extension-generated" set of an attack on
-/// `request` (Burp asks the generator when the attack starts; it gets the
-/// base value of the first position).
+/// `request` (Burp asks the generator when the attack starts; here it gets
+/// the base value of the first position, and
+/// [`apply_extension_generators`] asks again for the other positions).
 pub fn fill_extension_payloads(
     shared: &Shared,
     request: &str,
@@ -86,6 +87,67 @@ pub fn fill_extension_payloads(
         *payloads = ext
             .generate_payloads(provider, request.as_bytes(), &base)
             .map_err(PayloadError::Extension)?;
+    }
+    Ok(())
+}
+
+/// Give each position its own payloads from an "Extension-generated" set:
+/// `fill_extension_payloads` asks the generator with the first position's
+/// base value, but Burp hands the generator the base value of the position
+/// being filled. Sniper gets one list per position, Pitchfork and Cluster
+/// bomb ask again for set `i` with position `i`'s base. Battering ram puts
+/// one payload in every position, so it keeps the first position's base.
+/// A position whose base equals the first one reuses the first list, so the
+/// extension is only asked again when the answer can differ. Call after
+/// `resolve_specs`, before `apply_extension_processors`.
+pub fn apply_extension_generators(
+    shared: &Shared,
+    request: &str,
+    template: &webprobe_intruder::intruder::Template,
+    kind: webprobe_intruder::intruder::AttackType,
+    sources: &[webprobe_intruder::intruder::PayloadSource],
+    specs: &mut [webprobe_intruder::intruder::SetSpec],
+) -> Result<(), PayloadError> {
+    use webprobe_intruder::intruder::{AttackType, PayloadSource, SetSpec};
+    let bases = template.position_values();
+    if bases.len() < 2 || kind == AttackType::BatteringRam {
+        return Ok(());
+    }
+    let exts = crate::ext_host::active_hooks(shared);
+    let generate = |provider: &str, base: &str| -> Result<Vec<String>, PayloadError> {
+        let ext = exts
+            .iter()
+            .find(|e| {
+                e.ui()
+                    .is_some_and(|u| u.generators.iter().any(|g| g == provider))
+            })
+            .ok_or_else(|| PayloadError::NoGenerator(provider.to_string()))?;
+        ext.generate_payloads(provider, request.as_bytes(), base)
+            .map_err(PayloadError::Extension)
+    };
+    for (i, (source, spec)) in sources.iter().zip(specs.iter_mut()).enumerate() {
+        let PayloadSource::Extension { provider, .. } = source else {
+            continue;
+        };
+        let SetSpec::List(first) = spec else {
+            continue;
+        };
+        if kind == AttackType::Sniper {
+            let mut lists = vec![first.clone()];
+            for base in &bases[1..] {
+                lists.push(if *base == bases[0] {
+                    first.clone()
+                } else {
+                    generate(provider, base)?
+                });
+            }
+            *spec = SetSpec::PerPosition(lists);
+        } else if let Some(base) = bases.get(i)
+            && i > 0
+            && *base != bases[0]
+        {
+            *spec = SetSpec::List(generate(provider, base)?);
+        }
     }
     Ok(())
 }
