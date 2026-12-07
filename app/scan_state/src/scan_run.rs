@@ -22,8 +22,9 @@ pub struct ScanRun {
     busy: Mutex<bool>,
     pub dom_outcomes: Mutex<Vec<DomScanRecord>>,
     idle: Condvar,
-    /// Stop the running scan at the next check.
-    pub stop: AtomicBool,
+    /// Stop the running scan at the next check. Arc so cancellable
+    /// sub-operations (e.g. Bambda compiles) can share the flag.
+    pub stop: Arc<AtomicBool>,
     /// Scanner requests wait while this is set (a paused task).
     pub paused: AtomicBool,
     /// Progress: requests planned and done.

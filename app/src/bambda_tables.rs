@@ -18,7 +18,9 @@ use webprobe_core::bambda::{Cell, Kind, Outcome, Program, Verdict};
 use webprobe_core::bambda_library::{Function, Script};
 use webprobe_core::bambda_rows::{Snapshot, Stamp};
 
-const COMPILE_DEADLINE: Duration = Duration::from_secs(15);
+// 60s, not 15s: a cold JVM + javac start can exceed 15s on a loaded host,
+// which made the first compile attempt fail spuriously (#678).
+const COMPILE_DEADLINE: Duration = Duration::from_secs(60);
 const BATCH_DEADLINE: Duration = Duration::from_secs(10);
 
 /// A run publishes a distinct version, so a view can key its row cache on it.
