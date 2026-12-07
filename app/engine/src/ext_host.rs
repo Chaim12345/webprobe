@@ -2806,7 +2806,11 @@ mod tests {
             "the hotkey waited for the scope handler: {lines:#?}"
         );
         let find = |want: &str| at(want).unwrap_or_else(|| panic!("no {want:?} in {lines:#?}"));
-        let (hotkey, end1, start2) = (find("hotkey ran"), find("scope end 1"), find("scope start 2"));
+        let (hotkey, end1, start2) = (
+            find("hotkey ran"),
+            find("scope end 1"),
+            find("scope start 2"),
+        );
         assert!(
             hotkey < end1 && end1 < start2,
             "order: hotkey ran while the first call was in its call, then the next call: {lines:#?}"
