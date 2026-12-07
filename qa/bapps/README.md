@@ -46,7 +46,7 @@ Known limits and CI posture:
   is single-lane, which keeps a title collision unlikely.
 - `verify.py` exits 1 while ANY BApp fails, including ones whose D1 bug
   is still open upstream (smuggler #622, paramminer #623,
-  wsturbointruder #626, stepper #653 HARNESS gap). Do NOT gate CI on a
+  wsturbointruder #626). Do NOT gate CI on a
   zero exit code until every tracked BApp passes; use the per-BApp rows
   in `REPORT.md` instead.
 - Turbo Intruder's window shows a trailing "User Python error ... line
