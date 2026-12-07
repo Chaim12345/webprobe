@@ -95,6 +95,7 @@ pub fn enqueue(shared: &Arc<Shared>, name: impl Into<String>, kind: TaskKind) ->
         done: 0,
         total,
         issues_found: 0,
+        errors: 0,
         created: webprobe_support::util::now_secs(),
         finished: None,
     });
@@ -272,12 +273,42 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
     claimed
 }
 
+/// The failed probe requests of a task so far (#661): counted live for the
+/// task that is running, the stored figure for the others. Scanner requests
+/// sent outside the task queue while a task runs (an extension's crawl, a
+/// direct scan) are counted with it: sends carry no task id.
+pub fn errors_of(shared: &Shared, task: &ScanTask) -> usize {
+    if task.state.is_open() && shared.scan.running_task.load(Ordering::SeqCst) == task.id {
+        shared
+            .scan
+            .probe_errors
+            .load(Ordering::SeqCst)
+            .saturating_sub(shared.scan.task_errors_base.load(Ordering::SeqCst))
+    } else {
+        task.errors
+    }
+}
+
 fn wait_idle(shared: &Shared) {
     shared.scan.wait_idle(None);
 }
 
 fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     let issues_before = shared.issues.lock().len();
+    // Tasks run one at a time, so the failed sends counted from here to the
+    // task's end are its own (#661).
+    let errors_before = shared.scan.probe_errors.load(Ordering::SeqCst);
+    shared
+        .scan
+        .task_errors_base
+        .store(errors_before, Ordering::SeqCst);
+    let errors = || {
+        shared
+            .scan
+            .probe_errors
+            .load(Ordering::SeqCst)
+            .saturating_sub(errors_before)
+    };
     let _tool = crate::net::tool_scope("Scanner");
     // One stored-input store for the whole task; stage A4 runs as the
     // task ends (scan::StoredBatch).
@@ -328,6 +359,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                     t.done += 1;
                 }
                 t.issues_found = found;
+                t.errors = errors();
             }
             shared.wake();
         }
@@ -339,6 +371,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     let found = shared.issues.lock().len().saturating_sub(issues_before);
     if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
         t.issues_found = found;
+        t.errors = errors();
         if t.state.is_open() {
             t.state = TaskState::Finished;
             t.finished = Some(webprobe_support::util::now_secs());
@@ -505,6 +538,7 @@ mod tests {
             done: 0,
             total: Some(0),
             issues_found: 0,
+            errors: 0,
             created: webprobe_support::util::now_secs(),
             finished: None,
         });

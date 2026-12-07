@@ -304,11 +304,8 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             let mut scope = app.shared.scope.lock();
             let mut added = std::collections::BTreeSet::new();
             for e in entries {
-                let rule = format!("{}://{}", if e.https { "https" } else { "http" }, e.host);
-                if added.insert(rule.clone())
-                    && !scope.iter().any(|r| r.include && r.pattern == rule)
-                {
-                    scope.push(net::ScopeRule::include(rule, false));
+                if added.insert((e.https, e.host.clone(), e.port)) {
+                    scope.add_origin(e.https, &e.host, e.port);
                 }
             }
             drop(scope);
@@ -908,11 +905,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     if let Some((e, cmd)) = pending_menu {
         match cmd {
             "scope" => {
-                let rule = format!("{}://{}", if e.https { "https" } else { "http" }, e.host);
-                app.shared
-                    .scope
-                    .lock()
-                    .push(net::ScopeRule::include(rule, false));
+                app.shared.scope.lock().add_origin(e.https, &e.host, e.port);
                 webprobe_core::ext_host::scope_changed(&app.shared);
                 app.shared.log(&format!("Added {} to target scope", e.host));
             }
