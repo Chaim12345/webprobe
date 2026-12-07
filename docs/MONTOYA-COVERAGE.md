@@ -192,7 +192,7 @@ updated for the #637 merge; the other rows stand until their fixes land:
 |---|---|---|
 | Reshaper (28) | yes | loads; UI via Extensions > Open; exercised: window renders, functions not driven (#607 stays open for a real Reshaper rule run) |
 | Stepper (10) | yes | not automated: send-to reached; the Swing sequence builder is not driven yet |
-| Backslash Powered Scanner (29) | yes | INCONCLUSIVE: loads; scan check not run - the no-jar control scan produces identical traffic and findings (36 matching shapes, issues=1 x2 on both), so nothing attributes to the extension (#625, #706) |
+| Backslash Powered Scanner (29) | yes | INCONCLUSIVE: loads; scan check execution unproven - the no-jar control scan produces identical traffic and findings (36 matching shapes, issues=1 x2 on both), so nothing attributes to the extension (#625, #706) |
 | HTTP Request Smuggler (52) | yes | FAIL: flyout present; no CL+TE probes reach the plant (#622). Probe attribution would still be INCONCLUSIVE on plant traffic alone - control run without the jar owed (#706) |
 | Param Miner (39) | yes | FAIL: flyout shows only "Route requests..." (#623) |
 | Turbo Intruder (69) | yes | PASS in the harness: the default script sends 10 requests after the driver clicks the window's Run button, and the results table fills with 200 responses (X-root capture evidence). The trailing "User Python error" after "done" is triaged: the jar's default script (examples/default.py) queues xrange(10,20) - the 10 requests - then hits open('/usr/share/dict/words') at line 8, which does not exist on the QA box; an environment artifact, not a bridge bug (#624) |

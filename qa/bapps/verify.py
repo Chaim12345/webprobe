@@ -330,14 +330,22 @@ def drive_backslash(name):
     sh("bash", QA_SH, "click", "110", "881")  # All issues (bottom bar)
     time.sleep(2)
     shot(name, "all-issues")
-    mcp("tree", timeout=60)
+    # mcp() raises on a failed call or a tool error. The tree file must
+    # also be the one this call wrote: an older file left by an earlier
+    # step would be saved as this view's evidence.
     tree_path = os.environ.get("UAR_TREE", "/tmp/uar/tree.json")
-    if os.path.exists(tree_path):
+    before = os.path.getmtime(tree_path) if os.path.exists(tree_path) else 0
+    mcp("tree", timeout=60)
+    captured = (os.path.exists(tree_path)
+                and os.path.getmtime(tree_path) > before)
+    if captured:
         with open(os.path.join(RESULTS, f"{name}-all-issues-tree.json"),
                   "w") as fh:
             fh.write(open(tree_path, errors="replace").read())
     detail += (f"; scanner reported {n_reported} issue(s) (Event log "
-               f"scan.issues.reported), All issues view captured")
+               f"scan.issues.reported), All issues view "
+               + ("captured" if captured
+                  else "screenshot taken, tree not captured"))
     raise Inconclusive(
         f"{detail} - but attribution is unproven: the no-jar control "
         "shows identical traffic and findings from WebProbe's own "
