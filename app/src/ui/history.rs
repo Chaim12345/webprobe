@@ -440,16 +440,21 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     // in the default newest-first order, at its sorted place otherwise),
     // and frames share the view (an Arc), so a frame never copies the
     // history. The Bambda verdict is a filter input too
-    // (R-16), so its run version is part of the key.
+    // (R-16), so its run version is part of the key. So is the scope: the
+    // "in-scope only" filter is evaluated against it, and without its key
+    // a scope change left already-cached rows standing under the filter
+    // (scope-control evidence, qa/scope-control-evidence-r1). The site
+    // map's cache key already includes it the same way.
     let key = format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
         app.hist.filter.key(),
         app.hist.table.sort_col,
         app.hist.table.sort_asc,
         app.bambdas.tables.history.filter_version(),
         // Sorting by the custom column depends on its values, so a new run of
         // it is a change too.
-        app.bambdas.tables.history.column_version()
+        app.bambdas.tables.history.column_version(),
+        app.shared.scope.lock().cache_key()
     );
     if key != app.hist.cache_key || total < app.hist.cache_len {
         let filter = app.hist.filter.compile(&app.shared);

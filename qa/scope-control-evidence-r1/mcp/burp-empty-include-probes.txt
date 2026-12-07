@@ -1,0 +1,5 @@
+Burp empty-include probes (MCP scope_check after project_options_set):
+advanced_mode=true, include=[] -> http://127.0.0.1:18765/in-scope/yes in_scope=false; http://example.com/anything in_scope=false
+advanced_mode=false, include=[] -> http://127.0.0.1:18765/in-scope/yes in_scope=false
+file=yes\?z=1$ probe: with query in_scope=true, without in_scope=false (File matches path+query)
+rule restored after probes: in-scope/yes in_scope=true
