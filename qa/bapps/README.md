@@ -36,6 +36,12 @@ Verdicts:
   plant traffic alone: WebProbe's own scanner sends the same payload
   shapes, so attribution needs a control run without the jar (#706).
   INCONCLUSIVE exits 1, same as FAIL.
+- A BApp that loads and registers but whose core workflow provably never
+  runs is a FAIL with its own issue, not INCONCLUSIVE: Reshaper's proxy
+  handler throws on the bridge's unsupported
+  InterceptedRequest/InterceptedResponse.listenerInterface before its
+  rule engine (extension Errors pane evidence), so its rules transform
+  nothing (#880).
 
 Known limits and CI posture:
 

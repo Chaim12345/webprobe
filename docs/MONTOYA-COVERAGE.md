@@ -186,11 +186,12 @@ Each BApp has a fixed pass criterion anchored on a positive signal - an
 Event log load line, a registered context-menu item, or a probe payload
 reaching the plant - so a run that exercises nothing cannot pass. Baseline
 on parity before the lane-1 bridge fixes (#622-#627). The Sharpener row is
-updated for the #637 merge; the other rows stand until their fixes land:
+updated for the #637 merge and the Reshaper row for its #608 functional
+exercise; the other rows stand until their fixes land:
 
 | BApp (store version) | Loaded | Exercised |
 |---|---|---|
-| Reshaper (28) | yes | loads; UI via Extensions > Open; exercised: window renders, functions not driven (#607 stays open for a real Reshaper rule run) |
+| Reshaper (28) | yes | FAIL: loads, registers (1 HTTP handler, 1 proxy request + 1 proxy response handler) and the Swing UI renders (Extensions > Open), but no rule runs - the bridge marks InterceptedRequest/InterceptedResponse.listenerInterface unsupported, so Reshaper's proxy handler throws on every message before its rule engine; a saved+enabled URL match-and-replace rule with Proxy capture and Event Diagnostics on transforms nothing and the Logs tab stays empty (#880). Saved rules also do not persist across restarts (#881) |
 | Stepper (10) | yes | not automated: send-to reached; the Swing sequence builder is not driven yet |
 | Backslash Powered Scanner (29) | yes | INCONCLUSIVE: loads; scan check execution unproven - the no-jar control scan produces identical traffic and findings (36 matching shapes, issues=1 x2 on both), so nothing attributes to the extension (#625, #706) |
 | HTTP Request Smuggler (52) | yes | FAIL: flyout present; no CL+TE probes reach the plant (#622). Probe attribution would still be INCONCLUSIVE on plant traffic alone - control run without the jar owed (#706) |
