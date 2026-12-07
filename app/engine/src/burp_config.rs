@@ -469,7 +469,9 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
             });
         }
         scope = ScopeRules::with_advanced(simple, advanced, advanced_mode);
-        notes.push("target.scope has no enabled include rule: nothing is in scope, as in Burp".to_string());
+        notes.push(
+            "target.scope has no enabled include rule: nothing is in scope, as in Burp".to_string(),
+        );
     }
     Some(scope)
 }
@@ -1033,9 +1035,12 @@ mod tests {
             json!({"advanced_mode": false, "exclude": [{"enabled": true, "prefix": "https://x.test/"}]}),
             json!({"advanced_mode": true, "include": [{"enabled": false, "host": "^a$"}]}),
         ] {
-            let got = scope_from_options(&json!({"target": {"scope": section}}), &mut Vec::new())
-                .unwrap();
-            assert!(!got.in_scope("https://a/") && !got.in_scope("http://other.test/"), "{section}");
+            let doc = json!({"target": {"scope": section}});
+            let got = scope_from_options(&doc, &mut Vec::new()).unwrap();
+            assert!(
+                !got.in_scope("https://a/") && !got.in_scope("http://other.test/"),
+                "{section}"
+            );
         }
     }
 
