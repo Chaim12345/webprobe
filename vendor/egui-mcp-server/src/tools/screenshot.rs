@@ -47,7 +47,7 @@ pub async fn screenshot_element(
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return Err(super::atspi_connection_error(e)),
         };

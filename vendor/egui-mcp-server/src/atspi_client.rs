@@ -67,6 +67,7 @@ mod node_id_tests {
 }
 
 /// AT-SPI client for communicating with accessible applications
+#[derive(Clone)]
 pub struct AtspiClient {
     connection: AccessibilityConnection,
 }
@@ -78,6 +79,48 @@ impl AtspiClient {
             .await
             .map_err(|e| format!("Failed to connect to AT-SPI bus: {}", e))?;
         Ok(Self { connection })
+    }
+
+    /// Process-wide shared client.
+    ///
+    /// Every tool handler used to construct a fresh `AtspiClient`, i.e. a
+    /// new accessibility-bus connection per call. Those connections were
+    /// never released (one long-lived server accumulated 255 bus
+    /// connections / 520 FDs), which eventually stalled `get_ui_tree`
+    /// for every client. Reuse one connection instead, with recovery:
+    /// connect failures are not cached (the next call retries), and a
+    /// cached client whose connection has died is evicted and replaced
+    /// (bounded liveness probe on each `shared()` call).
+    pub async fn shared() -> Result<AtspiClient, BoxError> {
+        static CLIENT: tokio::sync::Mutex<Option<AtspiClient>> =
+            tokio::sync::Mutex::const_new(None);
+        let mut slot = CLIENT.lock().await;
+        if let Some(client) = slot.as_ref() {
+            if client.alive().await {
+                return Ok(client.clone());
+            }
+            *slot = None;
+        }
+        let client = AtspiClient::new().await?;
+        *slot = Some(client.clone());
+        Ok(client)
+    }
+
+    /// Cheap liveness probe: bus-level Ping to the registry daemon
+    /// (answered by the bus itself, no application traversal), bounded
+    /// so a wedged bus cannot stall tool calls behind the probe.
+    async fn alive(&self) -> bool {
+        let ping = self.connection.connection().call_method(
+            Some("org.a11y.atspi.Registry"),
+            "/org/a11y/atspi/accessible/root",
+            Some("org.freedesktop.DBus.Peer"),
+            "Ping",
+            &(),
+        );
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(250), ping).await,
+            Ok(Ok(_))
+        )
     }
 
     /// Get the UI tree for a specific application by name
