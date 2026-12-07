@@ -990,6 +990,43 @@ mod tests {
         assert_eq!((hit.retrieval, hit.context), (1, 4));
     }
 
+    /// #762, as captured from the demo target: the stored value is HTML-escaped
+    /// up to its first NUL byte and written as it is after it. Only the
+    /// NUL-prefixed variant gets markup through. Served as text/html the
+    /// stored check reports it, with the NUL in the payload. Served as
+    /// text/plain (the capture's Content-Type) it is not reported, by the
+    /// markup rule (#510, #775), not by the NUL handling.
+    #[test]
+    fn stored_xss_behind_a_nul_byte() {
+        fn escape(s: &str) -> String {
+            s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        }
+        let run = |content_type: &'static str| {
+            let store = RefCell::new(String::new());
+            let send = |v: &str| {
+                *store.borrow_mut() = v.to_string();
+                ok("stored")
+            };
+            let page = |_: usize| {
+                let v = store.borrow();
+                let shown = match v.split_once('\0') {
+                    Some((before, after)) => format!("{} {after}", escape(before)),
+                    None => escape(&v),
+                };
+                Some(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\r\n<div class=\"comment\">{shown}</div>"
+                    )
+                    .into_bytes(),
+                )
+            };
+            run_stored_xss_check("qa", 1, send, page)
+        };
+        let hit = run("text/html; charset=utf-8").expect("markup after the NUL is stored XSS");
+        assert!(hit.payload.contains('\0'), "{:?}", hit.payload);
+        assert!(run("text/plain; charset=utf-8").is_none(), "the markup rule, not the NUL");
+    }
+
     #[test]
     fn angular_scopes_follow_zg1t() {
         let body = "<html><body><div ng-app><p>in</p><span ng-non-bindable>raw</span><br>tail</div>out</body></html>";

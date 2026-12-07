@@ -1217,6 +1217,22 @@ mod tests {
             .collect()
     }
 
+    /// #762: a NUL in a query payload leaves as the three bytes `%00`, so the
+    /// server sees one NUL byte (what the NUL-prefixed XSS variant relies
+    /// on). `<` and `/` go out as they are, as in the capture from Burp.
+    #[test]
+    fn a_nul_in_a_query_payload_is_written_as_percent_00() {
+        let req = "GET /nullbyte/comments?comment=hello HTTP/1.1\r\nHost: t\r\n\r\n";
+        let pts = insertion_points(req);
+        let sent = inject_payload(req, &pts[0], "hello\0<script>x</script>");
+        let target = sent.split_whitespace().nth(1).unwrap();
+        assert_eq!(
+            target,
+            "/nullbyte/comments?comment=hello%00<script>x</script>"
+        );
+        assert!(!sent.as_bytes().contains(&0u8), "no raw NUL byte on the wire");
+    }
+
     #[test]
     fn json_body_gets_the_entire_body_point_first_then_burp_order() {
         let body = r#"{"q":"a","n":5}"#;
