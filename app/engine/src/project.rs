@@ -3138,6 +3138,7 @@ mod tests {
                     event_stream: false,
                     store: false,
                     strip_chunked: true,
+                    ..Default::default()
                 },
                 http1_keep_alive: true,
                 listener_http2: false,

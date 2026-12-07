@@ -442,3 +442,45 @@ fn repeater_shows_a_stream_as_it_arrives() {
     assert_eq!(*shown.lock(), whole, "the live view saw every byte once");
     assert!(done.recv_timeout(Duration::from_secs(30)).unwrap());
 }
+
+/// Repeater's "Streaming response timeout": a stream that goes quiet for
+/// longer ends there, and what arrived is kept.
+#[test]
+fn repeater_ends_a_quiet_stream_at_its_timeout() {
+    let shared = proxy();
+    let (port, go, _done) = server("text/event-stream", Framing::Chunked, sse(2));
+    let _tool = crate::net::tool_scope("Repeater");
+    let mut settings = shared.streaming.lock().clone();
+    settings.repeater_idle_ms = 300;
+    let progress = |_: &[u8], _: bool| {};
+    let mut sink = crate::streaming::LiveSink::new(
+        &format!("http://127.0.0.1:{port}/rep"),
+        settings,
+        &|| false,
+        &progress,
+    );
+    let req = format!("GET /rep HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let t0 = std::time::Instant::now();
+    // Event 2 is never released while the send waits.
+    crate::net::send_raw_with(
+        &shared,
+        &crate::net::SendContext::capture(),
+        "127.0.0.1",
+        port,
+        req.as_bytes(),
+        Some(&mut sink),
+    );
+    let waited = t0.elapsed();
+    assert!(
+        waited >= Duration::from_millis(300) && waited < Duration::from_secs(10),
+        "ended at the timeout, not at the 10 minute default: {waited:?}"
+    );
+    assert!(!sink.complete(), "the stream did not end by itself");
+    let got = sink.into_response().unwrap();
+    let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains("event 1") && !text.contains("event 2"),
+        "{text}"
+    );
+    let _ = go.send(());
+}

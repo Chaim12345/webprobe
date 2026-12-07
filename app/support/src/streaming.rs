@@ -36,7 +36,22 @@ pub struct StreamSettings {
     /// Strip chunked encoding metadata from the stored copy.
     #[serde(default = "yes", rename = "strip_chunked_encoding_metadata")]
     pub strip_chunked: bool,
+    /// Repeater's "Streaming response timeout" in milliseconds
+    /// (repeater.streaming_response_timeout_millis, default 600000): how
+    /// long Repeater waits for more of a streaming response. 0 turns the
+    /// limit off. Not part of Burp's `http.streaming_responses` section, so
+    /// it is neither exported nor imported with it.
+    #[serde(skip, default = "repeater_idle_default")]
+    pub repeater_idle_ms: u64,
 }
+
+fn repeater_idle_default() -> u64 {
+    REPEATER_IDLE_MS
+}
+
+/// The read timeout that stands for "no limit" (about 49 days): a socket
+/// read timeout of zero is an error.
+pub const NO_IDLE_LIMIT_MS: u64 = u32::MAX as u64;
 
 fn yes() -> bool {
     true
@@ -50,6 +65,7 @@ impl Default for StreamSettings {
             event_stream: true,
             store: true,
             strip_chunked: true,
+            repeater_idle_ms: REPEATER_IDLE_MS,
         }
     }
 }
@@ -394,7 +410,8 @@ pub const LIVE_MAX: usize = 16 * 1024 * 1024;
 /// grows: the head with `restart` true, then each new run of de-chunked
 /// body bytes whenever the reader is about to wait for more (so what has
 /// arrived is always shown, and each byte is handed over once). Cancel
-/// (`cancelled`) stops the read; reads wait up to [`REPEATER_IDLE_MS`].
+/// (`cancelled`) stops the read; reads wait as long as the settings'
+/// `repeater_idle_ms` says ([`REPEATER_IDLE_MS`] by default, 0 = no limit).
 pub struct LiveSink<'a> {
     url: String,
     settings: StreamSettings,
@@ -466,7 +483,10 @@ impl ResponseSink for LiveSink<'_> {
         self.flush();
     }
     fn idle_timeout_ms(&self) -> Option<u64> {
-        Some(REPEATER_IDLE_MS)
+        Some(match self.settings.repeater_idle_ms {
+            0 => NO_IDLE_LIMIT_MS,
+            ms => ms,
+        })
     }
     fn cancelled(&self) -> bool {
         (self.cancelled)()
@@ -490,9 +510,18 @@ mod tests {
                 urls: vec![],
                 event_stream: true,
                 store: true,
-                strip_chunked: true
+                strip_chunked: true,
+                repeater_idle_ms: 600_000,
             }
         );
+        // Repeater's timeout is not part of Burp's streaming_responses
+        // section: not written, and a read gives the default.
+        let mut own = d.clone();
+        own.repeater_idle_ms = 5_000;
+        let json = serde_json::to_value(&own).unwrap();
+        assert!(json.get("repeater_idle_ms").is_none(), "{json}");
+        let back: StreamSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.repeater_idle_ms, REPEATER_IDLE_MS);
         assert_eq!(
             decide(
                 "http://h/sse",
