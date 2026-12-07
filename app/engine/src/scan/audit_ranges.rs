@@ -117,8 +117,8 @@ fn text_offset(raw: &[u8], off: usize, is_end: bool) -> usize {
         text_pos += valid;
         let invalid = chunk.invalid().len();
         if invalid > 0 {
-            if off < raw_pos + invalid || (off == raw_pos + invalid && !is_end) {
-                // Inside the run: a start before its replacement, an end after it.
+            if off < raw_pos + invalid {
+                // Inside the sequence: a start before its replacement, an end after it.
                 return text_pos + if is_end { 3 } else { 0 };
             }
             raw_pos += invalid;
@@ -353,6 +353,13 @@ mod tests {
         let inside = text_ranges(&raw, &[(run, run + 1)]);
         assert_eq!(&text[inside[0].0..inside[0].1], "\u{FFFD}");
         assert_eq!(text_ranges(&raw, &[(0, raw.len() + 50)])[0].1, text.len());
+        // A range that starts on the first byte after the invalid bytes starts
+        // at the boundary after their replacements, not inside them.
+        let run_end = at(&raw, b"&a=111");
+        let after = text_ranges(&raw, &[(run_end + 1, run_end + 6)]);
+        assert_eq!(&text[after[0].0..after[0].1], "a=111");
+        let bare = text_ranges(&raw, &[(run_end, run_end + 6)]);
+        assert_eq!(&text[bare[0].0..bare[0].1], "&a=111");
         // The points the range keeps are the same as for a clean request.
         let points = crate::scan::insertion_points(&text);
         let kept = restrict(&text, points, &mapped);
