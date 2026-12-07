@@ -1134,6 +1134,9 @@ pub fn crawl_and_audit_collecting(
     // out-of-band checks work here as they do for a scan started on one item.
     let _wanted = OobWanted::new(shared);
     // Scope and dedup publication is atomic at batch admission above.
+    // Items already audited in this run, by location: a page that several
+    // start URLs lead to is audited once (#763).
+    let mut audited = std::collections::BTreeSet::new();
     for url in start_urls {
         let mut items = if audit_only {
             crate::crawl::crawl_single(shared, url)
@@ -1238,6 +1241,7 @@ pub fn crawl_and_audit_collecting(
                 ),
             }
         }
+        let items = first_seen_items(&mut audited, items);
         if !audit_items(shared, items, collect_gen) {
             return;
         }
@@ -1248,6 +1252,32 @@ pub fn crawl_and_audit_collecting(
         "Crawl and audit finished",
         &[],
     );
+}
+
+/// The items whose location was not seen before in this run, in order;
+/// `seen` learns them. A location is the method, the origin and the crawl's
+/// location key of the path (the key the crawl itself de-duplicates by
+/// within one start URL). Each start URL of a run is crawled on its own, so
+/// without this a page reachable from many of them was audited once per
+/// start URL: 3,198 audits for 586 start URLs where Burp audited 637 items
+/// (#763).
+fn first_seen_items(
+    seen: &mut std::collections::BTreeSet<String>,
+    items: Vec<HistEntry>,
+) -> Vec<HistEntry> {
+    items
+        .into_iter()
+        .filter(|e| {
+            seen.insert(format!(
+                "{} {}://{}:{}{}",
+                e.method,
+                if e.https { "https" } else { "http" },
+                e.host,
+                e.port,
+                crate::crawl::location_key(&e.path)
+            ))
+        })
+        .collect()
 }
 
 /// Passive checks, then the active audit, of each crawled item in turn.
@@ -1341,6 +1371,54 @@ mod g11_tests {
             "<a href=\"{p}\">x</a><form action=\"{p}\"></form>"
         ));
         assert!(g11_link_stored_hit(&link, p).is_some());
+    }
+
+    /// #763: an item that an earlier start URL already brought is not
+    /// audited again; a different method, origin or parameter set is new.
+    #[test]
+    fn items_are_audited_once_per_run_by_location() {
+        let item = |method: &str, https: bool, host: &str, path: &str| HistEntry {
+            method: method.into(),
+            https,
+            host: host.into(),
+            port: 80,
+            path: path.into(),
+            ..Default::default()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let first = first_seen_items(
+            &mut seen,
+            vec![
+                item("GET", false, "a.test", "/"),
+                item("GET", false, "a.test", "/search?q=one"),
+                item("GET", false, "a.test", "/"),
+            ],
+        );
+        assert_eq!(first.len(), 2, "a repeat inside one crawl");
+        let second = first_seen_items(
+            &mut seen,
+            vec![
+                item("GET", false, "a.test", "/"),
+                item("GET", false, "a.test", "/search?q=two"),
+                item("POST", false, "a.test", "/search?q=two"),
+                item("GET", true, "a.test", "/"),
+                item("GET", false, "b.test", "/"),
+                item("GET", false, "a.test", "/search?q=1&page=2"),
+            ],
+        );
+        let kept: Vec<String> = second
+            .iter()
+            .map(|e| format!("{} {} {} {}", e.method, e.https, e.host, e.path))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                "POST false a.test /search?q=two",
+                "GET true a.test /",
+                "GET false b.test /",
+                "GET false a.test /search?q=1&page=2",
+            ]
+        );
     }
 
     #[test]
