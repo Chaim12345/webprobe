@@ -503,9 +503,29 @@ pub struct Conn<S> {
     retired: bool,
     /// Peer's SETTINGS_MAX_CONCURRENT_STREAMS once observed.
     peer_max_streams: Option<u32>,
+    /// Called once per exchange, with the sink's idle limit in
+    /// milliseconds, when the sink chose to stream the response: the owner
+    /// of the socket sets its read timeout (this type only reads and
+    /// writes).
+    stream_idle: Option<fn(&mut S, u64)>,
+    /// The hook ran in the current (or last) exchange.
+    stream_idle_applied: bool,
 }
 
 impl<S: Read + Write> Conn<S> {
+    /// Set the hook that applies a streaming sink's idle limit to the
+    /// socket (see the field).
+    pub fn on_stream_idle(mut self, hook: fn(&mut S, u64)) -> Self {
+        self.stream_idle = Some(hook);
+        self
+    }
+
+    /// The idle hook ran in the last exchange: the socket's read timeout
+    /// is the stream's, and the owner puts its own back before reuse.
+    pub fn stream_idle_applied(&self) -> bool {
+        self.stream_idle_applied
+    }
+
     pub fn new(io: S) -> Self {
         Conn {
             io,
@@ -523,6 +543,8 @@ impl<S: Read + Write> Conn<S> {
             committed: false,
             retired: false,
             peer_max_streams: None,
+            stream_idle: None,
+            stream_idle_applied: false,
         }
     }
 
@@ -754,6 +776,7 @@ impl<S: Read + Write> Conn<S> {
         if self.retired {
             return Err(StreamError::fatal("h2: connection retired"));
         }
+        self.stream_idle_applied = false;
         let id = match self.start_request(req) {
             Ok(id) => id,
             Err(error) => {
@@ -926,6 +949,18 @@ impl<S: Read + Write> Conn<S> {
             let f = read_frame(&mut self.io)
                 .map_err(|e| StreamError::fatal(format!("h2 read: {e}")))?;
             self.handle(f, active, sink)?;
+            // The sink chose to stream: from here the wait between frames is
+            // the sink's idle limit, not the connection's read timeout.
+            if !self.stream_idle_applied
+                && let Some(hook) = self.stream_idle
+                && self.streams.get(&active).is_some_and(|s| {
+                    !s.done && matches!(s.mode, Some(webprobe_support::streaming::BodyMode::Stream))
+                })
+                && let Some(ms) = sink.as_deref().and_then(|s| s.idle_timeout_ms())
+            {
+                hook(&mut self.io, ms);
+                self.stream_idle_applied = true;
+            }
         }
     }
 
@@ -1677,6 +1712,55 @@ mod tests {
         assert!(wire.contains("Transfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n9\r\ndata: 2\n\n\r\n0\r\n\r\n"), "{wire}");
         assert_eq!(rec.1, b"data: 1\n\ndata: 2\n\n");
         assert_eq!((rec.2, rec.3 >= 2), (Some(true), true));
+    }
+
+    /// A streaming sink's idle limit reaches the socket's owner once, when
+    /// the sink chose to stream; a buffered response never calls the hook.
+    #[test]
+    fn a_streaming_sinks_idle_limit_is_handed_to_the_socket_owner() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        static LIMIT: AtomicU64 = AtomicU64::new(0);
+        struct Live(bool);
+        impl webprobe_support::streaming::ResponseSink for Live {
+            fn head(&mut self, _: &[u8]) -> webprobe_support::streaming::BodyMode {
+                if self.0 {
+                    webprobe_support::streaming::BodyMode::Stream
+                } else {
+                    webprobe_support::streaming::BodyMode::Buffer
+                }
+            }
+            fn wire(&mut self, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn payload(&mut self, _: &[u8]) {}
+            fn end(&mut self, _: bool) {}
+            fn idle_timeout_ms(&self) -> Option<u64> {
+                Some(5_000)
+            }
+        }
+        let mut enc = Encoder::new();
+        let hb = enc.encode(vec![
+            (b":status".as_ref(), b"200".as_ref()),
+            (b"content-type".as_ref(), b"text/event-stream".as_ref()),
+        ]);
+        let frames: [(u8, u8, u32, &[u8]); 4] = [
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, FLAG_END_HEADERS, 1, &hb),
+            (FRAME_DATA, 0, 1, b"data: 1\n\n"),
+            (FRAME_DATA, FLAG_END_STREAM, 1, b"data: 2\n\n"),
+        ];
+        for (streams, calls) in [(false, 0), (true, 1)] {
+            let mut conn = Conn::new(scripted(&frames)).on_stream_idle(|_, ms| {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+                LIMIT.store(ms, Ordering::SeqCst);
+            });
+            let mut sink = Live(streams);
+            conn.exchange(&get_request(), Some(&mut sink)).unwrap();
+            assert_eq!(CALLS.load(Ordering::SeqCst), calls, "streams: {streams}");
+            assert_eq!(conn.stream_idle_applied(), streams);
+        }
+        assert_eq!(LIMIT.load(Ordering::SeqCst), 5_000);
     }
 
     #[test]

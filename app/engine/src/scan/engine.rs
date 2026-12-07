@@ -1137,14 +1137,18 @@ pub fn crawl_and_audit_collecting(
     // Items already audited in this run, by location: a page that several
     // start URLs lead to is audited once (#763).
     let mut audited = std::collections::BTreeSet::new();
+    // The pages whose links an earlier crawl of this run followed (#786).
+    let mut expanded = std::collections::BTreeSet::new();
     for url in start_urls {
-        // A start URL that an earlier one's crawl already brought has been
-        // crawled from and audited: it is not fetched and crawled again.
-        if seed_location(url).is_some_and(|key| audited.contains(&key)) {
+        // A start URL is not fetched again when an earlier one already did
+        // what it would do: see `seed_is_covered`.
+        if seed_location(url)
+            .is_some_and(|key| seed_is_covered(audit_only, &key, &audited, &expanded))
+        {
             shared.event(
                 Level::Info,
                 "crawl.seed.skipped",
-                "Start URL already crawled and audited in this run",
+                "Start URL already covered by an earlier start URL in this run",
                 &[],
             );
             continue;
@@ -1152,7 +1156,9 @@ pub fn crawl_and_audit_collecting(
         let mut items = if audit_only {
             crate::crawl::crawl_single(shared, url)
         } else {
-            crate::crawl::crawl(shared, url)
+            let (items, pages) = crate::crawl::crawl_expanding(shared, url);
+            expanded.extend(pages);
+            items
         };
         // Browser-driven crawl (Burp's crawler drives Chromium): picks up
         // client-side routes and the API calls pages make; each observed
@@ -1279,13 +1285,8 @@ fn first_seen_items(
     items
         .into_iter()
         .filter(|e| {
-            seen.insert(format!(
-                "{} {}://{}:{}{}",
-                e.method,
-                if e.https { "https" } else { "http" },
-                e.host,
-                e.port,
-                crate::crawl::location_key(&e.path)
+            seen.insert(crate::crawl::location_id(
+                &e.method, e.https, &e.host, e.port, &e.path,
             ))
         })
         .collect()
@@ -1317,10 +1318,33 @@ fn seed_location(url: &str) -> Option<String> {
         p if p.starts_with('?') => format!("/{p}"),
         p => p.to_string(),
     };
-    Some(format!(
-        "GET {scheme}://{host}:{port}{}",
-        crate::crawl::location_key(&path)
+    Some(crate::crawl::location_id(
+        "GET",
+        scheme == "https",
+        host,
+        port,
+        &path,
     ))
+}
+
+/// Whether a start URL (by its [`seed_location`]) need not be fetched: for
+/// an audit-only run, when an earlier start URL's item is already audited
+/// (nothing else would be done with it); for a crawl-and-audit run, only
+/// when an earlier crawl took the links of that page. A page an earlier
+/// crawl merely reached, at its depth limit for example, was audited but
+/// its links were never followed, so crawling from it still finds pages
+/// (#786).
+fn seed_is_covered(
+    audit_only: bool,
+    key: &str,
+    audited: &std::collections::BTreeSet<String>,
+    expanded: &std::collections::BTreeSet<String>,
+) -> bool {
+    if audit_only {
+        audited.contains(key)
+    } else {
+        expanded.contains(key)
+    }
 }
 
 /// Passive checks, then the active audit, of each crawled item in turn.
@@ -1454,6 +1478,48 @@ mod g11_tests {
             Some("GET https://b.test:443/?x")
         );
         assert!(seed_location("ftp://b.test/").is_none() && seed_location("b.test/").is_none());
+    }
+
+    /// #786: a start URL that an earlier crawl only reached, at its depth
+    /// limit, is not covered: its links were never followed. One whose links
+    /// were followed is covered (crawl mode); an audit-only run needs only
+    /// that the item is audited. A host in another case is the same host.
+    #[test]
+    fn a_start_url_is_covered_only_when_its_links_were_followed() {
+        let mut audited = std::collections::BTreeSet::new();
+        let mut expanded = std::collections::BTreeSet::new();
+        let item = |host: &str, path: &str| HistEntry {
+            method: "GET".into(),
+            host: host.into(),
+            port: 80,
+            path: path.into(),
+            ..Default::default()
+        };
+        // An earlier crawl: "/" fetched and expanded, "/deep" fetched at the
+        // depth limit (an item, links not followed).
+        first_seen_items(
+            &mut audited,
+            vec![item("A.test", "/"), item("A.test", "/deep")],
+        );
+        expanded.insert(crate::crawl::location_id("GET", false, "A.test", 80, "/"));
+        let covered = |audit_only: bool, url: &str| {
+            seed_location(url)
+                .is_some_and(|key| seed_is_covered(audit_only, &key, &audited, &expanded))
+        };
+        assert!(
+            covered(false, "http://a.test/"),
+            "expanded, host case ignored"
+        );
+        assert!(
+            !covered(false, "http://a.test/deep"),
+            "reached at the depth limit: crawl from it"
+        );
+        assert!(
+            covered(true, "http://a.test/deep"),
+            "audit-only: already audited"
+        );
+        assert!(!covered(true, "http://a.test/other"));
+        assert!(!covered(false, "http://a.test/unseen"));
     }
 
     #[test]

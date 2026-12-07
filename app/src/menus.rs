@@ -232,7 +232,24 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
         "Strip Connection header over HTTP/2",
     );
     ui.checkbox(&mut app.rops.h2_alpn_override, "Allow HTTP/2 ALPN override");
-    off(ui, "Streaming response timeout");
+    ui.menu_button("Streaming response timeout", |ui| {
+        // Burp's setting (Tools > Repeater > Streaming responses): seconds,
+        // 0 turns the timeout off.
+        let mut streaming = app.shared.streaming.lock();
+        let mut seconds = streaming.repeater_idle_ms / 1000;
+        ui.horizontal(|ui| {
+            ui.label("Streaming response timeout (seconds):");
+            if ui
+                .add(egui::DragValue::new(&mut seconds).range(0..=2_147_483))
+                .on_hover_text(
+                    "How long Repeater keeps a streaming connection open while no data arrives. 0 turns the timeout off.",
+                )
+                .changed()
+            {
+                streaming.repeater_idle_ms = seconds * 1000;
+            }
+        });
+    });
     ui.separator();
     ui.menu_button("Action", |ui| {
         if ui.button("Send request").clicked() {

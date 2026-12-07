@@ -446,6 +446,21 @@ pub fn h2_pool_key(
     )
 }
 
+/// A streaming sink's idle limit as the HTTP/2 connection's read timeout
+/// (Repeater's "Streaming response timeout"), from the moment the sink
+/// chose to stream.
+fn stream_idle(stream: &mut UpstreamConn, ms: u64) {
+    let _ = stream.set_read_timeout_ms(ms);
+}
+
+/// Before an HTTP/2 connection that streamed goes back to the pool: the
+/// pool's normal read timeout again.
+fn restore_after_stream(conn: &mut webprobe_h2::h2::Conn<UpstreamConn>) {
+    if conn.stream_idle_applied() {
+        let _ = conn.get_mut().set_read_timeout_ms(READ_TIMEOUT_MS);
+    }
+}
+
 pub fn send_tls_inner(
     shared: &Shared,
     ctx: &SendContext,
@@ -523,6 +538,7 @@ pub fn send_tls_inner(
             Ok(resp) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
                 if keep_h2 && conn.idle() {
+                    restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
                 return Ok((resp, "HTTP/2"));
@@ -597,13 +613,14 @@ pub fn send_tls_inner(
             let parts = util::parse_http(&req);
             h2req.connection = util::get_header(&parts.headers, "Connection");
         }
-        let mut conn = webprobe_h2::h2::Conn::new(stream);
+        let mut conn = webprobe_h2::h2::Conn::new(stream).on_stream_idle(stream_idle);
         #[cfg(test)]
         scanner_send_admission(shared)?;
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
                 // Pool the connection for the next request to this origin.
                 if keep_h2 && !custom_sni && !force_h2 && conn.idle() {
+                    restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
                 return Ok((resp, protocol));
@@ -619,12 +636,14 @@ pub fn send_tls_inner(
                     UpstreamConn::Tls(mut tls) => {
                         let _ = tls.conn.complete_io(&mut tls.sock);
                         if force_h2 || tls.conn.alpn_protocol() == Some(b"h2".as_slice()) {
-                            let mut retry_conn = webprobe_h2::h2::Conn::new(UpstreamConn::Tls(tls));
+                            let mut retry_conn = webprobe_h2::h2::Conn::new(UpstreamConn::Tls(tls))
+                                .on_stream_idle(stream_idle);
                             #[cfg(test)]
                             scanner_send_admission(shared)?;
                             let r = retry_conn.exchange(&h2req, sink.as_deref_mut());
                             if r.is_ok() && keep_h2 && !custom_sni && !force_h2 && retry_conn.idle()
                             {
+                                restore_after_stream(&mut retry_conn);
                                 shared.egress.h2_pool.lock().insert(h2key, retry_conn);
                             }
                             r.map_err(|e2| format!("{}; retry: {}", e.message(), e2.message()))
