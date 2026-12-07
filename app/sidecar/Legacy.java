@@ -1,0 +1,864 @@
+// Legacy.java: the old burp.* extension API (IBurpExtender and friends) over
+// the bridge's Montoya objects, for extensions that implement it (Turbo
+// Intruder, Param Miner, Smuggler, InQL ship both entry points; Backslash
+// ships only the old one).
+//
+// Nothing here is compiled against Burp's legacy interfaces. They are
+// looked up by name in the extension's class loader (the interfaces the
+// extension itself links against: its own copies when it bundles them,
+// else the ones on the sidecar class path from the user-supplied Burp jar)
+// and every legacy object is a java.lang.reflect.Proxy over them, built with
+// the same Api.Obj tables the Montoya objects use. A legacy method with no
+// entry in a table fails loudly (and once, in the extension's error output)
+// instead of returning null.
+//
+// Entry order follows what real Burp does with a class that implements both
+// entries (see docs/specs/legacy-shim-probe.md): one instance,
+// registerExtenderCallbacks first, then initialize(MontoyaApi), both on the
+// same thread. A failure of one entry does not stop the other.
+//
+// Slice 1 bridges: the callbacks object (output, name, settings, http,
+// scope, extension state), helpers, IHttpListener, IContextMenuFactory and
+// IExtensionStateListener. IScannerCheck registrations are accepted and
+// logged as not yet run (slice 2).
+
+import burp.api.montoya.core.Annotations;
+import burp.api.montoya.core.HighlightColor;
+import burp.api.montoya.extension.ExtensionUnloadingHandler;
+import burp.api.montoya.http.handler.HttpHandler;
+import burp.api.montoya.http.handler.HttpRequestToBeSent;
+import burp.api.montoya.http.handler.HttpResponseReceived;
+import burp.api.montoya.http.handler.RequestToBeSentAction;
+import burp.api.montoya.http.handler.ResponseReceivedAction;
+import burp.api.montoya.http.message.HttpRequestResponse;
+import burp.api.montoya.http.message.params.HttpParameterType;
+import burp.api.montoya.http.message.params.ParsedHttpParameter;
+import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.http.message.responses.HttpResponse;
+import burp.api.montoya.ui.contextmenu.ContextMenuEvent;
+import burp.api.montoya.ui.contextmenu.ContextMenuItemsProvider;
+import burp.api.montoya.ui.contextmenu.MessageEditorHttpRequestResponse;
+
+import java.awt.Component;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+final class Legacy {
+    private Legacy() {}
+
+    private static final java.nio.charset.Charset L1 = StandardCharsets.ISO_8859_1;
+
+    /** The extension's class loader; set by discovery. */
+    static volatile ClassLoader loader;
+
+    static final List<Object> STATE_LISTENERS = new CopyOnWriteArrayList<>();
+    static final List<Object> HTTP_LISTENERS = new CopyOnWriteArrayList<>();
+    static final List<Object> MENU_FACTORIES = new CopyOnWriteArrayList<>();
+    static final List<Object> SCANNER_CHECKS = new CopyOnWriteArrayList<>();
+    private static final java.util.Map<Object, Object> REGISTRATIONS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // ------------------------------------------------------------ lookup
+
+    static Class<?> cls(String name) {
+        ClassLoader l = loader;
+        if (l == null) return null;
+        try { return Class.forName(name, false, l); } catch (ClassNotFoundException | LinkageError e) { return null; }
+    }
+
+    /** True when `ext` implements the old entry interface. */
+    static boolean isLegacy(Object ext) {
+        Class<?> c = cls("burp.IBurpExtender");
+        return c != null && c.isInstance(ext);
+    }
+
+    /** The old-API entry class when the jar has one and it is not already
+     *  among the Montoya extensions (Burp loads the class named
+     *  burp.BurpExtender). */
+    static Object findLegacyOnly(List<Object> known) throws Exception {
+        Class<?> entry = cls("burp.IBurpExtender");
+        Class<?> c = cls("burp.BurpExtender");
+        if (entry == null || c == null || !entry.isAssignableFrom(c)) return null;
+        for (Object k : known) if (k.getClass() == c) return null;
+        return c.getDeclaredConstructor().newInstance();
+    }
+
+    static Object proxy(String iface, Api.Obj o) {
+        Class<?> c = cls(iface);
+        if (c == null) throw new IllegalStateException(iface + " is not available to the extension");
+        return Proxy.newProxyInstance(c.getClassLoader(), new Class<?>[] { c }, new Api.Handler(o, c.getSimpleName()));
+    }
+
+    /** A constant (static final int/byte field) of a legacy interface. */
+    static int constant(String iface, String field) {
+        try {
+            Object v = cls(iface).getField(field).get(null);
+            return ((Number) v).intValue();
+        } catch (Throwable t) {
+            throw new IllegalStateException(iface + "." + field + " is not available", t);
+        }
+    }
+
+    /** registerExtenderCallbacks(callbacks), failures unwrapped. */
+    static void enter(Object ext) throws Throwable {
+        Class<?> cb = cls("burp.IBurpExtenderCallbacks");
+        Method m = cls("burp.IBurpExtender").getMethod("registerExtenderCallbacks", cb);
+        try {
+            m.invoke(ext, callbacks());
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
+        }
+    }
+
+    private static Object callbacksObject;
+
+    static synchronized Object callbacks() {
+        if (callbacksObject != null) return callbacksObject;
+        Api.Obj o = Api.obj();
+        o.on("setExtensionName", a -> { Bridge.setName(String.valueOf(a[0])); return null; })
+         .on("getHelpers", a -> helpers())
+         .on("getStdout", a -> Logs.OUT)
+         .on("getStderr", a -> Logs.ERR)
+         .on("printOutput", a -> { Logs.output(String.valueOf(a[0])); return null; })
+         .on("printError", a -> { Logs.error(String.valueOf(a[0])); return null; })
+         .on("registerExtensionStateListener", a -> { addUnique(STATE_LISTENERS, a[0]); registerState(a[0]); return null; })
+         .on("getExtensionStateListeners", a -> new ArrayList<>(STATE_LISTENERS))
+         .on("removeExtensionStateListener", a -> { STATE_LISTENERS.remove(a[0]); dereg(a[0]); return null; })
+         .on("registerHttpListener", a -> { addUnique(HTTP_LISTENERS, a[0]); registerHttp(a[0]); return null; })
+         .on("getHttpListeners", a -> new ArrayList<>(HTTP_LISTENERS))
+         .on("removeHttpListener", a -> { HTTP_LISTENERS.remove(a[0]); dereg(a[0]); return null; })
+         .on("registerContextMenuFactory", a -> { addUnique(MENU_FACTORIES, a[0]); registerMenu(a[0]); return null; })
+         .on("getContextMenuFactories", a -> new ArrayList<>(MENU_FACTORIES))
+         .on("removeContextMenuFactory", a -> { MENU_FACTORIES.remove(a[0]); dereg(a[0]); return null; })
+         // Accepted so the extension finishes loading; not run until the
+         // scanner adapter (slice 2). Said once, loudly.
+         .on("registerScannerCheck", a -> {
+             addUnique(SCANNER_CHECKS, a[0]);
+             Logs.error("[bridge] legacy IScannerCheck " + a[0].getClass().getName() + " registered but not run: scan checks of the old API are not bridged yet");
+             return null;
+         })
+         .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
+         .on("removeScannerCheck", a -> { SCANNER_CHECKS.remove(a[0]); return null; })
+         .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
+         .on("customizeUiComponent", a -> null)
+         .on("getCommandLineArguments", a -> new String[0])
+         .on("saveExtensionSetting", a -> {
+             var prefs = Persist.preferences();
+             if (a[1] == null) prefs.deleteString(String.valueOf(a[0])); else prefs.setString(String.valueOf(a[0]), String.valueOf(a[1]));
+             return null;
+         })
+         .on("loadExtensionSetting", a -> Persist.preferences().getString(String.valueOf(a[0])))
+         .on("getBurpVersion", a -> {
+             var v = Bridge.burpSuite().version();
+             return new String[] { v.name(), v.major(), v.minor() };
+         })
+         .on("getExtensionFilename", a -> Bridge.jarPath)
+         .on("isExtensionBapp", a -> Bridge.extension().isBapp())
+         .on("issueAlert", a -> { Wire.event("info", String.valueOf(a[0])); return null; })
+         .on("getToolName", a -> toolName(((Number) a[0]).intValue()))
+         .on("makeHttpRequest", 2, a -> send(a[0], (byte[]) a[1]))
+         .on("makeHttpRequest", 3, a -> send(a[0], (byte[]) a[1]))
+         .on("makeHttpRequest", 4, a -> responseBytes(send(a[0], a[1], a[2], (byte[]) a[3])))
+         .on("makeHttpRequest", 5, a -> responseBytes(send(a[0], a[1], a[2], (byte[]) a[3])))
+         .on("saveToTempFile", a -> {
+             byte[] buf = (byte[]) a[0];
+             return proxy("burp.ITempFile", Api.obj().on("getBuffer", x -> buf).on("delete", x -> null));
+         })
+         .on("saveBuffersToTempFiles", a -> {
+             Msg src = unpack(a[0]);
+             return proxy("burp.IHttpRequestResponsePersisted", messageTable(src).on("deleteTempFiles", x -> null));
+         })
+         .on("createMessageEditor", a -> messageEditor(a[0], Boolean.TRUE.equals(a[1])))
+         .on("createTextEditor", a -> textEditor(true))
+         .on("isInScope", a -> Engine.scope().isInScope(String.valueOf(a[0])))
+         .on("includeInScope", a -> { Engine.scope().includeInScope(String.valueOf(a[0])); return null; })
+         .on("excludeFromScope", a -> { Engine.scope().excludeFromScope(String.valueOf(a[0])); return null; })
+         .on("getParameters", a -> {
+             List<Object> ps = analyzeRequest(null, (byte[]) a[0]).params;
+             String[][] out = new String[ps.size()][];
+             for (int i = 0; i < out.length; i++) {
+                 out[i] = new String[] { paramName(ps.get(i)), paramValue(ps.get(i)) };
+             }
+             return out;
+         })
+         .on("getHeaders", a -> headerLines((byte[]) a[0]).toArray(new String[0]))
+         .on("saveConfigAsJson", a -> configJson((String[]) a[0]))
+         .on("registerMenuItem", a -> {
+             Logs.error("[bridge] registerMenuItem (the pre-2015 menu API) is not bridged");
+             throw Api.unsupported("IBurpExtenderCallbacks", "registerMenuItem");
+         });
+        callbacksObject = proxy("burp.IBurpExtenderCallbacks", o);
+        return callbacksObject;
+    }
+
+    /** Burp settings the bridge can answer, by dotted path, in the units
+     *  Burp stores them (milliseconds for timeouts). Real Burp's default for
+     *  the normal timeout is 120 s. */
+    private static final java.util.Map<String, Object> SETTINGS = java.util.Map.of(
+            "project_options.connections.timeouts.normal_timeout", 120000);
+
+    /** saveConfigAsJson(paths...): the requested settings as Burp prints
+     *  them, one nesting level per line. A path the bridge has no value for
+     *  is left out (and said once). */
+    static String configJson(String[] paths) {
+        java.util.Map<String, Object> tree = new java.util.LinkedHashMap<>();
+        for (String path : paths) {
+            Object v = SETTINGS.get(path);
+            if (v == null) {
+                Logs.error("[bridge] IBurpExtenderCallbacks.saveConfigAsJson: no value for '" + path + "' in WebProbe");
+                continue;
+            }
+            java.util.Map<String, Object> at = tree;
+            String[] k = path.split("\\.");
+            for (int i = 0; i < k.length - 1; i++) {
+                @SuppressWarnings("unchecked")
+                java.util.Map<String, Object> next = (java.util.Map<String, Object>) at.computeIfAbsent(k[i], x -> new java.util.LinkedHashMap<String, Object>());
+                at = next;
+            }
+            at.put(k[k.length - 1], v);
+        }
+        StringBuilder sb = new StringBuilder();
+        writeTree(sb, tree, 0);
+        return sb.toString();
+    }
+
+    /** One object, its keys one per line, nested objects opened on the
+     *  key's own line. */
+    @SuppressWarnings("unchecked")
+    private static void writeTree(StringBuilder sb, java.util.Map<String, Object> m, int depth) {
+        String pad = "    ".repeat(depth);
+        sb.append("{\n");
+        int i = 0;
+        for (var e : m.entrySet()) {
+            sb.append(pad).append("    \"").append(e.getKey()).append("\":");
+            if (e.getValue() instanceof java.util.Map<?, ?> sub) {
+                writeTree(sb, (java.util.Map<String, Object>) sub, depth + 1);
+            } else {
+                sb.append(e.getValue() instanceof String str ? "\"" + str + "\"" : String.valueOf(e.getValue()));
+            }
+            sb.append(++i < m.size() ? ",\n" : "\n");
+        }
+        sb.append(pad).append('}');
+    }
+
+    /** IMessageEditor over a plain text area (the bytes shown as Latin-1). */
+    private static Object messageEditor(Object controller, boolean editable) {
+        javax.swing.JTextArea area = new javax.swing.JTextArea(20, 80);
+        area.setEditable(editable);
+        area.setFont(new java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, 12));
+        javax.swing.JScrollPane pane = new javax.swing.JScrollPane(area);
+        boolean[] modified = { false };
+        area.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            public void insertUpdate(javax.swing.event.DocumentEvent e) { modified[0] = true; }
+            public void removeUpdate(javax.swing.event.DocumentEvent e) { modified[0] = true; }
+            public void changedUpdate(javax.swing.event.DocumentEvent e) { modified[0] = true; }
+        });
+        return proxy("burp.IMessageEditor", Api.obj()
+                .on("getComponent", a -> pane)
+                .on("setMessage", a -> {
+                    byte[] m = (byte[]) a[0];
+                    area.setText(m == null ? "" : new String(m, L1));
+                    area.setCaretPosition(0);
+                    modified[0] = false;
+                    return null;
+                })
+                .on("getMessage", a -> area.getText().getBytes(L1))
+                .on("isMessageModified", a -> modified[0])
+                .on("getSelectedData", a -> area.getSelectedText() == null ? null : area.getSelectedText().getBytes(L1))
+                .on("getSelectionBounds", a -> new int[] { area.getSelectionStart(), area.getSelectionEnd() }));
+    }
+
+    private static Object textEditor(boolean editable) {
+        javax.swing.JTextArea area = new javax.swing.JTextArea(20, 80);
+        area.setEditable(editable);
+        javax.swing.JScrollPane pane = new javax.swing.JScrollPane(area);
+        return proxy("burp.ITextEditor", Api.obj()
+                .on("getComponent", a -> pane)
+                .on("setEditable", a -> { area.setEditable(Boolean.TRUE.equals(a[0])); return null; })
+                .on("setText", a -> { area.setText(new String((byte[]) a[0], L1)); return null; })
+                .on("getText", a -> area.getText().getBytes(L1))
+                .on("isTextModified", a -> false)
+                .on("getSelectedText", a -> area.getSelectedText() == null ? null : area.getSelectedText().getBytes(L1))
+                .on("getSelectionBounds", a -> new int[] { area.getSelectionStart(), area.getSelectionEnd() })
+                .on("setSearchExpression", a -> null));
+    }
+
+    private static void addUnique(List<Object> l, Object x) { if (!l.contains(x)) l.add(x); }
+
+    private static void dereg(Object legacy) {
+        Object reg = REGISTRATIONS.remove(legacy);
+        if (reg instanceof burp.api.montoya.core.Registration r) r.deregister();
+    }
+
+    // ------------------------------------------------------------ tool flags
+
+    private static final String[] TOOLS = { "SUITE", "TARGET", "PROXY", "SPIDER", "SCANNER", "INTRUDER", "REPEATER", "SEQUENCER", "DECODER", "COMPARER", "EXTENDER" };
+
+    /** Montoya ToolType name to the legacy TOOL_* flag (0 when none). */
+    static int toolFlag(String montoyaName) {
+        String n = switch (montoyaName) {
+            case "SUITE" -> "SUITE";
+            case "TARGET" -> "TARGET";
+            case "PROXY" -> "PROXY";
+            case "SCANNER" -> "SCANNER";
+            case "INTRUDER" -> "INTRUDER";
+            case "REPEATER" -> "REPEATER";
+            case "SEQUENCER" -> "SEQUENCER";
+            case "DECODER" -> "DECODER";
+            case "COMPARER" -> "COMPARER";
+            case "EXTENSIONS" -> "EXTENDER";
+            default -> null;
+        };
+        return n == null ? 0 : constant("burp.IBurpExtenderCallbacks", "TOOL_" + n);
+    }
+
+    private static String toolName(int flag) {
+        for (String t : TOOLS) {
+            if (constant("burp.IBurpExtenderCallbacks", "TOOL_" + t) == flag) return t.charAt(0) + t.substring(1).toLowerCase(Locale.ROOT);
+        }
+        return "";
+    }
+
+    // ------------------------------------------------------------ messages
+
+    /** A mutable IHttpRequestResponse. */
+    static final class Msg {
+        byte[] request;
+        byte[] response;
+        Messages.Svc svc;
+        String comment = "";
+        String highlight = "";
+        Object proxy;
+    }
+
+    static Object message(byte[] request, byte[] response, Messages.Svc svc, String comment, String highlight) {
+        Msg m = new Msg();
+        m.request = request == null ? new byte[0] : request;
+        m.response = response;
+        m.svc = svc;
+        m.comment = comment == null ? "" : comment;
+        m.highlight = highlight == null ? "" : highlight;
+        return message(m);
+    }
+
+    static Object message(Msg m) {
+        m.proxy = proxy("burp.IHttpRequestResponse", messageTable(m));
+        return m.proxy;
+    }
+
+    private static Api.Obj messageTable(Msg m) {
+        Api.Obj o = Api.obj();
+        o.on("getRequest", a -> m.request)
+         .on("setRequest", a -> { m.request = a[0] == null ? new byte[0] : (byte[]) a[0]; return null; })
+         .on("getResponse", a -> m.response)
+         .on("setResponse", a -> { m.response = (byte[]) a[0]; return null; })
+         .on("getComment", a -> m.comment)
+         .on("setComment", a -> { m.comment = a[0] == null ? "" : String.valueOf(a[0]); return null; })
+         .on("getHighlight", a -> m.highlight)
+         .on("setHighlight", a -> { m.highlight = a[0] == null ? "" : String.valueOf(a[0]); return null; })
+         .on("getHttpService", a -> service(m.svc))
+         .on("setHttpService", a -> { m.svc = svcOf(a[0]); return null; })
+         .on("getHost", a -> m.svc.host())
+         .on("getPort", a -> m.svc.port())
+         .on("getProtocol", a -> m.svc.secure() ? "https" : "http")
+         .on("setHost", a -> { m.svc = new Messages.Svc(String.valueOf(a[0]), m.svc.port(), m.svc.secure()); return null; })
+         .on("setPort", a -> { m.svc = new Messages.Svc(m.svc.host(), ((Number) a[0]).intValue(), m.svc.secure()); return null; })
+         .on("setProtocol", a -> { m.svc = new Messages.Svc(m.svc.host(), m.svc.port(), "https".equalsIgnoreCase(String.valueOf(a[0]))); return null; })
+         .on("getUrl", a -> new URL(((HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class)).url()))
+         .on("getStatusCode", a -> m.response == null ? (short) 0 : ((HttpResponse) Messages.response(m.response, null, HttpResponse.class)).statusCode())
+         .text("IHttpRequestResponse");
+        return o;
+    }
+
+    static Object service(Messages.Svc s) {
+        return proxy("burp.IHttpService", Api.obj()
+                .on("getHost", a -> s.host())
+                .on("getPort", a -> s.port())
+                .on("getProtocol", a -> s.secure() ? "https" : "http")
+                .text(s.origin()));
+    }
+
+    static Messages.Svc svcOf(Object legacyService) {
+        if (legacyService == null) return new Messages.Svc("", 80, false);
+        try {
+            Class<?> c = cls("burp.IHttpService");
+            String host = (String) c.getMethod("getHost").invoke(legacyService);
+            int port = (Integer) c.getMethod("getPort").invoke(legacyService);
+            String proto = (String) c.getMethod("getProtocol").invoke(legacyService);
+            return new Messages.Svc(host, port, "https".equalsIgnoreCase(proto));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The request/response bytes and service of a legacy IHttpRequestResponse. */
+    private static Msg unpack(Object legacyMessage) {
+        try {
+            Class<?> c = cls("burp.IHttpRequestResponse");
+            Msg m = new Msg();
+            m.request = (byte[]) c.getMethod("getRequest").invoke(legacyMessage);
+            m.response = (byte[]) c.getMethod("getResponse").invoke(legacyMessage);
+            m.svc = svcOf(c.getMethod("getHttpService").invoke(legacyMessage));
+            return m;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // ------------------------------------------------------------ http
+
+    private static Object send(Object legacyService, byte[] request) {
+        Messages.Svc svc = svcOf(legacyService);
+        return exchange(svc, request);
+    }
+
+    private static Object send(Object host, Object port, Object https, byte[] request) {
+        return exchange(new Messages.Svc(String.valueOf(host), ((Number) port).intValue(), Boolean.TRUE.equals(https)), request);
+    }
+
+    private static Object exchange(Messages.Svc svc, byte[] request) {
+        String[] err = new String[1];
+        byte[] resp = Wire.sendRequest(request, svc.host(), svc.port(), svc.secure(), err);
+        if (resp == null) Logs.error("makeHttpRequest to " + svc + " failed: " + err[0]);
+        return message(request, resp, svc, "", "");
+    }
+
+    private static byte[] responseBytes(Object message) {
+        byte[] r = unpack(message).response;
+        return r == null ? new byte[0] : r;
+    }
+
+    // ------------------------------------------------------------ listeners
+
+    private static void registerState(Object listener) {
+        ExtensionUnloadingHandler h = () -> {
+            try {
+                cls("burp.IExtensionStateListener").getMethod("extensionUnloaded").invoke(listener);
+            } catch (InvocationTargetException e) {
+                throw new RuntimeException(e.getCause());
+            } catch (ReflectiveOperationException e) {
+                throw new RuntimeException(e);
+            }
+        };
+        REGISTRATIONS.put(listener, Bridge.register(Bridge.UNLOADING, h));
+    }
+
+    private static void registerHttp(Object listener) {
+        Method process;
+        try {
+            process = cls("burp.IHttpListener").getMethod("processHttpMessage", int.class, boolean.class, cls("burp.IHttpRequestResponse"));
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
+        HttpHandler h = new HttpHandler() {
+            @Override
+            public RequestToBeSentAction handleHttpRequestToBeSent(HttpRequestToBeSent r) {
+                Msg m = new Msg();
+                m.request = r.toByteArray().getBytes();
+                m.svc = Messages.svcOf(r.httpService());
+                m.comment = r.annotations().notes();
+                m.highlight = highlightName(r.annotations().highlightColor());
+                byte[] before = m.request;
+                call(process, listener, toolFlag(r.toolSource().toolType().name()), true, message(m));
+                Annotations ann = edited(r.annotations(), m);
+                if (Arrays.equals(before, m.request)) return ann == r.annotations() ? RequestToBeSentAction.continueWith(r) : RequestToBeSentAction.continueWith(r, ann);
+                HttpRequest req = (HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class);
+                return RequestToBeSentAction.continueWith(req, ann);
+            }
+
+            @Override
+            public ResponseReceivedAction handleHttpResponseReceived(HttpResponseReceived r) {
+                Msg m = new Msg();
+                m.request = r.initiatingRequest().toByteArray().getBytes();
+                m.response = r.toByteArray().getBytes();
+                m.svc = Messages.svcOf(r.initiatingRequest().httpService());
+                m.comment = r.annotations().notes();
+                m.highlight = highlightName(r.annotations().highlightColor());
+                byte[] before = m.response;
+                call(process, listener, toolFlag(r.toolSource().toolType().name()), false, message(m));
+                Annotations ann = edited(r.annotations(), m);
+                if (m.response == null || Arrays.equals(before, m.response)) return ann == r.annotations() ? ResponseReceivedAction.continueWith(r) : ResponseReceivedAction.continueWith(r, ann);
+                HttpResponse resp = (HttpResponse) Messages.response(m.response, null, HttpResponse.class);
+                return ResponseReceivedAction.continueWith(resp, ann);
+            }
+        };
+        REGISTRATIONS.put(listener, Bridge.register(Bridge.HTTP_HANDLERS, h));
+    }
+
+    private static String highlightName(HighlightColor c) {
+        return c == null || c == HighlightColor.NONE ? "" : c.name().toLowerCase(Locale.ROOT);
+    }
+
+    /** The exchange's annotations after the listener ran (the same object
+     *  when nothing changed). */
+    private static Annotations edited(Annotations now, Msg m) {
+        String color = highlightName(now.highlightColor());
+        if (m.comment.equals(now.notes()) && m.highlight.equals(color)) return now;
+        return Messages.annotations(m.comment, Bridge_color(m.highlight));
+    }
+
+    private static HighlightColor Bridge_color(String name) { return MontoyaBridge.color(name); }
+
+    private static Object call(Method m, Object target, Object... args) {
+        try {
+            return m.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            if (e.getCause() instanceof RuntimeException re) throw re;
+            throw new RuntimeException(e.getCause());
+        } catch (IllegalAccessException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    // ------------------------------------------------------------ context menu
+
+    private static void registerMenu(Object factory) {
+        Method create;
+        try {
+            create = cls("burp.IContextMenuFactory").getMethod("createMenuItems", cls("burp.IContextMenuInvocation"));
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
+        ContextMenuItemsProvider p = new ContextMenuItemsProvider() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public List<Component> provideMenuItems(ContextMenuEvent event) {
+                Object items = call(create, factory, invocation(event));
+                List<Component> out = new ArrayList<>();
+                if (items instanceof List<?> l) for (Object o : l) if (o instanceof Component c) out.add(c);
+                return out;
+            }
+        };
+        Ui.MENUS.add(p);
+        REGISTRATIONS.put(factory, Api.registration(() -> Ui.MENUS.remove(p)));
+    }
+
+    /** Montoya InvocationType / editor context to the old context codes. */
+    private static int context(ContextMenuEvent ev) {
+        Optional<MessageEditorHttpRequestResponse> ed = ev.messageEditorRequestResponse();
+        String t = ev.invocationType().name();
+        String field = switch (t) {
+            case "MESSAGE_EDITOR_REQUEST", "MESSAGE_EDITOR_RESPONSE", "MESSAGE_VIEWER_REQUEST", "MESSAGE_VIEWER_RESPONSE",
+                    "SITE_MAP_TREE", "SITE_MAP_TABLE", "PROXY_HISTORY", "SCANNER_RESULTS", "INTRUDER_PAYLOAD_POSITIONS",
+                    "INTRUDER_ATTACK_RESULTS", "SEARCH_RESULTS" -> "CONTEXT_" + t;
+            case "PROXY_INTERCEPT" -> "CONTEXT_MESSAGE_EDITOR_REQUEST";
+            default -> "CONTEXT_PROXY_HISTORY";
+        };
+        if (ed.isPresent() && t.equals("MESSAGE_EDITOR_REQUEST") && ed.get().selectionContext().name().equals("RESPONSE")) {
+            field = "CONTEXT_MESSAGE_EDITOR_RESPONSE";
+        }
+        return constant("burp.IContextMenuInvocation", field);
+    }
+
+    private static Object invocation(ContextMenuEvent ev) {
+        Optional<MessageEditorHttpRequestResponse> ed = ev.messageEditorRequestResponse();
+        List<HttpRequestResponse> selected = ed.isPresent() ? List.of(ed.get().requestResponse()) : ev.selectedRequestResponses();
+        Object[] messages = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IHttpRequestResponse"), selected.size());
+        for (int i = 0; i < messages.length; i++) {
+            HttpRequestResponse rr = selected.get(i);
+            Msg m = new Msg();
+            m.request = rr.request().toByteArray().getBytes();
+            m.response = rr.hasResponse() ? rr.response().toByteArray().getBytes() : null;
+            m.svc = Messages.svcOf(rr.request().httpService());
+            int idx = i;
+            // An edit made to the message under an open editor goes back to it.
+            Object legacy = message(m);
+            messages[idx] = ed.isPresent() ? editorBacked(m, ed.get()) : legacy;
+        }
+        int ctx = context(ev);
+        int flag = toolFlag(ev.toolType().name());
+        int[] bounds;
+        if (ed.isPresent()) {
+            var sel = ed.get().selectionOffsets();
+            bounds = sel.isPresent() ? new int[] { sel.get().startIndexInclusive(), sel.get().endIndexExclusive() }
+                                       : new int[] { ed.get().caretPosition(), ed.get().caretPosition() };
+        } else {
+            bounds = null;
+        }
+        return proxy("burp.IContextMenuInvocation", Api.obj()
+                .on("getInputEvent", a -> null)
+                .on("getToolFlag", a -> flag)
+                .on("getInvocationContext", a -> (byte) ctx)
+                .on("getSelectionBounds", a -> bounds)
+                .on("getSelectedMessages", a -> messages.length == 0 ? null : messages)
+                .on("getSelectedIssues", a -> (Object) java.lang.reflect.Array.newInstance(cls("burp.IScanIssue"), 0)));
+    }
+
+    /** A message whose setRequest / setResponse also reach the editor. */
+    private static Object editorBacked(Msg m, MessageEditorHttpRequestResponse ed) {
+        Api.Obj o = Api.obj();
+        Object base = message(m);
+        Class<?> iface = cls("burp.IHttpRequestResponse");
+        for (Method mt : iface.getMethods()) {
+            String n = mt.getName();
+            if (n.equals("setRequest")) {
+                o.on(n, a -> {
+                    m.request = (byte[]) a[0];
+                    ed.setRequest((HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class));
+                    return null;
+                });
+            } else if (n.equals("setResponse")) {
+                o.on(n, a -> {
+                    m.response = (byte[]) a[0];
+                    if (m.response != null) ed.setResponse((HttpResponse) Messages.response(m.response, null, HttpResponse.class));
+                    return null;
+                });
+            } else if (!n.equals("toString") && !n.equals("hashCode") && !n.equals("equals")) {
+                o.on(n, a -> {
+                    try { return mt.invoke(base, a); } catch (InvocationTargetException e) { throw e.getCause(); }
+                });
+            }
+        }
+        return proxy("burp.IHttpRequestResponse", o);
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    private static Object helpersObject;
+
+    static synchronized Object helpers() {
+        if (helpersObject != null) return helpersObject;
+        Api.Obj o = Api.obj();
+        o.on("analyzeRequest", 1, a -> a[0] instanceof byte[] b ? requestInfo(null, b) : requestInfo(unpack(a[0]).svc, unpack(a[0]).request))
+         .on("analyzeRequest", 2, a -> requestInfo(svcOf(a[0]), (byte[]) a[1]))
+         .on("analyzeResponse", a -> responseInfo((byte[]) a[0]))
+         .on("getRequestParameter", a -> {
+             for (Object p : analyzeRequest(null, (byte[]) a[0]).params) if (paramName(p).equals(a[1])) return p;
+             return null;
+         })
+         .on("urlDecode", a -> a[0] instanceof byte[] b
+                 ? java.net.URLDecoder.decode(new String(b, L1), L1).getBytes(L1)
+                 : java.net.URLDecoder.decode(String.valueOf(a[0]), StandardCharsets.UTF_8))
+         .on("urlEncode", a -> a[0] instanceof byte[] b
+                 ? java.net.URLEncoder.encode(new String(b, L1), L1).getBytes(L1)
+                 : java.net.URLEncoder.encode(String.valueOf(a[0]), StandardCharsets.UTF_8))
+         .on("base64Decode", a -> java.util.Base64.getMimeDecoder().decode(a[0] instanceof byte[] b ? b : String.valueOf(a[0]).getBytes(L1)))
+         .on("base64Encode", a -> java.util.Base64.getEncoder().encodeToString(a[0] instanceof byte[] b ? b : String.valueOf(a[0]).getBytes(L1)))
+         .on("stringToBytes", a -> String.valueOf(a[0]).getBytes(L1))
+         .on("bytesToString", a -> new String((byte[]) a[0], L1))
+         .on("indexOf", a -> Messages.find((byte[]) a[0], (byte[]) a[1], Boolean.TRUE.equals(a[2]), ((Number) a[3]).intValue(), ((Number) a[4]).intValue()))
+         .on("buildHttpMessage", a -> {
+             StringBuilder s = new StringBuilder();
+             for (Object h : (List<?>) a[0]) s.append(h).append("\r\n");
+             s.append("\r\n");
+             byte[] head = s.toString().getBytes(L1);
+             byte[] body = a[1] == null ? new byte[0] : (byte[]) a[1];
+             byte[] out = Arrays.copyOf(head, head.length + body.length);
+             System.arraycopy(body, 0, out, head.length, body.length);
+             return out;
+         })
+         .on("buildHttpRequest", a -> {
+             URL u = (URL) a[0];
+             String path = u.getFile().isEmpty() ? "/" : u.getFile();
+             boolean dflt = u.getPort() < 0 || u.getPort() == u.getDefaultPort();
+             return ("GET " + path + " HTTP/1.1\r\nHost: " + u.getHost() + (dflt ? "" : ":" + u.getPort())
+                     + "\r\nAccept: */*\r\nAccept-Language: en-US,en;q=0.5\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nConnection: close\r\n\r\n").getBytes(L1);
+         })
+         .on("addParameter", a -> editParam((byte[]) a[0], a[1], 'a'))
+         .on("removeParameter", a -> editParam((byte[]) a[0], a[1], 'r'))
+         .on("updateParameter", a -> editParam((byte[]) a[0], a[1], 'u'))
+         .on("toggleRequestMethod", a -> toggleMethod((byte[]) a[0]))
+         .on("buildHttpService", a -> service(new Messages.Svc(String.valueOf(a[0]), ((Number) a[1]).intValue(),
+                 a[2] instanceof Boolean b ? b : "https".equalsIgnoreCase(String.valueOf(a[2])))))
+         .on("buildParameter", a -> parameter(String.valueOf(a[0]), String.valueOf(a[1]), ((Number) a[2]).byteValue(), -1, -1, -1, -1))
+         .on("buildHeader", a -> proxy("burp.IHttpHeader", Api.obj()
+                 .on("getName", x -> a[0]).on("getValue", x -> a[1]).text(a[0] + ": " + a[1])));
+        helpersObject = proxy("burp.IExtensionHelpers", o);
+        return helpersObject;
+    }
+
+    private static List<String> headerLines(byte[] raw) {
+        String head = new String(raw, 0, Math.min(raw.length, headEnd(raw)), L1);
+        List<String> out = new ArrayList<>();
+        for (String l : head.split("\r?\n")) if (!l.isEmpty() || out.isEmpty()) out.add(l);
+        return out;
+    }
+
+    /** Index of the blank line that ends the headers (message length when none). */
+    private static int headEnd(byte[] b) {
+        for (int i = 0; i + 1 < b.length; i++) {
+            if (b[i] == '\n' && b[i + 1] == '\n') return i;
+            if (i + 3 < b.length && b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n') return i;
+        }
+        return b.length;
+    }
+
+    private static int bodyOffset(byte[] b) {
+        int e = headEnd(b);
+        if (e >= b.length) return b.length;
+        return e + (b[e] == '\r' ? 4 : 2);
+    }
+
+    private static final class ReqInfo {
+        List<Object> params;
+    }
+
+    private static ReqInfo analyzeRequest(Messages.Svc svc, byte[] raw) {
+        ReqInfo ri = new ReqInfo();
+        ri.params = parametersOf(raw, svc == null ? new Messages.Svc("", 80, false) : svc);
+        return ri;
+    }
+
+    private static List<Object> parametersOf(byte[] raw, Messages.Svc svc) {
+        HttpRequest req = (HttpRequest) Messages.request(raw, svc, null, HttpRequest.class);
+        List<Object> out = new ArrayList<>();
+        int body = bodyOffset(raw);
+        int lineEnd = 0;
+        while (lineEnd < raw.length && raw[lineEnd] != '\n') lineEnd++;
+        for (ParsedHttpParameter p : req.parameters()) {
+            byte type = typeByte(p.type());
+            String kv = p.name() + "=" + p.value();
+            int from, to;
+            switch (p.type()) {
+                case URL -> { from = 0; to = lineEnd; }
+                case BODY, JSON, XML, XML_ATTRIBUTE, MULTIPART_ATTRIBUTE -> { from = body; to = raw.length; }
+                default -> { from = 0; to = body; }
+            }
+            int at = Messages.find(raw, kv.getBytes(L1), true, from, to);
+            if (at < 0) at = Messages.find(raw, p.name().getBytes(L1), true, from, to);
+            int ns = at, ne = at < 0 ? -1 : at + p.name().length();
+            int vs = at < 0 ? -1 : ne + 1, ve = at < 0 ? -1 : vs + p.value().length();
+            out.add(parameter(p.name(), p.value(), type, ns, ne, vs, ve));
+        }
+        return out;
+    }
+
+    private static byte typeByte(HttpParameterType t) {
+        return (byte) constant("burp.IParameter", switch (t) {
+            case URL -> "PARAM_URL";
+            case BODY -> "PARAM_BODY";
+            case COOKIE -> "PARAM_COOKIE";
+            case XML -> "PARAM_XML";
+            case XML_ATTRIBUTE -> "PARAM_XML_ATTR";
+            case MULTIPART_ATTRIBUTE -> "PARAM_MULTIPART_ATTR";
+            case JSON -> "PARAM_JSON";
+        });
+    }
+
+    private static HttpParameterType typeOf(byte b) {
+        for (HttpParameterType t : HttpParameterType.values()) if (typeByte(t) == b) return t;
+        throw new IllegalArgumentException("unknown parameter type " + b);
+    }
+
+    private static Object parameter(String name, String value, byte type, int ns, int ne, int vs, int ve) {
+        return proxy("burp.IParameter", Api.obj()
+                .on("getType", a -> type).on("getName", a -> name).on("getValue", a -> value)
+                .on("getNameStart", a -> ns).on("getNameEnd", a -> ne)
+                .on("getValueStart", a -> vs).on("getValueEnd", a -> ve)
+                .text(name + "=" + value));
+    }
+
+    private static String paramName(Object p) { return invokeString(p, "getName"); }
+
+    private static String paramValue(Object p) { return invokeString(p, "getValue"); }
+
+    private static String invokeString(Object o, String m) {
+        try { return (String) cls("burp.IParameter").getMethod(m).invoke(o); } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+    }
+
+    private static byte[] editParam(byte[] raw, Object legacyParam, char mode) {
+        try {
+            Class<?> c = cls("burp.IParameter");
+            String name = (String) c.getMethod("getName").invoke(legacyParam);
+            String value = (String) c.getMethod("getValue").invoke(legacyParam);
+            byte type = (Byte) c.getMethod("getType").invoke(legacyParam);
+            HttpRequest req = (HttpRequest) Messages.request(raw, new Messages.Svc("", 80, false), null, HttpRequest.class);
+            var hp = Messages.parameter(name, value, typeOf(type));
+            HttpRequest out = switch (mode) {
+                case 'a' -> req.withAddedParameters(hp);
+                case 'u' -> req.withUpdatedParameters(hp);
+                default -> req.withRemovedParameters(hp);
+            };
+            return out.toByteArray().getBytes();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static byte[] toggleMethod(byte[] raw) {
+        HttpRequest req = (HttpRequest) Messages.request(raw, new Messages.Svc("", 80, false), null, HttpRequest.class);
+        if (req.method().equalsIgnoreCase("GET")) {
+            String q = req.query();
+            return req.withMethod("POST").withPath(req.pathWithoutQuery())
+                    .withUpdatedHeader("Content-Type", "application/x-www-form-urlencoded")
+                    .withBody(q).toByteArray().getBytes();
+        }
+        String body = req.bodyToString();
+        return req.withMethod("GET").withPath(req.pathWithoutQuery() + (body.isEmpty() ? "" : "?" + body))
+                .withRemovedHeader("Content-Type").withRemovedHeader("Content-Length")
+                .withBody("").toByteArray().getBytes();
+    }
+
+    private static Object requestInfo(Messages.Svc svc, byte[] raw) {
+        Messages.Svc s = svc == null ? new Messages.Svc("", 80, false) : svc;
+        HttpRequest req = (HttpRequest) Messages.request(raw, s, null, HttpRequest.class);
+        return proxy("burp.IRequestInfo", Api.obj()
+                .on("getMethod", a -> req.method())
+                .on("getUrl", a -> new URL(req.url()))
+                .on("getHeaders", a -> headerLines(raw))
+                .on("getParameters", a -> parametersOf(raw, s))
+                .on("getBodyOffset", a -> bodyOffset(raw))
+                .on("getContentType", a -> (byte) constant("burp.IRequestInfo", switch (req.contentType().name()) {
+                    case "URL_ENCODED" -> "CONTENT_TYPE_URL_ENCODED";
+                    case "MULTIPART" -> "CONTENT_TYPE_MULTIPART";
+                    case "XML" -> "CONTENT_TYPE_XML";
+                    case "JSON" -> "CONTENT_TYPE_JSON";
+                    case "NONE" -> "CONTENT_TYPE_NONE";
+                    default -> "CONTENT_TYPE_UNKNOWN";
+                })));
+    }
+
+    private static Object responseInfo(byte[] raw) {
+        HttpResponse resp = (HttpResponse) Messages.response(raw, null, HttpResponse.class);
+        return proxy("burp.IResponseInfo", Api.obj()
+                .on("getHeaders", a -> headerLines(raw))
+                .on("getBodyOffset", a -> bodyOffset(raw))
+                .on("getStatusCode", a -> resp.statusCode())
+                .on("getCookies", a -> cookies(raw))
+                .on("getStatedMimeType", a -> statedMime(raw))
+                .on("getInferredMimeType", a -> statedMime(raw)));
+    }
+
+    private static String statedMime(byte[] raw) {
+        Messages.Raw r = Messages.Raw.parse(raw);
+        String ct = r.value("Content-Type");
+        if (ct == null) return "";
+        int semi = ct.indexOf(';');
+        String t = (semi < 0 ? ct : ct.substring(0, semi)).trim().toLowerCase(Locale.ROOT);
+        return switch (t) {
+            case "text/html" -> "HTML";
+            case "application/json", "text/json" -> "JSON";
+            case "application/xml", "text/xml" -> "XML";
+            case "text/plain" -> "text";
+            case "text/css" -> "CSS";
+            case "application/javascript", "text/javascript", "application/x-javascript" -> "script";
+            default -> t.startsWith("image/") ? t.substring(6).toUpperCase(Locale.ROOT) : "";
+        };
+    }
+
+    private static List<Object> cookies(byte[] raw) {
+        List<Object> out = new ArrayList<>();
+        for (String[] h : Messages.Raw.parse(raw).headers) {
+            if (!h[0].equalsIgnoreCase("Set-Cookie")) continue;
+            try {
+                for (java.net.HttpCookie c : java.net.HttpCookie.parse(h[1])) {
+                    long age = c.getMaxAge();
+                    java.util.Date exp = age < 0 ? null : new java.util.Date(System.currentTimeMillis() + age * 1000);
+                    out.add(proxy("burp.ICookie", Api.obj()
+                            .on("getName", a -> c.getName()).on("getValue", a -> c.getValue())
+                            .on("getDomain", a -> c.getDomain()).on("getPath", a -> c.getPath())
+                            .on("getExpiration", a -> exp)));
+                }
+            } catch (IllegalArgumentException ignored) { /* malformed Set-Cookie */ }
+        }
+        return out;
+    }
+}

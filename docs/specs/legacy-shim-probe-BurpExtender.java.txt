@@ -1,0 +1,16 @@
+package burp;
+import burp.api.montoya.BurpExtension;
+import burp.api.montoya.MontoyaApi;
+public class BurpExtender implements IBurpExtender, BurpExtension {
+    static void log(String s) {
+        try (java.io.FileWriter w = new java.io.FileWriter("/tmp/probe.log", true)) { w.write(System.nanoTime() + " " + s + "\n"); } catch (Exception e) {}
+    }
+    public BurpExtender() { log("ctor"); }
+    public void registerExtenderCallbacks(IBurpExtenderCallbacks cb) {
+        log("registerExtenderCallbacks helpers=" + (cb.getHelpers() != null) + " thread=" + Thread.currentThread().getName());
+        log("version=" + java.util.Arrays.toString(cb.getBurpVersion()));
+    }
+    public void initialize(MontoyaApi api) {
+        log("initialize thread=" + Thread.currentThread().getName() + " ver=" + api.burpSuite().version());
+    }
+}
