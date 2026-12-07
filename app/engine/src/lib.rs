@@ -8,6 +8,7 @@ pub mod ext_host;
 mod ext_send_pool;
 pub mod host_probe_state;
 pub mod intruder_run;
+pub mod keystore;
 pub mod macros;
 pub mod net;
 pub mod project;
