@@ -14,6 +14,9 @@ pub struct EgressState {
     pub tls_bypass: Mutex<Vec<String>>,
     /// Client certificates presented to upstream servers (mTLS), matched by host.
     pub client_certs: Mutex<Vec<ClientCertRule>>,
+    /// Save client-certificate private keys inside the project file (off by
+    /// default, issue #571).
+    pub embed_client_keys: AtomicBool,
     /// Trusted roots for upstream TLS (also used to build client-cert configs).
     pub tls_roots: Mutex<rustls::RootCertStore>,
     pub tls_upstream: Arc<rustls::ClientConfig>,
@@ -33,6 +36,7 @@ impl Default for EgressState {
             rules: Mutex::new(Vec::new()),
             tls_bypass: Mutex::new(Vec::new()),
             client_certs: Mutex::new(Vec::new()),
+            embed_client_keys: AtomicBool::new(false),
             tls_roots: Mutex::new(rustls::RootCertStore::from_iter(
                 webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
             )),
