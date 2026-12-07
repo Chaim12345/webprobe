@@ -86,7 +86,6 @@ final class Bridge {
                 .on("comparer", a -> Engine.comparer())
                 .on("decoder", a -> Engine.decoder())
                 .on("websockets", a -> Engine.websockets())
-                // WebProbe has no Burp AI: extensions see it switched off.
                 // Bambda.importBambda(text): WebProbe stores the script in its
                 // Bambda library and reports what it could not import. It is
                 // never compiled or run here; the user enables it.
