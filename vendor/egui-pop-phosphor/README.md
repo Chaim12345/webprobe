@@ -14,21 +14,23 @@
 > This fork will be retired once upstream releases for egui 0.38: switch
 > back to `egui-phosphor` then.
 >
-> The library keeps its name, so code still uses `egui_phosphor::…`. Depend
-> on it under the upstream name with:
+> The library keeps its name, so code still uses `egui_phosphor::…`. In
+> this repository it is vendored and depended on by path (see
+> `app/Cargo.toml`):
 >
 > ```toml
-> egui-phosphor = { package = "egui-pop-phosphor", version = "0.15" }
+> egui-pop-phosphor = { path = "../vendor/egui-pop-phosphor" }
 > ```
 
 Bundles [Phosphor icons](https://phosphoricons.com/) with boilerplate to use in your egui app.
 
 ## Installation
 
-Add the crate as a dependency in Cargo.toml:
+Add the crate as a dependency in Cargo.toml (vendored path form, as in
+`app/Cargo.toml`):
 
 ```toml
-egui-phosphor = "0.14"
+egui-pop-phosphor = { path = "../vendor/egui-pop-phosphor" }
 ```
 
 On startup, update the fonts in your egui context:
@@ -57,7 +59,7 @@ ui.label(egui::RichText::new(format!("FILE_CODE {}", egui_phosphor::regular::FIL
 The optional `subset` feature reduces the font at compile time to only the icons you specify, at the cost of roughly 0.3s per rebuild of the crate that invokes it:
 
 ```toml
-egui-phosphor = { version = "0.14", features = ["subset"] }
+egui-pop-phosphor = { path = "../vendor/egui-pop-phosphor", features = ["subset"] }
 ```
 
 ```rust
