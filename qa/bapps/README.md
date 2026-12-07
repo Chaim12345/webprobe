@@ -16,8 +16,23 @@ Environment notes:
 - The Xvfb display runs with no X auth, by design: the QA box is
   single-lane and the display is local-only.
 
-Known harness limitation (#666): the WebSocket Turbo Intruder driver
-connects straight to the plant instead of going through the WebProbe proxy,
-and its own frame satisfies the plant check. WS rows in any run report are
-therefore menu-check results only, never PASS/FAIL measurements of the WS
-proxy path.
+Harness properties that keep a PASS honest (see #666):
+
+- Driver isolation is by plant-log offset: each driver records the log
+  position after its own seeding and only records past that line count,
+  so seeds and earlier BApps' traffic never satisfy a probe check. The
+  WebSocket driver additionally tags its own frames with a marker the
+  pass predicate excludes, so only an extension-sent message can pass.
+- One run at a time (`flock` on `/tmp/webprobe-bapps.lock`), and a reused
+  `BAPP_RESULTS` directory must be empty (`BAPP_RESULTS_ALLOW_REUSE=1`
+  overrides); the plant log from a previous run is deleted at startup.
+- The harness reaps its D-Bus session daemon and stale AT-SPI buses so
+  repeated runs do not leak them.
+
+Verdicts:
+
+- INCONCLUSIVE means the harness gathered evidence but cannot honestly
+  call PASS. Scan-type BApps (Backslash, Smuggler) never emit PASS on
+  plant traffic alone: WebProbe's own scanner sends the same payload
+  shapes, so attribution needs a control run without the jar (#706).
+  INCONCLUSIVE exits 1, same as FAIL.

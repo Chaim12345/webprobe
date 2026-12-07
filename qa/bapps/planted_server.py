@@ -16,7 +16,8 @@ as its server-side pass/fail signal.
   WS echo     127.0.0.1:17669
     RFC 6455 echo: answers the handshake, echoes every text/binary frame.
 
-Usage: planted_server.py LOGFILE.jsonl   (runs until killed)
+Usage: planted_server.py LOGFILE.jsonl [HTTP_PORT] [WS_PORT]
+(runs until killed; a bind failure on either port exits non-zero)
 """
 
 import base64
@@ -30,10 +31,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-HTTP_PORT = 17668
-WS_PORT = 17669
-
 LOG_PATH = sys.argv[1] if len(sys.argv) > 1 else "/tmp/bapp-plant.jsonl"
+HTTP_PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 17668
+WS_PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 17669
 _lock = threading.Lock()
 
 
@@ -50,12 +50,14 @@ class Plant(BaseHTTPRequestHandler):
         pass
 
     def _handle(self):
-        from urllib.parse import urlsplit, parse_qs
+        from urllib.parse import urlsplit, parse_qs, unquote_plus
         u = urlsplit(self.path)
         q = parse_qs(u.query)
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
+        # query_decoded lets pass predicates match percent-encoded probes
         log("http", method=self.command, path=u.path, query=u.query,
+            query_decoded=unquote_plus(u.query),
             headers={k.lower(): v for k, v in self.headers.items()},
             body=body[:400].decode("utf-8", "replace"))
         if u.path == "/pm":
@@ -96,15 +98,15 @@ class Plant(BaseHTTPRequestHandler):
 class WSEcho(threading.Thread):
     GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
+    def __init__(self, srv, **kw):
+        super().__init__(**kw)
+        self._srv = srv  # bound in main() so a bind failure is fatal there
+
     def run(self):
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind(("127.0.0.1", WS_PORT))
-        srv.listen(8)
         log("ws_listen", port=WS_PORT)
         while True:
             try:
-                conn, _ = srv.accept()
+                conn, _ = self._srv.accept()
             except OSError:
                 return
             threading.Thread(target=self._conn, args=(conn,), daemon=True).start()
@@ -176,8 +178,20 @@ class WSEcho(threading.Thread):
 
 
 def main():
-    WSEcho(daemon=True).start()
-    httpd = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), Plant)
+    # Bind both ports up front: a failure (for example a stale plant
+    # holding the ports) must exit non-zero, not run a half-dead plant.
+    ws_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ws_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        ws_sock.bind(("127.0.0.1", WS_PORT))
+        ws_sock.listen(8)
+    except OSError as e:
+        sys.exit(f"ws plant cannot bind 127.0.0.1:{WS_PORT}: {e}")
+    try:
+        httpd = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), Plant)
+    except OSError as e:
+        sys.exit(f"http plant cannot bind 127.0.0.1:{HTTP_PORT}: {e}")
+    WSEcho(ws_sock, daemon=True).start()
     log("http_listen", port=HTTP_PORT)
     print(f"planted: http 127.0.0.1:{HTTP_PORT}, ws 127.0.0.1:{WS_PORT}, "
           f"log {LOG_PATH}", flush=True)
