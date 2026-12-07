@@ -95,7 +95,7 @@ pub fn restrict_running(
 
 /// The extension's ranges are byte offsets into the request it gave. The
 /// scan works on `String::from_utf8_lossy` of those bytes, where every
-/// invalid run is one three-byte U+FFFD, so offsets after it move. Map each
+/// invalid sequence is one three-byte U+FFFD, so offsets after it move. Map each
 /// range into the text: a start inside an invalid run goes to the start of
 /// its replacement and an end inside one to the end of it, so the range
 /// still covers what it covered. Offsets past the end clamp to the end.
