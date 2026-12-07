@@ -682,6 +682,15 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 ui.painter()
                     .rect_filled(row_rect, egui::CornerRadius::ZERO, theme::zebra());
             }
+            // #699: the row under the pointer, over the stripe or highlight
+            // and under the text. A selected row keeps its own look.
+            if table::row_hover_shown(
+                selected == Some(e.id) || multi.ids.contains(&e.id),
+                ui.rect_contains_pointer(row_rect),
+            ) {
+                ui.painter()
+                    .rect_filled(row_rect, egui::CornerRadius::ZERO, theme::row_hover());
+            }
             let row = ui
                 .horizontal(|ui| {
                     let tick = |b: bool| {

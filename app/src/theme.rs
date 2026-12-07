@@ -155,6 +155,13 @@ pub fn line_strong() -> Color32 {
 pub fn zebra() -> Color32 {
     Tokens::current().zebra
 }
+/// The table row under the pointer: a light tint of the text colour, so it
+/// shows over a stripe or a highlight in both themes and stays well short
+/// of the selection colour.
+pub fn row_hover() -> Color32 {
+    let ink = Tokens::current().ink;
+    Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), 18)
+}
 /// Selected table row / list item.
 pub fn selection_bg() -> Color32 {
     Tokens::current().selection_bg

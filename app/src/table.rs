@@ -535,17 +535,23 @@ pub fn cell_w(
     color: Option<eframe::egui::Color32>,
     row_height: f32,
 ) {
-    let rich = RichText::new(text.into())
-        .size(12.5)
-        .color(color.unwrap_or_else(theme::ink_dim));
     // Not selectable: a selectable label senses clicks and drags itself, so a
     // click on a cell's text never reached the row (only clicks on the empty
     // part of a row selected it). Burp's table cells are not text-selectable.
+    let text: String = text.into();
+    let rich = RichText::new(text.as_str())
+        .size(12.5)
+        .color(color.unwrap_or_else(theme::ink_dim));
     let label = egui::Label::new(rich).truncate().selectable(false);
-    let rect = ui
-        .allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover())
-        .0
-        .shrink2(egui::vec2(5.0, 0.0));
+    let (outer, hover) =
+        ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover());
+    let rect = outer.shrink2(egui::vec2(5.0, 0.0));
+    // The whole value on hover, only when the cell cuts it short (#699).
+    // egui delays the tooltip; the cell senses hover only, so clicks and
+    // the context menu still reach the row.
+    if hover.hovered() && is_cut_short(ui, &text, rect.width()) {
+        hover.on_hover_text(text);
+    }
     let layout = if col.align_right {
         egui::Layout::right_to_left(egui::Align::Center)
     } else {
@@ -553,6 +559,40 @@ pub fn cell_w(
     };
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
     inner.add(label);
+}
+
+/// The font of a body cell.
+const CELL_FONT: f32 = 12.5;
+
+/// Whether a cell `width` wide shows `text` only in part.
+pub fn is_cut_short(ui: &Ui, text: &str, width: f32) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let needed = ui
+        .ctx()
+        .fonts_mut(|f| {
+            f.layout_no_wrap(
+                text.to_string(),
+                egui::FontId::proportional(CELL_FONT),
+                eframe::egui::Color32::WHITE,
+            )
+        })
+        .size()
+        .x;
+    needs_tooltip(needed, width)
+}
+
+/// A value `needed` wide in a cell `width` wide is cut short (half a pixel
+/// of slack for rounding).
+pub fn needs_tooltip(needed: f32, width: f32) -> bool {
+    needed > width + 0.5
+}
+
+/// The hover tint is drawn for the row under the pointer unless the row is
+/// selected (a selected row keeps the selection colour).
+pub fn row_hover_shown(selected: bool, pointer_over: bool) -> bool {
+    pointer_over && !selected
 }
 
 /// Draw one row of cells, skipping hidden columns. Callers keep their column
@@ -652,6 +692,28 @@ impl MultiSelect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #699: a cell offers its whole value only when it cuts the value
+    /// short, and the hover tint leaves a selected row alone.
+    #[test]
+    fn tooltips_are_for_cut_values_and_hover_skips_selected_rows() {
+        assert!(needs_tooltip(120.0, 80.0));
+        assert!(!needs_tooltip(80.0, 80.0));
+        assert!(!needs_tooltip(80.4, 80.0), "rounding slack");
+        assert!(row_hover_shown(false, true));
+        assert!(!row_hover_shown(true, true), "selected");
+        assert!(!row_hover_shown(false, false), "pointer elsewhere");
+        egui::__run_test_ui(|ui| {
+            let long = "https://example.test/a/very/long/path/that/does/not/fit/in/a/narrow/cell";
+            assert!(is_cut_short(ui, long, 60.0));
+            assert!(!is_cut_short(ui, long, 4000.0));
+            assert!(!is_cut_short(ui, "GET", 60.0));
+            assert!(
+                !is_cut_short(ui, "", 0.0),
+                "an empty cell has nothing to show"
+            );
+        });
+    }
 
     /// #385: the sorted column's header carries its direction for assistive
     /// technology, the others carry only their label.
