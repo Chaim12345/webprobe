@@ -184,5 +184,5 @@ updated for the #637 merge; the other rows stand until their fixes land:
 | HTTP Request Smuggler (52) | yes | FAIL: no Extensions flyout in the context menu (#622) |
 | Param Miner (39) | yes | FAIL: flyout shows only "Route requests..." (#623) |
 | Turbo Intruder (69) | yes | FAIL: no Extensions flyout in the context menu (#624) |
-| WebSocket Turbo Intruder (5) | yes | FAIL: no Extensions flyout in the context menu (#626) |
+| WebSocket Turbo Intruder (5) | yes | FAIL: no Extensions flyout in the context menu (#626) - menu check only, NOT a proxy-path measurement: the driver's WS probe bypasses the proxy and counts its own frame, so the WS evidence for #626 is unproven (#666) |
 | Sharpener (45) | yes (after #637) | PASS after #637: loads and stays loaded (evidence in `qa/bapps/evidence/2026-12-07-sharpener-637/`); pre-fix it unloaded itself at startup (#627) |

@@ -24,7 +24,10 @@ All screenshots show WebProbe's own UI; none carry Burp Suite content.
 - `paramminer-no-guess-items.png` - #623: flyout shows only
   "Route requests..." - none of Param Miner's "Guess ..." items.
 - `turbointruder-fail.png` - #624: no Extensions flyout.
-- `wsturbointruder-fail.png` - #626: no Extensions flyout.
+- `wsturbointruder-fail.png` - #626: no Extensions flyout. Menu check only,
+  NOT a proxy-path measurement: the driver's WS probe connects straight to
+  the plant and counts its own frame, so this row is not trustworthy WS
+  evidence either way (#666).
 - `stepper-stepper-menu.png` - Stepper flyout item present (send-to reached);
   the sequence run itself is not automated yet (harness gap, tracked
   separately).
