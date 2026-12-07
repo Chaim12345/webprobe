@@ -172,12 +172,62 @@ pub fn response_headers_allow_reuse(resp: &[u8]) -> bool {
         .unwrap_or(true)
 }
 
-/// Make the send's own response timeout (`SendContext::response_timeout_ms`)
-/// the socket's read timeout for this exchange. It bounds each wait for
-/// response data, not the whole response. A zero is ignored.
-fn apply_response_timeout(stream: &UpstreamConn, ctx: &SendContext) {
-    if let Some(ms) = ctx.response_timeout_ms.filter(|ms| *ms > 0) {
-        let _ = stream.set_read_timeout_ms(ms);
+/// A connection for one exchange of a send. When the send carries its own
+/// response timeout (`SendContext::response_timeout_ms`, a zero is ignored)
+/// every read waits at most that long: it bounds each wait for response
+/// data, not the whole response. A close-delimited body then keeps this
+/// timeout instead of the open-ended one, and a wait that runs out there is
+/// an error (#717).
+struct SendConn<'a> {
+    conn: &'a mut UpstreamConn,
+    timeout_ms: Option<u64>,
+}
+
+impl<'a> SendConn<'a> {
+    /// Make the send's timeout the socket's read timeout. A timeout the
+    /// socket refuses is an error: the request has not been written yet,
+    /// and sending it under another deadline would not be what the caller
+    /// asked for (#715 item 3).
+    fn for_send(conn: &'a mut UpstreamConn, ctx: &SendContext) -> std::io::Result<Self> {
+        let timeout_ms = ctx.response_timeout_ms.filter(|ms| *ms > 0);
+        if let Some(ms) = timeout_ms {
+            conn.set_read_timeout_ms(ms)?;
+        }
+        Ok(Self { conn, timeout_ms })
+    }
+}
+
+impl Read for SendConn<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.conn.read(buf)
+    }
+}
+
+impl Write for SendConn<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.conn.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.conn.flush()
+    }
+}
+
+impl ResponseRead for SendConn<'_> {
+    fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
+        self.conn.set_read_timeout_ms(ms)
+    }
+    fn set_open_ended_timeout(&self) -> std::io::Result<()> {
+        match self.timeout_ms {
+            // The send's own timeout stays in force.
+            Some(_) => Ok(()),
+            None => self.conn.set_open_ended_timeout(),
+        }
+    }
+    fn send_timeout_ms(&self) -> Option<u64> {
+        self.timeout_ms
+    }
+    fn quick_ack(&self) {
+        self.conn.quick_ack()
     }
 }
 
@@ -269,8 +319,9 @@ pub fn send_inner(
     // Retire on error and let the caller decide whether another send is safe.
     #[cfg(test)]
     scanner_send_admission(shared)?;
-    apply_response_timeout(&stream, ctx);
-    let (resp, reusable) = exchange(&mut stream, &routed, sink)?;
+    let mut conn = SendConn::for_send(&mut stream, ctx)
+        .map_err(|e| format!("response timeout not applied: {e}"))?;
+    let (resp, reusable) = exchange(&mut conn, &routed, sink)?;
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
         restore_read_timeout(&stream, ctx);
         shared.egress.pool.lock().put(key, stream);
@@ -570,8 +621,9 @@ pub fn send_tls_inner(
     // after a write/read error, even when the socket came from the pool.
     #[cfg(test)]
     scanner_send_admission(shared)?;
-    apply_response_timeout(&stream, ctx);
-    let (result, reusable) = exchange(&mut stream, &req, sink)?;
+    let mut conn = SendConn::for_send(&mut stream, ctx)
+        .map_err(|e| format!("response timeout not applied: {e}"))?;
+    let (result, reusable) = exchange(&mut conn, &req, sink)?;
     if keep_alive && reusable && !custom_sni && response_headers_allow_reuse(&result) {
         restore_read_timeout(&stream, ctx);
         shared.egress.tls_pool.lock().put(key, stream);
