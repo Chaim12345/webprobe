@@ -53,15 +53,23 @@ JAVA = os.environ.get("WEBPROBE_JAVA", "/home/sandbox/jdk-21/bin/java")
 PLANT_LOG = os.path.join(RESULTS, "plant.jsonl")
 TARGET = f"http://127.0.0.1:{PLANT_HTTP}"
 
-# Seed/driver traffic is tagged so pass predicates can exclude it: a
-# request that merely "reached the plant" must never satisfy a probe check.
-SEED_HEADER = "x-webprobe-qa-seed"
+# Driver isolation is by plant-log offset: each driver records the log
+# position after its own seeding and only records past that line count.
+# (An earlier version tagged seeds with an X-WebProbe-QA-Seed header and
+# excluded it - but extensions that REPLAY the seeded request, like Turbo
+# Intruder and Param Miner, inherit the header, so their probes were
+# excluded too.)
 WS_SEED_MARKER = "WEBPROBE-QA-SEED"
 LOCK_PATH = "/tmp/webprobe-bapps.lock"
 
 
-def not_seed(rec):
-    return SEED_HEADER not in rec.get("headers", {})
+def plant_offset():
+    """Current line count of the plant log: the isolation cursor."""
+    try:
+        with open(PLANT_LOG) as fh:
+            return sum(1 for _ in fh)
+    except FileNotFoundError:
+        return 0
 
 
 def probe_query(rec):
@@ -131,7 +139,7 @@ def mcp_call(tool, payload, timeout=90):
     return mcp("call", tool, json.dumps(payload), timeout=timeout)
 
 
-def wait_plant(pred, timeout_s, desc):
+def wait_plant(pred, timeout_s, desc, after=0):
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:
@@ -139,7 +147,7 @@ def wait_plant(pred, timeout_s, desc):
                 recs = [json.loads(line) for line in fh if line.strip()]
         except FileNotFoundError:
             recs = []
-        hits = [r for r in recs if pred(r)]
+        hits = [r for r in recs[after:] if pred(r)]
         if hits:
             return hits
         time.sleep(0.5)
@@ -147,16 +155,14 @@ def wait_plant(pred, timeout_s, desc):
 
 
 def seed_traffic(paths=("/reflect?input=hello", "/pm", "/")):
-    """Deterministic history through the proxy; no UI involved. Every seed
-    request carries SEED_HEADER so probe predicates can exclude it. The
+    """Deterministic history through the proxy; no UI involved. The
     proxied leg must not honor NO_PROXY: loopback is commonly listed there,
     and a bypassed seed fills no history row."""
-    hdr = {"X-WebProbe-QA-Seed": "1"}
     sent = 0
     for p in paths:
         try:
             urllib.request.urlopen(
-                urllib.request.Request(TARGET + p, headers=hdr),
+                urllib.request.Request(TARGET + p),
                 timeout=5)
             sent += 1
         except Exception:
@@ -164,7 +170,7 @@ def seed_traffic(paths=("/reflect?input=hello", "/pm", "/")):
     # through the proxy so the app's history fills
     for p in paths:
         sh("curl", "-s", "-o", "/dev/null", "--max-time", "5",
-           "--noproxy", "", "-H", "X-WebProbe-QA-Seed: 1",
+           "--noproxy", "",
            "-x", f"http://127.0.0.1:{PROXY}", TARGET + p,
            env={"NO_PROXY": "", "no_proxy": ""})
     return sent
@@ -269,12 +275,13 @@ def drive_backslash(name):
     a scan, so the driver starts an active scan on the seeded /reflect row
     (seeding alone measures nothing)."""
     seed_traffic(("/reflect?input=hello",))
+    off = plant_offset()
     start_active_scan()
     hits = wait_plant(
-        lambda r: r.get("kind") == "http" and not_seed(r)
+        lambda r: r.get("kind") == "http"
         and r.get("path") == "/reflect"
         and re.search(r"input=[^&]*[<\"'\\\\]", probe_query(r)),
-        120, "Backslash probe payloads on /reflect")
+        120, "Backslash probe payloads on /reflect", after=off)
     errs = [e for e in extensions_pane_errors() if UNSUPPORTED in e]
     if errs:
         raise Harness(f"unsupported calls logged: {errs[0][:120]}")
@@ -286,6 +293,7 @@ def drive_smuggler(name):
     reaches a verdict. Pre-fix signatures: menu items render as
     'uninitialised >...' and LiveScan NPEs on every response."""
     seed_traffic(("/",))
+    off = plant_offset()
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row "
                       "(#622: smuggler contributes no usable items)")
@@ -296,10 +304,10 @@ def drive_smuggler(name):
                       "(#622: legacy globalSettings null)")
     key("Return")  # invoke the first probe item
     hits = wait_plant(
-        lambda r: r.get("kind") == "http" and not_seed(r)
+        lambda r: r.get("kind") == "http"
         and "transfer-encoding" in json.dumps(r.get("headers", {})).lower()
         and "content-length" in json.dumps(r.get("headers", {})).lower(),
-        90, "smuggle probes (CL+TE shaped requests)")
+        90, "smuggle probes (CL+TE shaped requests)", after=off)
     return f"{len(hits)} CL+TE probe request(s) seen"
 
 
@@ -308,6 +316,7 @@ def drive_paramminer(name):
     param. Pre-fix signature: the flyout has only 'Route requests via',
     no Guess items (M2's under-shaped ContextMenuEvent)."""
     seed_traffic(("/pm",))
+    off = plant_offset()
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row (#623)")
     if find_label("Guess") == 0:
@@ -320,10 +329,10 @@ def drive_paramminer(name):
         key("Down", find_label_count_guess_offset())
     key("Return")
     hits = wait_plant(
-        lambda r: r.get("kind") == "http" and not_seed(r)
+        lambda r: r.get("kind") == "http"
         and r.get("path") == "/pm"
         and "debug=1" in r.get("query", ""),
-        240, "Param Miner guess hitting debug=1")
+        240, "Param Miner guess hitting debug=1", after=off)
     return f"hidden param found ({len(hits)} request(s) with debug=1)"
 
 
@@ -334,22 +343,24 @@ def find_label_count_guess_offset():
 def drive_turbointruder(name):
     """D1 #624 criterion: script sends >=5 requests, results table shows
     responses. Pre-fix signature: no Extensions flyout (legacy factory
-    contributes nothing until M1's shim lands). The default script races on
-    Attack by itself; the Swing window is AT-SPI blind, so no click is
-    faked into it (an earlier version clicked window coordinates on the
-    MAIN window, which could hit anything - #666)."""
-    seed_traffic(("/",))
+    contributes nothing until M1's shim lands). The seeded request carries
+    a %s injection marker in its path: TI's default script queues payloads
+    and refuses to run without one. The script does NOT start by itself;
+    the driver clicks the window's Run button (bottom-center) with a real
+    window-scoped mouse path - never blind coordinates on the MAIN window
+    (the pre-#666 bug)."""
+    seed_traffic(("/ti/%s",))
+    off = plant_offset()
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row "
                       "(#624: legacy context-menu factory not bridged)")
-    pred = lambda r: r.get("kind") == "http" and not_seed(r)
-    base = count_plant(pred)
     key("Return")  # Send to turbo intruder
-    time.sleep(6)
-    activate_window(r"Turbo Intruder")  # raise the Swing window for its shot
+    wid = activate_window(r"Turbo Intruder")
     shot(name, "ti-window")
-    sent = wait_count_at_least(pred, base + 5, 20, "Turbo Intruder requests")
-    return f"{sent - base} requests sent by the script"
+    click_in_window(wid, None, None)  # Run button: bottom-center
+    sent = wait_count_at_least(lambda r: r.get("kind") == "http", 5, 20,
+                               "Turbo Intruder requests", after=off)
+    return f"{sent} requests sent by the script"
 
 
 def drive_wsturbointruder(name):
@@ -364,6 +375,7 @@ def drive_wsturbointruder(name):
     if r.returncode != 0:
         raise Harness("WS seed through the proxy failed: "
                       f"{(r.stdout + r.stderr)[-200:]}")
+    off = plant_offset()
     time.sleep(1)
     # the seed row lives under Proxy > WebSockets history
     sh("bash", QA_SH, "click", "295", "88")
@@ -379,7 +391,7 @@ def drive_wsturbointruder(name):
         hits = wait_plant(
             lambda r: r.get("kind") == "ws_msg"
             and not r.get("text", "").startswith(WS_SEED_MARKER),
-            60, "WS message from the extension")
+            60, "WS message from the extension", after=off)
     except Harness:
         raise Harness("extension sent no WS message in 60s "
                       "(#626: websockets().createWebSocket unsupported)")
@@ -409,7 +421,7 @@ def drive_reshaper(name):
     errs = extensions_pane_errors()
     if errs:
         raise Harness(f"errors at load: {errs[0][:120]}")
-    r = sh("xdotool", "search", "--name", "-i", "reshaper", timeout=10)
+    r = sh("xdotool", "search", "--name", "[Rr]eshaper", timeout=10)
     wins = [w for w in r.stdout.split() if w.strip()]
     if not wins:
         raise Harness("no Reshaper Swing window rendered (#607)")
@@ -450,13 +462,13 @@ def drive_sharpener(name):
     return "loaded and stayed loaded"
 
 
-def count_plant(pred):
+def count_plant(pred, after=0):
     try:
         with open(PLANT_LOG) as fh:
-            return sum(1 for line in fh if line.strip()
-                       and pred(json.loads(line)))
+            recs = [json.loads(line) for line in fh if line.strip()]
     except FileNotFoundError:
         return 0
+    return sum(1 for r in recs[after:] if pred(r))
 
 
 # Seeds one WebSockets history row THROUGH the WebProbe proxy: CONNECT to
@@ -537,6 +549,19 @@ def activate_window(name_re, timeout_s=15):
     return ids[0]
 
 
+def click_in_window(wid, x, y):
+    """A real mouse click inside window WID. (x, y) are window-relative;
+    (None, None) means bottom-center, where the Turbo Intruder family puts
+    its Run/Attack button."""
+    if x is None or y is None:
+        g = sh("xdotool", "getwindowgeometry", "--shell", wid, timeout=10)
+        w = int(re.search(r"WIDTH=(\d+)", g.stdout).group(1))
+        h = int(re.search(r"HEIGHT=(\d+)", g.stdout).group(1))
+        x, y = w // 2, h - 25
+    sh("xdotool", "mousemove", "--window", wid, str(x), str(y), timeout=10)
+    sh("xdotool", "click", "1", timeout=10)
+
+
 def start_active_scan(row_y=217):
     """History context menu item 4 is 'Active scan selected message'
     (app/src/ui/history.rs)."""
@@ -552,10 +577,10 @@ def start_active_scan(row_y=217):
     time.sleep(2)
 
 
-def wait_count_at_least(pred, n, timeout_s, desc):
+def wait_count_at_least(pred, n, timeout_s, desc, after=0):
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        c = count_plant(pred)
+        c = count_plant(pred, after=after)
         if c >= n:
             return c
         time.sleep(0.5)
@@ -644,9 +669,11 @@ def main():
     # Kill only THIS clone's leftover plants (absolute path match): the QA
     # box is single-lane, but a pkill on the bare script name could still
     # hit another lane's plant if that ever changes.
-    subprocess.run(["pkill", "-f", os.path.abspath(PLANT)], check=False)
+    # Kill leftover plants from earlier runs (matches both relative and
+    # absolute invocations; the QA box is single-lane) and never let a
+    # stale plant log satisfy this run's predicates.
+    subprocess.run(["pkill", "-f", "qa/bapps/planted_server.py"], check=False)
     time.sleep(1)
-    # Never let a stale plant log satisfy this run's predicates.
     if os.path.exists(PLANT_LOG):
         os.remove(PLANT_LOG)
     plant = subprocess.Popen(["python3", PLANT, PLANT_LOG,
@@ -655,13 +682,16 @@ def main():
                              stderr=subprocess.STDOUT,
                              start_new_session=True)
     try:
-        # Preflight: the plant must be serving on BOTH ports. If a stale
-        # plant holds them, this one dies and every plant-anchored
-        # criterion would silently measure a void (CTO review on #654).
+        # Preflight: THIS run's plant must own and serve BOTH ports. A
+        # dead plant process means a bind failure (a stale plant holding
+        # the ports would pass a bare port probe and void every
+        # plant-anchored criterion - observed 2026-12-07).
         live = False
         for _ in range(30):
-            if plant.poll() is not None:
-                break
+            rc = plant.poll()
+            if rc is not None:
+                sys.exit(f"planted server exited rc={rc}; see plant.out in "
+                         "the results dir - a stale plant may hold the ports")
             try:
                 urllib.request.urlopen(
                     f"http://127.0.0.1:{PLANT_HTTP}/pm", timeout=1)

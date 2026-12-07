@@ -190,7 +190,7 @@ updated for the #637 merge; the other rows stand until their fixes land:
 
 | BApp (store version) | Loaded | Exercised |
 |---|---|---|
-| Reshaper (28) | yes | PASS: sidecar load line in the Event log |
+| Reshaper (28) | yes | loads, UI not exercised/failing: sidecar load line in the Event log, but no Reshaper Swing window or Extensions-tab UI renders in-app (the earlier "Swing UI rendered" PASS was vacuous, #666) |
 | Stepper (10) | yes | not automated: send-to reached; the Swing sequence builder is not driven yet |
 | Backslash Powered Scanner (29) | yes | FAIL: no probe payloads reach the plant (#625) |
 | HTTP Request Smuggler (52) | yes | FAIL: no Extensions flyout in the context menu (#622) |

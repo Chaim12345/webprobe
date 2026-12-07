@@ -18,11 +18,11 @@ Environment notes:
 
 Harness properties that keep a PASS honest (see #666):
 
-- The WebSocket Turbo Intruder driver seeds its history row THROUGH the
-  WebProbe proxy (CONNECT) and tags its own frames with a marker the pass
-  predicate excludes, so only an extension-sent message can pass.
-- HTTP seed requests carry an `X-WebProbe-QA-Seed` header and every probe
-  predicate excludes it: merely reaching the plant never counts.
+- Driver isolation is by plant-log offset: each driver records the log
+  position after its own seeding and only records past that line count,
+  so seeds and earlier BApps' traffic never satisfy a probe check. The
+  WebSocket driver additionally tags its own frames with a marker the
+  pass predicate excludes, so only an extension-sent message can pass.
 - One run at a time (`flock` on `/tmp/webprobe-bapps.lock`), and a reused
   `BAPP_RESULTS` directory must be empty (`BAPP_RESULTS_ALLOW_REUSE=1`
   overrides); the plant log from a previous run is deleted at startup.
