@@ -467,6 +467,7 @@ pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
                 .scope
                 .lock()
                 .push(net::ScopeRule::include(rule, false));
+            webprobe_core::ext_host::scope_changed(&app.shared);
             app.shared.log(&format!("Added {} to target scope", e.host));
         }
         "scan" => run_active_scan_on(app, e),
