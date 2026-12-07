@@ -107,7 +107,14 @@ impl IpcServer {
         // the first app off from its agent). Run a second app with its own
         // EGUI_MCP_SOCKET instead.
         let listener = bind_listener(&socket_path).await?;
-        tracing::info!("IPC server listening on {:?}", socket_path);
+        Self::serve(client, listener).await
+    }
+
+    /// Serve on a listener the caller already bound. An app that binds with
+    /// [`bind_listener`] first knows synchronously whether the socket is its
+    /// own before anything can exit.
+    pub async fn serve(client: McpClient, listener: UnixListener) -> Result<(), ProtocolError> {
+        tracing::info!("IPC server listening on {:?}", listener.local_addr().ok());
 
         loop {
             match listener.accept().await {
