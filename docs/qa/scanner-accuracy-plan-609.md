@@ -30,7 +30,7 @@ false-positive counts against the application's published list of flaws, and one
    with one module per flaw class (SQL injection, blind SQL injection, reflected, stored and DOM XSS,
    command injection, file inclusion, open redirect and others). Ground truth: the module list; "low"
    and "medium" are the vulnerable row sets, scored as two runs. Level "impossible" is the
-   false-positive control: an issue reported on a module at that level is a false positive. "high" is
+   false-positive control: every issue reported on a module at that level counts as a false positive. "high" is
    not used as a safe twin. Needs a logged-in session and
    a database reset step before each run.
 3. **WebGoat**: last, and only if the first two finish. Its lessons need a login and ordered steps, so
@@ -50,8 +50,8 @@ The first step of each target is to pin the image version and write the row list
    module pages after login. Authentication is set up through the scanner's session handling,
    and the setup is written down.
 4. Run WebProbe headless with the same default configuration that ships, crawl and audit, once.
-   DVWA gets a third run at security level "impossible", scored as the false-positive control: an
-   issue reported on a module at that level is a false positive. Count requests with the logging
+   DVWA gets a third run at security level "impossible", scored as the false-positive control: every
+   issue reported on a module at that level counts as a false positive. Count requests with the logging
    proxy in the path (the baseline run lacked it). No Burp numbers
    are claimed or compared in these reports until the owner answers which Burp edition and box
    can be used; the results are measured against each application's published known-vulnerability
