@@ -467,6 +467,29 @@ final class Bridge {
             return i;
         }
 
+        /** The run was cancelled, stopped or passed its deadline between
+         *  take() and the send (#713 g): the taken request must not go on
+         *  the wire. Record it DROPPED (cancel/stop) or TIMED_OUT
+         *  (deadline), like a swept request, and return true. */
+        boolean dropIfEnded(int i,
+                java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fire) {
+            synchronized (this) {
+                burp.api.montoya.http.execution.RequestStatus status;
+                if (cancelled || stopped) status = burp.api.montoya.http.execution.RequestStatus.DROPPED;
+                else if (deadlineNanos != Long.MAX_VALUE && System.nanoTime() - deadlineNanos > 0)
+                    status = burp.api.montoya.http.execution.RequestStatus.TIMED_OUT;
+                else return false;
+                results.add(requestResult(labels.get(i), status,
+                        Messages.requestResponse(reqs.get(i), null, Messages.annotations("", HighlightColor.NONE))));
+                inFlight--;
+                done++;
+                failed++;
+                sweepLocked();
+                fire.set(completeLocked());
+                return true;
+            }
+        }
+
         /** Record a result. Due completion handlers go into {@code fire}, as in take(). */
         void finish(int i, HttpRequestResponse rr, boolean responded,
                 java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fireOut) {
@@ -680,6 +703,10 @@ final class Bridge {
             java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fire) {
         int i = run.take(fire);
         if (i < 0) return;
+        // take() refuses a cancelled run, but the cancel can land in the
+        // gap before the send: recheck here, so a cancel that already
+        // returned is never followed by a new request on the wire (#713 g).
+        if (run.dropIfEnded(i, fire)) return;
         // The 120 s wait for the answer starts here, when this
         // send goes on the wire, not when it was queued.
         HttpRequestResponse rr;
