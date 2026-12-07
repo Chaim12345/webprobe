@@ -566,8 +566,187 @@ pub fn os_cmd_payloads(
         .collect()
 }
 
+// ============ OS command injection, echo-based (burp.Zx8l.ZO) ============
+
+/// One echo payload of burp.Zx8l (build 51467). `%%` in the template is
+/// replaced by two random tokens with a space between them; `not_after` are
+/// the byte strings that must not directly follow the tokens in the
+/// response (the payload's own separator, also HTML-encoded: seeing it
+/// there means the payload came back as text, not that `echo` ran). The
+/// arrays are Zx8l's static fields Zw, Zm, ZH, ZZ and Za, read from the
+/// loaded class.
+pub struct OsCmdEcho {
+    pub template: &'static str,
+    not_after: &'static [&'static str],
+}
+
+const ECHO_PIPE: &[&str] = &["|", "&#124;", "&#x7c;", "&#X7c;"];
+const ECHO_SEMICOLON: &[&str] = &[";", "&#59;", "&#x3b;", "&#X3b;"];
+const ECHO_NEWLINE: &[&str] = &["\n", "&#00;", "&#x0a;", "&#X0a;"];
+
+/// Zx8l.ZN, Ze and Zn in order.
+const OS_CMD_ECHO: [OsCmdEcho; 6] = [
+    OsCmdEcho {
+        template: "|echo %%||a #' |echo %%||a #|\" |echo %%||a #",
+        not_after: ECHO_PIPE,
+    },
+    OsCmdEcho {
+        template: "&echo %%&",
+        not_after: &["&"],
+    },
+    OsCmdEcho {
+        template: "\"|echo %% ||",
+        not_after: ECHO_PIPE,
+    },
+    OsCmdEcho {
+        template: "'|echo %% #xzwx",
+        not_after: &["#"],
+    },
+    OsCmdEcho {
+        template: ";echo %%;",
+        not_after: ECHO_SEMICOLON,
+    },
+    OsCmdEcho {
+        template: "\necho %%\n",
+        not_after: ECHO_NEWLINE,
+    },
+];
+
+/// The payloads Zx8l.ZO sends at a speed: the combined pipe payload always,
+/// the ampersand and the two quoted pipe payloads from normal speed (Ze is
+/// skipped below it), the semicolon and newline payloads only at thorough
+/// speed (Zn). Each is appended to the value (Zc3d mode 1) and the first
+/// one that shows its output ends the check.
+pub fn os_cmd_echo_payloads(speed: crate::scan::ScanSpeed) -> &'static [OsCmdEcho] {
+    use crate::scan::ScanSpeed;
+    match speed {
+        ScanSpeed::Fast => &OS_CMD_ECHO[..1],
+        ScanSpeed::Normal => &OS_CMD_ECHO[..4],
+        ScanSpeed::Thorough => &OS_CMD_ECHO[..],
+    }
+}
+
+/// Zx8l.Zx's verdict on one response. `tokens` is what `echo` was asked to
+/// print. An occurrence counts when the ten bytes before it do not contain
+/// "echo" (else it is the payload reflected) and none of `not_after` follows
+/// it. For the payload that ends in `xzwx`, any occurrence with `xzwx` soon
+/// after it (Zx8l.ZM / ZC: within the tokens, " #", "xzwx" and ten more
+/// bytes) rejects the whole response first: the payload was reflected with
+/// its tail. Returns the offset of the echoed tokens.
+pub fn os_cmd_echo_at(echo: &OsCmdEcho, resp: &[u8], tokens: &str) -> Option<usize> {
+    let needle = tokens.as_bytes();
+    if needle.is_empty() || resp.len() < needle.len() {
+        return None;
+    }
+    let occurrences = || {
+        resp.windows(needle.len())
+            .enumerate()
+            .filter(|(_, w)| *w == needle)
+            .map(|(i, _)| i)
+    };
+    let lower = |bytes: &[u8]| String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    if echo.template.ends_with("xzwx") {
+        let window = " #".len() + "xzwx".len() + needle.len() + 10;
+        if occurrences().any(|at| lower(&resp[at..resp.len().min(at + window)]).contains("xzwx")) {
+            return None;
+        }
+    }
+    occurrences().find(|&at| {
+        let after = &resp[at + needle.len()..];
+        !lower(&resp[at.saturating_sub(10)..at]).contains("echo")
+            && !echo
+                .not_after
+                .iter()
+                .any(|p| after.starts_with(p.as_bytes()))
+    })
+}
+
+pub struct OsCmdEchoHit {
+    pub payload: String,
+    /// What the response shows that only the command's output explains.
+    pub tokens: String,
+}
+
+/// burp.Zx8l.ZO: send the echo payloads for `speed`, each appended to
+/// `value`, until a response shows the tokens as output.
+pub fn run_os_cmd_echo_check(
+    speed: crate::scan::ScanSpeed,
+    value: &str,
+    mut send: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<OsCmdEchoHit> {
+    for echo in os_cmd_echo_payloads(speed) {
+        let tokens = format!("{} {}", rnd_id(10), rnd_id(10));
+        let payload = echo.template.replace("%%", &tokens);
+        let Some(resp) = send(&format!("{value}{payload}")) else {
+            continue;
+        };
+        if os_cmd_echo_at(echo, &resp, &tokens).is_some() {
+            return Some(OsCmdEchoHit { payload, tokens });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
+    /// burp.Zx8l.ZO: payloads per speed, and the verdict on a response.
+    #[test]
+    fn os_cmd_echo_follows_zx8l() {
+        use super::*;
+        use crate::scan::ScanSpeed;
+        let count = |s| os_cmd_echo_payloads(s).len();
+        assert_eq!(
+            (
+                count(ScanSpeed::Fast),
+                count(ScanSpeed::Normal),
+                count(ScanSpeed::Thorough)
+            ),
+            (1, 4, 6)
+        );
+        assert_eq!(
+            OS_CMD_ECHO[0].template,
+            "|echo %%||a #' |echo %%||a #|\" |echo %%||a #"
+        );
+        let page = |body: &str| {
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{body}").into_bytes()
+        };
+        let (pipe, hash) = (&OS_CMD_ECHO[0], &OS_CMD_ECHO[3]);
+        // The command ran: its output, nothing of the payload around it.
+        assert!(os_cmd_echo_at(pipe, &page("PING 127.0.0.1\naaa bbb\n"), "aaa bbb").is_some());
+        // The payload reflected: "echo" right before, or its separator right after.
+        assert!(
+            os_cmd_echo_at(
+                pipe,
+                &page("bad host: 127.0.0.1|echo aaa bbb||a #"),
+                "aaa bbb"
+            )
+            .is_none()
+        );
+        assert!(os_cmd_echo_at(pipe, &page("you sent aaa bbb||a"), "aaa bbb").is_none());
+        assert!(os_cmd_echo_at(pipe, &page("you sent aaa bbb&#x7c;&#x7c;a"), "aaa bbb").is_none());
+        // One reflected and one printed occurrence: the printed one counts.
+        assert!(os_cmd_echo_at(pipe, &page("|echo aaa bbb||a ... aaa bbb\n"), "aaa bbb").is_some());
+        // The #xzwx payload: its tail anywhere soon after the tokens rejects the response.
+        assert!(os_cmd_echo_at(hash, &page("aaa bbb\n"), "aaa bbb").is_some());
+        assert!(os_cmd_echo_at(hash, &page("aaa bbb\nlater: aaa bbb #XZWX"), "aaa bbb").is_none());
+        assert!(os_cmd_echo_at(pipe, &page("nothing"), "aaa bbb").is_none());
+
+        // A shell behind the parameter: the appended payload's echo runs.
+        let shell = |v: &str| {
+            let out = v
+                .split("|echo ")
+                .nth(1)
+                .and_then(|rest| rest.split("||").next())
+                .map(str::to_string)?;
+            Some(page(&format!("PING 127.0.0.1: 56 data bytes\n{out}\n")))
+        };
+        let hit = run_os_cmd_echo_check(ScanSpeed::Fast, "127.0.0.1", shell).expect("output shown");
+        assert!(hit.payload.starts_with("|echo ") && hit.payload.contains(&hit.tokens));
+        // An application that only repeats what it was given is not reported.
+        let reflect = |v: &str| Some(page(&format!("unknown host {v}")));
+        assert!(run_os_cmd_echo_check(ScanSpeed::Thorough, "127.0.0.1", reflect).is_none());
+    }
+
     #[test]
     fn os_cmd_payloads_follow_zc99() {
         use crate::scan::ScanSpeed;
