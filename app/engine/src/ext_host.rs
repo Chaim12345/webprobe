@@ -1658,13 +1658,24 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../sidecar/demo-ext/demo-ext.jar"
         );
+        // CI's jvm-bridge gate sets WEBPROBE_REQUIRE_JAVA=1: missing
+        // prerequisites must fail, never skip (issue #602).
+        let required = std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_some();
         if webprobe_support::paths::montoya_jar().is_err() || !std::path::Path::new(jar).exists() {
+            assert!(
+                !required,
+                "required demo-ext sidecar test cannot run: Burp jar or demo-ext.jar missing"
+            );
             eprintln!("skipping: sidecar prerequisites missing (Burp jar or demo-ext.jar)");
             return;
         }
         let sidecar = match JavaSidecar::spawn(jar) {
             Ok(s) => s,
             Err(e) if matches!(e, SidecarError::Launch(_)) => {
+                assert!(
+                    !required,
+                    "required demo-ext sidecar test cannot run: no java toolchain ({e})"
+                );
                 eprintln!("skipping: no java toolchain ({e})");
                 return;
             }
