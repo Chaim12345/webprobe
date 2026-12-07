@@ -124,7 +124,37 @@ pub fn span_of(req: &str, ip: &InsertionPoint) -> Option<Span> {
     if !injected.contains(MARKER) {
         return None;
     }
-    let (a, b) = (req.as_bytes(), injected.as_bytes());
+    // A body point rewrites Content-Length too, which would pull the diff
+    // back into the headers: when only that header differs, diff the bodies.
+    let (head, body_at) = split_head(req);
+    let (injected_head, injected_body_at) = split_head(&injected);
+    if without_content_length(head) == without_content_length(injected_head) {
+        let (s, e) = diff_span(
+            &req.as_bytes()[body_at..],
+            &injected.as_bytes()[injected_body_at..],
+        );
+        return Some((body_at + s, body_at + e));
+    }
+    Some(diff_span(req.as_bytes(), injected.as_bytes()))
+}
+
+/// The head of a request and where its body starts.
+fn split_head(req: &str) -> (&str, usize) {
+    match req.find("\r\n\r\n") {
+        Some(i) => (&req[..i], i + 4),
+        None => (req, req.len()),
+    }
+}
+
+fn without_content_length(head: &str) -> Vec<&str> {
+    head.split("\r\n")
+        .filter(|l| !l.to_ascii_lowercase().starts_with("content-length:"))
+        .collect()
+}
+
+/// The bytes of `a` that differ from `b` once their common start and end
+/// are removed.
+fn diff_span(a: &[u8], b: &[u8]) -> Span {
     let limit = a.len().min(b.len());
     let mut start = 0;
     while start < limit && a[start] == b[start] {
@@ -134,7 +164,7 @@ pub fn span_of(req: &str, ip: &InsertionPoint) -> Option<Span> {
     while tail < limit - start && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] {
         tail += 1;
     }
-    Some((start, a.len() - tail))
+    (start, a.len() - tail)
 }
 
 fn has_header(req: &str, name: &str) -> bool {
