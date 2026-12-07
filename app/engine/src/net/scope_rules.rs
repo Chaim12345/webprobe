@@ -174,6 +174,15 @@ fn host_without_port(host: &str, port: u16) -> &str {
     host.strip_suffix(&format!(":{port}")).unwrap_or(host)
 }
 
+/// [`host_without_port`] without the brackets a recorded IPv6 host may carry
+/// (`[::1]`): rules and parsed URLs hold the bare address.
+fn bare_host(host: &str, port: u16) -> &str {
+    let host = host_without_port(host, port);
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 /// An IPv4 range in Burp's syntax (`burp.Zchq.Zv`): four octets, each `N` or
 /// `N-M` with M above N, and an optional `/prefix` after the fourth. With a
 /// prefix, the octet the prefix ends in is widened to its block and the
@@ -573,7 +582,7 @@ impl ScopeRules {
         }
         self.advanced_decides(Some(&UrlParts {
             secure: https,
-            host: host_without_port(host, port).to_string(),
+            host: bare_host(host, port).to_string(),
             port,
             file: if path.is_empty() {
                 "/".into()
@@ -596,7 +605,7 @@ impl ScopeRules {
     pub fn add_origin(&mut self, https: bool, host: &str, port: u16) {
         let scheme = if https { "https" } else { "http" };
         if self.advanced_mode {
-            let host = host_without_port(host, port);
+            let host = bare_host(host, port);
             let host = if host.contains(':') {
                 format!("[{host}]")
             } else {
@@ -930,6 +939,21 @@ mod tests {
         );
         assert_eq!(ScopeProtocol::from_key("HTTPS"), Some(ScopeProtocol::Https));
         assert_eq!(ScopeProtocol::from_key("ftp"), None);
+    }
+
+    /// A recorded IPv6 host may carry its brackets, with or without the port
+    /// (#737 H3): the rule must read `https://[::1]:9443/`, not `[[::1]]`.
+    #[test]
+    fn a_bracketed_ipv6_origin_is_added_once_and_matches() {
+        for host in ["::1", "[::1]", "[::1]:9443"] {
+            let mut adv = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+            adv.add_origin(true, host, 9443);
+            assert_eq!(adv.advanced_rules().len(), 1, "{host}");
+            assert!(adv.in_scope("https://[::1]:9443/"), "{host}");
+            assert!(adv.in_scope_exchange(true, host, 9443, "/x"), "{host}");
+            assert!(!adv.in_scope("https://[::1]:9444/"), "{host}");
+            assert!(!adv.in_scope("https://other.test:9443/"), "{host}");
+        }
     }
 
     #[test]
