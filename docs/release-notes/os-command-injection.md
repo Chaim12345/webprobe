@@ -18,3 +18,8 @@ Two things follow Burp and are worth knowing:
 - The line-break payload's list of separators is a line break, `&#00;`, `&#x0a;` and `&#X0a;`. The first entity is `&#00;`, not `&#10;`: that is what the class holds (`Zx8l.Za`, read from the loaded class of build 51467), and it is ported as it is.
 
 These are Burp's payloads, so they run by default. WebProbe's own payloads above still need "WebProbe extra checks".
+
+## The line-break payload and a real hit (#757)
+
+`echo` ends its output with a line feed (POSIX), so a shell that ran the line-break payload shows the two tokens followed by a line feed. The payload's list of separators that reject a hit used to start with a bare line feed, which rejected exactly that output: the payload only reported when the tokens ended the response or were followed by a carriage return. The bare line feed is no longer in the list; a reflected payload is still rejected by the `echo` in the ten bytes before the tokens, and a line feed shown as an HTML entity is still rejected. Whether the original also rejects a tokens-then-line-feed response is unconfirmed (public documents and observed behaviour do not show it); this follows what `echo` prints. A test runs the payload against a simulated shell.
+
