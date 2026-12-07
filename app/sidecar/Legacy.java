@@ -332,9 +332,9 @@ final class Legacy {
     /** A legacy IScannerCheck as a Montoya ScanCheck inside WebProbe's scans.
      *  Passive and active (per insertion point) run; duplicate consolidation
      *  maps the old -1/0/1 answer onto Montoya's, but WebProbe's engine does not
-     *  call consolidateIssues, so that answer is NOT applied today (#841).
-     *  A failure inside one check call is logged and skipped. Any failure inside the
-     *  extension's check is logged by the engine, never swallowed here. */
+     *  call consolidateIssues, so that answer is NOT applied today (#849).
+     *  A failure inside one check call is caught and logged
+     *  here (never silent), and that call returns no issues. */
     private static void registerScanner(Object legacy) {
         Class<?> iface = cls("burp.IScannerCheck");
         if (iface == null) throw new IllegalStateException("burp.IScannerCheck is not available to the extension");
