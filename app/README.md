@@ -41,6 +41,7 @@ Useful environment variables:
 | `WEBPROBE_CONFIG_DIR` | where recent projects and the extension list live |
 | `WEBPROBE_EXTENSIONS_DIR` | extension catalogue location |
 | `WEBPROBE_BODY_DIR` | where history bodies are kept while running (default `$XDG_CACHE_HOME/webprobe`; avoid tmpfs) |
+| `WEBPROBE_EXTRA_CA` | PEM file of extra roots for verified service TLS (a private Collaborator server's CA); see `docs/collaborator-private-server.md` |
 
 External resources (`core/src/paths.rs`). Nothing of PortSwigger's is bundled; where a resource is missing, the
 feature that needs it says what is missing, where it looked and how to provide it.
