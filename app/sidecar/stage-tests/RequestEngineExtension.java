@@ -243,8 +243,9 @@ public class RequestEngineExtension implements BurpExtension {
         // the final split below says so (two more TIMED_OUT). The time this
         // thread saw them is not when they started, so it is not asserted.
         check(until(() -> hits("d2") + hits("d3") == 2), "deadline test: next two sends on the wire");
-        long dWait = 1_700_000_000L - (System.nanoTime() - dStart);
-        if (dWait > 0) Thread.sleep(dWait / 1_000_000L + 1);
+        // Hold them until the run's own clock is past the deadline: the
+        // run starts its clock inside sendAll, after dStart.
+        check(until(() -> dexec.stats().elapsed().toMillis() >= 1600), "deadline test: the run's deadline has passed");
         release("d2");
         release("d3");
         RequestExecutionResult dres = dexec.lifetime().awaitCompletion();
