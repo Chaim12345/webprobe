@@ -924,7 +924,7 @@ impl RequestCheck for BackupFile {
             }
             // Reported on the file that was audited, as Burp does (build
             // 52685 against a file with a .bak copy); the detail names the copy.
-            let mut i = mk("info", self.issue(), &cx.entry, format!("A backup copy of <b>{}</b> appears to be available at <b>{}</b>: it answered differently from a request for a file that does not exist ({}).", util::html_encode(file), util::html_encode(&format!("{dir}{name}")), util::html_encode(&control_name)))
+            let mut i = mk("info", self.issue(), &cx.entry, format!("A backup copy of <b>{}</b> appears to be available at <b>{}</b>: it answered differently from a request for a random name changed in the same way ({}), which is not checked to be missing.", util::html_encode(file), util::html_encode(&format!("{dir}{name}")), util::html_encode(&control_name)))
                 .with_evidence(vec![ScanEvidence::new(&req, Some(&resp)), ScanEvidence::new(&control, Some(&cresp))]);
             i.confidence = "Certain".into();
             cx.report(vec![i]);

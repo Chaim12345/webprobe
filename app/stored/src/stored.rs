@@ -186,6 +186,19 @@ impl StoredInputs {
         }
     }
 
+    /// The request that first carried each token, with its item's index, in
+    /// the order the tokens were made: what to send again to put the tokens
+    /// back before the retrieval sweep.
+    pub fn injections(&self) -> Vec<(usize, Vec<u8>)> {
+        self.inner
+            .lock()
+            .points
+            .iter()
+            .filter(|(_, _, request, _)| !request.is_empty())
+            .map(|(item, _, request, _)| (*item, request.clone()))
+            .collect()
+    }
+
     /// Search one response to item `retrieval` for tokens of other points
     /// (one pass: every occurrence of the fixed prefix, then a lookup).
     /// Tokens the request itself carries are not stored input (burp.Zp0f).
