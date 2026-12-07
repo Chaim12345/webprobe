@@ -478,6 +478,31 @@ pub fn apply_repeater_options(
     true
 }
 
+/// One note per simple exclude rule that [`add_scope_options`] writes as an
+/// anchored Burp prefix although WebProbe matches it anywhere in the URL (a
+/// literal exclude that starts with `http://` or `https://`). In Burp it
+/// excludes less, so the scope there is wider: a URL that only contains the
+/// text, for example in its query string, is no longer excluded. A literal
+/// include needs no note (it includes less, the safe side), nor does a rule
+/// that was read from a Burp prefix (it means the same). Empty in advanced
+/// mode. The caller writes the notes to the event log.
+pub fn scope_export_notes(scope: &crate::net::ScopeRules) -> Vec<String> {
+    if scope.advanced_mode() {
+        return Vec::new();
+    }
+    scope
+        .rules()
+        .iter()
+        .filter(|r| !r.include && !r.is_regex && burp_prefix_of(r).is_some())
+        .map(|r| {
+            format!(
+                "Scope export: the exclude rule {:?} matches anywhere in a URL here but only at its start in Burp's prefix; URLs that merely contain it are not excluded in the exported scope",
+                r.pattern
+            )
+        })
+        .collect()
+}
+
 /// `target.scope` in Burp's key names, added to an exported options tree:
 /// `advanced_mode` and the `include` and `exclude` lists of the list that
 /// decides. An advanced rule is `enabled`, `protocol` (any, http, https),
@@ -485,7 +510,9 @@ pub fn apply_repeater_options(
 /// `include_subdomains` (burp.Zsk). A simple WebProbe rule is written only
 /// when it means the same there ([`burp_prefix_of`]): a literal that is a
 /// URL start, or a rule that was read from such a file. A literal that
-/// matches anywhere in the URL, or a hand-written regex, is left out.
+/// matches anywhere in the URL, or a hand-written regex, is left out. A
+/// literal exclude that is a URL start is written as a prefix, which is
+/// narrower than WebProbe's rule: [`scope_export_notes`] names each one.
 pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
     let Some(root) = options.as_object_mut() else {
         return;
@@ -1198,6 +1225,39 @@ mod tests {
             out["target"]["scope"]["include"],
             json!([{"enabled": true, "include_subdomains": false, "prefix": "https://y.test/"}])
         );
+    }
+
+    /// #768: a literal exclude that is a URL start is exported as a prefix,
+    /// which excludes less in Burp, and the export says so; includes, rules
+    /// read from a Burp prefix and advanced scope give no note.
+    #[test]
+    fn an_anchored_literal_exclude_is_noted_at_export() {
+        use crate::net::{ScopeRule, ScopeRules};
+        let literal = |include: bool, pattern: &str| ScopeRule {
+            enabled: true,
+            include,
+            pattern: pattern.into(),
+            is_regex: false,
+        };
+        let scope: ScopeRules = vec![
+            literal(true, "https://a.test/"),
+            literal(false, "https://a.test/logout"),
+            literal(false, "/admin"),
+        ]
+        .into();
+        let notes = scope_export_notes(&scope);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("https://a.test/logout"), "{notes:?}");
+        // A rule read from a Burp prefix means the same there: no note.
+        let read = scope_from_options(
+            &json!({"target": {"scope": {"advanced_mode": false,
+                "include": [{"enabled": true, "prefix": "https://a.test/", "include_subdomains": false}],
+                "exclude": [{"enabled": true, "prefix": "https://a.test/logout", "include_subdomains": false}]}}}),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(scope_export_notes(&read).is_empty());
+        assert!(scope_export_notes(&ScopeRules::default()).is_empty());
     }
 
     /// Input that cannot be read must not widen the scope.

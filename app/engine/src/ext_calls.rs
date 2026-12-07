@@ -1102,7 +1102,13 @@ pub fn dispatch(
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
             crate::burp_config::add_streaming_options(&mut all, &shared.streaming.lock());
-            crate::burp_config::add_scope_options(&mut all, &shared.scope.lock());
+            {
+                let scope = shared.scope.lock();
+                crate::burp_config::add_scope_options(&mut all, &scope);
+                for note in crate::burp_config::scope_export_notes(&scope) {
+                    shared.log(&note);
+                }
+            }
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
