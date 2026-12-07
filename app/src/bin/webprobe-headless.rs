@@ -412,6 +412,10 @@ fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::Pro
             for note in project::notes_for_client_cert_load(&client_cert_load) {
                 eprintln!("{note}");
             }
+            // #698 g: a project written by a newer build says so on load.
+            if let Some(warning) = project::version_floor_warning(&data) {
+                eprintln!("{warning}");
+            }
             eprintln!(
                 "opened {path}: {} exchange(s), {} issue(s)",
                 data.history.len(),

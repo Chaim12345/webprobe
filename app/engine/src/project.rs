@@ -119,6 +119,32 @@ pub const PROJECT_VERSION: u32 = 2;
 /// JSON without a header.
 const MIN_PROJECT_VERSION: u32 = 1;
 
+/// #698 g: the floor this build writes and understands. Fields were added
+/// after version 2 without a format bump (the client-certificate paths,
+/// row highlights), and a build that predates them rewrites such a project
+/// with the fields gone. The floor gives readers something to warn on:
+/// raise it when a build adds fields an older build would silently drop,
+/// and a reader whose own floor is lower says so on load instead of
+/// dropping them quietly. The header version still rejects what it cannot
+/// parse; the floor only warns.
+pub const PROJECT_VERSION_FLOOR: u32 = 1;
+
+fn is_zero_floor(value: &u32) -> bool {
+    *value == 0
+}
+
+/// #698 g: the load warning for a project written by a newer build, or
+/// `None` when there is nothing to say. Re-saving from this build drops
+/// the fields the newer build added, so the warning says exactly that.
+pub fn version_floor_warning(data: &ProjectData) -> Option<String> {
+    (data.version_floor > PROJECT_VERSION_FLOOR).then(|| {
+        format!(
+            "This project was written by a newer WebProbe (project floor {}, this build reads up to {}); saving it from this build drops the newer fields.",
+            data.version_floor, PROJECT_VERSION_FLOOR
+        )
+    })
+}
+
 /// Refuse maliciously large documents before mapping and deserializing them.
 pub const MAX_PROJECT_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -1729,6 +1755,12 @@ impl Default for ProjectComparerView {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectData {
     pub version: u32,
+    /// #698 g: the oldest reader that can rewrite this file without losing
+    /// fields. This build writes [`PROJECT_VERSION_FLOOR`]; a build reading
+    /// a floor newer than its own warns on load that re-saving from there
+    /// drops the newer fields. Absent (0) in files from before the floor.
+    #[serde(default, skip_serializing_if = "is_zero_floor")]
+    pub version_floor: u32,
     /// Unix timestamp in seconds, matching `util::now_secs`.
     #[serde(default)]
     pub saved_at: u64,
@@ -1847,6 +1879,7 @@ impl Default for ProjectData {
             sequencer: ProjectSequencer::default(),
             extension_data: Default::default(),
             version: PROJECT_VERSION,
+            version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 0,
             appearance: Appearance::default(),
             history: Vec::new(),
@@ -3047,6 +3080,7 @@ mod tests {
             .into_iter()
             .collect(),
             version: PROJECT_VERSION,
+            version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 1_760_000_002,
             appearance: Appearance {
                 palette: "light".into(),
@@ -3496,6 +3530,53 @@ mod tests {
         );
         assert_eq!(loaded.version, PROJECT_VERSION);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// #698 g: a project file carries the oldest reader that can rewrite it
+    /// without losing fields (`version_floor`). The floor survives a
+    /// load/save round trip: a build must not silently drop it the way the
+    /// post-v2 path fields were dropped by older builds.
+    #[test]
+    fn version_floor_round_trips_through_the_file() {
+        let path = temporary_project("floor");
+        let body = serde_json::json!({
+            "version": PROJECT_VERSION,
+            "version_floor": PROJECT_VERSION + 1,
+        });
+        std::fs::write(
+            &path,
+            format!("{PROJECT_MAGIC} {PROJECT_VERSION}\n{}", body.to_string()),
+        )
+        .unwrap();
+        let loaded = load(&path).unwrap();
+        let out = temporary_project("floor-out");
+        save(&out, &loaded).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            text.contains("\"version_floor\""),
+            "the floor was dropped on rewrite"
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&out);
+    }
+
+    /// #698 g: a build that reads a floor newer than its own warns on load:
+    /// re-saving from here drops the newer fields. A file at or below the
+    /// build's floor, or with none, loads without the warning.
+    #[test]
+    fn a_newer_version_floor_warns_on_load() {
+        let mut data = ProjectData::default();
+        assert_eq!(data.version_floor, PROJECT_VERSION_FLOOR);
+        assert!(version_floor_warning(&data).is_none());
+        data.version_floor = 0;
+        assert!(version_floor_warning(&data).is_none());
+        data.version_floor = PROJECT_VERSION_FLOOR + 1;
+        let warning = version_floor_warning(&data).unwrap();
+        assert!(warning.contains("newer"), "{warning}");
+        assert!(
+            warning.contains(&(PROJECT_VERSION_FLOOR + 1).to_string()),
+            "{warning}"
+        );
     }
 
     /// #802: a project saved before the three protocol flags existed has

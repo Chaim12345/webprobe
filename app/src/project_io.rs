@@ -410,6 +410,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     };
     project::ProjectData {
         version: project::PROJECT_VERSION,
+        version_floor: project::PROJECT_VERSION_FLOOR,
         saved_at: crate::util::now_secs(),
         history,
         match_request: locked_match_request,
@@ -814,6 +815,12 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     // front so a later restore does not drop them.
     let client_cert_load = project::apply_engine_settings(&app.shared, data);
     install_config_client_certs(app);
+    // #698 g: a project written by a newer build says so on load; saving
+    // it from this build drops the fields the newer build added.
+    if let Some(warning) = project::version_floor_warning(data) {
+        app.shared.log(&warning);
+        crate::feedback::toast(crate::feedback::Level::Warn, warning);
+    }
     // Issue #571: a project from before keys stayed out of the file may hold
     // cleartext keys, and a moved key file leaves a certificate without one.
     // The notes come from the one read of the key files above (#698 i).
