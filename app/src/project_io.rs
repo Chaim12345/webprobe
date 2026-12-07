@@ -107,6 +107,21 @@ fn report_save_result(
     match result {
         Ok(()) => {
             app.proj.status = format!("saved {target}");
+            // Issue #571: say it every time keys went into the file.
+            if app.shared.egress.embed_client_keys.load(Ordering::SeqCst)
+                && app
+                    .shared
+                    .egress
+                    .client_certs
+                    .lock()
+                    .iter()
+                    .any(|r| !r.key_pem.is_empty())
+            {
+                crate::feedback::toast(
+                    crate::feedback::Level::Warn,
+                    "This project file holds client certificate private keys as cleartext. Do not share it or attach it to a report.",
+                );
+            }
             if !quiet {
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
@@ -298,6 +313,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     settings.scan.save_into(&mut locked_scanner);
     locked_scanner.library = crate::scan_library_ui::project_entries(app);
     locked_scanner.library_selection = app.dash.scan_lib.launch.clone();
+    let embed_client_keys = app.shared.egress.embed_client_keys.load(Ordering::SeqCst);
     let locked_proxy = project::ProjectProxy {
         listeners: settings
             .listeners
@@ -332,10 +348,25 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .iter()
             .map(|r| project::ProjectClientCertificate {
                 host: r.host_pattern.clone(),
-                certificate_pem: r.cert_pem.clone(),
-                key_pem: r.key_pem.clone(),
+                // A certificate file may carry the key too: without the
+                // opt-in the saved text has no private key block, and the
+                // path brings the key back.
+                certificate_pem: if embed_client_keys {
+                    r.cert_pem.clone()
+                } else {
+                    project::strip_private_keys(&r.cert_pem)
+                },
+                // The key is saved only when the project opts in (#571).
+                key_pem: if embed_client_keys {
+                    r.key_pem.clone()
+                } else {
+                    String::new()
+                },
+                cert_path: r.cert_path.clone(),
+                key_path: r.key_path.clone(),
             })
             .collect(),
+        embed_client_keys,
         streaming_responses: app.shared.streaming.lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
         http2_enabled: settings.scan.http.http2_enabled,
@@ -761,6 +792,12 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     // front so a later restore does not drop them.
     project::apply_engine_settings(&app.shared, data);
     install_config_client_certs(app);
+    // Issue #571: a project from before keys stayed out of the file may hold
+    // cleartext keys, and a moved key file leaves a certificate without one.
+    for note in project::client_certificate_notes(data) {
+        app.shared.log(&note);
+        crate::feedback::toast(crate::feedback::Level::Warn, note);
+    }
     // Older files saved no scope: their rules come back as header rules
     // (issue #508). Say so, so the user knows to set the scope again.
     let legacy_rules = data
@@ -901,10 +938,10 @@ pub(crate) fn install_config_client_certs(app: &App) {
     if config.is_empty() {
         return;
     }
+    // The key is not compared: a project no longer saves it (#571), so the
+    // project's copy of a config-file rule has none until its file is read.
     let same = |have: &net::ClientCertRule, want: &net::ClientCertRule| {
-        have.host_pattern == want.host_pattern
-            && have.cert_pem == want.cert_pem
-            && have.key_pem == want.key_pem
+        have.host_pattern == want.host_pattern && have.cert_pem == want.cert_pem
     };
     let mut certs = app.shared.egress.client_certs.lock();
     let mut merged = config.clone();
