@@ -4,6 +4,14 @@ Baseline run of `qa/bapps/verify.py` (all eight BApps, one sweep) on parity
 tip `5f39911c`, before the lane-1 bridge fixes for #622-#627. Captured for
 review; the post-fix re-runs supersede these rows as the fixes land.
 
+Re-captured 12:25 IST after review found the first capture's plant had
+failed to bind: a stale planted server from an earlier single-BApp run held
+ports 17668/17669 and logged to its own file, so that sweep's plant-anchored
+criteria read an empty log. This set is from a sweep whose plant passed the
+new liveness preflight (the harness now refuses to run against a dead
+plant). Only Backslash's criterion is purely plant-anchored; the menu-based
+signatures were unaffected and reproduce identically here.
+
 Run environment: app on Xvfb :97, proxy 127.0.0.1:16566, planted servers
 127.0.0.1:17668 (HTTP) and 127.0.0.1:17669 (WebSocket echo), JDK Temurin
 21.0.13.1, Montoya API 2026.7, store jars pinned by SHA-256 in `verify.py`.

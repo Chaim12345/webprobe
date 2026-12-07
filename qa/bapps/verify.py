@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.request
 import sys
 import time
 import urllib.request
@@ -482,12 +483,30 @@ def main():
         sys.exit(f"unknown BApp(s): {unknown}; known: {sorted(BAPPS)}")
     os.makedirs(RESULTS, exist_ok=True)
     start_dbus()
+    subprocess.run(["pkill", "-f", "planted_server.py"], check=False)
+    time.sleep(1)
     plant = subprocess.Popen(["python3", PLANT, PLANT_LOG],
                              stdout=open(os.path.join(RESULTS, "plant.out"), "w"),
                              stderr=subprocess.STDOUT,
                              start_new_session=True)
     try:
-        time.sleep(1)
+        # Preflight: the plant must be serving. If a stale plant holds the
+        # ports, this one dies and every plant-anchored criterion would
+        # silently measure a void (CTO review on #654).
+        live = False
+        for _ in range(30):
+            if plant.poll() is not None:
+                break
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{PLANT_HTTP}/pm", timeout=1)
+                live = True
+                break
+            except Exception:
+                time.sleep(0.5)
+        if not live:
+            sys.exit("planted server failed to start; see plant.out in the "
+                     "results dir - a stale plant may hold the ports")
         rows = []
         for n in names:
             print(f"[{n}] running...", flush=True)
