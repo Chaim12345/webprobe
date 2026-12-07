@@ -63,6 +63,7 @@ use webprobe_core::macros;
 mod msgpane;
 use webprobe_core::net;
 use webprobe_core::notice;
+mod browser_launch_task;
 mod onboarding;
 pub(crate) use webprobe_browser as browser_launch;
 use webprobe_core::organizer;

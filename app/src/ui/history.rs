@@ -978,13 +978,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         app.bambdas.tables.history.filter.reset();
     }
     if open_proxy_browser {
-        match crate::browser_launch::launch_preconfigured_browser(&app.shared) {
-            Ok(name) => feedback::toast(
-                feedback::Level::Success,
-                format!("Launched {name} with the proxy preconfigured"),
-            ),
-            Err(error) => feedback::toast(feedback::Level::Error, error),
-        }
+        crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
     }
     if let Some((id, ctrl, shift)) = click {
         app.hist.multi.click(&order, id, ctrl, shift);

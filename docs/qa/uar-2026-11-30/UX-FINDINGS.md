@@ -17,9 +17,11 @@ change. Defect ids match `QA-REPORT.md` where the finding is a functional bug.
   Inspector in one go, and the row highlight matches Burp's blue. H02.
 - **Hand-offs.** `Ctrl+R`, `Ctrl+I` and the eight-item row menu do exactly what
   Burp's do, including `Send to Organizer` and `Save item`. H09-H12.
-- **Empty states.** Empty tables say `no matching entries`; the Collaborator
-  tab explains what it is for and what is missing (`Collaborator server: not
-  configured`) instead of showing an empty grid. CB01.
+- **Empty states.** Empty tables say `no matching entries`; HTTP history is an
+  exception: it distinguishes `No HTTP traffic captured yet` (with Open browser)
+  from no matches for the current filters (with Show all history). The
+  Collaborator tab explains what it is for and what is missing
+  (`Collaborator server: not configured`) instead of showing an empty grid. CB01.
 - **Filters.** The history filter dialog groups by request type, MIME type,
   search term and extension, with `Show all` / `Hide all` / `Revert changes`,
   and the quick `Search` box filters live. H07, H08.

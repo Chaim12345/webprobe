@@ -332,27 +332,32 @@ pub fn table_body_with_empty<R, F, E>(
     // Every widget id inside the table is scoped by the table id, so two
     // tables in one parent (Comparer's item lists) never collide.
     ui.push_id(("table_scope", id), |ui| {
-        egui::ScrollArea::horizontal()
+        let mut scroll_area = egui::ScrollArea::horizontal()
             .id_salt(("hscroll", id))
             .max_height(outer_h)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.set_width(content_w);
-                // Header above body even when the caller's layout is horizontal.
-                ui.vertical(|ui| {
-                    table_body_inner(
-                        ui,
-                        id,
-                        columns,
-                        rows,
-                        state,
-                        row_height,
-                        body_height,
-                        render,
-                        empty,
-                    );
-                });
+            .auto_shrink([false, true]);
+        if rows.is_empty() {
+            // A recovery action rendered in an empty table must remain visible
+            // even if the populated table was previously scrolled to the right.
+            scroll_area = scroll_area.horizontal_scroll_offset(0.0);
+        }
+        scroll_area.show(ui, |ui| {
+            ui.set_width(content_w);
+            // Header above body even when the caller's layout is horizontal.
+            ui.vertical(|ui| {
+                table_body_inner(
+                    ui,
+                    id,
+                    columns,
+                    rows,
+                    state,
+                    row_height,
+                    body_height,
+                    render,
+                    empty,
+                );
             });
+        });
     });
 }
 
@@ -1138,6 +1143,85 @@ mod tests {
                 .iter()
                 .any(|text| text == "No HTTP traffic yet"),
             "the table should render the caller's empty-state text: {painted_text:?}"
+        );
+    }
+
+    #[test]
+    fn empty_table_resets_horizontal_scroll_before_showing_recovery_action() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 480.0));
+        let columns = [Column::new("Host", 100.0), Column::new("Path", 1200.0)];
+        let rows: [usize; 0] = [];
+        let mut state = TableState::default();
+        let table_id = "empty-horizontal-offset";
+        let scroll_id = std::cell::Cell::new(None);
+
+        let seeded = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.push_id(("table_scope", table_id), |ui| {
+                        let output = egui::ScrollArea::horizontal()
+                            .id_salt(("hscroll", table_id))
+                            .horizontal_scroll_offset(400.0)
+                            .show(ui, |ui| ui.set_width(1400.0));
+                        scroll_id.set(Some(output.id));
+                    });
+                });
+            },
+        );
+        seeded.drop_without_applying_deltas();
+        let scroll_id = scroll_id.get().expect("the table scroll area has an id");
+        let seeded_offset = egui::scroll_area::State::load(&ctx, scroll_id)
+            .expect("the seeded scroll area stores its state")
+            .clamped_offset()
+            .x;
+        assert!(seeded_offset > 0.0, "precondition: start scrolled right");
+
+        let action_rect = std::cell::Cell::new(None);
+        let viewport_rect = std::cell::Cell::new(None);
+        let rendered = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    table_body_with_empty(
+                        ui,
+                        table_id,
+                        &columns,
+                        &rows,
+                        &mut state,
+                        19.0,
+                        300.0,
+                        &mut |_, _| {},
+                        &mut |ui| {
+                            action_rect.set(Some(ui.button("Show all history").rect));
+                            viewport_rect.set(Some(ui.clip_rect()));
+                        },
+                    );
+                });
+            },
+        );
+        rendered.drop_without_applying_deltas();
+
+        let offset = egui::scroll_area::State::load(&ctx, scroll_id)
+            .expect("the empty table keeps its scroll area state")
+            .clamped_offset()
+            .x;
+        assert_eq!(offset, 0.0, "an empty table should reset horizontal scroll");
+        let action_center = action_rect
+            .get()
+            .expect("the recovery action should be rendered")
+            .center();
+        let viewport = viewport_rect.get().expect("the table has a viewport");
+        assert!(
+            viewport.contains(action_center),
+            "the recovery action must remain visible after horizontal scrolling"
         );
     }
 
