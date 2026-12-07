@@ -25,9 +25,14 @@ def main():
     byte_order = "little" if be[7] == 0 else "big"  # X LSBFirst/MSBFirst
     ncolors = be[19]
     masks = be[14], be[15], be[16]  # red, green, blue
-    if w == 0 or h == 0 or bpl % w:
-        sys.exit(f"unexpected xwd geometry w={w} h={h} bpl={bpl}")
-    step = bpl // w
+    # The pixel size is the header's bits_per_pixel. bytes_per_line is
+    # padded to the scanline pad, so bpl // w is not the pixel size: a
+    # packed 24-bit capture with a padded row would be read 4 bytes at a
+    # time and every pixel after the first would get wrong colours.
+    bpp = be[11]
+    step = bpp // 8
+    if w == 0 or h == 0 or bpp % 8 or step == 0 or bpl < w * step:
+        sys.exit(f"unexpected xwd geometry w={w} h={h} bpl={bpl} bpp={bpp}")
     # Pixel data starts after the header AND the colormap (ncolors
     # entries, 12 bytes each); starting at hsize shifts every row.
     px = d[hsize + ncolors * 12:]
