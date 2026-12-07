@@ -828,10 +828,12 @@ pub fn g11_css_probes() -> Vec<String> {
     vec![g11_token(8)]
 }
 
-/// The HPP probe pair (burp.Zpy1): `<random3>&<random3>`; the stripped
-/// static suffix and the '?' prefix are not established and omitted.
+/// The HPP probe (burp.Zpy1.Zh): `<random3>&<random3>=1`. The suffix is
+/// Zpy1's static string, read from the loaded class of build 51467. Burp
+/// puts a '?' in front when Zpy1 is built with its flag set; which caller
+/// sets it was not traced, so that form is not sent.
 pub fn g11_hpp_probes() -> Vec<String> {
-    vec![format!("{}&{}", g11_token(3), g11_token(3))]
+    vec![format!("{}&{}=1", g11_token(3), g11_token(3))]
 }
 
 /// The form action probe: a random URL (burp.Zc51).
@@ -875,9 +877,11 @@ pub fn g11_hpp_match(c: &G11Context) -> bool {
     // Attribute hits only count on URL-bearing attributes: a parameter
     // pair in a URL is what client-side navigation reads.
     match c {
-        G11Context::Attr { attr, .. } => {
-            matches!(attr.as_str(), "href" | "src" | "action" | "formaction")
-        }
+        // A form's target is form action hijacking's position, not this
+        // family's: Burp 52685 reports a value stored into `<form action>`
+        // as form action hijacking only, and whichever family hits first
+        // here keeps the others from being reported.
+        G11Context::Attr { attr, .. } => matches!(attr.as_str(), "href" | "src"),
         G11Context::JsText | G11Context::Head => true,
         _ => false,
     }
@@ -925,7 +929,41 @@ pub fn g11_link_stored_hit(resp: &[u8], probe: &str) -> Option<String> {
     let target = crate::crawl::link_targets(resp)
         .into_iter()
         .find(|t| t.contains(probe))?;
+    // A form's target and a script or frame source are other families'
+    // positions (burp.Zi9s: map ZK is form action, map Zn the script-like
+    // resources; link manipulation is map ZV, which has neither). When the
+    // probe came back only there, it is not link manipulation, and saying
+    // so here would keep the right family from being reported.
+    let contexts = g11_contexts(resp, probe);
+    if !contexts.is_empty()
+        && contexts
+            .iter()
+            .all(|c| g11_form_action_match(c) || g11_script_resource_match(c))
+    {
+        return None;
+    }
     Some(format!("the link/redirect target {target:?}"))
+}
+
+/// burp.Zi9s map Zn (read from the loaded class of build 51467): positions
+/// that load script or a framed document. Not link manipulation.
+pub fn g11_script_resource_match(c: &G11Context) -> bool {
+    let G11Context::Attr { tag, attr, attrs } = c else {
+        return false;
+    };
+    match (tag.as_str(), attr.as_str()) {
+        ("iframe" | "embed" | "frame", "src") => true,
+        ("script", "src" | "href" | "xlink:href") => true,
+        ("applet", "code" | "codebase" | "archive" | "object") => true,
+        ("object", "code" | "data" | "codebase") => true,
+        ("link", "href") => attrs.iter().any(|(k, v)| {
+            k == "rel"
+                && v.to_ascii_lowercase()
+                    .split_whitespace()
+                    .any(|t| t == "import")
+        }),
+        _ => false,
+    }
 }
 
 /// The stored CSS/HPP/form-action hit: the probe's reflection context in
@@ -961,10 +999,9 @@ pub fn run_css_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
 }
 
 /// Client-side HTTP parameter pollution (reflected), burp.Zb_5 -> Zi4q
-/// (KB 00501400): burp.Zpy1 builds `<random3>&<random3><suffix>`,
-/// optionally prefixed by '?'; the static suffix is stripped from the jar
-/// (not established), so WebProbe's probe is `<random3>&<random3>` with
-/// no suffix and no '?' prefix. Reported when the pair reflects in an
+/// (KB 00501400): burp.Zpy1 builds `<random3>&<random3>=1`, optionally
+/// prefixed by '?' (not sent here, see [`g11_hpp_probes`]). Reported when
+/// the probe reflects in an
 /// HTML attribute value, a JavaScript string or a response header — the
 /// contexts client-side code reads query parameters from (Zpy2's
 /// transformed-reflection match is verbatim here; transformations are
@@ -1284,6 +1321,26 @@ mod g11_tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    /// A stored URL that comes back only as a form target or a script
+    /// source belongs to those families, not to link manipulation
+    /// (burp.Zi9s maps ZK and Zn against ZV).
+    #[test]
+    fn stored_link_hit_leaves_form_targets_and_script_sources_to_their_families() {
+        let p = "https://abcdefgh.example/ijklmn";
+        let form = resp(&format!("<form action=\"{p}\" method=\"POST\"></form>"));
+        assert!(g11_link_stored_hit(&form, p).is_none());
+        assert!(g11_stored_context_hit(&form, p, g11_form_action_match).is_some());
+        let script = resp(&format!(
+            "<script src=\"{p}\"></script><iframe src=\"{p}\"></iframe>"
+        ));
+        assert!(g11_link_stored_hit(&script, p).is_none());
+        // A link is link manipulation, also beside a form with the same value.
+        let link = resp(&format!(
+            "<a href=\"{p}\">x</a><form action=\"{p}\"></form>"
+        ));
+        assert!(g11_link_stored_hit(&link, p).is_some());
     }
 
     #[test]

@@ -8,10 +8,21 @@ These payloads are WebProbe's own; they were not ported from Burp, so they stay 
 
 When SQL injection or command injection has been reported for an insertion point, the boolean XPath injection test is not run on it.
 
-## The echo check (unconfirmed details)
+## Burp's echo-based check (2026-12-07)
 
-The echo payloads (`|echo A B||a #...`, and from normal speed the ampersand and quoted pipe forms, at thorough speed the semicolon and newline forms) report when the response shows the two tokens as output. Two details are not confirmed against real Burp and are recorded here as such (#757):
+A default scan now also runs Burp's own output-based check (`burp.Zx8l.ZO`, the `OS_CMD_ECHO_BASED` part of OS command injection). It appends `|echo A B||a #' |echo A B||a #|" |echo A B||a #` to the value, where A and B are two random 10-character tokens; from Normal speed also `&echo A B&`, `"|echo A B ||` and `'|echo A B #xzwx`; at Thorough speed also `;echo A B;` and the payload on its own line. On a path folder and on the User-Agent and Referer headers only the first payload is sent unless the scan is Thorough. A response that shows `A B` is reported as OS command injection, High, Firm, when the ten bytes before it do not contain `echo` and the payload's own separator does not follow it (`|`, `&`, `#`, `;` or a line break, also as HTML entities). It needs no Collaborator and measures no time.
 
-- An occurrence is rejected when the ten bytes before it contain "echo" (read as the payload reflected). A real hit with "echo" within ten bytes before the output is therefore missed. The ten-byte window is taken as it was ported; its size was not re-checked against public documents or observed behaviour.
-- The newline payload also rejects a reflection that shows the newline as an HTML entity, but its list holds `&#00;` (the reference for NUL, not for a line feed) next to `&#x0a;` and `&#X0a;`. Whether Burp's list has the same entry is unconfirmed, so it is unchanged. A page that echoes the payload's newline as `&#10;` is not rejected as a reflection.
+Two things follow Burp and are worth knowing:
 
+- An application that prints `echo` within ten bytes before the real output is not reported: the rule that keeps a reflected payload from counting also rejects that hit. This is `burp.Zx8l.Zx`'s rule (the constant it looks for is "echo").
+- The line-break payload's list of separators is a line break, `&#00;`, `&#x0a;` and `&#X0a;`. The first entity is `&#00;`, not `&#10;`: that is what the class holds (`Zx8l.Za`, read from the loaded class of build 51467), and it is ported as it is.
+
+These are Burp's payloads, so they run by default. WebProbe's own payloads above still need "WebProbe extra checks".
+
+## The echo check: what is not confirmed (#757)
+
+Checked against public documents only (the HTML Standard); real Burp was not run for this, so these are recorded as unconfirmed and the code is unchanged:
+
+- `&#00;` in the line-break payload's list is the reference for NUL. HTML parsers read a NUL reference as U+FFFD, not as a line feed, and a line feed is `&#10;` or `&#x0a;`. Whether the original list has the same entry is unconfirmed, so it is kept.
+- A page that shows the payload's line break as `&#10;` is still rejected when it reflects the whole payload, because the word `echo` then stands within ten bytes before the tokens. A page that prints only the tokens followed by `&#10;` is not rejected by the entity list, since `&#10;` is not in it.
+- The ten-byte window for `echo` is taken as it was ported. Its size was not re-checked against public documents or observed behaviour.
