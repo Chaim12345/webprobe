@@ -93,32 +93,70 @@ pub fn restrict_running(
     }
 }
 
-/// One run of the lossy conversion: request bytes `[raw_start, raw_end)`
-/// became text at `text_start` — the same length for a valid run, exactly
-/// one three-byte U+FFFD for an invalid sequence.
-struct TextSegment {
-    raw_start: usize,
-    text_start: usize,
-    valid: bool,
-}
-
-/// Split the request into text segments in one pass (#731: mapping every
-/// endpoint used to re-walk the request per offset). An invalid chunk
-/// becomes one segment per replacement character the lossy conversion
-/// makes of it — a truncated multi-byte sequence is one replacement of
-/// the rest, stray bytes are one each. Returns the segments and the text
-/// length.
-fn text_segments(raw: &[u8]) -> (Vec<TextSegment>, usize) {
-    let mut segments = Vec::new();
+/// The extension's ranges are byte offsets into the request it gave. The
+/// scan works on `String::from_utf8_lossy` of those bytes, where every
+/// invalid sequence is one three-byte U+FFFD, so offsets after it move. Map
+/// each range into the text in a single walk: endpoints are sorted and
+/// resolved as the walk reaches them — a start inside an invalid sequence
+/// goes to the start of its replacement and an end inside one to the end
+/// of it, so a range still covers what it covered — and the walk stops
+/// at the largest endpoint, storing nothing per sequence (a binary body
+/// of invalid bytes must not cost a segment list; #826 follow-up). Two
+/// edge rules (#731): a zero-width range is an insertion position and
+/// maps to the single boundary its start maps to, never widened across a
+/// replacement; and a range starting past the end of the request is
+/// dropped — clamping it to an empty span at the end could still match a
+/// point there. An end past the end clamps to the end.
+pub fn text_ranges(raw: &[u8], ranges: &[Span]) -> Vec<Span> {
+    // Endpoint kinds: 0 start, 1 end, 2 zero-width (both slots, start rule).
+    let mut endpoints: Vec<(usize, u8, usize)> = Vec::new();
+    let mut out: Vec<Span> = Vec::with_capacity(ranges.len());
+    for &(a, b) in ranges {
+        if a > raw.len() {
+            continue;
+        }
+        let slot = out.len();
+        out.push((0, 0));
+        if a == b {
+            endpoints.push((a, 2, slot));
+        } else {
+            endpoints.push((a, 0, slot));
+            endpoints.push((b, 1, slot));
+        }
+    }
+    if endpoints.is_empty() {
+        return out;
+    }
+    endpoints.sort_unstable_by_key(|e| e.0);
+    let mut ep = 0usize;
     let (mut raw_pos, mut text_pos) = (0usize, 0usize);
-    for chunk in raw.utf8_chunks() {
+    // Resolve every endpoint before `step_end` against the step starting
+    // at `step_start` (raw) / `text_start` (text): valid steps map 1:1,
+    // an invalid step is one replacement character.
+    macro_rules! drain {
+        ($step_start:expr, $step_end:expr, $text_start:expr, $valid:expr) => {{
+            while ep < endpoints.len() && endpoints[ep].0 < $step_end {
+                let (off, kind, slot) = endpoints[ep];
+                let t = if $valid {
+                    $text_start + (off - $step_start)
+                } else if kind == 1 && off > $step_start {
+                    $text_start + 3
+                } else {
+                    $text_start
+                };
+                match kind {
+                    0 => out[slot].0 = t,
+                    1 => out[slot].1 = t,
+                    _ => out[slot] = (t, t),
+                }
+                ep += 1;
+            }
+        }};
+    }
+    'walk: for chunk in raw.utf8_chunks() {
         let valid = chunk.valid().len();
         if valid > 0 {
-            segments.push(TextSegment {
-                raw_start: raw_pos,
-                text_start: text_pos,
-                valid: true,
-            });
+            drain!(raw_pos, raw_pos + valid, text_pos, true);
             raw_pos += valid;
             text_pos += valid;
         }
@@ -128,95 +166,46 @@ fn text_segments(raw: &[u8]) -> (Vec<TextSegment>, usize) {
                 // Unreachable inside an invalid chunk (it holds no valid
                 // text), but consume it as valid rather than loop forever.
                 Ok(_) => {
-                    segments.push(TextSegment {
-                        raw_start: raw_pos,
-                        text_start: text_pos,
-                        valid: true,
-                    });
+                    drain!(raw_pos, raw_pos + rest.len(), text_pos, true);
                     raw_pos += rest.len();
                     text_pos += rest.len();
                     break;
                 }
                 Err(e) if e.valid_up_to() > 0 => {
                     let upto = e.valid_up_to();
-                    segments.push(TextSegment {
-                        raw_start: raw_pos,
-                        text_start: text_pos,
-                        valid: true,
-                    });
+                    drain!(raw_pos, raw_pos + upto, text_pos, true);
                     raw_pos += upto;
                     text_pos += upto;
                     rest = &rest[upto..];
                 }
                 Err(e) => {
                     let len = e.error_len().unwrap_or(rest.len());
-                    segments.push(TextSegment {
-                        raw_start: raw_pos,
-                        text_start: text_pos,
-                        valid: false,
-                    });
+                    drain!(raw_pos, raw_pos + len, text_pos, false);
                     raw_pos += len;
                     text_pos += 3;
                     rest = &rest[len..];
                 }
             }
+            if ep >= endpoints.len() {
+                break 'walk;
+            }
+        }
+        if ep >= endpoints.len() {
+            break;
         }
     }
-    (segments, text_pos)
-}
-
-/// Map one byte offset into the text through the segments. A start inside
-/// an invalid sequence goes to the start of its replacement and an end
-/// inside one to the end of it, so a range still covers what it covered.
-/// Offsets at or past the request end clamp to the text end.
-fn mapped_offset(
-    segments: &[TextSegment],
-    raw_len: usize,
-    text_len: usize,
-    off: usize,
-    is_end: bool,
-) -> usize {
-    if off >= raw_len {
-        return text_len;
+    // Endpoints at or past the request end clamp to the text end. (If the
+    // walk stopped at the largest endpoint, none remain unresolved.)
+    while ep < endpoints.len() {
+        let (kind, slot) = (endpoints[ep].1, endpoints[ep].2);
+        match kind {
+            0 => out[slot].0 = text_pos,
+            1 => out[slot].1 = text_pos,
+            _ => out[slot] = (text_pos, text_pos),
+        }
+        ep += 1;
     }
-    let seg = &segments[segments.partition_point(|s| s.raw_start <= off) - 1];
-    if seg.valid {
-        seg.text_start + (off - seg.raw_start)
-    } else if is_end && off > seg.raw_start {
-        seg.text_start + 3
-    } else {
-        seg.text_start
-    }
-}
-
-/// The extension's ranges are byte offsets into the request it gave. The
-/// scan works on `String::from_utf8_lossy` of those bytes, where every
-/// invalid sequence is one three-byte U+FFFD, so offsets after it move. Map each
-/// range into the text (see `mapped_offset`). Two edge rules (#731): a
-/// zero-width range is an insertion position and maps to the single
-/// boundary its start maps to, never widened across a replacement; and a
-/// range starting past the end of the request is dropped — clamping it
-/// to an empty span at the end could still match a point there. An end
-/// past the end clamps to the end.
-pub fn text_ranges(raw: &[u8], ranges: &[Span]) -> Vec<Span> {
-    let (segments, text_len) = text_segments(raw);
-    ranges
-        .iter()
-        .filter_map(|&(a, b)| {
-            if a > raw.len() {
-                return None;
-            }
-            if a == b {
-                let t = mapped_offset(&segments, raw.len(), text_len, a, false);
-                Some((t, t))
-            } else {
-                Some((
-                    mapped_offset(&segments, raw.len(), text_len, a, false),
-                    mapped_offset(&segments, raw.len(), text_len, b, true),
-                ))
-            }
-        })
-        .collect()
+    out
 }
 
 /// The points whose span overlaps a range. A point with no locatable span
@@ -516,6 +505,24 @@ mod tests {
         let a0 = raw.windows(6).position(|w| w == b"&a=111").unwrap();
         let mapped = text_ranges(&raw, &[(a0, a0 + 6)]);
         assert_eq!(&text[mapped[0].0..mapped[0].1], "&a=111");
+    }
+
+    #[test]
+    fn text_ranges_stays_exact_after_a_long_invalid_run() {
+        // #826 follow-up: thousands of invalid sequences before the range
+        // must not change the mapping (and no longer materialise a
+        // segment per sequence to do it).
+        let mut raw = b"GET /s?x=".to_vec();
+        raw.extend(std::iter::repeat_n(0xFF, 4096));
+        raw.extend_from_slice(b"&a=111 HTTP/1.1\r\nHost: h\r\n\r\n");
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let a0 = raw.windows(6).position(|w| w == b"&a=111").unwrap();
+        let mapped = text_ranges(&raw, &[(a0, a0 + 6)]);
+        assert_eq!(&text[mapped[0].0..mapped[0].1], "&a=111");
+        // A range inside the run still widens per sequence, not per run.
+        let run = raw.windows(1).position(|w| w == [0xFF]).unwrap();
+        let inside = text_ranges(&raw, &[(run, run + 1)]);
+        assert_eq!(&text[inside[0].0..inside[0].1], "\u{FFFD}");
     }
 
     #[test]
