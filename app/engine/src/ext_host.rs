@@ -1890,10 +1890,13 @@ mod tests {
     #[test]
     fn legacy_dual_entry_runs_callbacks_then_initialize() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!("skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only");
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
             return;
         };
-        let dir = legacy_stage_extension("DualEntryExtension", &legacy).expect("dual-entry extension compiles");
+        let dir = legacy_stage_extension("DualEntryExtension", &legacy)
+            .expect("dual-entry extension compiles");
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("dual-entry extension loads");
         let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(sc.extension_name(), format!("Dual Entry ({dir_name})"));
@@ -1917,7 +1920,9 @@ mod tests {
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!("skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only");
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
             return;
         };
         let dir = legacy_stage_extension("DualEntryLegacyThrowsExtension", &legacy)
