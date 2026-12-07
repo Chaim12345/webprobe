@@ -149,12 +149,15 @@ fn load_burp_configs(
     burp_config::ApiConfig,
     Vec<scan_library::LibraryConfig>,
     Vec<net::ClientCertRule>,
+    Option<net::ScopeRules>,
 ) {
     let mut listener = burp_config::ProxyListener::default();
     let mut http = burp_config::HttpOptions::default();
     let mut api = burp_config::ApiConfig::default();
     let mut configs = Vec::new();
     let mut client_certs = Vec::new();
+    // `target.scope` of the last config file that has one.
+    let mut scope = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -169,6 +172,9 @@ fn load_burp_configs(
         });
         let mut notes = Vec::new();
         burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        if let Some(s) = burp_config::scope_from_options(&json, &mut notes) {
+            scope = Some(s);
+        }
         for n in notes {
             eprintln!("{f}: {n}");
         }
@@ -208,7 +214,7 @@ fn load_burp_configs(
             eprintln!("{f}: {n}");
         }
     }
-    (listener, http, api, configs, client_certs)
+    (listener, http, api, configs, client_certs, scope)
 }
 
 /// Overlay the loaded scan configurations on the shared scan settings
@@ -580,7 +586,7 @@ impl BambdaPrint {
 
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (listener, http, api, scan_configs, config_certs) = load_burp_configs(&flags);
+    let (listener, http, api, scan_configs, config_certs, config_scope) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
     let default_port = if flags.config_files.is_empty() {
@@ -629,6 +635,10 @@ fn proxy(mut args: Vec<String>) {
     }
     static_js.apply(&shared);
     webprobe_core::scan_config::apply_http_options(&shared, &http);
+    // A --config-file's target.scope replaces the project's scope.
+    if let Some(scope) = config_scope.clone() {
+        *shared.scope.lock() = scope;
+    }
     apply_scan_configs(&shared, &scan_configs);
     let collab_pump = collaborator.map(|server| start_collaborator(&shared, &server));
     if api.enabled {
@@ -757,7 +767,8 @@ fn start_collaborator(shared: &Arc<net::Shared>, server: &str) -> webprobe_core:
 
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (_listener, http, _api, scan_configs, config_certs) = load_burp_configs(&flags);
+    let (_listener, http, _api, scan_configs, config_certs, config_scope) =
+        load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
     // AR-02: out-of-band checks need Collaborator payloads, which only the
@@ -817,6 +828,10 @@ fn scan_urls(mut args: Vec<String>) {
     // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
     // too, not only in proxy mode.
     webprobe_core::scan_config::apply_http_options(&shared, &http);
+    // A --config-file's target.scope replaces the project's scope.
+    if let Some(scope) = config_scope.clone() {
+        *shared.scope.lock() = scope;
+    }
     apply_scan_configs(&shared, &scan_configs);
     static_js.apply(&shared);
     // S-03: enabled active Bambda checks take part in this scan, so they
@@ -1069,7 +1084,7 @@ mod tests {
         .unwrap();
         let mut args = strings(&["--config-file", f.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
-        let (listener, _http, _api, configs, _certs) = load_burp_configs(&flags);
+        let (listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
         assert_eq!(listener.port, 9091);
         assert_eq!(configs.len(), 1);
         assert!(configs[0].tree.get("proxy").is_none());
@@ -1206,7 +1221,7 @@ mod tests {
         .unwrap();
         let mut args = strings(&["--config-file", config.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
-        let (_listener, _http, _api, configs, _certs) = load_burp_configs(&flags);
+        let (_listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
         apply_scan_configs(&shared, &configs);
         shared.egress.client_certs.lock().push(net::ClientCertRule {
             host_pattern: "mtls.test".into(),

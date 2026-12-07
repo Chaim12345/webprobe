@@ -786,7 +786,8 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 ..Default::default()
             };
             let http = webprobe_core::scan_config::http_options(&app.shared);
-            let json = webprobe_core::burp_config::export_project_options(&listener, &http);
+            let mut json = webprobe_core::burp_config::export_project_options(&listener, &http);
+            webprobe_core::burp_config::add_scope_options(&mut json, &app.shared.scope.lock());
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
@@ -822,6 +823,12 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     );
                     app.shared.listen.proxy_port.store(listener.port, Ordering::SeqCst);
                     webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+                    if let Some(scope) =
+                        webprobe_core::burp_config::scope_from_options(&json, &mut notes)
+                    {
+                        *app.shared.scope.lock() = scope;
+                        webprobe_core::ext_host::scope_changed(&app.shared);
+                    }
                     if let Ok(mut cfg) = webprobe_core::scan_library::parse_config(
                         opts_path.trim(),
                         text.as_bytes(),

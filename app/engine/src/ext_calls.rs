@@ -1079,6 +1079,7 @@ pub fn dispatch(
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
             crate::burp_config::add_streaming_options(&mut all, &shared.streaming.lock());
+            crate::burp_config::add_scope_options(&mut all, &shared.scope.lock());
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
@@ -1111,6 +1112,10 @@ pub fn dispatch(
             {
                 let mut streaming = shared.streaming.lock();
                 crate::burp_config::apply_streaming_options(&tree, &mut streaming, &mut notes);
+            }
+            if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
+                *shared.scope.lock() = scope;
+                shared.wake();
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
             shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}){applied}", if http.http2_enabled { "on" } else { "off" }));
