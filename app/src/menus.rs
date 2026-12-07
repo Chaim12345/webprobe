@@ -219,11 +219,14 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
     );
     let mut no = false;
     ui.checkbox(
+        &mut app.rops.enforce_protocol_in_redirections,
+        "Enforce protocol choice on cross-domain redirections",
+    );
+    ui.checkbox(
         &mut app.rops.normalize_line_endings,
         "Normalize HTTP/1 line endings",
     );
     for label in [
-        "Enforce protocol choice on cross-domain redirections",
         "Enable HTTP/1 connection reuse",
         "Enable HTTP/2 connection reuse",
     ] {
