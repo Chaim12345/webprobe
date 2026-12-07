@@ -7,3 +7,14 @@ It costs up to ten extra requests per insertion point. On a hit the Collaborator
 These payloads are WebProbe's own; they were not ported from Burp, so they stay off unless extra checks are on. Blind command injection, where the output is not returned, still needs a Collaborator. PowerShell is not covered. An application that itself removes carets from a value and echoes it would read as a hit on the cmd.exe payloads.
 
 When SQL injection or command injection has been reported for an insertion point, the boolean XPath injection test is not run on it.
+
+## Burp's echo-based check (2026-12-07)
+
+A default scan now also runs Burp's own output-based check (`burp.Zx8l.ZO`, the `OS_CMD_ECHO_BASED` part of OS command injection). It appends `|echo A B||a #' |echo A B||a #|" |echo A B||a #` to the value, where A and B are two random 10-character tokens; from Normal speed also `&echo A B&`, `"|echo A B ||` and `'|echo A B #xzwx`; at Thorough speed also `;echo A B;` and the payload on its own line. On a path folder and on the User-Agent and Referer headers only the first payload is sent unless the scan is Thorough. A response that shows `A B` is reported as OS command injection, High, Firm, when the ten bytes before it do not contain `echo` and the payload's own separator does not follow it (`|`, `&`, `#`, `;` or a line break, also as HTML entities). It needs no Collaborator and measures no time.
+
+Two things follow Burp and are worth knowing:
+
+- An application that prints `echo` within ten bytes before the real output is not reported: the rule that keeps a reflected payload from counting also rejects that hit. This is `burp.Zx8l.Zx`'s rule (the constant it looks for is "echo").
+- The line-break payload's list of separators is a line break, `&#00;`, `&#x0a;` and `&#X0a;`. The first entity is `&#00;`, not `&#10;`: that is what the class holds (`Zx8l.Za`, read from the loaded class of build 51467), and it is ported as it is.
+
+These are Burp's payloads, so they run by default. WebProbe's own payloads above still need "WebProbe extra checks".
