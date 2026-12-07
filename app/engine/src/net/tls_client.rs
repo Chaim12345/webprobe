@@ -38,6 +38,17 @@ impl std::fmt::Display for ClientCertError {
     }
 }
 
+/// Whether `pem` holds a private key block (PKCS#8, RSA, EC, encrypted).
+pub fn has_private_key(pem: &str) -> bool {
+    pem.lines().any(is_private_key_begin)
+}
+
+/// A PEM line that opens a private key block.
+pub fn is_private_key_begin(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("-----BEGIN ") && line.ends_with("PRIVATE KEY-----")
+}
+
 fn pkcs12_file(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -73,7 +84,7 @@ impl ClientCertRule {
     /// This rule has no private key (a project opened without its key
     /// file): it matches its hosts and presents nothing.
     pub fn keyless(&self) -> bool {
-        self.key_pem.is_empty() && !crate::project::has_private_key(&self.cert_pem)
+        self.key_pem.is_empty() && !has_private_key(&self.cert_pem)
     }
 
     /// Add `rule` to the list the user edits. A keyless entry for the same

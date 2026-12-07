@@ -340,15 +340,10 @@ pub struct ClientCertLoad {
     pub key_missing: Vec<String>,
 }
 
-/// Whether `pem` holds a private key block (PKCS#8, RSA, EC, encrypted).
-pub fn has_private_key(pem: &str) -> bool {
-    pem.lines().any(is_private_key_begin)
-}
-
-fn is_private_key_begin(line: &str) -> bool {
-    let line = line.trim();
-    line.starts_with("-----BEGIN ") && line.ends_with("PRIVATE KEY-----")
-}
+// The test lives with the rule type (net), which also needs it; a call
+// from net into this module would close a module cycle.
+pub use crate::net::has_private_key;
+use crate::net::is_private_key_begin;
 
 /// `pem` without its private key blocks; certificates and every other
 /// block stay. A project saved without the opt-in holds this (issue #571),
