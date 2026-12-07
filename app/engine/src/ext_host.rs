@@ -2704,7 +2704,8 @@ mod tests {
         let on = Arc::new(AtomicUsize::new(0));
         let off = Arc::new(AtomicUsize::new(0));
         with_host(&shared, |h| {
-            h.extensions.push(LoadedExtension::new(Counting(on.clone())));
+            h.extensions
+                .push(LoadedExtension::new(Counting(on.clone())));
             let mut disabled = LoadedExtension::new(Counting(off.clone()));
             disabled.enabled = false;
             h.extensions.push(disabled);
