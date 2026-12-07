@@ -17,7 +17,21 @@ EXPECTED_TESTS = {
     "ext_host::tests::stage3_extension_data_round_trips_through_a_project_file",
     "ext_host::tests::stage4_scan_checks_and_engine_calls",
     "ext_host::tests::stage5_proxy_hook_does_not_wait_for_a_scan_check",
+    "ext_host::tests::stage6_redirected_system_streams_do_not_loop",
+    "ext_host::tests::stage7_legacy_entry_runs_before_initialize_with_a_stand_in",
+    "ext_host::tests::stage7_failing_legacy_entry_does_not_stop_initialize_with_a_stand_in",
+    "ext_host::tests::stage7_shim_entry_names_are_the_real_burp_names",
 }
+
+# Tests that need the user-supplied Burp jar (its legacy burp.* interfaces).
+# CI does not run them and they are NOT in EXPECTED_TESTS: without the jar
+# they skip loudly, and an expected test that skips would fail the gate
+# (issue #636). The lane gate runs them locally; the run log is committed
+# at docs/specs/legacy-shim-lane-gate.md.
+JAR_DEPENDENT_TESTS = (
+    "ext_host::tests::legacy_dual_entry_runs_callbacks_then_initialize",
+    "ext_host::tests::legacy_entry_failure_does_not_stop_initialize",
+)
 
 # The committed demo-ext.jar sidecar check (issue #602). It does not match
 # the stage filter, so it runs as its own invocation with its own summary.
