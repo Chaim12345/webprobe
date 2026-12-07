@@ -843,7 +843,7 @@ fn a_failed_early_frame_write_aborts_without_retrying_the_frame() {
 /// parser, so it is recorded in WebSockets history as the client's message.
 #[test]
 fn an_extension_frame_goes_through_the_relay_and_is_recorded() {
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let setup = crate::net::ws_setup(&shared, 3, "h", 80, false, b"GET / HTTP/1.1\r\n\r\n", b"");
     let frame = ws_frame(0x81, b"from ext", true);
     shared
