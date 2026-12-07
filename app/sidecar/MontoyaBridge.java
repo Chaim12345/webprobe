@@ -182,6 +182,10 @@ public class MontoyaBridge {
                 continue;
             }
             String lane = lane(type);
+            // A scope change already waiting on its lane covers this one: the
+            // event carries no detail and the handlers read the scope when they
+            // run, so a burst is delivered as one call after the last change.
+            if (type.equals("scope-change") && !SCOPE_PENDING.compareAndSet(false, true)) continue;
             if (lane != null) {
                 LANES.computeIfAbsent(lane, MontoyaBridge::newLane).execute(() -> handle(type, msg));
             }
@@ -200,17 +204,22 @@ public class MontoyaBridge {
         System.exit(0);
     }
 
+    /** A "scope-change" message is queued and not yet running. */
+    static final java.util.concurrent.atomic.AtomicBoolean SCOPE_PENDING = new java.util.concurrent.atomic.AtomicBoolean();
+
     /** One thread per lane; only the main loop touches this map. */
     static final Map<String, ExecutorService> LANES = new java.util.HashMap<>();
 
-    /** The lane a message runs on (WebProbe's ext_host Lane mirrors it), or
+    /** The lane a message runs on (WebProbe's ext_host Lane mirrors it for the messages that WebProbe waits on; "scope-change" is a fire-and-forget message with no Lane there), or
      *  null for a message the bridge does not handle. */
     static String lane(String type) {
         switch (type) {
             case "request": case "response": return "http";
             case "scan-active": return "active";
             case "scan-passive": return "passive";
-            case "menu": case "menu-invoke": case "hotkey": case "editors": case "editor-get": case "scope-change": return "ui";
+            case "menu": case "menu-invoke": case "hotkey": case "editors": case "editor-get": return "ui";
+            // Its own lane: a slow scope change handler must not hold up menus and hotkeys.
+            case "scope-change": return "scope";
             case "intruder-generate": case "intruder-process": return "intruder";
             case "ws-open": case "ws-message": case "ws-close": return "ws";
             case "session-action": return "session";
@@ -246,7 +255,7 @@ public class MontoyaBridge {
                 case "ws-message" -> Engine.wsMessage(mid, msg);
                 case "request", "response" -> exchange(msg, type.equals("request"));
                 case "ws-close" -> { Engine.wsClose(msg); yield null; }
-                case "scope-change" -> { Engine.scopeChanged(); yield null; }
+                case "scope-change" -> { SCOPE_PENDING.set(false); Engine.scopeChanged(); yield null; }
                 default -> null;
             };
             if (reply != null) Wire.send(reply);
