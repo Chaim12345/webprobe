@@ -1994,6 +1994,59 @@ mod save_restore_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #698 j: saving a project whose written snapshot holds client
+    /// certificate keys raises the cleartext-keys warning (#698 f: from
+    /// the snapshot, not the toggle), and the saved file round trips
+    /// through disk - opening it brings the keys back.
+    #[test]
+    fn the_keys_save_warning_fires_and_the_saved_file_round_trips() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-698j-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("saved.burp");
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "mtls.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                ..Default::default()
+            });
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(true, Ordering::SeqCst);
+        app.proj.path = path.to_str().unwrap().to_string();
+        let _ = webprobe_core::notice::take_queued();
+        save_project(&mut app, true).unwrap();
+        let notices = webprobe_core::notice::take_queued();
+        assert!(
+            notices
+                .iter()
+                .any(|(level, text)| *level == webprobe_core::notice::Level::Warn
+                    && text.contains("private keys as cleartext")),
+            "save warning not raised: {notices:?}"
+        );
+        // The file on disk holds the key, and opening it brings it back.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("PRIVATE KEY"), "key not in the saved file");
+        let loaded = project::load(&path).unwrap();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &loaded, true);
+        assert_eq!(fresh.shared.egress.client_certs.lock()[0].key_pem, key_pem);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Issue #571, the combined file: a certificate file that also holds the
     /// key. Without the opt-in the saved project has no private key block,
     /// and reopening reads the key back from the certificate path. Throwaway
