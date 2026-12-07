@@ -73,7 +73,8 @@ impl ScopeProtocol {
 ///   case-insensitive regex searched in the host;
 /// - port: a case-insensitive regex searched in the decimal port;
 /// - file: a case-insensitive regex searched in the path with its query
-///   string (no IP range: only the host is "host or IP range", #737 H5).
+///   string. No IP range: only the host field is labelled "Host or IP range"
+///   in Burp's UI (UI label basis, not confirmed against Burp; #737 H5).
 ///
 /// Two deliberate differences. Burp resolves a host name to test it against
 /// an IP range; here only a literal IPv4 host matches one, so looking at the
