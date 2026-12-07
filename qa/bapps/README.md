@@ -31,11 +31,14 @@ Harness properties that keep a PASS honest (see #666):
 
 Verdicts:
 
+- Scan-type BApps (Backslash, Smuggler) run their driver twice per sweep:
+  once with the jar and once without (the control pass), and the gate
+  compares the two. PASS only on an extension-attributable difference
+  (probe shapes or findings the control never produced), FAIL when the
+  jar pass shows nothing, INCONCLUSIVE when the two are identical or the
+  baseline itself voids attribution (#666, #706 items 6-7).
 - INCONCLUSIVE means the harness gathered evidence but cannot honestly
-  call PASS. Scan-type BApps (Backslash, Smuggler) never emit PASS on
-  plant traffic alone: WebProbe's own scanner sends the same payload
-  shapes, so attribution needs a control run without the jar (#706).
-  INCONCLUSIVE exits 1, same as FAIL.
+  call PASS. INCONCLUSIVE exits 1, same as FAIL.
 - A BApp that loads and registers but whose core workflow provably never
   runs is a FAIL with its own issue, not INCONCLUSIVE: Reshaper's proxy
   handler throws on the bridge's unsupported
