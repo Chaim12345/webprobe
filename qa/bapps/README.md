@@ -16,8 +16,15 @@ Environment notes:
 - The Xvfb display runs with no X auth, by design: the QA box is
   single-lane and the display is local-only.
 
-Known harness limitation (#666): the WebSocket Turbo Intruder driver
-connects straight to the plant instead of going through the WebProbe proxy,
-and its own frame satisfies the plant check. WS rows in any run report are
-therefore menu-check results only, never PASS/FAIL measurements of the WS
-proxy path.
+Harness properties that keep a PASS honest (see #666):
+
+- The WebSocket Turbo Intruder driver seeds its history row THROUGH the
+  WebProbe proxy (CONNECT) and tags its own frames with a marker the pass
+  predicate excludes, so only an extension-sent message can pass.
+- HTTP seed requests carry an `X-WebProbe-QA-Seed` header and every probe
+  predicate excludes it: merely reaching the plant never counts.
+- One run at a time (`flock` on `/tmp/webprobe-bapps.lock`), and a reused
+  `BAPP_RESULTS` directory must be empty (`BAPP_RESULTS_ALLOW_REUSE=1`
+  overrides); the plant log from a previous run is deleted at startup.
+- The harness reaps its D-Bus session daemon and stale AT-SPI buses so
+  repeated runs do not leak them.
