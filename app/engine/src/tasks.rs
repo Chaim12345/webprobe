@@ -417,12 +417,13 @@ mod tests {
                 cancel(&shared, b);
                 assert_eq!(state_of(&shared, b), Some(TaskState::Cancelled));
                 assert!(wait_for(&shared, b, TaskState::Cancelled, 5));
-                // Let the interrupted item wind down: it does not count as audited.
+                // Let the interrupted item wind down. An item the cancel stopped
+                // does not count as audited (done 0), but its one request can
+                // finish just before the cancel takes effect on a loaded
+                // machine, and then it counts (done 1, #673).
                 std::thread::sleep(Duration::from_millis(800));
-                assert_eq!(
-                    shared.tasks.lock().iter().find(|t| t.id == b).unwrap().done,
-                    0
-                );
+                let done = shared.tasks.lock().iter().find(|t| t.id == b).unwrap().done;
+                assert!(done <= 1, "a one-request task audited {done} items");
             }
             // It ran to completion before the cancel landed: the run order
             // and the audit are still proven by its done count. Cancelling
