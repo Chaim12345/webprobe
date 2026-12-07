@@ -238,7 +238,14 @@ fn project_identity(path: &str) -> (String, String) {
     h = (h & !(0xf_u128 << 76)) | (0x5_u128 << 76);
     h = (h & !(0x3_u128 << 62)) | (0x2_u128 << 62);
     let hex = format!("{h:032x}");
-    let id = format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]);
+    let id = format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    );
     (name, id)
 }
 
@@ -1024,9 +1031,16 @@ mod tests {
         assert_eq!(id.len(), 36);
         assert_eq!(id.matches('-').count(), 4);
         assert_eq!(id.as_bytes()[14], b'5', "version nibble: {id}");
-        assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'), "variant: {id}");
+        assert!(
+            matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
+            "variant: {id}"
+        );
         assert_eq!(project_identity("/home/u/work/acme-audit.json").1, id, "stable");
-        assert_ne!(project_identity("/home/u/other/acme-audit.json").1, id, "path decides the id");
+        assert_ne!(
+            project_identity("/home/u/other/acme-audit.json").1,
+            id,
+            "path decides the id"
+        );
         assert_eq!(project_identity("").0, "WebProbe project");
         assert_eq!(project_identity("/tmp/webprobe-temporary-12-34.json").0, "WebProbe project");
     }
