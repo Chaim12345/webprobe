@@ -2954,6 +2954,22 @@ mod tests {
         assert_eq!(strip_private_keys(&only), only);
     }
 
+    /// #698 k, CTO re-review: an unterminated "-----BEGIN X" (no closing
+    /// dashes of its own) right before a real key marker must not swallow
+    /// the key marker's leading dashes: the key is still found, stripped
+    /// and warned about.
+    #[test]
+    fn strip_private_keys_finds_a_key_after_an_unterminated_begin() {
+        let pem = "-----BEGIN X-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        assert!(has_private_key(pem));
+        let out = strip_private_keys(pem);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+    }
+
     /// #698 f: the save warning reads the written snapshot, not the live
     /// opt-in toggle.
     #[test]

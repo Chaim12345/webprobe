@@ -64,7 +64,11 @@ pub(crate) fn private_key_begin_marker(text: &str) -> Option<(usize, usize)> {
         if text[start..end].ends_with(" PRIVATE KEY-----") {
             return Some((start, end));
         }
-        from = end;
+        // Not a key marker: keep looking just past this BEGIN prefix, not
+        // past `end` - an unterminated "-----BEGIN X" borrows the next
+        // marker's leading dashes as its closing, and advancing to `end`
+        // would skip a real key marker right behind it.
+        from = after;
     }
     None
 }
