@@ -414,12 +414,15 @@ pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry) {
         .as_ref()
         .map(|r| String::from_utf8_lossy(r).into_owned())
         .unwrap_or_default();
-    app.shared.organizer.lock().add(
+    app.shared.organizer.lock().add_with_service(
         &format!("{} {}", e.method, e.path),
         "",
         &req_text,
         &resp_text,
         util::now_secs(),
+        &e.host,
+        e.port,
+        e.https,
     );
     app.shared
         .log(&format!("Sent {} {} to Organizer", e.method, e.path));

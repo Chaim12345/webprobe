@@ -732,6 +732,15 @@ pub struct ProjectOrganizerItem {
     /// Row highlight, an index into Burp's nine highlight colours.
     #[serde(default)]
     pub highlight: Option<u8>,
+    /// Service captured with the item (issue #584); absent in older files,
+    /// where the empty/80/false defaults mean "unknown, parse the Host
+    /// header".
+    #[serde(default)]
+    pub service_host: String,
+    #[serde(default)]
+    pub service_port: u16,
+    #[serde(default)]
+    pub service_https: bool,
 }
 
 /// A named Organizer collection.
@@ -2752,6 +2761,9 @@ mod tests {
                 collection: 0,
                 status: "DONE".into(),
                 highlight: Some(1),
+                service_host: "example.com".into(),
+                service_port: 8443,
+                service_https: true,
             }],
             organizer_collections: Vec::new(),
             intruder: ProjectIntruder {
