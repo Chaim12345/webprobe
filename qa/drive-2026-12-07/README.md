@@ -1,0 +1,62 @@
+# WebProbe GUI drive — 2026-12-07 (issue #605 undriven surfaces)
+
+Live drive of the WebProbe GUI on this tip (`a93b8217`, parity `-r1` content),
+covering the surfaces listed in #605 as "present but not driven". WebProbe side
+only: no Burp instance was used, so #613's Burp-side re-run is still open.
+
+## Setup
+
+- Debug build run under Xvfb `:95`:
+  `WEBPROBE_PORT=18080 webprobe --temporary-project --disable-extensions`
+  (extensions off so the demo extension does not inject headers).
+- Local HTTP echo server on `127.0.0.1:18765` recording raw requests
+  (`x=1&y=2` style posts), so Intruder and match-and-replace effects are
+  verified at the origin, not just in the UI.
+- Driven with egui-mcp (AT-SPI) plus `xdotool` clicks/right-clicks; `curl`
+  always with `--noproxy ""` (the shell `NO_PROXY` otherwise bypasses the proxy).
+- Seed traffic: `POST /two` (`x=1&y=2`) and `GET /one?a=1` through the proxy.
+
+## Results by surface
+
+| Surface (#605 list) | Result | Evidence |
+|---|---|---|
+| Proxy match-and-replace, end to end | **Driven.** Request rule `x=1`→`x=999` (Request body direction) verified in the upstream capture; response rule replaced `eD0xJnk9Mg==` with `cmVzcG9uc2UtcnVsZS13b3JrZWQ=` (base64 of `response-rule-worked`) in the returned body. | `24` directions, `25` rule filled, `25b` upstream capture, `28` response rule |
+| Intruder attack types | Battering ram, Pitchfork, Cluster bomb and Sniper each **selected** in the attack-type dropdown. Only Sniper **executed** end to end (3 payloads, CSV export); the other three were not run (single-payload-set template makes them degenerate). | `03`, `03b`–`03e`, `06`, `06b` CSV, `06c` upstream captures |
+| Intruder payload types | Simple list **executed** (Sniper). Runtime file **executed** in a second attack (file `/tmp/payloads.txt` → upstream `x=7/8/9&y=2`). Dropdown also offers Custom iterator, Character substitution, Case modification, Recursive grep (not executed) and Illegal Unicode (shown disabled). | `05`, `33` dropdown, `34` finished, `34b`–`34d` upstream |
+| Intruder positions / Resource pool / Settings | Position §1§ added via text selection + "Add position"; Resource pool panel (concurrency 10, delay) and Settings/Grep-Match panel opened. | `04`, `07`, `08` |
+| Send to Intruder from Proxy history | **Driven** via row context menu (Ctrl+I also advertised). | `01`, `02`, `11` |
+| Target Issues subtab | **Driven.** Passive scan had raised "Unencrypted communications" (Low/Certain, 127.0.0.1); severity/confidence filters, Group by, Columns, Report/Clear issues present. | `30` |
+| Repeater groups | **Not found.** Repeater shows flat numbered tabs (1/2/3); right-clicking a tab shows no menu and no groups pane exists in this build. | `35` |
+| Collaborator DNS listener / polling | **Not driven.** Landing page and polling UI open, but the server is "not configured" and Poll now is a no-op in this environment. | `36`, `37` |
+| Sequencer Manual load | **Driven.** 20 tokens loaded from file and analyzed (pooled entropy 3.9901 bits/byte, chi-square; UI notes bit-level needs ≥100 tokens). Live capture panel opened but not executed with live tokens. | `17`, `18` |
+| Decoder Encode-as and Hash | **Driven.** `hello world` → Base64 `aGVsbG8gd29ybGQ=`; SHA-256 matches the known digest of `hello world`. Hash menu exposes ~100 algorithms. | `10`, `09` |
+| Comparer Bytes / Characters / Paste / Load | **Driven.** Paste from clipboard; file Load (content appended to **both** lists — differs from Burp's selected-list load); Words (3 diffs), Bytes hex (9 diffs) and Character (9 diffs) windows; HTML export written. | `19`–`23`, `29`, `22b` |
+| Organizer collections / Move / Copy / Highlight / Delete / Export | New collection + rename **driven**; Move to collection **driven** end to end; Share = JSON export to clipboard **verified** (request+response in clipboard); Delete item **driven**. Copy to collection is in the same submenu but was not clicked separately. **Highlight does not exist** in the item context menu (Move/Copy only) — gap vs Burp. | `12`–`16`, `31`/`31b`, `32` |
+| Bambda compile-and-preview | **Driven.** New filter (template code), trust checkbox gate, Compile and preview: first attempt hit the 15 s "Bambda deadline exceeded" on this cold host; retry succeeded — 6 recent exchanges evaluated, all `false` (correct: filter is status ≥ 400, history is all 200). Preview only, per UI text. | `38` |
+| BCheck loading | **Driven.** Shipped fixture `app/engine/tests/fixtures/bchecks/passive.bcheck` loads and is listed by name. A hand-written fixture with wrong cookbook syntax was rejected with the parse error in the Event log. Loaded-check execution inside an audit was not separately verified. | `39` |
+
+## Defects / divergences observed while driving
+
+1. **Match-and-replace duplicate widget ID.** Adding a response rule while a
+   request rule exists renders egui's red "Second use of widget ID 763A" and
+   the response direction dropdown stops responding; removing the request
+   rule restores it. (`26`, `27`)
+2. **Comparer Load appends to both item lists**, where Burp loads into the
+   selected list. (`29`)
+3. **Organizer has no Highlight** action on items. (`15`)
+4. **Bambda cold compile exceeds the 15 s deadline** on first attempt on this
+   host; retry succeeds. (`38`)
+5. **Collaborator is unusable without a configured server**: no way to stand
+   up a local listener from this UI state. (`37`)
+
+## Not covered by this drive
+
+- Burp side of every comparison (see #613 — needs a licensed Burp on this tip).
+- Intruder execution of Battering ram / Pitchfork / Cluster bomb and of the
+  Custom iterator, Character substitution, Case modification and Recursive
+  grep payload types (selectable/listed only).
+- Sequencer live capture, Collaborator polling, and audit execution of a
+  loaded BCheck.
+- Dashboard, Discover, Logger and Proxy settings were already scored in
+  `qa/parity-scores-2026-12-07.md`; Logger/Proxy history were exercised
+  incidentally by the flows above.
