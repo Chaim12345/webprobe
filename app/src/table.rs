@@ -51,6 +51,13 @@ pub struct TableState {
     pub hidden: Vec<bool>,
     /// Whether the column chooser is expanded.
     pub chooser_open: bool,
+    /// Caller-provided empty-body message (#700), replacing the generic
+    /// "no matching entries" when the table has no rows to show. The owner
+    /// recomputes it per frame from its own counts.
+    pub empty_message: Option<String>,
+    /// Label for an action button under `empty_message` (for example
+    /// "Show all items"); a click is reported through `table_body`'s return.
+    pub empty_action: Option<String>,
 }
 
 impl Default for TableState {
@@ -63,6 +70,8 @@ impl Default for TableState {
             widths: Vec::new(),
             hidden: Vec::new(),
             chooser_open: false,
+            empty_message: None,
+            empty_action: None,
         }
     }
 }
@@ -268,6 +277,8 @@ pub fn data_table<R, F>(
     clippy::too_many_arguments,
     reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
 )]
+/// Returns true when the empty-state action button (`TableState::empty_action`)
+/// was clicked; most callers ignore it.
 pub fn table_body<R, F>(
     ui: &mut Ui,
     id: &str,
@@ -277,7 +288,8 @@ pub fn table_body<R, F>(
     row_height: f32,
     body_height: f32,
     render: &mut F,
-) where
+) -> bool
+where
     F: FnMut(&R, &mut Ui),
 {
     // Burp's tables scroll sideways when the columns are wider than the
@@ -290,6 +302,7 @@ pub fn table_body<R, F>(
         .sum();
     let content_w = total.max(view_w - 14.0);
     let outer_h = body_height.min(ui.available_height()) + row_height + 8.0;
+    let mut empty_action_clicked = false;
     // Every widget id inside the table is scoped by the table id, so two
     // tables in one parent (Comparer's item lists) never collide.
     ui.push_id(("table_scope", id), |ui| {
@@ -301,7 +314,7 @@ pub fn table_body<R, F>(
                 ui.set_width(content_w);
                 // Header above body even when the caller's layout is horizontal.
                 ui.vertical(|ui| {
-                    table_body_inner(
+                    empty_action_clicked = table_body_inner(
                         ui,
                         id,
                         columns,
@@ -314,6 +327,7 @@ pub fn table_body<R, F>(
                 });
             });
     });
+    empty_action_clicked
 }
 
 #[expect(
@@ -329,7 +343,8 @@ fn table_body_inner<R, F>(
     row_height: f32,
     body_height: f32,
     render: &mut F,
-) where
+) -> bool
+where
     F: FnMut(&R, &mut Ui),
 {
     // Header (Burp's JTable header): left-aligned labels, the sort arrow only on
@@ -449,6 +464,7 @@ fn table_body_inner<R, F>(
 
     // `body_height` is what the caller could spare (it may have reserved room for
     // an action row); the pane's own remainder is the other bound.
+    let mut empty_action_clicked = false;
     let pane_height = ui.available_height();
     // Virtualized with a manual window: `show_rows` positions the content in
     // layout space, which on this egui build put the rows outside the clip rect
@@ -472,11 +488,35 @@ fn table_body_inner<R, F>(
             ui.set_min_height(stride * rows.len() as f32);
             if rows.is_empty() {
                 ui.add_space(8.0);
-                ui.label(
-                    RichText::new("no matching entries")
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
+                // The owner may explain *why* the table is empty and offer
+                // the way out (#700); without that, the generic line stands.
+                match (&state.empty_message, &state.empty_action) {
+                    (Some(message), _) => {
+                        ui.label(
+                            RichText::new(message.clone())
+                                .size(12.0)
+                                .color(theme::ink_faint()),
+                        );
+                        if let Some(action) = &state.empty_action {
+                            ui.add_space(6.0);
+                            if ui.button(action.clone()).clicked() {
+                                empty_action_clicked = true;
+                            }
+                        }
+                    }
+                    (None, Some(action)) => {
+                        if ui.button(action.clone()).clicked() {
+                            empty_action_clicked = true;
+                        }
+                    }
+                    (None, None) => {
+                        ui.label(
+                            RichText::new("no matching entries")
+                                .size(12.0)
+                                .color(theme::ink_faint()),
+                        );
+                    }
+                }
                 return;
             }
             // Virtualization: only the rows that intersect the viewport (plus one
@@ -500,11 +540,39 @@ fn table_body_inner<R, F>(
                 );
                 row_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
                 render(row, &mut row_ui);
+                // Hover wash over the painted row (#699). Decided by pointer
+                // position, not by the row response's `hovered()`: the cells
+                // `render` just placed occlude the row's own hover sense
+                // across the whole row, so that flag is almost always false.
+                // The wash is translucent selection colour, so it reads over
+                // zebra and highlight rows without hiding the text, and over
+                // a selected row it is the same colour — hover never
+                // masquerades as selection. Painting only: hit testing
+                // (click, context menu, column resize) is unchanged.
+                let pointer_at_row = ui
+                    .ctx()
+                    .pointer_hover_pos()
+                    .is_some_and(|p| rect.contains(p));
+                if pointer_at_row {
+                    ui.painter()
+                        .rect_filled(rect, egui::CornerRadius::ZERO, row_hover_bg());
+                }
             }
             if last < rows.len() {
                 ui.add_space(stride * (rows.len() - last) as f32);
             }
         });
+    empty_action_clicked
+}
+
+/// Hover wash for a table row (#699): a deeper step of the selection
+/// colour at partial alpha, painted over the row. The selection colour
+/// itself is near-white in the light palette, so a wash of it would be
+/// invisible; deepening it keeps the hover distinct from the zebra
+/// stripe, from a plain row, and from a full (opaque) selection.
+fn row_hover_bg() -> egui::Color32 {
+    let c = theme::selection_bg().gamma_multiply(0.72);
+    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 150)
 }
 
 /// Width of the draggable divider after each header cell; body rows leave the
@@ -535,7 +603,8 @@ pub fn cell_w(
     color: Option<eframe::egui::Color32>,
     row_height: f32,
 ) {
-    let rich = RichText::new(text.into())
+    let text = text.into();
+    let rich = RichText::new(text.clone())
         .size(12.5)
         .color(color.unwrap_or_else(theme::ink_dim));
     // Not selectable: a selectable label senses clicks and drags itself, so a
@@ -552,7 +621,33 @@ pub fn cell_w(
         egui::Layout::left_to_right(egui::Align::Center)
     };
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-    inner.add(label);
+    let resp = inner.add(label);
+    // A truncated cell reveals its full value on hover (#699). egui's
+    // hover text is delayed, and it is only attached when the text really
+    // does not fit, so fully visible values never grow a redundant tooltip.
+    if text_exceeds_width(ui.ctx(), &text, rect.width()) {
+        resp.on_hover_text(text);
+    }
+}
+
+/// Whether `text`, laid out at the cell font, is wider than the space the
+/// cell gives it — the condition under which the truncated label hides part
+/// of the value and a hover tooltip earns its place (#699).
+fn text_exceeds_width(ctx: &egui::Context, text: &str, avail: f32) -> bool {
+    if text.is_empty() || avail <= 0.0 {
+        return false;
+    }
+    let width = ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(
+                text.to_string(),
+                egui::FontId::proportional(12.5),
+                egui::Color32::TRANSPARENT,
+            )
+            .size()
+            .x
+    });
+    width > avail
 }
 
 /// Draw one row of cells, skipping hidden columns. Callers keep their column
@@ -973,5 +1068,34 @@ mod tests {
             filter_rows(&data, &state, |r| r.2.clone()).len(),
             data.len()
         );
+    }
+
+    #[test]
+    fn cell_tooltip_decision_uses_the_real_text_width() {
+        // #699: a tooltip is attached only when the value is actually
+        // truncated at the cell width. Warm the font atlas with a frame
+        // first, as a running app would have done long before a cell draws.
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.label("warm the fonts");
+                });
+            },
+        );
+        out.drop_without_applying_deltas();
+        assert!(!text_exceeds_width(&ctx, "x", 50.0));
+        assert!(text_exceeds_width(
+            &ctx,
+            "http://example.com/a/very/long/path/that/will/not/fit",
+            50.0
+        ));
+        assert!(!text_exceeds_width(&ctx, "", 0.0));
+        assert!(!text_exceeds_width(&ctx, "fits fine", 500.0));
     }
 }

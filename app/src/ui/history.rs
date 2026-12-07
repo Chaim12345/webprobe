@@ -647,7 +647,16 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     // R-16 custom column values; borrowed outside the closure, which must not
     // take `app` while `app.hist_table` is mutably borrowed.
     let bambda_cells = &app.bambdas.tables.history;
-    table::table_body(
+    // Empty-capture vs all-hidden wording comes from the filter's counts
+    // (#700); a click on its action resets the filter after the table call.
+    let (empty_message, empty_action) =
+        match crate::history_filter::HistoryFilter::empty_hint(total, rows.len()) {
+            Some((message, action)) => (Some(message), action.map(|a| a.to_string())),
+            None => (None, None),
+        };
+    app.hist.table.empty_message = empty_message;
+    app.hist.table.empty_action = empty_action;
+    let show_all_items = table::table_body(
         ui,
         "proxy_history",
         &columns,
@@ -873,6 +882,12 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     );
     if let Some((id, ctrl, shift)) = click {
         app.hist.multi.click(&order, id, ctrl, shift);
+    }
+    if show_all_items {
+        // The empty state's way out (#700): restore visible history. The
+        // cache key derives from the filter, so the view rebuilds next frame.
+        app.hist.filter.show_all();
+        app.hist.cache_key.clear();
     }
     // Commands that act on every selected row when the clicked row is part of
     // a multi-row selection (Burp applies them to the whole selection).
