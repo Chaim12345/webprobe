@@ -715,12 +715,15 @@ final class Bridge {
      *  watches the execution (stats, lifetime). */
     static Run sendAll(EngineState st, java.time.Duration deadline) {
         synchronized (st) {
+            // #713 t: one execution at a time per engine, as Montoya's
+            // single-use contract implies; unverified against Burp, chosen
+            // for safety (recorded on the issue). Check and claim in one
+            // critical section, so two racing sendAll calls cannot both
+            // pass (#713 t review).
             if (st.activeRuns > 0)
-                // #713 t: one execution at a time per engine, as Montoya's
-                // single-use contract implies; unverified against Burp,
-                // chosen for safety (recorded on the issue).
                 throw new IllegalStateException(
                         "sendAll: this request engine already has an active run; wait for it to end or cancel it first");
+            st.activeRuns++;
         }
         List<HttpRequest> todo;
         List<String> labels;
@@ -732,22 +735,27 @@ final class Bridge {
         }
         Run run = new Run(st, todo, labels, deadline);
         if (todo.isEmpty()) {
+            // completeLocked hands the claim back via runEnded.
             List<burp.api.montoya.http.execution.CompletionHandler> none;
-            synchronized (st) { st.activeRuns++; }
             synchronized (run) { none = run.completeLocked(); }
             run.fireHandlers(none);
             return run;
         }
-        synchronized (RUNS) { RUNS.add(run); }
+        // The claim above keeps the pool alive, so this cannot race a
+        // shutdown.
         java.util.concurrent.ExecutorService pool;
-        synchronized (st) {
-            st.activeRuns++;
-            pool = st.poolLocked();
-        }
-        for (int k = 0; k < Math.min(st.workers, todo.size()); k++) pool.execute(() -> work(run));
-        if (run.deadlineNanos != Long.MAX_VALUE) {
-            long delay = Math.max(1, run.deadlineNanos - System.nanoTime());
-            DEADLINES.schedule(run::sweepDeadline, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
+        synchronized (st) { pool = st.poolLocked(); }
+        try {
+            synchronized (RUNS) { RUNS.add(run); }
+            for (int k = 0; k < Math.min(st.workers, todo.size()); k++) pool.execute(() -> work(run));
+            if (run.deadlineNanos != Long.MAX_VALUE) {
+                long delay = Math.max(1, run.deadlineNanos - System.nanoTime());
+                DEADLINES.schedule(run::sweepDeadline, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
+            }
+        } catch (Throwable t) {
+            // The start failed: ending the run hands the claim back.
+            run.cancel();
+            throw t;
         }
         return run;
     }
