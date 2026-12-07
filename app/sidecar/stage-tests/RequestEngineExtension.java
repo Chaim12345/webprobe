@@ -1,5 +1,5 @@
 // Row 25: createRequestEngine runs its queue on worker threads, not on the
-// caller. Result order, the worker cap (default 4, lower with a resource
+// caller. Result completion order, the worker cap (default 4, lower with a resource
 // pool limit), live stats, pause/resume/cancel, the sendAll(Duration)
 // deadline and onComplete, against a loopback server this extension serves
 // itself (path /s/<ms>/<tag> answers after <ms>).
@@ -105,8 +105,8 @@ public class RequestEngineExtension implements BurpExtension {
         st.start();
         HttpService svc = HttpService.httpService("127.0.0.1", server.getLocalPort(), false);
 
-        // 1. sendAll returns at once; results are in queue order although the
-        //    later requests answer first; the default pool is 4 workers.
+        // 1. sendAll returns at once; results are in completion order (the later
+        //    requests answer first, so it differs from the queue order); the default pool is 4 workers.
         RequestExecutionEngine engine = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("order"));
         for (int i = 0; i < 10; i++) engine.queue(req(svc, (10 - i) * 40L, "a" + i), "L" + i);
         long t0 = System.nanoTime();
@@ -118,12 +118,17 @@ public class RequestEngineExtension implements BurpExtension {
         check(exec.lifetime().finished(), "finished after await");
         check(res.results().size() == 10 && res.stats().completed() == 10 && res.stats().failed() == 0
                 && res.stats().inFlight() == 0 && res.stats().pending() == 0, "final stats");
-        for (int i = 0; i < 10; i++) {
-            RequestResult r = res.results().get(i);
-            check(("L" + i).equals(r.label()), "queue order at " + i + ": " + r.label());
-            check(r.status() == RequestStatus.RESPONDED, "status " + i);
-            check(r.requestResponse().response().bodyToString().contains("/a" + i), "response belongs to its request " + i);
+        java.util.List<String> order = new java.util.ArrayList<>();
+        for (RequestResult r : res.results()) {
+            String label = r.label();
+            order.add(label);
+            check(r.status() == RequestStatus.RESPONDED, "status " + label);
+            check(r.requestResponse().response().bodyToString().contains("/a" + label.substring(1)),
+                    "response belongs to its request " + label);
         }
+        for (int i = 0; i < 10; i++) check(order.contains("L" + i), "every label appears once: " + order);
+        // L0 to L3 start together and answer after 400, 360, 320 and 280 ms.
+        check(order.indexOf("L3") < order.indexOf("L0"), "completion order, not queue order: " + order);
         check(!res.cancelled(), "not cancelled");
         check(MAX.get() <= 4 && MAX.get() >= 2, "default pool is 4 workers, saw " + MAX.get());
         exec.lifetime().cancel();

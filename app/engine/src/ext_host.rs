@@ -2278,7 +2278,7 @@ mod tests {
     }
 
     /// Row 25 (#599): createRequestEngine works its queue on worker threads:
-    /// queue order in the results, the worker cap, live stats, pause, resume,
+    /// results in completion order, the worker cap, live stats, pause, resume,
     /// cancel, the sendAll(Duration) deadline and onComplete, against a
     /// loopback server the extension serves itself.
     #[test]

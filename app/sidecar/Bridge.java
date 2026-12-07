@@ -377,9 +377,11 @@ final class Bridge {
         final EngineState engine;
         final List<HttpRequest> reqs;
         final List<String> labels;
-        /** Indexed by queue position, so results() is in queue order whatever
-         *  order the workers finish in. */
-        final Object[] results;
+        /** Appended under the lock as each request finishes or is swept, so
+         *  results() is in completion order, as the Montoya javadoc says. The
+         *  label on each result ties it back to its request. */
+        final List<Object> results = new ArrayList<>();
+        final int total;
         final long startNanos = System.nanoTime();
         final long deadlineNanos; // Long.MAX_VALUE for none
         int next, inFlight, completed, failed, done;
@@ -392,7 +394,7 @@ final class Bridge {
             this.engine = engine;
             this.reqs = reqs;
             this.labels = labels;
-            this.results = new Object[reqs.size()];
+            this.total = reqs.size();
             this.deadlineNanos = deadline == null ? Long.MAX_VALUE : startNanos + deadline.toNanos();
         }
 
@@ -403,10 +405,10 @@ final class Bridge {
             else if (deadlineNanos != Long.MAX_VALUE && System.nanoTime() - deadlineNanos > 0)
                 status = burp.api.montoya.http.execution.RequestStatus.TIMED_OUT;
             else return;
-            while (next < results.length) {
+            while (next < total) {
                 int i = next++;
-                results[i] = requestResult(labels.get(i), status,
-                        Messages.requestResponse(reqs.get(i), null, Messages.annotations("", HighlightColor.NONE)));
+                results.add(requestResult(labels.get(i), status,
+                        Messages.requestResponse(reqs.get(i), null, Messages.annotations("", HighlightColor.NONE))));
                 failed++;
                 done++;
             }
@@ -420,7 +422,7 @@ final class Bridge {
                 while (true) {
                     sweepLocked();
                     fire = completeLocked();
-                    if (fire != null || next >= results.length) { runnable = false; break; }
+                    if (fire != null || next >= total) { runnable = false; break; }
                     if (!paused) { runnable = true; break; }
                     // Paused: wake at the deadline so unstarted requests still time out.
                     long ms = deadlineNanos == Long.MAX_VALUE ? 0
@@ -439,7 +441,7 @@ final class Bridge {
             synchronized (this) {
                 sweepLocked();
                 fire = completeLocked();
-                if (!paused && next < results.length) {
+                if (!paused && next < total) {
                     inFlight++;
                     i = next++;
                 }
@@ -451,9 +453,9 @@ final class Bridge {
         void finish(int i, HttpRequestResponse rr, boolean responded) {
             List<burp.api.montoya.http.execution.CompletionHandler> fire = null;
             synchronized (this) {
-                results[i] = requestResult(labels.get(i), responded
+                results.add(requestResult(labels.get(i), responded
                         ? burp.api.montoya.http.execution.RequestStatus.RESPONDED
-                        : burp.api.montoya.http.execution.RequestStatus.CONNECTION_FAILED, rr);
+                        : burp.api.montoya.http.execution.RequestStatus.CONNECTION_FAILED, rr));
                 inFlight--;
                 done++;
                 if (responded) completed++; else failed++;
@@ -465,7 +467,7 @@ final class Bridge {
 
         /** If everything has a result, mark finished and return the handlers to run. */
         private List<burp.api.montoya.http.execution.CompletionHandler> completeLocked() {
-            if (finished || done < results.length) return null;
+            if (finished || done < total) return null;
             finished = true;
             endNanos = System.nanoTime();
             synchronized (RUNS) { RUNS.remove(this); }
@@ -528,7 +530,7 @@ final class Bridge {
 
         synchronized boolean isFinished() { return finished; }
 
-        synchronized int[] counts() { return new int[] { results.length, completed, failed, inFlight, results.length - next }; }
+        synchronized int[] counts() { return new int[] { total, completed, failed, inFlight, total - next }; }
 
         synchronized java.time.Duration elapsed() {
             return java.time.Duration.ofNanos(Math.max(0, (finished ? endNanos : System.nanoTime()) - startNanos));
@@ -536,7 +538,7 @@ final class Bridge {
 
         synchronized boolean wasCancelled() { return cancelled; }
 
-        synchronized List<Object> orderedResults() { return new ArrayList<>(java.util.Arrays.asList(results)); }
+        synchronized List<Object> completionResults() { return new ArrayList<>(results); }
     }
 
     static Object createRequestEngine(Object options) {
@@ -653,7 +655,7 @@ final class Bridge {
 
     static Object resultObj(Run run) {
         return Api.obj()
-                .on("results", a -> run.orderedResults())
+                .on("results", a -> run.completionResults())
                 .on("stats", a -> statsObj(run))
                 .on("cancelled", a -> run.wasCancelled())
                 .as(burp.api.montoya.http.execution.RequestExecutionResult.class);
