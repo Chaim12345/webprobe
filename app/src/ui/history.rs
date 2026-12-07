@@ -311,6 +311,10 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                     scope.push(net::ScopeRule::include(rule, false));
                 }
             }
+            drop(scope);
+            if !added.is_empty() {
+                webprobe_core::ext_host::scope_changed(&app.shared);
+            }
             feedback::toast(
                 feedback::Level::Success,
                 format!("Added {} host(s) to target scope", added.len()),
@@ -909,6 +913,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                     .scope
                     .lock()
                     .push(net::ScopeRule::include(rule, false));
+                webprobe_core::ext_host::scope_changed(&app.shared);
                 app.shared.log(&format!("Added {} to target scope", e.host));
             }
             "scan" => run_active_scan_on(app, &e),
