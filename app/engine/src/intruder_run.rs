@@ -2441,7 +2441,7 @@ mod tests {
     }
 
     /// A recursive-grep payload processor that fails ends the attack before
-    /// any request is sent, says so in the event log, and the status line
+    /// attack request is sent, says so in the event log, and the status line
     /// reports it instead of "Finished".
     #[test]
     fn recursive_processor_failure_stops_the_attack_and_status_says_so() {
@@ -2478,8 +2478,12 @@ mod tests {
             assert!(Instant::now() < until, "the attack ended");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(run.progress().0, 0, "no request was sent");
-        assert!(run.snapshot_rows().is_empty());
+        // A GET template sends one baseline row first; the processor fails
+        // on the first attack payload, so nothing after that row is sent.
+        assert_eq!(run.progress().0, 1, "only the baseline row was sent");
+        let rows = run.snapshot_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].number, 0, "the baseline row");
         assert_eq!(
             run.status_text(),
             "Stopped: payload processor failed: extension said no"
