@@ -708,7 +708,7 @@ final class Engine {
          .on("registerInsertionPointProvider", a -> reg(POINT_PROVIDERS, (AuditInsertionPointProvider) a[0]))
          .on("registerAuditIssueHandler", a -> issueHandler((burp.api.montoya.scanner.audit.AuditIssueHandler) a[0]))
          .on("startCrawl", a -> startCrawl((burp.api.montoya.scanner.CrawlConfiguration) a[0]))
-         .on("startAudit", a -> startAudit())
+         .on("startAudit", a -> startAudit(a.length > 0 ? a[0] : null))
          .on("generateReport", a -> { report((List<AuditIssue>) a[0], String.valueOf(a[1]), (java.nio.file.Path) a[2]); return null; })
          .on("bChecks", a -> bchecks());
     }
@@ -736,16 +736,25 @@ final class Engine {
     }
 
     /** Scanner.startAudit: an audit the extension feeds with requests. Each
-     *  added request becomes an active-scan task in WebProbe's task queue
-     *  (visible, pausable and cancellable in the Dashboard), auditing that
-     *  exact request. The built-in configuration is not applied: WebProbe's
-     *  own scan settings are, and it chooses the insertion points itself
-     *  (the ranges of addRequest(request, ranges) are ignored).
-     *  requestCount counts audited items, not probe requests; errorCount
-     *  and insertionPointCount are always 0; issues() lists the scanner
-     *  issues on the hosts added. */
+     *  added request becomes a task in WebProbe's task queue (visible,
+     *  pausable and cancellable in the Dashboard). The configuration decides
+     *  whether the audit may send anything (LEGACY_PASSIVE_AUDIT_CHECKS sends
+     *  nothing, LEGACY_ACTIVE_AUDIT_CHECKS scans under WebProbe's settings;
+     *  anything else is refused) and the ranges of addRequest(request,
+     *  ranges) restrict the insertion points attacked.
+     *  requestCount counts audited items, not probe requests;
+     *  insertionPointCount is the points attacked; errorCount is always 0;
+     *  issues() lists the scanner issues on the hosts added. */
     @SuppressWarnings("unchecked")
-    static Object startAudit() {
+    static Object startAudit(Object configuration) {
+        // The built-in configuration decides what the audit may send. Only
+        // the two values of the pinned Montoya API are known; anything else
+        // (or no configuration) is refused by WebProbe, never run as active.
+        String cfg = String.valueOf(configuration);
+        String name = cfg.startsWith("AuditConfiguration ") ? cfg.substring("AuditConfiguration ".length()) : cfg;
+        String mode = "LEGACY_PASSIVE_AUDIT_CHECKS".equals(name) ? "passive"
+                : "LEGACY_ACTIVE_AUDIT_CHECKS".equals(name) ? "active" : name;
+        Wire.call("scanner.audit-start", "{\"mode\":" + Wire.Json.esc(mode) + "}");
         List<Long> tasks = new CopyOnWriteArrayList<>();
         java.util.Set<String> hosts = java.util.concurrent.ConcurrentHashMap.newKeySet();
         java.util.function.Supplier<String> ids = () -> {
@@ -757,19 +766,36 @@ final class Engine {
             Object r = Wire.call("scanner.audit-status", ids.get());
             return r instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
         };
-        java.util.function.BiFunction<HttpRequest, HttpResponse, Object> add = (q, r) -> {
-            Object id = Wire.call("scanner.audit-add", msg(q, r));
+        final String auditMode = mode;
+        java.util.function.Function<Object[], Object> add = a -> {
+            HttpRequest q;
+            HttpResponse r = null;
+            List<burp.api.montoya.core.Range> ranges = null;
+            if (a[0] instanceof HttpRequestResponse rr) { q = rr.request(); r = rr.response(); }
+            else { q = (HttpRequest) a[0]; if (a.length > 1) ranges = (List<burp.api.montoya.core.Range>) a[1]; }
+            String m = msg(q, r);
+            StringBuilder extra = new StringBuilder(",\"mode\":" + Wire.Json.esc(auditMode));
+            if (ranges != null && !ranges.isEmpty()) {
+                extra.append(",\"ranges\":[");
+                for (int i = 0; i < ranges.size(); i++)
+                    extra.append(i > 0 ? "," : "").append('[').append(ranges.get(i).startIndexInclusive())
+                            .append(',').append(ranges.get(i).endIndexExclusive()).append(']');
+                extra.append(']');
+            }
+            Object id = Wire.call("scanner.audit-add", m.substring(0, m.length() - 1) + extra + "}");
             tasks.add((long) Wire.num(id));
             HttpService s = q.httpService();
             if (s != null) hosts.add(s.host());
             return null;
         };
         return Api.obj()
-                .on("addRequest", a -> add.apply((HttpRequest) a[0], null))
-                .on("addRequestResponse", a -> add.apply(((HttpRequestResponse) a[0]).request(), ((HttpRequestResponse) a[0]).response()))
+                .on("addRequest", add::apply)
+                .on("addRequestResponse", add::apply)
                 .on("requestCount", a -> (int) Wire.num(status.get().get("requests")))
+                // WebProbe's scan does not count failed probe requests, so
+                // there is no number to report (not planned, see the doc).
                 .on("errorCount", a -> 0)
-                .on("insertionPointCount", a -> 0)
+                .on("insertionPointCount", a -> (int) Wire.num(status.get().get("points")))
                 .on("issues", a -> {
                     List<AuditIssue> out = new ArrayList<>();
                     for (AuditIssue i : issues()) {
@@ -780,6 +806,8 @@ final class Engine {
                 })
                 .on("statusMessage", a -> {
                     if (tasks.isEmpty()) return "Waiting for requests";
+                    Object note = status.get().get("note");
+                    if (note instanceof String n && !n.isEmpty() && !Boolean.TRUE.equals(status.get().get("open"))) return n;
                     return Boolean.TRUE.equals(status.get().get("open")) ? "Auditing" : "Audit finished";
                 })
                 .on("delete", a -> { Object r = Wire.call("scanner.audit-delete", ids.get()); tasks.clear(); return r; })

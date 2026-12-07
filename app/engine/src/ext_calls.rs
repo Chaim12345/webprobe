@@ -433,6 +433,21 @@ enum AuditAddError {
     NoRequest,
     #[error("the request could not be sent to get the response the audit starts from: {0}")]
     NoBaseline(String),
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// The audit configuration an extension chose: `passive` or `active`.
+/// Anything else is refused (and logged), never run as an active audit.
+fn audit_mode(shared: &Shared, name: Option<&str>) -> Result<crate::audit_plan::Mode, String> {
+    name.and_then(crate::audit_plan::Mode::parse).ok_or_else(|| {
+        let msg = format!(
+            "startAudit: the audit configuration {} is not supported by WebProbe; the audit was not started",
+            name.unwrap_or("(none)")
+        );
+        shared.log(&msg);
+        msg
+    })
 }
 
 /// `Audit.addRequest` / `addRequestResponse`: queue an active audit of this
@@ -441,7 +456,18 @@ enum AuditAddError {
 /// audit compares against the response. Returns the task id.
 fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, AuditAddError> {
     let mut entry = entry_of(args).ok_or(AuditAddError::NoRequest)?;
-    if entry.resp_raw.is_none() {
+    let mode = audit_mode(shared, args["mode"].as_str()).map_err(AuditAddError::Refused)?;
+    // Ranges: none (or an empty list) means the whole request.
+    let ranges: Option<Vec<(usize, usize)>> = args["ranges"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| Some((r[0].as_u64()? as usize, r[1].as_u64()? as usize)))
+                .collect()
+        });
+    // A passive audit sends nothing, not even to fetch a baseline.
+    if entry.resp_raw.is_none() && mode == crate::audit_plan::Mode::Active {
         let up = if entry.https {
             crate::net::send_tls_raw(shared, &entry.host, entry.port, &entry.req_raw)
         } else {
@@ -459,7 +485,7 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
         crate::net::history_host(&entry),
         entry.path
     );
-    let id = crate::tasks::enqueue(shared, name, crate::tasks::TaskKind::Audit(vec![entry]));
+    let id = crate::audit_plan::enqueue(shared, name, entry, mode, ranges);
     Ok(json!(id))
 }
 
@@ -714,6 +740,11 @@ pub fn dispatch(
                 v
             }).collect(),
         )),
+        // Scanner.startAudit(configuration): check the configuration before
+        // any request is added.
+        "scanner.audit-start" => audit_mode(shared, args["mode"].as_str())
+            .map(|_| Value::Null)
+            .map_err(CallError::Failed),
         // Progress of the audit tasks an extension queued, summed.
         "scanner.audit-status" | "scanner.audit-delete" => {
             let ids: Vec<u64> = args["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
@@ -722,12 +753,16 @@ pub fn dispatch(
                     crate::tasks::cancel(shared, *id);
                     crate::tasks::remove(shared, *id);
                 }
+                crate::audit_plan::forget(shared, &ids);
                 return Ok(Value::Null);
             }
             let tasks = shared.tasks.lock();
             let mine: Vec<_> = tasks.iter().filter(|t| ids.contains(&t.id)).collect();
             let open = mine.iter().any(|t| t.state.is_open());
+            let (points, note) = crate::audit_plan::totals(shared, &ids);
             Ok(json!({
+                "points": points,
+                "note": note,
                 "requests": mine.iter().map(|t| t.done).sum::<usize>(),
                 "issues": mine.iter().map(|t| t.issues_found).sum::<usize>(),
                 "open": open,
@@ -966,6 +1001,18 @@ fn interaction_json(i: &webprobe_collab::collaborator::Interaction) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audit_configurations_other_than_the_two_known_ones_are_refused() {
+        let shared = Shared::in_memory();
+        for mode in ["passive", "active"] {
+            assert!(dispatch(&shared, "x", "scanner.audit-start", &json!({"mode": mode})).is_ok());
+        }
+        for bad in [json!({"mode": "LEGACY_OTHER"}), json!({"mode": "None"}), json!({})] {
+            let err = dispatch(&shared, "x", "scanner.audit-start", &bad).unwrap_err();
+            assert!(err.to_string().contains("not supported by WebProbe"), "{err}");
+        }
+    }
+
     use super::*;
 
     /// R-20 redirect: mode gates following, 302 becomes a bodyless GET,

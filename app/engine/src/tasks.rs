@@ -255,10 +255,15 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             });
             // start_active_scan marks the scanner busy before it returns,
             // so waiting for idle cannot miss the scan it just started.
-            if let Some(ops) = scan_ops() {
-                (ops.start_active_scan)(shared.clone(), e, &oob, &smtp);
+            // An extension audit may be passive (nothing is sent) or have
+            // no insertion point left under its ranges (M4 rows 9-10).
+            let next = crate::audit_plan::before_scan(shared, id, &e);
+            if next == crate::audit_plan::Next::Scan {
+                if let Some(ops) = scan_ops() {
+                    (ops.start_active_scan)(shared.clone(), e, &oob, &smtp);
+                }
+                wait_idle(shared);
             }
-            wait_idle(shared);
             // Read the issue count first: `tasks` is never held while
             // `issues` is locked (one lock order everywhere).
             let found = shared.issues.lock().len().saturating_sub(issues_before);
