@@ -10,7 +10,8 @@ false-positive counts against the application's published list of flaws, and one
 - The baseline harness exists: `make_manifest.py` (label list to rows), `compare.py` (scoring), run scripts
   for the REST scan and for `webprobe-headless scan`. This plan reuses `compare.py`'s rule: a scanner
   finds a row when it reports an issue of the row's name on the row's path; an issue of that name on a
-  path marked safe is a false positive.
+  path marked safe is a false positive. Rows are also keyed by method and parameter where those
+  differ (two rows can share a path).
 - Not tested and not planned here: blind command injection and other Collaborator checks (no
   Collaborator in these runs), and timing-based checks (not planned, by decision).
 
@@ -21,7 +22,9 @@ false-positive counts against the application's published list of flaws, and one
    own challenge list (category, difficulty), which the app serves and its repository lists, as the
    published known-vulnerability list.
    Only challenges that are scanner-detectable count as rows; the rest (business logic, multi-step) are
-   listed as "out of reach by design" and are not misses.
+   listed as "out of reach by design" and are not misses. The challenge list has vulnerable rows only,
+   so the false-positive count needs safe rows written for the run (or another method); the row list
+   says which.
 2. **DVWA** (container, loopback), at security level "low" and then "medium". Server-rendered PHP
    with one module per flaw class (SQL injection, blind SQL injection, reflected, stored and DOM XSS,
    command injection, file inclusion, open redirect and others). Ground truth: the module list; "low"
@@ -46,15 +49,20 @@ The first step of each target is to pin the image version and write the row list
    module pages after login. Authentication is set up through the scanner's session handling,
    and the setup is written down.
 4. Run WebProbe headless with the same default configuration that ships, crawl and audit, once.
-   Count requests with the logging proxy in the path (the baseline run lacked it). No Burp numbers
+   DVWA gets a third run at security level "impossible", scored as the false-positive control: an
+   issue reported on a module at that level is a false positive. Count requests with the logging
+   proxy in the path (the baseline run lacked it). No Burp numbers
    are claimed or compared in these reports until the owner answers which Burp edition and box
    can be used; the results are measured against each application's published known-vulnerability
-   list only.
+   list only. The scorer is extended to omit the Burp column for these runs, not to fill it with
+   zeros (no ALLOW_MISSING shortcut).
 5. Score with `compare.py` extended with an `out of reach` status that counts as neither found nor
-   missed.
-6. For each missed `scannable` row: reproduce by hand with one request, then file an issue with the row,
-   the request, the response and the check that should have fired. For each false positive: file an issue
-   with the evidence. One issue per miss, as #609 says.
+   missed, and with the Burp column omitted (see step 4).
+6. For each missed `scannable` row: reproduce by hand, then file an issue with the row,
+   the requests, the responses and the check that should have fired. A stored miss needs both the
+   store request and the fetch request that serves it. For each false positive: file an issue
+   with the evidence. Session cookies and Authorization headers are redacted in any evidence
+   attached to an issue. One issue per miss and per false positive, as #609 says.
 
 ## Output
 
@@ -64,7 +72,8 @@ The first step of each target is to pin the image version and write the row list
 - A table per target (for DVWA, per level): scannable rows, found, missed, false positives, requests,
   wall time. All challenge and module counts stay "unverified" until they are measured from the pinned
   version.
-- The summary goes on #609. #609 closes when the Juice Shop and DVWA tables exist and every miss has an issue.
+- The summary goes on #609. #609 closes when the Juice Shop and DVWA tables exist and every miss and
+  every false positive has an issue.
 
 ## Owners and size
 
@@ -77,7 +86,7 @@ The first step of each target is to pin the image version and write the row list
 ## Risks
 
 - A single run per build is a point, not a rate. Scanner results vary with timing and crawl order; a
-  second run of the same build shows how much, and should be reported next to the counts.
+  second run of the same build is done and reported next to the counts.
 - Juice Shop's SPA may need the browser crawl; its result then depends on the headless browser
   setup. Report that setting with the numbers.
 - Labels from a vulnerable app's author describe intent, not what an automated scanner can see.
