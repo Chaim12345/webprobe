@@ -802,7 +802,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         if !applied.is_empty() {
                             app.shared.log(&format!("Scan configuration from library: {}", applied.join(", ")));
                         }
-                        start_url_scan(app, urls);
+                        start_url_scan(app, urls, &applied);
                         app.dash.new_scan_open = false;
                         app.dash.task = 2;
                     }
@@ -979,7 +979,11 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                         None
                     }
                 };
-                let cfg = crate::dash_view::task_configuration(app.dash.task, selected.as_ref());
+                let cfg = crate::dash_view::task_configuration(
+                    app.dash.task,
+                    selected.as_ref(),
+                    selected.as_ref().and_then(|t| app.dash.task_configs.get(&t.id)).map(String::as_str),
+                );
                 card(ui, "Task configuration", theme::icon::GEAR, &mut |ui| {
                     egui::Grid::new("dash_cfg").num_columns(2).spacing([40.0, 8.0]).show(ui, |ui| {
                         for (k, v) in [
@@ -1150,7 +1154,9 @@ fn seed_matches(key: &str, seed: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
 }
 
-pub(crate) fn start_url_scan(app: &mut App, urls: Vec<String>) {
+/// `config` is the library configurations applied for this scan (empty: the
+/// default scan configuration).
+pub(crate) fn start_url_scan(app: &mut App, urls: Vec<String>, config: &[String]) {
     let audit_only = app.dash.new_scan_type == 1;
     let name = format!(
         "{} of {}",
@@ -1161,11 +1167,17 @@ pub(crate) fn start_url_scan(app: &mut App, urls: Vec<String>) {
         },
         urls.first().cloned().unwrap_or_default()
     );
-    crate::tasks::enqueue(
+    let id = crate::tasks::enqueue(
         &app.shared,
         name,
         crate::tasks::TaskKind::CrawlAudit { urls, audit_only },
     );
+    let label = if config.is_empty() {
+        "Default".to_string()
+    } else {
+        config.join(", ")
+    };
+    app.dash.task_configs.insert(id, label);
 }
 
 /// One node of the site map tree.
