@@ -4497,13 +4497,15 @@ mod protocol_tests {
         // #805: the desktop state and the engine snapshot agree in both
         // directions, field for field.
         use webprobe_core::burp_config::{RepeaterFollow, RepeaterOptions};
-        let mut state = State::default();
-        state.follow = FollowMode::InScope;
-        state.process_cookies = true;
-        state.h2_alpn_override = true;
-        state.h2_strip_connection = false;
-        state.normalize_line_endings = false;
-        state.enforce_protocol_in_redirections = true;
+        let state = State {
+            follow: FollowMode::InScope,
+            process_cookies: true,
+            h2_alpn_override: true,
+            h2_strip_connection: false,
+            normalize_line_endings: false,
+            enforce_protocol_in_redirections: true,
+            ..Default::default()
+        };
         let snapshot = state.options_snapshot();
         assert_eq!(
             snapshot,
