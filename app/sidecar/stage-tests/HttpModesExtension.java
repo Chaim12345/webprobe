@@ -92,6 +92,7 @@ public class HttpModesExtension implements BurpExtension {
         engine.queue(plain);
         engine.queue(HttpRequest.httpRequest(svc, "GET /queued HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), "second");
         var exec = engine.sendAll();
+        exec.lifetime().awaitCompletion(); // sendAll returns at once; wait for the answers
         check(exec.stats().requested() == 2 && exec.stats().completed() == 2 && exec.stats().failed() == 0,
                 "engine stats: " + exec.stats().requested() + "/" + exec.stats().completed() + "/" + exec.stats().failed());
         check(exec.lifetime().finished(), "execution finished");
@@ -100,6 +101,7 @@ public class HttpModesExtension implements BurpExtension {
         var named = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("t"));
         named.queue(plain);
         var exec2 = named.sendAll(Duration.ofSeconds(30));
+        exec2.lifetime().awaitCompletion();
         check(exec2.stats().completed() == 1, "named engine with duration completes");
         server.close();
         api.logging().logToOutput("http modes regression passed");
