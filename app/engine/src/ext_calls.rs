@@ -2083,10 +2083,12 @@ mod tests {
             fn scope_changed(&self) {
                 self.heard.fetch_add(1, Ordering::SeqCst);
                 // What a handler does first: ask whether a URL is in scope.
-                if let Some(shared) = self.shared.upgrade() {
-                    if crate::net::in_scope(&shared, "https://imported.test/a") {
-                        self.saw_import.fetch_add(1, Ordering::SeqCst);
-                    }
+                let sees = self
+                    .shared
+                    .upgrade()
+                    .is_some_and(|shared| crate::net::in_scope(&shared, "https://imported.test/a"));
+                if sees {
+                    self.saw_import.fetch_add(1, Ordering::SeqCst);
                 }
             }
         }
@@ -2094,11 +2096,12 @@ mod tests {
         let heard = std::sync::Arc::new(AtomicUsize::new(0));
         let saw_import = std::sync::Arc::new(AtomicUsize::new(0));
         crate::ext_host::with_host(&shared, |h| {
-            h.extensions.push(crate::ext_host::LoadedExtension::new(Watcher {
-                shared: std::sync::Arc::downgrade(&shared),
-                heard: heard.clone(),
-                saw_import: saw_import.clone(),
-            }));
+            h.extensions
+                .push(crate::ext_host::LoadedExtension::new(Watcher {
+                    shared: std::sync::Arc::downgrade(&shared),
+                    heard: heard.clone(),
+                    saw_import: saw_import.clone(),
+                }));
         });
         // The importer is the enabled extension "Param"; run the call on a
         // thread so a deadlock fails the test instead of hanging it.
@@ -2106,7 +2109,12 @@ mod tests {
         let worker = shared.clone();
         std::thread::spawn(move || {
             let import = |json: &str| {
-                dispatch(&worker, "Param", "suite.import-project-options", &json!({"json": json}))
+                dispatch(
+                    &worker,
+                    "Param",
+                    "suite.import-project-options",
+                    &json!({"json": json}),
+                )
             };
             let _ = tx.send((
                 import(r#"{"http":{"http2":{"enable_http2":true}}}"#),
@@ -2120,7 +2128,11 @@ mod tests {
             .expect("the import returns while the importer is an enabled extension");
         no_scope.unwrap();
         with_scope.unwrap();
-        assert_eq!(heard.load(Ordering::SeqCst), 1, "only the scope import is reported");
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            1,
+            "only the scope import is reported"
+        );
         assert_eq!(
             saw_import.load(Ordering::SeqCst),
             1,
