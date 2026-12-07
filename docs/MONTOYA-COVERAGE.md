@@ -172,8 +172,9 @@ the unmodified store jars from the load check, pinned by SHA-256, against
 two planted servers (HTTP on 127.0.0.1:17668, WebSocket echo on 17669).
 Each BApp has a fixed pass criterion anchored on a positive signal - an
 Event log load line, a registered context-menu item, or a probe payload
-reaching the plant - so a run that exercises nothing cannot pass. Status on
-this commit, on parity before the lane-1 bridge fixes (#622-#627):
+reaching the plant - so a run that exercises nothing cannot pass. Baseline
+on parity before the lane-1 bridge fixes (#622-#627). The Sharpener row is
+updated for the #637 merge; the other rows stand until their fixes land:
 
 | BApp (store version) | Loaded | Exercised |
 |---|---|---|
@@ -184,4 +185,4 @@ this commit, on parity before the lane-1 bridge fixes (#622-#627):
 | Param Miner (39) | yes | FAIL: flyout shows only "Route requests..." (#623) |
 | Turbo Intruder (69) | yes | FAIL: no Extensions flyout in the context menu (#624) |
 | WebSocket Turbo Intruder (5) | yes | FAIL: no Extensions flyout in the context menu (#626) |
-| Sharpener (45) | no: loads, then unloads itself (#627) | FAIL: never reaches a usable state |
+| Sharpener (45) | yes (after #637) | PASS after #637: loads and stays loaded (evidence in `qa/bapps/evidence/2026-12-07-sharpener-637/`); pre-fix it unloaded itself at startup (#627) |
