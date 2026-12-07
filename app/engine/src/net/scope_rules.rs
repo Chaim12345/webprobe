@@ -52,12 +52,14 @@ impl ScopeProtocol {
         }
     }
 
-    /// An unknown name reads as `Any`.
-    pub fn from_key(key: &str) -> Self {
+    /// None for a name that is none of the three: reading it as `Any`
+    /// would widen a rule from a hand-edited file.
+    pub fn from_key(key: &str) -> Option<Self> {
         match key.to_ascii_lowercase().as_str() {
-            "http" => Self::Http,
-            "https" => Self::Https,
-            _ => Self::Any,
+            "any" => Some(Self::Any),
+            "http" => Some(Self::Http),
+            "https" => Some(Self::Https),
+            _ => None,
         }
     }
 }
@@ -159,6 +161,11 @@ impl UrlParts {
             file,
         })
     }
+}
+
+/// `host` without a trailing `:port` (a recorded host may carry one).
+fn host_without_port(host: &str, port: u16) -> &str {
+    host.strip_suffix(&format!(":{port}")).unwrap_or(host)
 }
 
 /// An IPv4 range in Burp's syntax (`burp.Zchq.Zv`): four octets, each `N` or
@@ -535,23 +542,91 @@ impl ScopeRules {
         );
     }
 
+    fn advanced_decides(&self, parts: Option<&UrlParts>) -> bool {
+        let hit = |r: &CompiledAdvancedRule| parts.is_some_and(|p| r.is_match(p));
+        if self.advanced_compiled.iter().any(|r| !r.include && hit(r)) {
+            return false;
+        }
+        let mut includes = self
+            .advanced_compiled
+            .iter()
+            .filter(|r| r.include)
+            .peekable();
+        includes.peek().is_none() || includes.any(hit)
+    }
+
+    /// [`in_scope`](Self::in_scope) for a recorded exchange. The advanced
+    /// rules see its real protocol, host, port and file; the simple rules
+    /// see `scheme://host` and the path, as they always have (a port in the
+    /// URL would stop a literal `https://host/` rule from matching).
+    pub fn in_scope_exchange(&self, https: bool, host: &str, port: u16, path: &str) -> bool {
+        if !self.advanced_mode {
+            let scheme = if https { "https" } else { "http" };
+            return self.in_scope(&format!("{scheme}://{host}{path}"));
+        }
+        self.advanced_decides(Some(&UrlParts {
+            secure: https,
+            host: host_without_port(host, port).to_string(),
+            port,
+            file: if path.is_empty() {
+                "/".into()
+            } else {
+                path.to_string()
+            },
+        }))
+    }
+
+    /// Burp's own scope test (burp.Zex.ZU): an include rule must match and
+    /// no exclude rule may, so an empty scope holds nothing. One look at one
+    /// state of the scope.
+    pub fn burp_in_scope(&self, url: &str) -> bool {
+        self.has_includes() && self.in_scope(url)
+    }
+
+    /// "Add to scope" for a recorded exchange's host: the advanced rule for
+    /// that protocol, host and port in advanced mode, else the simple
+    /// `scheme://host` rule. A rule that is already there is not added again.
+    pub fn add_origin(&mut self, https: bool, host: &str, port: u16) {
+        let scheme = if https { "https" } else { "http" };
+        if self.advanced_mode {
+            let host = host_without_port(host, port);
+            let host = if host.contains(':') {
+                format!("[{host}]")
+            } else {
+                host.to_string()
+            };
+            self.add_url(&format!("{scheme}://{host}:{port}/"), true);
+            return;
+        }
+        let rule = format!("{scheme}://{host}");
+        if !self.rules.iter().any(|r| r.include && r.pattern == rule) {
+            self.push(ScopeRule::include(rule, false));
+        }
+    }
+
+    /// Text that changes whenever the scope does: a cache that depends on
+    /// the scope keys on it.
+    pub fn cache_key(&self) -> String {
+        let simple: Vec<String> = self
+            .rules
+            .iter()
+            .map(|r| format!("{}{}{}{}", r.enabled, r.include, r.is_regex, r.pattern))
+            .collect();
+        format!(
+            "{}|{}|{:?}",
+            self.advanced_mode,
+            simple.join("|"),
+            self.advanced
+        )
+    }
+
     /// True when the URL is in target scope: no include entries means
     /// everything is in scope, and an exclude entry always wins.
     pub fn in_scope(&self, url: &str) -> bool {
         if self.advanced_mode {
             // A URL that cannot be read has no protocol, host or port to
             // match: no rule selects it.
-            let parts = UrlParts::parse(url);
-            let hit = |r: &CompiledAdvancedRule| parts.as_ref().is_some_and(|p| r.is_match(p));
-            if self.advanced_compiled.iter().any(|r| !r.include && hit(r)) {
-                return false;
-            }
-            let mut includes = self
-                .advanced_compiled
-                .iter()
-                .filter(|r| r.include)
-                .peekable();
-            return includes.peek().is_none() || includes.any(hit);
+            return self.advanced_decides(UrlParts::parse(url).as_ref());
         }
         if self
             .compiled
@@ -811,6 +886,43 @@ mod tests {
         // retain keeps the advanced side.
         scope.retain(|_| false);
         assert!(scope.advanced_mode() && scope.advanced_rules().len() == 1);
+    }
+
+    /// A recorded exchange is tested on its real port in advanced mode and
+    /// on scheme://host/path in simple mode; adding its host to the scope
+    /// puts the rule in the list that decides.
+    #[test]
+    fn recorded_exchanges_use_their_real_port() {
+        let mut adv = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        adv.add_origin(true, "app.test", 8443);
+        adv.add_origin(true, "app.test:8443", 8443);
+        assert_eq!(adv.advanced_rules().len(), 1);
+        assert!(adv.rules().is_empty());
+        assert!(adv.in_scope_exchange(true, "app.test", 8443, "/x?y"));
+        assert!(adv.in_scope_exchange(true, "app.test:8443", 8443, ""));
+        assert!(!adv.in_scope_exchange(true, "app.test", 443, "/x"));
+        assert!(!adv.in_scope_exchange(false, "app.test", 8443, "/x"));
+        assert!(
+            adv.burp_in_scope("https://app.test:8443/") && !adv.burp_in_scope("https://b.test/")
+        );
+        let mut simple = ScopeRules::default();
+        assert!(
+            !simple.burp_in_scope("https://app.test/"),
+            "an empty scope holds nothing"
+        );
+        let before = simple.cache_key();
+        simple.add_origin(true, "app.test", 8443);
+        simple.add_origin(true, "app.test", 8443);
+        assert_eq!(simple.rules().len(), 1);
+        assert!(simple.in_scope_exchange(true, "app.test", 8443, "/x"));
+        assert!(!simple.in_scope_exchange(true, "other.test", 443, "/x"));
+        assert_ne!(simple.cache_key(), before);
+        assert_ne!(
+            adv.cache_key(),
+            ScopeRules::with_advanced(Vec::new(), Vec::new(), true).cache_key()
+        );
+        assert_eq!(ScopeProtocol::from_key("HTTPS"), Some(ScopeProtocol::Https));
+        assert_eq!(ScopeProtocol::from_key("ftp"), None);
     }
 
     #[test]

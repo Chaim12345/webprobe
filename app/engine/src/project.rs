@@ -529,10 +529,13 @@ impl ProjectAdvancedScope {
     }
 
     pub fn to_rule(&self) -> crate::net::AdvancedScopeRule {
+        // A protocol that is none of the three (a hand-edited file) must
+        // not read as "any": the rule is kept and switched off.
+        let protocol = crate::net::ScopeProtocol::from_key(&self.protocol);
         crate::net::AdvancedScopeRule {
-            enabled: self.enabled,
+            enabled: self.enabled && protocol.is_some(),
             include: self.include,
-            protocol: crate::net::ScopeProtocol::from_key(&self.protocol),
+            protocol: protocol.unwrap_or_default(),
             host: self.host.clone(),
             port: self.port.clone(),
             file: self.file.clone(),

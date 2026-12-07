@@ -185,21 +185,19 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         .iter()
         .map(|r| project::ProjectRule::from_rule("response", r))
         .collect();
-    let locked_scope = app
-        .shared
-        .scope
-        .lock()
-        .iter()
-        .map(|s| project::ProjectScope {
-            enabled: s.enabled,
-            include: s.include,
-            pattern: s.pattern.clone(),
-            is_regex: s.is_regex,
-        })
-        .collect();
-    let (locked_scope_advanced_mode, locked_scope_advanced) = {
+    // One look at one state of the scope: both lists and the mode.
+    let (locked_scope, locked_scope_advanced_mode, locked_scope_advanced) = {
         let scope = app.shared.scope.lock();
         (
+            scope
+                .iter()
+                .map(|s| project::ProjectScope {
+                    enabled: s.enabled,
+                    include: s.include,
+                    pattern: s.pattern.clone(),
+                    is_regex: s.is_regex,
+                })
+                .collect(),
             scope.advanced_mode(),
             scope
                 .advanced_rules()

@@ -38,6 +38,7 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
         );
         drop(scope);
         webprobe_core::ext_host::scope_changed(&app.shared);
+        return;
     }
     if advanced {
         advanced_scope_editor(app, ui);
@@ -49,10 +50,7 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
 /// The rule table of "Use advanced scope control": Enabled, include or
 /// exclude, Protocol, Host / IP range, Port and File (Burp's columns).
 fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
-    let (simple, saved) = {
-        let scope = app.shared.scope.lock();
-        (scope.rules().to_vec(), scope.advanced_rules().to_vec())
-    };
+    let saved = app.shared.scope.lock().advanced_rules().to_vec();
     let mut rules = saved.clone();
     let mut remove = None;
     let field = |ui: &mut Ui, text: &mut String, width: f32, hint: &str| {
@@ -166,7 +164,15 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
     ui.data_mut(|d| d.insert_temp(url_id, url));
     // Recompile only on an actual edit: this runs every frame.
     if rules != saved {
-        *app.shared.scope.lock() = net::ScopeRules::with_advanced(simple, rules, true);
+        // The edit was made on `saved`. A rule added meanwhile (an
+        // extension, "Add to scope") must not be overwritten: the edit is
+        // then dropped and made again on the next frame's copy.
+        let mut scope = app.shared.scope.lock();
+        if scope.advanced_rules() != saved.as_slice() || !scope.advanced_mode() {
+            return;
+        }
+        *scope = net::ScopeRules::with_advanced(scope.rules().to_vec(), rules, true);
+        drop(scope);
         webprobe_core::ext_host::scope_changed(&app.shared);
     }
     hint(
@@ -176,10 +182,7 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
 }
 
 fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
-    let (saved, advanced_rules) = {
-        let scope = app.shared.scope.lock();
-        (scope.rules().to_vec(), scope.advanced_rules().to_vec())
-    };
+    let saved = app.shared.scope.lock().rules().to_vec();
     let mut rules = saved.clone();
     let mut remove = None;
     egui::Grid::new("scope_grid")
@@ -248,7 +251,14 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     }
     // Recompile only on an actual edit: this runs every frame.
     if rules != saved {
-        *app.shared.scope.lock() = net::ScopeRules::with_advanced(rules, advanced_rules, false);
+        // As in the advanced editor: never onto a scope that changed
+        // since this frame's copy was taken.
+        let mut scope = app.shared.scope.lock();
+        if scope.rules() != saved.as_slice() || scope.advanced_mode() {
+            return;
+        }
+        *scope = net::ScopeRules::with_advanced(rules, scope.advanced_rules().to_vec(), false);
+        drop(scope);
         webprobe_core::ext_host::scope_changed(&app.shared);
     }
     hint(
