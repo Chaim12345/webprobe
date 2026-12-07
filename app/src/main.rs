@@ -918,6 +918,8 @@ fn main() {
     // Whether a --config-file named http.http2.enable_http2: only then does
     // it override the value a restored project saved.
     let mut http_explicit = false;
+    // `target.scope` of the last --config-file that has one.
+    let mut config_scope: Option<net::ScopeRules> = None;
     // --config-file's client TLS certificates, resolved now (a file that
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
@@ -931,6 +933,9 @@ fn main() {
         http_explicit |= json.pointer("/http/http2/enable_http2").is_some();
         let mut notes = Vec::new();
         burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        if let Some(scope) = burp_config::scope_from_options(&json, &mut notes) {
+            config_scope = Some(scope);
+        }
         for n in notes {
             eprintln!("{f}: {n}");
         }
@@ -994,6 +999,9 @@ fn main() {
             .proxy_port
             .store(listener.port, Ordering::SeqCst);
         webprobe_core::scan_config::apply_http_options(&shared, &http);
+        if let Some(scope) = config_scope.clone() {
+            *shared.scope.lock() = scope;
+        }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
         }
@@ -1224,6 +1232,9 @@ fn main() {
         // setting the project was saved with.
         if http_explicit {
             webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+        }
+        if let Some(scope) = config_scope.clone() {
+            *app.shared.scope.lock() = scope;
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }
