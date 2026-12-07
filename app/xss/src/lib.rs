@@ -322,10 +322,21 @@ fn zw9s_encode(s: &str) -> String {
         .collect()
 }
 
+/// The %xx form as it must leave this crate. Burp encodes the payload for
+/// the insertion point after Zw9s, so its `%` goes out as `%25` and a
+/// server that URL-decodes twice gets the payload back (on the wire:
+/// `%253cscript%253e`, seen from build 52685). WebProbe's query and body
+/// encoder (`encode_query_payload`) passes `%` through, so that second
+/// encoding is applied here; without it the %xx form is only a second
+/// spelling of the raw payload.
+fn zw9s_for_wire(payload: &str) -> String {
+    zw9s_encode(payload).replace('%', "%25")
+}
+
 fn xss_variants(payload: &str) -> Vec<String> {
     vec![
         payload.to_string(),
-        zw9s_encode(payload),
+        zw9s_for_wire(payload),
         format!("\0{payload}"),
     ]
 }
@@ -461,6 +472,55 @@ mod tests {
             )
         };
         assert!(run_xss_check("q", attr_safe).is_none());
+    }
+
+    /// What a query parameter becomes on the server: one URL decoding.
+    fn url_decode(s: &str) -> String {
+        let b = s.as_bytes();
+        let (mut out, mut i) = (Vec::new(), 0);
+        while i < b.len() {
+            let hex = |k: usize| b.get(k).and_then(|c| (*c as char).to_digit(16));
+            match (b[i], hex(i + 1), hex(i + 2)) {
+                (b'%', Some(h), Some(l)) => {
+                    out.push((h * 16 + l) as u8);
+                    i += 3;
+                }
+                (c, _, _) => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn html_escape(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+
+    /// A handler that escapes its input and then URL-decodes it again is
+    /// found through the %xx variant (burp.Zmap / Zw9s mode 1); one that
+    /// only escapes is not reported. The payload is given as this crate
+    /// hands it to an encoder that leaves `%` alone.
+    #[test]
+    fn a_second_url_decoding_after_escaping_is_found() {
+        let page = |v: String| {
+            Some(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>Results for: {v}</p>"
+                )
+                .into_bytes(),
+            )
+        };
+        let decodes_twice = |wire: &str| page(url_decode(&html_escape(&url_decode(wire))));
+        let hit = run_xss_check("seed", decodes_twice).expect("the %xx variant breaks out");
+        assert!(hit.payload.contains("%253cscript%253e"), "{}", hit.payload);
+        let escapes = |wire: &str| page(html_escape(&url_decode(wire)));
+        assert!(run_xss_check("seed", escapes).is_none());
+        assert_eq!(zw9s_for_wire("<a b>"), "%253ca%2520b%253e");
     }
 
     fn at(html: &str) -> u8 {
