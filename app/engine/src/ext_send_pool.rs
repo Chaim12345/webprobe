@@ -259,7 +259,10 @@ mod tests {
         ];
         first.sort_unstable();
         assert_eq!(first, [0, 1]);
-        assert!(started_rx.recv_timeout(Duration::from_millis(150)).is_err());
+        // No timed negative wait: both running jobs are held on their release
+        // channel, so `running` is exactly two here, and a third that started
+        // anyway would show in `peak` below.
+        assert_eq!(running.load(Ordering::SeqCst), 2);
         assert_eq!(pool.workers(), 2);
         for release in &releases {
             release.send(()).unwrap();
