@@ -589,6 +589,9 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
             Ok(shared.oob.take(n, std::time::Duration::from_millis(1500)))
         })?;
         let mut specs = intruder::resolve_specs(&template, kind, &sources)?;
+        webprobe_core::ext_calls::apply_extension_generators(
+            &shared, &request, &template, kind, &sources, &mut specs,
+        )?;
         webprobe_core::ext_calls::apply_extension_processors(
             &shared, &template, &mut specs, &procs,
         )?;

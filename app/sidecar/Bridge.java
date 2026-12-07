@@ -93,12 +93,27 @@ final class Bridge {
                 .on("bambda", a -> Api.obj()
                         .on("importBambda", x -> importBambda(String.valueOf(x[0])))
                         .as(burp.api.montoya.bambda.Bambda.class))
-                .on("ai", a -> Api.obj().on("isEnabled", x -> false).as(burp.api.montoya.ai.Ai.class))
+                // WebProbe has no Burp AI: extensions see it switched off. An
+                // extension that calls prompt() anyway gets the PromptException
+                // its signature declares, not an UnsupportedOperationException.
+                .on("ai", a -> Api.obj()
+                        .on("isEnabled", x -> false)
+                        .on("prompt", x -> Api.obj()
+                                .on("execute", y -> { throw new burp.api.montoya.ai.chat.PromptException("AI is not available in WebProbe"); })
+                                .text("WebProbe Prompt (AI unavailable)")
+                                .as(burp.api.montoya.ai.chat.Prompt.class))
+                        .as(burp.api.montoya.ai.Ai.class))
                 .on("scanner", a -> { Api.Obj o = Api.obj(); Engine.scannerApi(o); return o.as(burp.api.montoya.scanner.Scanner.class); })
                 .on("utilities", a -> Utils.utilities())
-                // WebProbe does not tell the sidecar which project is open:
-                // the name is fixed and the id is new for each session.
-                .on("project", a -> Api.obj().on("name", x -> "WebProbe project").on("id", x -> PROJECT_ID).text("WebProbe project").as(burp.api.montoya.project.Project.class))
+                // The open project's name and id come from WebProbe on every
+                // call (the project can change while an extension runs). If
+                // WebProbe cannot answer, fall back to a fixed name and the
+                // per-session id this sidecar always had.
+                .on("project", a -> Api.obj()
+                        .on("name", x -> projectField("name", "WebProbe project"))
+                        .on("id", x -> projectField("id", PROJECT_ID))
+                        .text("WebProbe project")
+                        .as(burp.api.montoya.project.Project.class))
                 .text("WebProbe MontoyaApi")
                 .as(MontoyaApi.class);
     }
@@ -146,15 +161,35 @@ final class Bridge {
                 .as(burp.api.montoya.bambda.BambdaImportResult.class);
     }
 
+    /** One field of WebProbe's `project.info` answer, or `fallback`. */
+    private static String projectField(String key, String fallback) {
+        try {
+            Object r = Wire.call("project.info", "{}");
+            if (r instanceof java.util.Map<?, ?> m && m.get(key) instanceof String s && !s.isEmpty()) return s;
+        } catch (RuntimeException e) {
+            // an older or absent host: use the fallback
+        }
+        return fallback;
+    }
+
     static BurpSuite burpSuite() {
+        // The name is honest. The numbers have Burp's shape, because BApps
+        // gate on them (#627: Sharpener rejected major 1, minor 0, build 0).
+        // They name the Burp release whose Montoya behaviour WebProbe was
+        // measured against (docs/parity/2026-11-22-real-burp: Burp Community
+        // 2026.11.2): major = year, minor = month number, build = patch.
+        // buildNumber is 17 digits, YYYYMMDD + 9 zeros: Sharpener decodes year,
+        // month and patch from it (BurpVersionNumber), and treats any value outside
+        // 10^16..10^17 as version 0. Real Burp internal
+        // number was not measured.
         Version version = Api.obj()
                 .on("name", a -> "WebProbe")
-                .on("major", a -> "1")
-                .on("minor", a -> "0")
-                .on("build", a -> "0")
-                .on("buildNumber", a -> 0L)
+                .on("major", a -> "2026")
+                .on("minor", a -> "11")
+                .on("build", a -> "2")
+                .on("buildNumber", a -> 20261102000000000L)
                 .on("edition", a -> BurpSuiteEdition.COMMUNITY_EDITION)
-                .text("WebProbe 1.0 (Montoya bridge)")
+                .text("WebProbe (Burp 2026.11.2 Montoya API, Community Edition)")
                 .as(Version.class);
         TaskExecutionEngine engine = Api.obj()
                 .on("getState", a -> taskState)

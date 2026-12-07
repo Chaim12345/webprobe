@@ -49,8 +49,9 @@ impl From<PayloadError> for String {
 }
 
 /// Fetch the payloads of every "Extension-generated" set of an attack on
-/// `request` (Burp asks the generator when the attack starts; it gets the
-/// base value of the first position).
+/// `request` (Burp asks the generator when the attack starts; here it gets
+/// the base value of the first position, and
+/// [`apply_extension_generators`] asks again for the other positions).
 pub fn fill_extension_payloads(
     shared: &Shared,
     request: &str,
@@ -86,6 +87,67 @@ pub fn fill_extension_payloads(
         *payloads = ext
             .generate_payloads(provider, request.as_bytes(), &base)
             .map_err(PayloadError::Extension)?;
+    }
+    Ok(())
+}
+
+/// Give each position its own payloads from an "Extension-generated" set:
+/// `fill_extension_payloads` asks the generator with the first position's
+/// base value, but Burp hands the generator the base value of the position
+/// being filled. Sniper gets one list per position, Pitchfork and Cluster
+/// bomb ask again for set `i` with position `i`'s base. Battering ram puts
+/// one payload in every position, so it keeps the first position's base.
+/// A position whose base equals the first one reuses the first list, so the
+/// extension is only asked again when the answer can differ. Call after
+/// `resolve_specs`, before `apply_extension_processors`.
+pub fn apply_extension_generators(
+    shared: &Shared,
+    request: &str,
+    template: &webprobe_intruder::intruder::Template,
+    kind: webprobe_intruder::intruder::AttackType,
+    sources: &[webprobe_intruder::intruder::PayloadSource],
+    specs: &mut [webprobe_intruder::intruder::SetSpec],
+) -> Result<(), PayloadError> {
+    use webprobe_intruder::intruder::{AttackType, PayloadSource, SetSpec};
+    let bases = template.position_values();
+    if bases.len() < 2 || kind == AttackType::BatteringRam {
+        return Ok(());
+    }
+    let exts = crate::ext_host::active_hooks(shared);
+    let generate = |provider: &str, base: &str| -> Result<Vec<String>, PayloadError> {
+        let ext = exts
+            .iter()
+            .find(|e| {
+                e.ui()
+                    .is_some_and(|u| u.generators.iter().any(|g| g == provider))
+            })
+            .ok_or_else(|| PayloadError::NoGenerator(provider.to_string()))?;
+        ext.generate_payloads(provider, request.as_bytes(), base)
+            .map_err(PayloadError::Extension)
+    };
+    for (i, (source, spec)) in sources.iter().zip(specs.iter_mut()).enumerate() {
+        let PayloadSource::Extension { provider, .. } = source else {
+            continue;
+        };
+        let SetSpec::List(first) = spec else {
+            continue;
+        };
+        if kind == AttackType::Sniper {
+            let mut lists = vec![first.clone()];
+            for base in &bases[1..] {
+                lists.push(if *base == bases[0] {
+                    first.clone()
+                } else {
+                    generate(provider, base)?
+                });
+            }
+            *spec = SetSpec::PerPosition(lists);
+        } else if let Some(base) = bases.get(i)
+            && i > 0
+            && *base != bases[0]
+        {
+            *spec = SetSpec::List(generate(provider, base)?);
+        }
     }
     Ok(())
 }
@@ -210,6 +272,57 @@ static BAMBDA_IMPORTER: std::sync::OnceLock<BambdaImporter> = std::sync::OnceLoc
 /// Register the `bambda.import` importer. The first registration is kept.
 pub fn register_bambda_import(importer: BambdaImporter) {
     let _ = BAMBDA_IMPORTER.set(importer);
+}
+
+/// The open project's file path, as the app last reported it (M4 row 5,
+/// #612). Kept in a tool-state slot (ADR 0002); empty until the app sets it.
+#[derive(Clone, Default)]
+struct OpenProject(std::sync::Arc<webprobe_support::sync::Mutex<String>>);
+
+/// Tell the extension bridge which project file is open. The app calls this
+/// each frame; it only stores when the path changed.
+pub fn set_open_project(shared: &Shared, path: &str) {
+    let slot: OpenProject = shared.tool_state.get_or_insert();
+    let mut held = slot.0.lock();
+    if *held != path {
+        *held = path.to_string();
+    }
+}
+
+/// The name and id Montoya's `project()` reports for a project file: the
+/// file name without its extension, and a UUID derived from the path (stable
+/// while the file stays where it is, not stored in the project file). No
+/// path, or the temporary recovery project, reads as "WebProbe project".
+fn project_identity(path: &str) -> (String, String) {
+    let file = std::path::Path::new(path);
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = if path.is_empty() || stem.is_empty() || stem.starts_with("webprobe-temporary-") {
+        "WebProbe project".to_string()
+    } else {
+        stem
+    };
+    // FNV-1a, 128 bits: no new dependency, and the same value on every run.
+    let mut h: u128 = 0x6c62272e07bb014262b821756295c58d;
+    for b in path.as_bytes() {
+        h ^= u128::from(*b);
+        h = h.wrapping_mul(0x0000000001000000000000000000013b);
+    }
+    // Shape it as a UUID (version 5 layout, RFC 4122 variant).
+    h = (h & !(0xf_u128 << 76)) | (0x5_u128 << 76);
+    h = (h & !(0x3_u128 << 62)) | (0x2_u128 << 62);
+    let hex = format!("{h:032x}");
+    let id = format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    );
+    (name, id)
 }
 
 /// Crawls extensions started with `Scanner.startCrawl`: id to (items found
@@ -770,6 +883,13 @@ pub fn dispatch(
             Some(import) => Ok(json!({"errors": import(args["text"].as_str().unwrap_or_default())})),
             None => Err(CallError::Unsupported(op.to_string())),
         },
+        // Montoya project(): the open project's name and id (row 5, #612).
+        "project.info" => {
+            let slot: OpenProject = shared.tool_state.get_or_insert();
+            let path = slot.0.lock().clone();
+            let (name, id) = project_identity(&path);
+            Ok(json!({"name": name, "id": id}))
+        }
         // burpSuite().exportProjectOptionsAsJson(paths...): the options
         // WebProbe models in Burp's shape (the proxy listener and the
         // HTTP/2 switch), filtered to the named paths.
@@ -1005,6 +1125,45 @@ mod tests {
         assert_eq!(ok["errors"], json!([]));
         let bad = dispatch(&shared, "x", "bambda.import", &json!({"text": "junk"})).unwrap();
         assert_eq!(bad["errors"], json!(["not a bambda: junk"]));
+    }
+
+    #[test]
+    fn project_identity_names_the_file_and_keeps_its_id() {
+        let (name, id) = project_identity("/home/u/work/acme-audit.json");
+        assert_eq!(name, "acme-audit");
+        assert_eq!(id.len(), 36);
+        assert_eq!(id.matches('-').count(), 4);
+        assert_eq!(id.as_bytes()[14], b'5', "version nibble: {id}");
+        assert!(
+            matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
+            "variant: {id}"
+        );
+        assert_eq!(
+            project_identity("/home/u/work/acme-audit.json").1,
+            id,
+            "stable"
+        );
+        assert_ne!(
+            project_identity("/home/u/other/acme-audit.json").1,
+            id,
+            "path decides the id"
+        );
+        assert_eq!(project_identity("").0, "WebProbe project");
+        assert_eq!(
+            project_identity("/tmp/webprobe-temporary-12-34.json").0,
+            "WebProbe project"
+        );
+    }
+
+    #[test]
+    fn project_info_follows_the_open_project() {
+        let shared = Shared::in_memory();
+        let empty = dispatch(&shared, "x", "project.info", &json!({})).unwrap();
+        assert_eq!(empty["name"], "WebProbe project");
+        set_open_project(&shared, "/p/site.json");
+        let open = dispatch(&shared, "x", "project.info", &json!({})).unwrap();
+        assert_eq!(open["name"], "site");
+        assert_eq!(open["id"], project_identity("/p/site.json").1);
     }
 
     use super::*;
