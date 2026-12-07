@@ -5,6 +5,7 @@ pub mod burp_config;
 pub mod crawl;
 pub mod ext_calls;
 pub mod ext_host;
+mod ext_send_pool;
 pub mod host_probe_state;
 pub mod intruder_run;
 pub mod macros;

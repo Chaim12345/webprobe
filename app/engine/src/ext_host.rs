@@ -541,10 +541,22 @@ impl JavaSidecar {
                 Arc::clone(&router),
             );
             webprobe_support::util::spawn_contained("ext_host", move || {
+                // This extension's sends share a bounded pool (#710).
+                let sends = {
+                    let link = link.clone();
+                    crate::ext_send_pool::SendPool::new(
+                        crate::ext_send_pool::EXT_SEND_LIMIT,
+                        move |line| {
+                            if let Some(l) = &link {
+                                (l.event)("info", line);
+                            }
+                        },
+                    )
+                };
                 for line in webprobe_support::util::capped_lines(stdout, MAX_BRIDGE_LINE) {
                     let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
                     match msg.get("type").and_then(|t| t.as_str()) {
-                        Some("send") => serve_send(&msg, link.clone(), back.clone()),
+                        Some("send") => serve_send(&sends, &msg, link.clone(), back.clone()),
                         // Calls a scan check makes are answered on the scan's
                         // thread (`exchange_with`); the rest here.
                         Some("call") if !msg["op"].as_str().unwrap_or("").starts_with("scan-") => {
@@ -608,6 +620,9 @@ impl JavaSidecar {
                         _ => route_reply(&router, &errors, msg, line),
                     }
                 }
+                // EOF: the JVM is gone, so sends still waiting for a slot
+                // have nobody to answer.
+                sends.close();
                 // EOF: waiting callers see the channel close at once.
                 let mut r = router.lock();
                 r.closed = true;
@@ -1097,9 +1112,11 @@ fn serve_call(
     });
 }
 
-/// Answer one `Http.sendRequest` from the bridge on its own thread (the
-/// extension may be waiting inside a handler).
+/// Answer one `Http.sendRequest` from the bridge off the reader thread (the
+/// extension may be waiting inside a handler), on the extension's bounded
+/// send pool: past its limit a send waits for a slot (#710).
 fn serve_send(
+    sends: &crate::ext_send_pool::SendPool,
     msg: &serde_json::Value,
     link: Option<Arc<HostLink>>,
     back: std::sync::mpsc::Sender<String>,
@@ -1115,7 +1132,8 @@ fn serve_send(
         .and_then(|r| webprobe_support::util::b64_decode(r).ok())
         .unwrap_or_default();
     let send_opts = SendOpts::from_wire(msg);
-    webprobe_support::util::spawn_contained("ext_host", move || {
+    let refused = back.clone();
+    let accepted = sends.submit(move || {
         let result = match &link {
             Some(l) => (l.send)(&svc, &raw, Some(&send_opts)),
             None => Err("this extension host has no HTTP sender".into()),
@@ -1128,6 +1146,12 @@ fn serve_send(
         };
         let _ = back.send(reply.to_string());
     });
+    if !accepted {
+        let _ = refused.send(
+            serde_json::json!({"type": "sent", "sid": sid, "error": "the send could not be started"})
+                .to_string(),
+        );
+    }
 }
 
 impl Drop for JavaSidecar {
