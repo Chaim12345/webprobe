@@ -70,6 +70,61 @@ impl KeyStore for InMemoryKeyStore {
     }
 }
 
+/// The running machine's OS keychain: macOS Keychain, Windows Credential
+/// Manager, or the desktop Secret Service on Linux (keyring crate,
+/// licences approved for #690). Exists only with the `keychain` feature;
+/// the default build does not compile the dependency tree at all. Every
+/// failure keeps the trait's contract: reads fall through to "no secret",
+/// and error text never carries secret material.
+#[cfg(feature = "keychain")]
+pub struct OsKeyStore;
+
+#[cfg(feature = "keychain")]
+impl OsKeyStore {
+    fn entry(reference: &str) -> Option<keyring::Entry> {
+        let (service, user) = entry_parts(reference)?;
+        keyring::Entry::new(&service, &user).ok()
+    }
+}
+
+/// Splits a reference into the OS entry's service and user parts:
+/// `keychain:client-cert-key/host` lives at service `webprobe:client-cert-key`,
+/// user `host`. A reference outside the `keychain:` scheme has no entry.
+#[cfg(feature = "keychain")]
+fn entry_parts(reference: &str) -> Option<(String, String)> {
+    let body = reference.strip_prefix("keychain:")?;
+    let (purpose, name) = body.split_once('/')?;
+    if purpose.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((format!("webprobe:{purpose}"), name.to_string()))
+}
+
+#[cfg(feature = "keychain")]
+impl KeyStore for OsKeyStore {
+    fn get(&self, reference: &str) -> Option<String> {
+        Self::entry(reference)?.get_password().ok()
+    }
+
+    fn set(&self, reference: &str, secret: &str) -> Result<(), String> {
+        let entry = Self::entry(reference)
+            .ok_or_else(|| "reference has no OS keychain entry".to_string())?;
+        entry
+            .set_password(secret)
+            .map_err(|e| format!("OS keychain write failed: {e}"))
+    }
+
+    fn delete(&self, reference: &str) -> Result<(), String> {
+        match Self::entry(reference) {
+            None => Ok(()),
+            Some(entry) => match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(format!("OS keychain delete failed: {e}")),
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +155,17 @@ mod tests {
         assert!(key.ends_with("mtls.test"));
         assert!(password.starts_with("keychain:client-cert-p12-password/"));
         assert_ne!(key, password);
+    }
+
+    /// #690: a reference maps to its OS entry's service and user without
+    /// touching a real keychain; other schemes have no entry.
+    #[cfg(feature = "keychain")]
+    #[test]
+    fn a_reference_maps_to_a_service_and_user() {
+        let (service, user) = super::entry_parts("keychain:client-cert-key/mtls.test").unwrap();
+        assert_eq!(service, "webprobe:client-cert-key");
+        assert_eq!(user, "mtls.test");
+        assert!(super::entry_parts("keychain:no-name").is_none());
+        assert!(super::entry_parts("file:key.pem").is_none());
     }
 }

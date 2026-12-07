@@ -13,6 +13,10 @@ workspace = true
 default = []
 # Test builds keep the CA in memory (forwarded by the desktop crate tests).
 test-ca = ["webprobe-support/test-ca"]
+# #690: the desktop's OS-keychain store for client-certificate keys. Off by
+# default and never in the headless binary; without it the in-memory store
+# is used and a restart takes the "supply the key again" path.
+keychain = ["dep:keyring"]
 
 [dependencies]
 webprobe-bcheck = { path = "../bcheck" }
@@ -52,6 +56,9 @@ tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 tracing.workspace = true
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 webpki-roots.workspace = true
+# #690: OS keychain behind the optional `keychain` feature (licences
+# approved for #690; the default build does not compile it).
+keyring = { version = "4", optional = true }
 
 [dev-dependencies]
 webprobe-core = { path = "../core" }

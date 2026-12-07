@@ -13,6 +13,8 @@ workspace = true
 default = []
 # Test builds keep the CA in memory (forwarded by the desktop crate tests).
 test-ca = ["webprobe-support/test-ca", "webprobe-engine/test-ca"]
+# #690: forwards the engine's OS-keychain store (see engine/Cargo.toml).
+keychain = ["webprobe-engine/keychain"]
 
 [dependencies]
 # S-04: resolving a <script src> against its page.
