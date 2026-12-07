@@ -148,6 +148,7 @@ pub(crate) fn finish_item(
     hooked: Option<Vec<u8>>,
 ) -> GroupResult {
     let shown = hooked.unwrap_or_else(|| request.to_vec());
+    let ctx = net::SendContext::capture();
     let protocol = if item.http2 && item.https {
         "HTTP/2"
     } else {
@@ -159,9 +160,9 @@ pub(crate) fn finish_item(
                 resp: Some(resp.clone()),
                 error: None,
             };
-            net::jar_response(shared, &item.host, request, &up);
-            net::session_after(shared, &item.host);
-            net::log_tool_exchange(shared, &item.host, item.port, item.https, &shown, &up);
+            net::jar_response(shared, &ctx, &item.host, request, &up);
+            net::session_after(shared, &ctx, &item.host);
+            net::log_tool_exchange(shared, &ctx, &item.host, item.port, item.https, &shown, &up);
             GroupResult {
                 response: Some(resp),
                 error: None,
@@ -176,9 +177,9 @@ pub(crate) fn finish_item(
                 resp: None,
                 error: Some(e.clone()),
             };
-            net::jar_response(shared, &item.host, request, &up);
-            net::session_after(shared, &item.host);
-            net::log_tool_exchange(shared, &item.host, item.port, item.https, &shown, &up);
+            net::jar_response(shared, &ctx, &item.host, request, &up);
+            net::session_after(shared, &ctx, &item.host);
+            net::log_tool_exchange(shared, &ctx, &item.host, item.port, item.https, &shown, &up);
             GroupResult {
                 response: None,
                 error: Some(e),
@@ -194,8 +195,9 @@ pub(crate) fn finish_item(
 /// Session rules + cookie jar rewrite a request before it goes out;
 /// returns what should be shown in the log when it differs.
 pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
-    let req = net::jar_request(shared, &item.host, item.https, &item.request);
-    let req = net::session_request(shared, item.port, item.https, req)?;
+    let ctx = net::SendContext::capture();
+    let req = net::jar_request(shared, &ctx, &item.host, item.https, &item.request);
+    let req = net::session_request(shared, &ctx, item.port, item.https, req)?;
     let hooked = (req.as_ref() != item.request.as_slice()).then(|| req.to_vec());
     Ok((req.into_owned(), hooked))
 }

@@ -1111,9 +1111,23 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     let mut sink = ProxySink::new(shared, stream, &url);
     LAST_EXCHANGE_REUSABLE.with(|c| c.set(false));
     let up = if use_tls {
-        send_tls_raw_with(shared, &up_host, up_port, &req_out, Some(&mut sink))
+        send_tls_raw_with(
+            shared,
+            &SendContext::capture(),
+            &up_host,
+            up_port,
+            &req_out,
+            Some(&mut sink),
+        )
     } else {
-        send_raw_with(shared, &up_host, up_port, &req_out, Some(&mut sink))
+        send_raw_with(
+            shared,
+            &SendContext::capture(),
+            &up_host,
+            up_port,
+            &req_out,
+            Some(&mut sink),
+        )
     };
     // Freeze the outer exchange's outcome now: hooks, interception and any
     // nested sends on this thread must not change it. (The proxy listener

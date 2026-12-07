@@ -263,12 +263,13 @@ pub fn send_inner(
 }
 
 pub fn send_tls_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstream {
-    send_tls_raw_with(shared, host, port, request, None)
+    send_tls_raw_with(shared, &SendContext::capture(), host, port, request, None)
 }
 
 /// [`send_tls_raw`] with a response sink (see [`send_raw_with`]).
 pub fn send_tls_raw_with(
     shared: &Shared,
+    ctx: &SendContext,
     host: &str,
     port: u16,
     request: &[u8],
@@ -289,8 +290,8 @@ pub fn send_tls_raw_with(
             error: Some("budgeted transport incomplete: TLS unsupported".into()),
         };
     }
-    let request = jar_request(shared, host, true, request);
-    let request = match session_request(shared, port, true, request) {
+    let request = jar_request(shared, ctx, host, true, request);
+    let request = match session_request(shared, ctx, port, true, request) {
         Ok(request) => request,
         Err(error) => {
             return Upstream {
@@ -299,11 +300,11 @@ pub fn send_tls_raw_with(
             };
         }
     };
-    let mut tool_sink = tool_sink(shared, host, port, true, &request);
+    let mut tool_sink = tool_sink(shared, ctx, host, port, true, &request);
     let sent = match (sink, tool_sink.as_mut()) {
-        (Some(s), _) => send_tls_inner(shared, host, port, &request, Some(s)),
-        (None, Some(t)) => send_tls_inner(shared, host, port, &request, Some(t)),
-        (None, None) => send_tls_inner(shared, host, port, &request, None),
+        (Some(s), _) => send_tls_inner(shared, ctx, host, port, &request, Some(s)),
+        (None, Some(t)) => send_tls_inner(shared, ctx, host, port, &request, Some(t)),
+        (None, None) => send_tls_inner(shared, ctx, host, port, &request, None),
     };
     let up = match sent {
         Ok(resp) => Upstream {
@@ -315,9 +316,9 @@ pub fn send_tls_raw_with(
             error: Some(e),
         },
     };
-    jar_response(shared, host, &request, &up);
-    session_after(shared, host);
-    log_tool_exchange(shared, host, port, true, &request, &up);
+    jar_response(shared, ctx, host, &request, &up);
+    session_after(shared, ctx, host);
+    log_tool_exchange(shared, ctx, host, port, true, &request, &up);
     up
 }
 
@@ -352,6 +353,7 @@ pub fn h2_pool_key(
 
 pub fn send_tls_inner(
     shared: &Shared,
+    ctx: &SendContext,
     host: &str,
     port: u16,
     req: &[u8],
@@ -373,14 +375,14 @@ pub fn send_tls_inner(
     } else {
         set_connection(&req, "close")
     };
-    let choice = sender_choice();
+    let choice = ctx_choice(ctx);
     let want_h2 = choice.and_then(|c| c.want_h2);
     // A forced send speaks HTTP/2 on a connection of its own (Http2Choice).
     let force_h2 = choice.is_some_and(|c| c.force_h2);
     // A custom SNI (D-12) needs its own connection, and that connection is
     // not pooled under the host's key afterwards: a pooled connection was
     // negotiated under another name.
-    let custom_sni = super::sni::sni_override().is_some();
+    let custom_sni = ctx.sni.is_some();
     // Capture the effective TLS policy once: the pool key and any fresh
     // connection's TLS config below come from the same snapshot.
     let policy = EffectiveTlsPolicy::capture(shared, host);
@@ -453,11 +455,13 @@ pub fn send_tls_inner(
             let tcp = webprobe_upstream::upstream::connect_tls_target(&config, host, port)?;
             tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
                 .ok();
-            let name =
-                rustls::pki_types::ServerName::try_from(super::sni::effective_server_name(host))
-                    .map_err(|e| format!("invalid upstream TLS name {host}: {e}"))?;
-            let conn = rustls::ClientConnection::new(policy.config_with_sender_choice(), name)
-                .map_err(|e| format!("configure upstream TLS: {e}"))?;
+            let name = rustls::pki_types::ServerName::try_from(
+                super::sni::effective_server_name_with(host, ctx.sni.as_deref()),
+            )
+            .map_err(|e| format!("invalid upstream TLS name {host}: {e}"))?;
+            let conn =
+                rustls::ClientConnection::new(policy.config_with_choice(ctx_choice(ctx)), name)
+                    .map_err(|e| format!("configure upstream TLS: {e}"))?;
             UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
         }
     };
@@ -510,7 +514,7 @@ pub fn send_tls_inner(
                 #[cfg(test)]
                 scanner_send_admission(shared)?;
                 shared.conn.opened.fetch_add(1, Ordering::SeqCst);
-                let fresh = new_tls_conn(&policy, &config, host, port)?;
+                let fresh = new_tls_conn(&policy, &config, ctx, host, port)?;
                 let retried = match fresh {
                     UpstreamConn::Tls(mut tls) => {
                         let _ = tls.conn.complete_io(&mut tls.sock);
@@ -558,6 +562,7 @@ pub fn send_tls_inner(
 pub fn new_tls_conn(
     policy: &EffectiveTlsPolicy,
     config: &webprobe_upstream::upstream::UpstreamConfig,
+    ctx: &SendContext,
     host: &str,
     port: u16,
 ) -> Result<UpstreamConn, NetError> {
@@ -574,12 +579,15 @@ pub fn new_tls_conn(
         .map_err(|e| NetError::Upstream(e.to_string()))?;
     tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
         .ok();
-    let name = rustls::pki_types::ServerName::try_from(super::sni::effective_server_name(host))
-        .map_err(|source| NetError::InvalidTlsName {
-            host: host.to_string(),
-            source,
-        })?;
-    let conn = rustls::ClientConnection::new(policy.config_with_sender_choice(), name)
+    let name = rustls::pki_types::ServerName::try_from(super::sni::effective_server_name_with(
+        host,
+        ctx.sni.as_deref(),
+    ))
+    .map_err(|source| NetError::InvalidTlsName {
+        host: host.to_string(),
+        source,
+    })?;
+    let conn = rustls::ClientConnection::new(policy.config_with_choice(ctx_choice(ctx)), name)
         .map_err(|source| NetError::TlsConfig { source })?;
     Ok(UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(
         conn, tcp,

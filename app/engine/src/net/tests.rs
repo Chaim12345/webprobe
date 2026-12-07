@@ -930,6 +930,7 @@ hi",
     };
     let one = crate::net::send_raw_with(
         &shared,
+        &crate::net::SendContext::capture(),
         "127.0.0.1",
         port,
         b"GET /ws HTTP/1.1
@@ -1012,6 +1013,7 @@ fn switching_protocols_streams_the_head_to_a_stream_sink() {
     };
     let one = crate::net::send_raw_with(
         &shared,
+        &crate::net::SendContext::capture(),
         "127.0.0.1",
         port,
         b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",

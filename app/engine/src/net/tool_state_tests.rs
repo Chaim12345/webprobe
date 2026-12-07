@@ -97,6 +97,7 @@ fn tool_log_ignores_untagged_threads_and_handles_missing_responses() {
     let shared = Shared::new();
     log_tool_exchange(
         &shared,
+        &SendContext::capture(),
         "h",
         80,
         false,
@@ -107,6 +108,7 @@ fn tool_log_ignores_untagged_threads_and_handles_missing_responses() {
     let _t = tool_scope("Sequencer");
     log_tool_exchange(
         &shared,
+        &SendContext::capture(),
         "h",
         8080,
         true,
@@ -136,7 +138,15 @@ fn tool_log_is_a_ring_and_truncates_stored_messages() {
         r.resize(TOOL_LOG_MESSAGE_MAX + 1000, b'a');
         r
     };
-    log_tool_exchange(&shared, "h", 80, false, req, &up(Some(&big)));
+    log_tool_exchange(
+        &shared,
+        &SendContext::capture(),
+        "h",
+        80,
+        false,
+        req,
+        &up(Some(&big)),
+    );
     {
         let log = shared.tool_log.lock();
         assert_eq!(log[0].resp_len, big.len(), "length is the real size");
@@ -150,7 +160,15 @@ fn tool_log_is_a_ring_and_truncates_stored_messages() {
     }
     for i in 0..TOOL_LOG_MAX + 10 {
         let path = format!("GET /{i} HTTP/1.1\r\n\r\n");
-        log_tool_exchange(&shared, "h", 80, false, path.as_bytes(), &up(None));
+        log_tool_exchange(
+            &shared,
+            &SendContext::capture(),
+            "h",
+            80,
+            false,
+            path.as_bytes(),
+            &up(None),
+        );
     }
     let log = shared.tool_log.lock();
     assert_eq!(log.len(), TOOL_LOG_MAX);
@@ -161,17 +179,53 @@ fn tool_log_is_a_ring_and_truncates_stored_messages() {
     );
 }
 
+/// AR-04 explicit passing: an exchange logged with an explicit context
+/// is attributed to that context's tool, not the calling thread's scope
+/// (and logs at all when the thread itself is untagged).
+#[test]
+fn log_tool_exchange_uses_the_explicit_context_not_the_thread() {
+    let shared = Shared::in_memory();
+    let req = b"GET / HTTP/1.1\r\n\r\n";
+    {
+        let _t = tool_scope("Intruder");
+        let mut ctx = SendContext::capture();
+        ctx.tool = Some("Scanner");
+        log_tool_exchange(&shared, &ctx, "h", 80, false, req, &up(None));
+    }
+    {
+        let mut ctx = SendContext::capture();
+        ctx.tool = Some("Intruder");
+        log_tool_exchange(&shared, &ctx, "h", 80, false, req, &up(None));
+    }
+    let log = shared.tool_log.lock();
+    assert_eq!(log.len(), 2);
+    assert_eq!(
+        log[0].tool, "Scanner",
+        "explicit context wins on a tagged thread"
+    );
+    assert_eq!(
+        log[1].tool, "Intruder",
+        "explicit context logs with no thread tool"
+    );
+}
+
 #[test]
 fn tool_sink_is_off_for_proxy_repeater_and_untagged_threads() {
     let shared = Shared::new();
     let req = b"GET /s HTTP/1.1\r\n\r\n";
-    assert!(tool_sink(&shared, "h", 80, false, req).is_none(), "no tool");
+    assert!(
+        tool_sink(&shared, &SendContext::capture(), "h", 80, false, req).is_none(),
+        "no tool"
+    );
     for tool in ["Proxy", "Repeater"] {
         let _t = tool_scope(tool);
-        assert!(tool_sink(&shared, "h", 80, false, req).is_none(), "{tool}");
+        assert!(
+            tool_sink(&shared, &SendContext::capture(), "h", 80, false, req).is_none(),
+            "{tool}"
+        );
     }
     let _t = tool_scope("Intruder");
-    assert!(tool_sink(&shared, "h", 80, false, req).is_some());
+    assert!(tool_sink(&shared, &SendContext::capture(), "h", 80, false, req).is_some());
 }
 
 #[test]
@@ -179,15 +233,22 @@ fn jar_and_session_hooks_pass_through_without_a_tool() {
     let shared = Shared::new();
     let req = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n";
     assert!(matches!(
-        jar_request(&shared, "h", false, req),
+        jar_request(&shared, &SendContext::capture(), "h", false, req),
         std::borrow::Cow::Borrowed(_)
     ));
-    let same = session_request(&shared, 80, false, std::borrow::Cow::Borrowed(&req[..]))
-        .expect("no tool scope: passthrough cannot fail");
+    let same = session_request(
+        &shared,
+        &SendContext::capture(),
+        80,
+        false,
+        std::borrow::Cow::Borrowed(&req[..]),
+    )
+    .expect("no tool scope: passthrough cannot fail");
     assert_eq!(&same[..], &req[..]);
-    session_after(&shared, "h");
+    session_after(&shared, &SendContext::capture(), "h");
     jar_response(
         &shared,
+        &SendContext::capture(),
         "h",
         req,
         &up(Some(b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\n\r\n")),
@@ -199,7 +260,7 @@ fn jar_and_session_hooks_pass_through_without_a_tool() {
     // With a tool but an empty jar the request is also untouched.
     let _t = tool_scope("Scanner");
     assert!(matches!(
-        jar_request(&shared, "h", false, req),
+        jar_request(&shared, &SendContext::capture(), "h", false, req),
         std::borrow::Cow::Borrowed(_)
     ));
 }
@@ -208,7 +269,15 @@ fn jar_and_session_hooks_pass_through_without_a_tool() {
 fn tool_sink_buffers_normal_responses_without_logging() {
     let shared = Shared::new();
     let _t = tool_scope("Scanner");
-    let mut sink = tool_sink(&shared, "h", 80, false, b"GET /s HTTP/1.1\r\n\r\n").unwrap();
+    let mut sink = tool_sink(
+        &shared,
+        &SendContext::capture(),
+        "h",
+        80,
+        false,
+        b"GET /s HTTP/1.1\r\n\r\n",
+    )
+    .unwrap();
     let normal = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\n";
     assert!(matches!(sink.head(normal), BodyMode::Buffer));
     assert!(shared.tool_log.lock().is_empty());

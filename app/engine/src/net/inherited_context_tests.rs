@@ -102,7 +102,9 @@ fn inherited_net_old_cancel_new_owner_reset_blocks_plain_tls_helpers_and_macro()
             assert!(send_from(&sh, "127.0.0.1", port, raw, None).resp.is_none());
             assert!(send_inner(&sh, "127.0.0.1", port, raw, None).is_err());
             assert!(send_tls_raw(&sh, "127.0.0.1", port, raw).resp.is_none());
-            assert!(send_tls_inner(&sh, "127.0.0.1", port, raw, None).is_err());
+            assert!(
+                send_tls_inner(&sh, &SendContext::capture(), "127.0.0.1", port, raw, None).is_err()
+            );
             let steps = run_macro_text(
                 &sh,
                 &format!("GET /macro HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),

@@ -48,9 +48,12 @@ pub fn sni_name_ok(name: &str) -> bool {
 
 /// The TLS server name for a connection to `host`: the thread's SNI
 /// override when Burp would use it, else the host.
-pub fn effective_server_name(host: &str) -> String {
-    sni_override()
-        .filter(|s| sni_name_ok(s))
+/// The TLS server name for `host` under an explicit SNI override
+/// (AR-04: the send cores pass their captured context instead of
+/// reading the thread-local; a `None` override means the connect host).
+pub fn effective_server_name_with(host: &str, sni: Option<&str>) -> String {
+    sni.filter(|s| sni_name_ok(s))
+        .map(str::to_string)
         .unwrap_or_else(|| host.to_string())
 }
 
@@ -183,8 +186,16 @@ mod tests {
         for bad in ["", ".a.b", "a.b.", "-a", "a-", "a b", "a:443", "ü.test"] {
             assert!(!sni_name_ok(bad), "{bad}");
         }
-        // A name Burp would not send falls back to the connect host.
-        let _sni = sni_scope("bad name");
-        assert_eq!(effective_server_name("localhost"), "localhost");
+        // A name Burp would not send falls back to the connect host; a
+        // valid explicit override (from a captured context) wins.
+        assert_eq!(
+            effective_server_name_with("localhost", Some("bad name")),
+            "localhost"
+        );
+        assert_eq!(
+            effective_server_name_with("localhost", Some("sni.oast.test")),
+            "sni.oast.test"
+        );
+        assert_eq!(effective_server_name_with("localhost", None), "localhost");
     }
 }

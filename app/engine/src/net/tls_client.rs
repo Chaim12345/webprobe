@@ -235,7 +235,16 @@ impl EffectiveTlsPolicy {
     /// The captured config with the sender's protocol choice (a Repeater
     /// ALPN pin) applied, mirroring `tls_client_config`.
     pub fn config_with_sender_choice(&self) -> std::sync::Arc<rustls::ClientConfig> {
-        match sender_choice().and_then(|c| c.want_h2) {
+        self.config_with_choice(sender_choice())
+    }
+
+    /// [`config_with_sender_choice`](EffectiveTlsPolicy::config_with_sender_choice)
+    /// for an explicit choice from a send context (AR-04).
+    pub fn config_with_choice(
+        &self,
+        choice: Option<crate::net::Http2Choice>,
+    ) -> std::sync::Arc<rustls::ClientConfig> {
+        match choice.and_then(|c| c.want_h2) {
             Some(h2) => {
                 let mut c = (*self.config).clone();
                 c.alpn_protocols = vec![if h2 {
