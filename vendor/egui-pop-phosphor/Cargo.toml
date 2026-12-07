@@ -27,20 +27,6 @@ fill = []
 subset = ["thin", "light", "regular", "bold", "fill"]
 
 [dev-dependencies]
-eframe = "0.37"
+# For standalone development (examples/tests live in the upstream repo).
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
 
-[[example]]
-name = "multiple_variants"
-required-features = ["thin", "light", "regular", "bold", "fill"]
-
-[[example]]
-name = "subset"
-required-features = ["subset"]
-
-[[test]]
-name = "subset"
-required-features = ["subset"]
-
-[[test]]
-name = "multi_variant"
-required-features = ["subset"]

@@ -3,13 +3,15 @@
 > **This is `egui-pop-phosphor`, a maintained fork of
 > [egui-phosphor](https://github.com/amPerl/egui-phosphor) by Romet Tagobert
 > and its contributors, published only to provide a release for egui 0.37.**
+> WebProbe vendors this fork with the egui dependency bumped to 0.38 (see
+> CHANGELOG "Unreleased"); drop the vendor copy once upstream releases.
 > It carries upstream's pending update
 > ([amPerl/egui-phosphor#49](https://github.com/amPerl/egui-phosphor/pull/49))
 > and nothing else. All credit goes to upstream's authors and to the
 > [Phosphor Icons](https://phosphoricons.com/) project
 > ([source](https://github.com/phosphor-icons/core)) for the icons, whose MIT
 > licence ships as `LICENSE-PHOSPHOR`.
-> This fork will be retired once upstream releases for egui 0.37: switch
+> This fork will be retired once upstream releases for egui 0.38: switch
 > back to `egui-phosphor` then.
 >
 > The library keeps its name, so code still uses `egui_phosphor::…`. Depend

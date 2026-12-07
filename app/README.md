@@ -10,7 +10,7 @@ Extensions.
 |---|---|
 | `core/` | `webprobe-core`: the engine, with no GUI dependency (proxy, TLS MITM, HTTP/2, scanner and checks, Intruder runner, session handling, project files, reports, Collaborator, extensions, headless engines) |
 | `core/src/bin/webprobe-headless.rs` | `webprobe-headless`: `proxy` (records traffic, live passive audit, saves a project) and `scan` (audits URLs, prints JSON issues, writes HTML/XML reports) |
-| `src/` | the desktop app (egui 0.37) on top of the engine |
+| `src/` | the desktop app (egui 0.38) on top of the engine |
 | `extensions/` | extension catalogue and example extensions (see `docs/extensions.md`) |
 | `sidecar/` | JVM bridge that runs Burp Montoya `.jar` extensions (one source per API area, run with Java's multi-file source launcher) |
 | `docs/` | `extensions.md` (extension API v1), `collaborator-private-server.md` |

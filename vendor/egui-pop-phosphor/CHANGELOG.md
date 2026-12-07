@@ -1,5 +1,10 @@
 # egui-phosphor changelog
 
+## Unreleased (WebProbe vendored)
+
+- egui dependency (and eframe dev-dependency) bumped 0.37 → 0.38 for
+  WebProbe's egui 0.38 upgrade; no API changes were needed.
+
 ## 0.15.0 (egui-pop-phosphor) - unreleased
 
 - Published as `egui-pop-phosphor`, a fork of egui-phosphor, until upstream
