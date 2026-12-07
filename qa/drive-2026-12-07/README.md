@@ -22,7 +22,7 @@ only: no Burp instance was used, so #613's Burp-side re-run is still open.
 |---|---|---|
 | Proxy match-and-replace, end to end | **Driven.** Request rule `x=1`→`x=999` (Request body direction) verified in the upstream capture; response rule replaced `eD0xJnk9Mg==` with `cmVzcG9uc2UtcnVsZS13b3JrZWQ=` (base64 of `response-rule-worked`) in the returned body. | `24` directions, `25` rule filled, `25b` upstream capture, `28` response rule |
 | Intruder attack types | All four **executed** end to end and verified at the origin. Sniper: 3 payloads (CSV export). Pitchfork (2 positions, sets [7,8]×[20,30]): upstream `x=7&y=20`, `x=8&y=30`. Cluster Bomb (same sets): cartesian `x=7/8&y=20/30` all four received. Battering Ram (set [7,8] into both positions): `x=7&y=7`, `x=8&y=8`. (#681, follow-up drive.) | `03`, `03b`–`03e`, `06`, `06b` CSV, `06c` upstream captures; `40`–`42` + upstream bins for Pitchfork/Cluster/Battering |
-| Intruder payload types | Simple list **executed** (Sniper). Runtime file **executed** in a second attack (file `/tmp/payloads.txt` → upstream `x=7/8/9&y=2`). Dropdown also offers Custom iterator, Character substitution, Case modification, Recursive grep (not executed) and Illegal Unicode (shown disabled). | `05`, `33` dropdown, `34` finished, `34b`–`34d` upstream |
+| Intruder payload types | All **executed** end to end and verified at the origin (Sniper, one position): Simple list; Runtime file (`x=7/8/9&y=2`); Custom iterator list [7,8] → `x=7`, `x=8`; Character substitution on `a1` (a→4…) → `x=a1`, `x=41`; Case modification on `aB` (all forms) → `x=aB`, `x=AB`, `x=ab`, `x=Ab`; Illegal Unicode (`*`→encodings of `/`) → `x=%2f`, `x=%c0%af` (the dropdown entry is selectable despite grey styling); Recursive grep (initial `5`, extract item `"body_len": ([0-9]+)`, stop-on-duplicate) → `x=5`, extracted `7`, `x=7`, walk stops on duplicate. (#682, follow-up drive.) | `05`, `33` dropdown, `34` finished, `34b`–`34d` upstream; `43`–`47` + upstream bins for the five types above |
 | Intruder positions / Resource pool / Settings | Position §1§ added via text selection + "Add position"; Resource pool panel (concurrency 10, delay) and Settings/Grep-Match panel opened. | `04`, `07`, `08` |
 | Send to Intruder from Proxy history | **Driven** via row context menu (Ctrl+I also advertised). | `01`, `02`, `11` |
 | Target Issues subtab | **Driven.** Passive scan had raised "Unencrypted communications" (Low/Certain, 127.0.0.1); severity/confidence filters, Group by, Columns, Report/Clear issues present. | `30` |
@@ -56,8 +56,9 @@ not-a-bug.)
 ## Not covered by this drive
 
 - Burp side of every comparison (see #613 — needs a licensed Burp on this tip).
-- Intruder execution of the Custom iterator, Character substitution, Case
-  modification and Recursive grep payload types (listed only; #682).
+- Intruder payload types beyond the seven in the dropdown's default list
+  (Numbers, Dates, Character blocks, Bit flipper, Username generator, ECB
+  shuffler, Copy-other-payload, Collaborator, Extension-generated).
 - Sequencer live capture, Collaborator polling, and audit execution of a
   loaded BCheck.
 - Dashboard, Discover, Logger and Proxy settings were already scored in
