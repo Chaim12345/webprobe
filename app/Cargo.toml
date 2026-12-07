@@ -17,7 +17,7 @@ webprobe-browser = { path = "browser" }
 webprobe-core = { path = "core" }
 webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit", "inspection"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
 egui_glow = "0.38"
 # egui 0.38 only bundles its emoji fonts (NotoEmoji, emoji-icon-font) behind
 # this feature; 0.29 always did, and glyphs such as U+2699 come from them.
@@ -50,7 +50,7 @@ path = "src/bin/webprobe-headless.rs"
 [features]
 # The egui-mcp UI-automation socket is opt-in (QA/CI): `--features mcp`.
 default = []
-mcp = ["dep:egui-mcp-client", "dep:tokio"]
+mcp = ["dep:egui-mcp-client", "dep:tokio", "eframe/inspection"]
 # `cargo test --features test-ca` keeps every test CA in memory, core
 # integration binaries included (see scripts/ci.sh and tests/ca_isolation.rs).
 test-ca = ["webprobe-core/test-ca"]
