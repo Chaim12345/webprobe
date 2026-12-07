@@ -875,9 +875,11 @@ pub fn g11_hpp_match(c: &G11Context) -> bool {
     // Attribute hits only count on URL-bearing attributes: a parameter
     // pair in a URL is what client-side navigation reads.
     match c {
-        G11Context::Attr { attr, .. } => {
-            matches!(attr.as_str(), "href" | "src" | "action" | "formaction")
-        }
+        // A form's target is form action hijacking's position, not this
+        // family's: Burp 52685 reports a value stored into `<form action>`
+        // as form action hijacking only, and whichever family hits first
+        // here keeps the others from being reported.
+        G11Context::Attr { attr, .. } => matches!(attr.as_str(), "href" | "src"),
         G11Context::JsText | G11Context::Head => true,
         _ => false,
     }
