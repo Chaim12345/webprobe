@@ -17,7 +17,7 @@ webprobe-browser = { path = "browser" }
 webprobe-core = { path = "core" }
 webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit", "inspection"] }
 egui_glow = "0.38"
 # egui 0.38 only bundles its emoji fonts (NotoEmoji, emoji-icon-font) behind
 # this feature; 0.29 always did, and glyphs such as U+2699 come from them.
