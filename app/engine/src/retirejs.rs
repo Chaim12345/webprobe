@@ -312,16 +312,41 @@ fn from_burp_jar() -> Option<Result<Repository, RepositoryError>> {
     repository_in_jar(&jar)
 }
 
+/// Largest repository read from a jar (Burp's is about half a megabyte).
+const MAX_JAR_REPOSITORY_BYTES: usize = 16 << 20;
+const JAR_REPOSITORY: &str = "resources/RetireJS/retirejs_repository.json";
+
+/// None when the jar has no repository entry (or there is no such jar). A
+/// jar that cannot be read, an entry over the limit, text that is not
+/// UTF-8 and a repository that does not parse are errors: the check must
+/// not look "not configured" when the file is there and broken.
 fn repository_in_jar(jar: &std::path::Path) -> Option<Result<Repository, RepositoryError>> {
-    let bytes = crate::scan_library::jar_json(jar, "resources/RetireJS/", "retirejs_repository")?;
-    let parsed = Repository::parse(&String::from_utf8_lossy(&bytes), BTreeSet::new());
-    Some(parsed.map_err(|e| RepositoryError::InFile {
-        path: format!(
-            "{}!resources/RetireJS/retirejs_repository.json",
-            jar.display()
-        ),
-        source: Box::new(e),
-    }))
+    if !jar.is_file() {
+        return None;
+    }
+    let at = || format!("{}!{JAR_REPOSITORY}", jar.display());
+    let unreadable = |reason: String| RepositoryError::Unreadable { path: at(), reason };
+    let bytes = match crate::scan_library::jar_entry(jar, JAR_REPOSITORY, MAX_JAR_REPOSITORY_BYTES)
+    {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(unreadable(e.to_string()))),
+    };
+    if bytes.len() > MAX_JAR_REPOSITORY_BYTES {
+        return Some(Err(unreadable(format!(
+            "larger than {MAX_JAR_REPOSITORY_BYTES} bytes"
+        ))));
+    }
+    let json = match String::from_utf8(bytes) {
+        Ok(json) => json,
+        Err(_) => return Some(Err(unreadable("not UTF-8".to_string()))),
+    };
+    Some(
+        Repository::parse(&json, BTreeSet::new()).map_err(|e| RepositoryError::InFile {
+            path: at(),
+            source: Box::new(e),
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -617,6 +642,24 @@ mod tests {
         }
         let other = jar_with("resources/Other/x.json", b"{}");
         assert!(repository_in_jar(&other).is_none());
+        // A file that is there and broken is an error, not "not configured".
+        let not_utf8 = jar_with(entry, b"{\"a\": \"\xff\"}");
+        assert!(matches!(
+            repository_in_jar(&not_utf8),
+            Some(Err(RepositoryError::Unreadable { .. }))
+        ));
+        let not_a_zip = std::env::temp_dir().join(format!(
+            "webprobe-retire-{}-{}.jar",
+            std::process::id(),
+            webprobe_support::util::rnd_id(8)
+        ));
+        std::fs::write(&not_a_zip, b"this is not a zip archive at all").unwrap();
+        assert!(matches!(
+            repository_in_jar(&not_a_zip),
+            Some(Err(RepositoryError::Unreadable { .. }))
+        ));
+        let _ = std::fs::remove_file(not_utf8);
+        let _ = std::fs::remove_file(not_a_zip);
         for made in [good, bad, other] {
             let _ = std::fs::remove_file(made);
         }

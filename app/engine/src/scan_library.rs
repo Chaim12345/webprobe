@@ -461,6 +461,39 @@ fn le32(b: &[u8], at: usize) -> Option<u64> {
 /// central directory and only those entries (stored or deflated). Zip64
 /// archives are not supported (burpsuite.jar is a plain zip).
 fn jar_files(jar: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, ResourceError> {
+    jar_read(
+        jar,
+        |name| {
+            name.strip_prefix(prefix)
+                .filter(|rest| !rest.contains('/'))
+                .and_then(|rest| rest.strip_suffix(".json"))
+                .map(str::to_string)
+        },
+        MAX_CONFIG_BYTES,
+    )
+}
+
+/// One entry of a jar by its full name, at most `max` bytes unpacked. None
+/// when the jar has no such entry; an unreadable or malformed jar is an
+/// error, not an absence. An entry over the limit comes back as an error
+/// text in place of its bytes, as for [`jar_files`].
+pub(crate) fn jar_entry(
+    jar: &Path,
+    entry: &str,
+    max: usize,
+) -> Result<Option<Vec<u8>>, ResourceError> {
+    let found = jar_read(jar, |name| (name == entry).then(|| entry.to_string()), max)?;
+    Ok(found.into_iter().next().map(|(_, bytes)| bytes))
+}
+
+/// The entries of a jar (zip) that `wanted_as` names, each read up to `max`
+/// bytes: reads the central directory and only those entries (stored or
+/// deflated).
+fn jar_read(
+    jar: &Path,
+    wanted_as: impl Fn(&str) -> Option<String>,
+    max: usize,
+) -> Result<Vec<(String, Vec<u8>)>, ResourceError> {
     let path = || jar.display().to_string();
     let io = |source: std::io::Error| ResourceError::Io {
         path: path(),
@@ -514,19 +547,16 @@ fn jar_files(jar: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, Resourc
         };
         let name = String::from_utf8_lossy(cd.get(at + 46..at + 46 + nlen).unwrap_or_default())
             .into_owned();
-        if let Some(rest) = name.strip_prefix(prefix)
-            && !rest.contains('/')
-            && let Some(stem) = rest.strip_suffix(".json")
-        {
-            wanted.push((stem.to_string(), method, csize, usize_, loff));
+        if let Some(stem) = wanted_as(&name) {
+            wanted.push((stem, method, csize, usize_, loff));
         }
         at += 46 + nlen + xlen + clen;
     }
     let mut out = Vec::new();
     for (stem, method, csize, usize_, loff) in wanted {
         let read = |f: &mut std::fs::File| -> Result<Vec<u8>, String> {
-            if csize > MAX_CONFIG_BYTES as u64 * 4 || usize_ > MAX_CONFIG_BYTES as u64 {
-                return Ok(vec![b' '; MAX_CONFIG_BYTES + 1]);
+            if csize > max as u64 * 4 || usize_ > max as u64 {
+                return Ok(vec![b' '; max + 1]);
             }
             f.seek(SeekFrom::Start(loff)).map_err(|e| e.to_string())?;
             let mut lh = [0u8; 30];
@@ -544,7 +574,7 @@ fn jar_files(jar: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, Resourc
                 8 => {
                     let mut o = Vec::new();
                     flate2::read::DeflateDecoder::new(&data[..])
-                        .take(MAX_CONFIG_BYTES as u64 + 1)
+                        .take(max as u64 + 1)
                         .read_to_end(&mut o)
                         .map_err(|e| e.to_string())?;
                     Ok(o)
@@ -558,16 +588,6 @@ fn jar_files(jar: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, Resourc
         }
     }
     Ok(out)
-}
-
-/// One `<stem>.json` directly under `prefix` in a jar, or None when the jar
-/// cannot be read or has no such entry.
-pub(crate) fn jar_json(jar: &Path, prefix: &str, stem: &str) -> Option<Vec<u8>> {
-    jar_files(jar, prefix)
-        .ok()?
-        .into_iter()
-        .find(|(name, _)| name == stem)
-        .map(|(_, bytes)| bytes)
 }
 
 // ---------------------------------------------------------------- issue selection
