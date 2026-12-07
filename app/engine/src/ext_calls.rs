@@ -476,6 +476,29 @@ enum SendError {
     NoResponse(String),
 }
 
+/// What to tell the user about a send's response timeout, if anything: it
+/// does not bound an HTTP/2 exchange. A send that failed carries no protocol
+/// (the sender labels it HTTP/1.1), so there the mode asked for decides: a
+/// forced HTTP/2 send was HTTP/2, and one that only offered HTTP/2 may have
+/// been (#715 item 4).
+fn timeout_notice(opts: &SendOpts, up: &crate::net::Upstream) -> Option<&'static str> {
+    const NOT_APPLIED: &str = "Extension sendRequest: responseTimeout is not applied to HTTP/2 sends (the connection's own read deadlines govern)";
+    const MAYBE: &str = "Extension sendRequest: the send failed after offering HTTP/2; if HTTP/2 was agreed, responseTimeout was not applied to it";
+    // Zero is no timeout, as in the sender.
+    opts.timeout_ms.filter(|ms| *ms > 0)?;
+    if up.protocol.starts_with("HTTP/2") {
+        return Some(NOT_APPLIED);
+    }
+    if up.resp.is_some() {
+        return None;
+    }
+    match opts.mode {
+        Some(m) if m.force_h2 => Some(NOT_APPLIED),
+        Some(m) if m.want_h2 == Some(true) => Some(MAYBE),
+        _ => None,
+    }
+}
+
 /// Send one extension request honoring the send options passed with it
 /// (`ext_host::SendOpts`): HTTP mode and SNI as scopes, the response timeout
 /// on an explicit send context (HTTP/1 only), redirects followed per mode
@@ -503,8 +526,8 @@ fn send_with_opts(
         } else {
             crate::net::send_raw_with(shared, &ctx, &svc_cur.host, svc_cur.port, &body, None)
         };
-        if opts.timeout_ms.is_some() && up.protocol.starts_with("HTTP/2") {
-            shared.log("Extension sendRequest: responseTimeout is not applied to HTTP/2 sends (the connection's own read deadlines govern)");
+        if let Some(line) = timeout_notice(&opts, &up) {
+            shared.log(line);
         }
         let resp = up.resp.ok_or_else(|| {
             SendError::NoResponse(up.error.unwrap_or_else(|| "no response".to_string()))
@@ -2357,6 +2380,59 @@ mod response_timeout_tests {
         );
         let full = send_with_opts(&shared, &svc, req.as_bytes(), Some(&opts(None))).unwrap();
         assert!(String::from_utf8_lossy(&full).ends_with("ok"));
+    }
+
+    /// #715 item 4: the notice follows the protocol of the answer, and for a
+    /// send that failed (no protocol known) the mode that was asked for.
+    #[test]
+    fn timeout_notice_covers_failed_http2_sends() {
+        let mode = |want: Option<bool>, force: bool| crate::net::Http2Choice {
+            want_h2: want,
+            strip_connection: false,
+            force_h2: force,
+        };
+        let with = |timeout_ms, mode| SendOpts {
+            timeout_ms,
+            mode,
+            ..SendOpts::default()
+        };
+        let answered = |protocol: &'static str| crate::net::Upstream {
+            resp: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+            protocol,
+            ..crate::net::Upstream::default()
+        };
+        let failed = crate::net::Upstream {
+            error: Some("connect: refused".into()),
+            ..crate::net::Upstream::default()
+        };
+        let timed = Some(300);
+        assert!(timeout_notice(&with(None, Some(mode(Some(true), true))), &failed).is_none());
+        assert!(timeout_notice(&with(Some(0), Some(mode(Some(true), true))), &failed).is_none());
+        assert!(timeout_notice(&with(timed, None), &answered("HTTP/1.1")).is_none());
+        assert!(
+            timeout_notice(&with(timed, None), &answered("HTTP/2"))
+                .unwrap()
+                .contains("is not applied")
+        );
+        assert!(
+            timeout_notice(
+                &with(timed, None),
+                &answered(crate::net::HTTP2_WITHOUT_ALPN)
+            )
+            .is_some()
+        );
+        assert!(timeout_notice(&with(timed, None), &failed).is_none());
+        assert!(timeout_notice(&with(timed, Some(mode(Some(false), false))), &failed).is_none());
+        assert!(
+            timeout_notice(&with(timed, Some(mode(Some(true), true))), &failed)
+                .unwrap()
+                .contains("is not applied")
+        );
+        assert!(
+            timeout_notice(&with(timed, Some(mode(Some(true), false))), &failed)
+                .unwrap()
+                .contains("if HTTP/2 was agreed")
+        );
     }
 
     /// #717: a body with no length and no chunking that stalls past the
