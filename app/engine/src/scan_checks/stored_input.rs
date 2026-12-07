@@ -678,6 +678,74 @@ impl PairCtx {
 /// only when the retrieving item happens to be audited after the storing
 /// one; a page audited first is never asked again.
 pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
+    // A token was placed once, while its item was audited, and everything
+    // the audit sent after it went into the same store. A page that shows
+    // only its newest entries (a "latest comments" box, the first page of a
+    // paginated list) has lost the token by the end of the batch. So each
+    // token's own request is sent once more before the pages are asked
+    // again. Burp audits items side by side and meets tokens while they are
+    // fresh; WebProbe audits one item at a time, hence this step. Nothing
+    // new is sent: the same bytes as before, once per point.
+    //
+    // Putting every token back and then looking once would fail on the same
+    // short lists when many items store. While it is affordable, the pages
+    // are asked after each storing item instead.
+    let injections = shared.stored.injections();
+    let pages = shared
+        .stored
+        .items()
+        .iter()
+        .filter(|item| retrievable(item))
+        .count();
+    let mut storing: Vec<usize> = injections.iter().map(|(item, _)| *item).collect();
+    storing.dedup();
+    let replant = |of: Option<usize>| {
+        for (item, request) in &injections {
+            if shared.scan.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            if of.is_some_and(|only| only != *item) {
+                continue;
+            }
+            if let Some(item) = shared.stored.item(*item) {
+                let _ = send_one(shared, item.https, &item.host, item.port, request);
+                bump_progress(shared);
+            }
+        }
+    };
+    // Nothing to put back (no injection exchange was kept), or no page to
+    // look at: the pages are asked once, as before, and nothing is re-sent.
+    if storing.is_empty() || pages == 0 {
+        sweep_once(shared, collect_gen);
+        return;
+    }
+    if storing.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
+        for item in storing {
+            if shared.scan.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            replant(Some(item));
+            sweep_once(shared, collect_gen);
+        }
+    } else {
+        replant(None);
+        sweep_once(shared, collect_gen);
+    }
+}
+
+/// Most page requests [`sweep_retrievals`] spends on asking after each
+/// storing item (storing items times pages); past it the pages are asked
+/// once, after every token is back.
+const SWEEP_ROUND_BUDGET: usize = 2000;
+
+fn retrievable(item: &webprobe_stored::stored::Item) -> bool {
+    let method = item.req.split_whitespace().next().unwrap_or("");
+    method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD")
+}
+
+/// Every GET or HEAD item requested once and searched for the tokens of
+/// the other items' points.
+fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
     let report = {
         let slot = crate::scan_config::shared_config(shared);
         let config = slot.lock();
@@ -690,8 +758,7 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
         if shared.scan.stop.load(Ordering::SeqCst) {
             break;
         }
-        let method = item.req.split_whitespace().next().unwrap_or("");
-        if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+        if !retrievable(&item) {
             continue;
         }
         let request = item.req.as_bytes();
