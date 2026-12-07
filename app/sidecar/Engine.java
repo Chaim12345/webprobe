@@ -164,6 +164,14 @@ final class Engine {
                 .as(burp.api.montoya.websocket.extension.ExtensionWebSocketCreation.class);
     }
 
+    /** The proxy listener's port, or 0 when WebProbe's proxy is not running. */
+    static int proxyPort() {
+        try {
+            Object r = Wire.call("ws.proxy-port", null);
+            return r instanceof Number n ? n.intValue() : (r != null && !"null".equals(String.valueOf(r)) ? Integer.parseInt(String.valueOf(r).trim()) : 0);
+        } catch (Throwable t) { return 0; }
+    }
+
     /** WebSockets.createWebSocket: a WebSocket the extension owns. The
      *  sidecar connects by itself with the JDK client, so the connection
      *  does not go through WebProbe's upstream proxy settings and is not
@@ -224,7 +232,13 @@ final class Engine {
                 return null;
             }
         };
-        var builder = java.net.http.HttpClient.newHttpClient().newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10));
+        // Through WebProbe's proxy listener when it runs, so the socket is
+        // in WebSockets history and its messages reach handlers and the
+        // intercept; WebProbe's upstream proxy settings apply there.
+        var client = java.net.http.HttpClient.newBuilder();
+        int proxyPort = proxyPort();
+        if (proxyPort > 0) client.proxy(java.net.ProxySelector.of(new java.net.InetSocketAddress("127.0.0.1", proxyPort)));
+        var builder = client.build().newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10));
         if (upgrade != null) {
             for (var h : upgrade.headers()) {
                 // The JDK refuses the handshake headers it owns; those are skipped.
@@ -236,7 +250,13 @@ final class Engine {
         catch (Exception e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             var status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED;
-            if (cause instanceof java.net.http.WebSocketHandshakeException) status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE;
+            if (cause instanceof java.net.http.WebSocketHandshakeException he) {
+                status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE;
+                // Through the proxy, a 502 to 504 is the proxy failing to
+                // reach the server: the connection failed, not an answer.
+                int code = he.getResponse().statusCode();
+                if (proxyPort > 0 && (code == 502 || code == 503 || code == 504)) status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED;
+            }
             for (Throwable t = cause; t != null; t = t.getCause())
                 if (t instanceof java.net.UnknownHostException || t instanceof java.nio.channels.UnresolvedAddressException) status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST;
             return wsCreation(status, null);

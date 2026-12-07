@@ -2067,6 +2067,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// M3 (#626): with the proxy running, createWebSocket goes through the
+    /// proxy listener: the echoed messages are in WebSockets history in both
+    /// directions, as the proxy relayed them.
+    #[test]
+    fn montoya_create_websocket_goes_through_the_proxy() {
+        let Some(dir) = stage_extension("CreateWebSocketExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        shared
+            .listen
+            .proxy_port
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        while !shared
+            .listen
+            .running
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("websocket extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("createWebSocket regression passed")),
+            "createWebSocket checks did not finish: {log:#?}"
+        );
+        let rows: Vec<(String, String, Vec<u8>)> = shared.ws.history.with_rows(|rows| {
+            rows.iter()
+                .filter(|r| r.direction != "handshake")
+                .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
+                .collect()
+        });
+        for want in [
+            ("client -> server", "text", b"ping".to_vec()),
+            ("server -> client", "text", b"ping".to_vec()),
+            ("client -> server", "binary", vec![0, 0xff, 7]),
+            ("server -> client", "binary", vec![0, 0xff, 7]),
+        ] {
+            assert!(
+                rows.iter()
+                    .any(|r| (r.0.as_str(), r.1.as_str(), r.2.clone()) == want),
+                "WebSockets history lacks {want:?}: {rows:#?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// #34: the sidecar's start and exchange failures are typed and read as
     /// they always did.
     #[test]
