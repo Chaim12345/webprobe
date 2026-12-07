@@ -377,7 +377,11 @@ pub fn strip_private_keys(pem: &str) -> String {
         out.push_str(line);
         out.push('\n');
     }
-    if escaped { out.replace('\n', "\\n") } else { out }
+    if escaped {
+        out.replace('\n', "\\n")
+    } else {
+        out
+    }
 }
 
 /// Largest key or certificate file read when a project opens.
@@ -422,8 +426,12 @@ pub fn load_client_certificates(
         if (!key_pem.is_empty() || has_private_key(&cert_pem)) && !embed_keys {
             out.legacy_embedded += 1;
         }
+        // #698 b: material re-read from a path the project named is marked,
+        // so a save never re-embeds it.
+        let mut from_path = false;
         if key_pem.is_empty() && !c.key_path.is_empty() {
             key_pem = read_saved_pem(&c.key_path).unwrap_or_default();
+            from_path = !key_pem.is_empty();
         } else if key_pem.is_empty() && !has_private_key(&cert_pem) && !c.cert_path.is_empty() {
             // The key was in the certificate file: that file is the source
             // again, and the rule is what it was before the save.
@@ -431,6 +439,7 @@ pub fn load_client_certificates(
                 && has_private_key(&text)
             {
                 cert_pem = text;
+                from_path = true;
             }
         }
         if webprobe_support::tls::client_identity(&cert_pem, &key_pem).is_err() {
@@ -444,6 +453,7 @@ pub fn load_client_certificates(
             key_pem,
             cert_path: c.cert_path.clone(),
             key_path: c.key_path.clone(),
+            key_from_project_path: from_path,
         });
     }
     out
@@ -2878,8 +2888,7 @@ mod tests {
         // A combined certificate-plus-key text counts as key material.
         data.proxy.client_certificates[0].certificate_pem = format!(
             "{}{}",
-            data.proxy.client_certificates[0].certificate_pem,
-            key_pem
+            data.proxy.client_certificates[0].certificate_pem, key_pem
         );
         assert!(snapshot_holds_client_keys(&data));
     }
@@ -2902,11 +2911,7 @@ mod tests {
             // A key file that moved.
             ProjectClientCertificate {
                 host: "moved.test".into(),
-                certificate_pem: shared
-                    .mitm
-                    .client_certificate("client2")
-                    .unwrap()
-                    .0,
+                certificate_pem: shared.mitm.client_certificate("client2").unwrap().0,
                 key_path: "/definitely/not/there/key.pem".into(),
                 ..Default::default()
             },
@@ -2918,6 +2923,55 @@ mod tests {
         let notes = notes_for_client_cert_load(&load);
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert_eq!(notes, client_certificate_notes(&data));
+    }
+
+    /// #698 b: a key re-read from a path the project file named is marked,
+    /// so a save can refuse to re-embed it. A key that was already in the
+    /// project file (legacy cleartext) is not marked: re-saving it adds
+    /// nothing the file did not hold.
+    #[test]
+    fn keys_read_from_project_named_paths_are_marked() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "wp-698b-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_file = dir.join("client.key");
+        std::fs::write(&key_file, &key_pem).unwrap();
+        let load = load_client_certificates(
+            &[
+                ProjectClientCertificate {
+                    host: "named.test".into(),
+                    certificate_pem: cert_pem.clone(),
+                    key_path: key_file.to_str().unwrap().into(),
+                    ..Default::default()
+                },
+                ProjectClientCertificate {
+                    host: "legacy.test".into(),
+                    certificate_pem: shared.mitm.client_certificate("client2").unwrap().0,
+                    key_pem,
+                    ..Default::default()
+                },
+                ProjectClientCertificate {
+                    host: "missing.test".into(),
+                    certificate_pem: shared.mitm.client_certificate("client3").unwrap().0,
+                    key_path: "/definitely/not/there/key.pem".into(),
+                    ..Default::default()
+                },
+            ],
+            true,
+        );
+        assert!(load.rules[0].key_from_project_path);
+        assert!(!load.rules[1].key_from_project_path);
+        // Nothing was read: no material to mark.
+        assert!(!load.rules[2].key_from_project_path);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Advanced scope rules and the mode survive a save and a load, reach

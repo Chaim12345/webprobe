@@ -350,24 +350,32 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .client_certs
             .lock()
             .iter()
-            .map(|r| project::ProjectClientCertificate {
-                host: r.host_pattern.clone(),
-                // A certificate file may carry the key too: without the
-                // opt-in the saved text has no private key block, and the
-                // path brings the key back.
-                certificate_pem: if embed_client_keys {
-                    r.cert_pem.clone()
-                } else {
-                    project::strip_private_keys(&r.cert_pem)
-                },
-                // The key is saved only when the project opts in (#571).
-                key_pem: if embed_client_keys {
-                    r.key_pem.clone()
-                } else {
-                    String::new()
-                },
-                cert_path: r.cert_path.clone(),
-                key_path: r.key_path.clone(),
+            .map(|r| {
+                // #698 b: a key re-read from a path the project named is
+                // never re-embedded; the saved entry keeps the path and
+                // the key loads again on the machine that has the file.
+                // Fail closed: only material from outside a project file
+                // is embedded.
+                let embed = embed_client_keys && !r.key_from_project_path;
+                project::ProjectClientCertificate {
+                    host: r.host_pattern.clone(),
+                    // A certificate file may carry the key too: without the
+                    // opt-in the saved text has no private key block, and the
+                    // path brings the key back.
+                    certificate_pem: if embed {
+                        r.cert_pem.clone()
+                    } else {
+                        project::strip_private_keys(&r.cert_pem)
+                    },
+                    // The key is saved only when the project opts in (#571).
+                    key_pem: if embed {
+                        r.key_pem.clone()
+                    } else {
+                        String::new()
+                    },
+                    cert_path: r.cert_path.clone(),
+                    key_path: r.key_path.clone(),
+                }
             })
             .collect(),
         embed_client_keys,

@@ -1870,6 +1870,7 @@ mod save_restore_tests {
             key_pem: key_pem.clone(),
             cert_path: "/somewhere/client.pem".into(),
             key_path: key_path.clone(),
+            key_from_project_path: false,
         }];
 
         // Default: no key in the saved text, the paths are there.
@@ -1922,6 +1923,74 @@ mod save_restore_tests {
         let mut loaded = crate::App::new(net::Shared::in_memory());
         apply_project(&mut loaded, &old, true);
         assert_eq!(loaded.shared.egress.client_certs.lock()[0].key_pem, key_pem);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #698 b: opening someone else's project and saving it again must not
+    /// copy a local key file into the saved project. A key re-read from a
+    /// path the project named is never re-embedded, opt-in or not; the
+    /// saved entry keeps the path, so the key loads again on the machine
+    /// that has the file. A key the project itself carried round-trips.
+    #[test]
+    fn a_project_named_key_file_is_not_reembedded_on_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-698b-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let key_file = dir.join("client.key");
+        std::fs::write(&key_file, &key_pem).unwrap();
+        let key_path = key_file.to_str().unwrap().to_string();
+
+        // The incoming project: one entry naming the local key file, one
+        // carrying its own key, opt-in on.
+        let mut data = project_snapshot(&mut app);
+        data.proxy.embed_client_keys = true;
+        data.proxy.client_certificates = vec![
+            project::ProjectClientCertificate {
+                host: "named.test".into(),
+                certificate_pem: cert_pem.clone(),
+                key_pem: String::new(),
+                cert_path: String::new(),
+                key_path: key_path.clone(),
+            },
+            project::ProjectClientCertificate {
+                host: "own.test".into(),
+                certificate_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                cert_path: String::new(),
+                key_path: String::new(),
+            },
+        ];
+        let mut opened = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut opened, &data, true);
+        assert_eq!(
+            opened.shared.egress.client_certs.lock()[0].key_pem,
+            key_pem,
+            "the named file is read on open"
+        );
+
+        // Saving the opened project embeds nothing the file named.
+        let saved = project_snapshot(&mut opened);
+        assert!(saved.proxy.embed_client_keys);
+        let named = &saved.proxy.client_certificates[0];
+        assert!(
+            named.key_pem.is_empty(),
+            "a project-named key file was embedded"
+        );
+        assert!(!project::has_private_key(&named.certificate_pem));
+        assert_eq!(named.key_path, key_path);
+        let own = &saved.proxy.client_certificates[1];
+        assert_eq!(
+            own.key_pem, key_pem,
+            "the project's own key must round-trip"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2007,6 +2076,7 @@ mod save_restore_tests {
             key_pem: key_pem.clone(),
             cert_path: cert_path.into(),
             key_path: key_path.into(),
+            key_from_project_path: false,
         };
         {
             let mut rules = app.shared.egress.client_certs.lock();

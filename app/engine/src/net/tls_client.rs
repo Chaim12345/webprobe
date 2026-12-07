@@ -16,6 +16,13 @@ pub struct ClientCertRule {
     pub cert_path: String,
     /// The separate key file, when there was one.
     pub key_path: String,
+    /// #698 b: the key material was re-read from a path a project file
+    /// named. A save never re-embeds it, opt-in or not: the path in a
+    /// project file is someone else's choice of a local file, and the
+    /// saved copy is the path either way. Only material a rule was built
+    /// from outside a project file (a file the user picked, `--config-
+    /// file`, a legacy embedded key) may be embedded.
+    pub key_from_project_path: bool,
 }
 
 /// Why a client certificate could not be taken from the files named.
@@ -192,6 +199,7 @@ impl ClientCertRule {
                 key_pem,
                 cert_path: absolute_path(cert_path_trimmed)?,
                 key_path: String::new(),
+                key_from_project_path: false,
             });
         }
         let read = |path: &str| {
@@ -215,6 +223,7 @@ impl ClientCertRule {
             key_pem,
             cert_path: absolute_path(cert_path)?,
             key_path: absolute_path(key_path)?,
+            key_from_project_path: false,
         })
     }
 
@@ -423,6 +432,7 @@ mod tests {
             key_pem: key.into(),
             cert_path: cert_path.into(),
             key_path: key_path.into(),
+            key_from_project_path: false,
         };
         // Keyless entries are not kept: nothing to lose.
         assert!(!rule("", "", "").key_has_no_way_back());
@@ -442,19 +452,31 @@ mod tests {
     /// key path.
     #[test]
     fn a_dropped_project_cert_entry_is_noted_without_key_material() {
-        let rule = |host: &str, cert: &str, key: &str, cert_path: &str, key_path: &str| {
-            ClientCertRule {
+        let rule =
+            |host: &str, cert: &str, key: &str, cert_path: &str, key_path: &str| ClientCertRule {
                 host_pattern: host.into(),
                 cert_pem: cert.into(),
                 key_pem: key.into(),
                 cert_path: cert_path.into(),
                 key_path: key_path.into(),
-            }
-        };
-        let config = vec![rule("h.test", "CERT", "CONFIGKEY", "/c/cert.pem", "/c/key.pem")];
+                key_from_project_path: false,
+            };
+        let config = vec![rule(
+            "h.test",
+            "CERT",
+            "CONFIGKEY",
+            "/c/cert.pem",
+            "/c/key.pem",
+        )];
         let project = vec![
             rule("h.test", "CERT", "PROJECTKEY", "/p/cert.pem", "/p/key.pem"),
-            rule("other.test", "CERT2", "KEEPKEY", "/p2/cert.pem", "/p2/key.pem"),
+            rule(
+                "other.test",
+                "CERT2",
+                "KEEPKEY",
+                "/p2/cert.pem",
+                "/p2/key.pem",
+            ),
         ];
         let (merged, notes) = ClientCertRule::merge_config_rules(&config, &project);
         assert_eq!(merged.len(), 2);
