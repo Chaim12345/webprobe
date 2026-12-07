@@ -41,7 +41,9 @@ Verdicts:
   handler throws on the bridge's unsupported
   InterceptedRequest/InterceptedResponse.listenerInterface before its
   rule engine (extension Errors pane evidence), so its rules transform
-  nothing (#880).
+  nothing (#880). That failure was observed manually in a QA-lane
+  session: drive_reshaper checks registration and the window only and
+  does not automate a rule run.
 
 Known limits and CI posture:
 
