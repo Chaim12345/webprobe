@@ -1947,3 +1947,38 @@ re-derivation against the engine tree is required and was not completed.
 Burp types WebProbe *actually emits*, with what matching semantics, per
 type; per-issue correctness remains UNVERIFIED / accuracy unmeasured
 (#609); Instinct tracking says emission coverage 172 + 11 excluded.
+
+---
+
+## #508 per-item evidence + commit references (lead session, verified 2026-12-07, repo `origin/parity/2026-11-17`)
+
+Correction: §5.4 **T. Project round-trip** saying "#508 PARTIAL; no
+round-trip test was run" is stale; this session ran the full `webprobe`
+app suite (253 + 10 passed, 2 ignored), `webprobe-engine` `project::`
+(46 passed), `arch-gate` ok, and closed **#508** with the field checklist
+below. Closure comment:
+https://github.com/Chaim12345/webprobe/issues/508#issuecomment-7477418620
+
+Checklist from issue #508, one row per original unchecked item:
+
+| # | Checklist item | Fixed by (commit / PR) | Code evidence on current tip | Verification |
+|---|---|---|---|---|
+| 1 | Repeater per-tab `< >` history saved empty; Burp keeps it | `7bcfa0eb` (PR #511 merged as `cd363591`); request/response body bytes `276c5fb3`, `48ab2e45` (PR #541); restore not leaking + binary `b61ae710` (PR #537); per-entry `request_body` fallback `or_else` in `app/src/project_io.rs` | `ProjectRepeater.history`, `hist_pos`; `ProjectRepeaterHistory{request, response, response_b64, status, request_body_b64}`; restore `history`, `hist_pos: r.history.len()` (live editable item after saved entries, per `RepTab` docs); live position restored; `encode_request_body`/`encode_response`; `remember_saved_request_body` | full app suite; project round trip; `qa` + session checks |
+| 2 | Repeater options: Update Content-Length, Follow redirections, "and the rest"; check Burp; verify persistence | `7bcfa0eb` (`repeater_options` save + restore incl. settings-only; defaults restored when absent); `4912f3b6` (project saved when only a setting changed, PR #528); Burp-parity enumeration Savant + live checks | `app.rops.update_cl`, `app.rops.follow`, `app.rops.process_cookies` saved `project::ProjectRepeaterOptions{update_cl, follow, process_cookies}`; restore lines ~1019-1029; Content-Length command `update_content_length` + per-request CL recalc; which Burp-only per-tab options beyond these three is unverified per Burp diff, but original checklist's WebProbe-persistence question is answered for what WebProbe has | full app suite |
+| 3 | Intruder: attack results never saved (`results: Vec::new()`); Extension payload set saves last fetched payloads | `7bcfa0eb` (results saved/restored `RunState::restored`); `52046b29` (restore saved rows from plain rows); `b61ae710` (dropped Intruder rows + captured bytes); **Extension payloads `6ad8130c`** (`payloads` last-fetched list); payload type persistence `77f2b7f1`+`add57063` (PR #502, intruder payload types + attack settings `#503`); per-source type `PayloadSource::Extension { provider, payloads }` + serde; saved `sources` in `ProjectIntruder` + restored `app.intr.sets`/`app.intr.sources` | `project::ProjectIntruderResult{...}` + `results`; restore `RunState::restored(template, attack, target, settings, rows)`; `payload_sets` + `sources`; `run_settings` | full app suite; `project::` 46 passed |
+| 4 | Logger row `source` restored empty | `7bcfa0eb` (source + `hist_id` + which tool + proxy-mirror); restore `source` non-empty else `e.tool.to_ascii_lowercase()` | `ProjectLoggerEntry.source`, `hist_id`, `https`, `note`, `highlight`, `mime`, `req_len`, `resp_len`; restore `source`, `hist_id`, tool; logger filter saved `logger_filter` | full app suite |
+| 5 | Not audited: Proxy history filter | `6ad8130c` (display filters saved/restored) | `project::ProjectHistoryFilter` + `history_filter` saved + `apply_history_filter(app.hist.filter, data.history_filter)`; `history_filter_to_project`; fields incl text, tool, status, mime, scope, content, regex, hidden ext, etc. per serde | full app suite |
+| 6 | Not audited: Target site map filter | `6ad8130c` | `project::ProjectSiteFilter{text, in_scope_only, hide_unrequested}` + `site_filter` saved; restore `app.target.site_filter.*`; hide-unrequested + in-scope + text | full app suite |
+| 7 | Not audited: Organizer view state | `6ad8130c` (Organizer view saved) + `9a5d9aef` (organizer tab; clear stale) + `93ef1fce` (merge PR #532 `fix/issue-508-view-state`); items `7bcfa0eb`+ organizer ops; collections `82517975`, `2c346f16`, `359b1395`, `409198bd`; collections persisted in `organizer_collections` | `project::ProjectOrganizerView{collection, selected, search, tab}` + `organizer_view` saved `app/src/project_io.rs` + restored; `organizer.items` + `organizer_collections`; collections Move/Copy/Highlight/Delete saved; project-file round trip in `project::` tests incl `9a5d9aef` | full app suite; project tests |
+| 8 | Not audited: Comparer view state | `6ad8130c` (Comparer view saved) + `9a5d9aef` (clear stale comparer) + `93ef1fce` | `project::ProjectComparerView{sel1, sel2, sync, unit, hex, bytes, window_open}` saved `comparer_view`; `restore_comparer_view`; `sync`, `hex`, `unit`, `sel1/2`, `window_open`, `bytes`, rebuilds `result`+window; `scroll` reset, not saved | full app suite; my Comparer live checks |
+| 9 | Not audited: Decoder steps (`steps: Vec::new()`) | `7bcfa0eb` (stages + hex view saved/restored) | `ProjectDecoderStep{input, output, hex}` chain rebuild `project_io`; `app.decoder.chain`; restored `app.decoder.input` + `steps` | full app suite; my session reading + tests |
+| 10 | Older projects load match&replace rules as header rules; no notice to set type again | **`77f2b7f1` + `add57063` (PR #502): save match&replace rule types**; `7bcfa0eb` (legacy restore log); `MrRule.scope` serde default + `ProjectRule.scope` `skip_serializing_if empty`; restore `legacy_rules` count + log | `apply_engine_settings`; log `"{n} match and replace rule(s) from an older project were restored as header rules; set their scope again"`; `ProjectRule::to_rule` fallback to side-default when scope names the other side; `scope: String::is_empty` for older files | full app suite; `arch-gate` |
+
+Not separately verified per type in this session (not on original checklist,
+original says stop at Repeater / those items unchecked): Collaborator
+interactions kept session-server-side on purpose; Burp comparison per
+checklist item vs live Burp rendering except Comparer; Burp's exact
+"and the rest" per-tab Repeater options beyond the three WebProbe has;
+whether any field inside Organizer/Comparer `view` structs is incomplete
+against live Burp per field (Savant + live checks partially cover). No
+fields renamed. Build skew irrelevant; these are WebProbe commits.
