@@ -182,6 +182,12 @@ pub fn set_listeners(shared: &Arc<Shared>, specs: Vec<ListenerSpec>) -> Result<(
 /// The extra listeners' configuration, for editing and re-applying with
 /// `set_listeners`.
 pub fn listener_specs(shared: &Arc<Shared>) -> Vec<ListenerSpec> {
+    listener_specs_of(shared)
+}
+
+/// [`listener_specs`] for a plain `&Shared` (the settings snapshot
+/// captures listeners without an `Arc` at hand).
+pub fn listener_specs_of(shared: &Shared) -> Vec<ListenerSpec> {
     shared
         .listen
         .all

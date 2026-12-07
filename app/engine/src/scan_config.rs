@@ -112,7 +112,7 @@ pub fn shared_config(
 
 /// Version of [`SettingsSnapshot`]'s shape. Bump when a field is added or
 /// repurposed; project files keep their own format version.
-pub const SETTINGS_SNAPSHOT_VERSION: u32 = 1;
+pub const SETTINGS_SNAPSHOT_VERSION: u32 = 2;
 
 /// AR-03 (F5), first slice: the settings a project save persists, captured
 /// as one value. `scan` is cloned under the `shared_config` lock and the
@@ -132,6 +132,9 @@ pub struct SettingsSnapshot {
     pub concurrency: usize,
     /// Live passive audit on/off.
     pub live_audit_enabled: bool,
+    /// Extra proxy listeners (the primary listener is the live socket
+    /// itself, restored from its own saved port).
+    pub listeners: Vec<crate::net::ListenerSpec>,
 }
 
 /// Capture the current settings snapshot from `shared`.
@@ -145,6 +148,7 @@ pub fn settings_snapshot(shared: &crate::net::Shared) -> SettingsSnapshot {
         extra_checks: shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
         concurrency: shared.scan_cfg.concurrency(),
         live_audit_enabled: shared.scan_cfg.enabled.load(Ordering::SeqCst),
+        listeners: crate::net::listener_specs_of(shared),
     }
 }
 
@@ -550,6 +554,11 @@ mod concurrency_setting_tests {
         assert_eq!(snapshot.speed, 2);
         assert_eq!(snapshot.concurrency, 5);
         assert!(snapshot.live_audit_enabled);
+        assert_eq!(
+            snapshot.listeners,
+            crate::net::listener_specs_of(&shared),
+            "snapshot carries the extra listeners the project save persists"
+        );
     }
 
     #[test]

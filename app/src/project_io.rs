@@ -299,7 +299,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     locked_scanner.library = crate::scan_library_ui::project_entries(app);
     locked_scanner.library_selection = app.dash.scan_lib.launch.clone();
     let locked_proxy = project::ProjectProxy {
-        listeners: net::listener_specs(&app.shared)
+        listeners: settings
+            .listeners
             .into_iter()
             .map(|l| project::ProjectListener {
                 bind: l.bind,
