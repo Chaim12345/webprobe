@@ -517,7 +517,10 @@ mod tests {
         let id = parked(&shared, TaskState::Queued);
         pause(&shared, id);
         assert_eq!(state_of(&shared, id), Some(TaskState::Paused));
-        assert!(claim_next(&shared).is_none(), "a paused task is not claimed");
+        assert!(
+            claim_next(&shared).is_none(),
+            "a paused task is not claimed"
+        );
         assert_eq!(state_of(&shared, id), Some(TaskState::Paused));
         // Back in the queue, it is claimed once and marked running with it.
         resume(&shared, id);
@@ -557,14 +560,16 @@ mod tests {
         let open = parked(&shared, TaskState::Queued);
         cancel(&shared, open);
         assert_eq!(state_of(&shared, open), Some(TaskState::Cancelled));
-        assert!(shared
-            .tasks
-            .lock()
-            .iter()
-            .find(|t| t.id == open)
-            .unwrap()
-            .finished
-            .is_some());
+        assert!(
+            shared
+                .tasks
+                .lock()
+                .iter()
+                .find(|t| t.id == open)
+                .unwrap()
+                .finished
+                .is_some()
+        );
     }
 
     /// Cancelling a running task stops it: the item in flight is not
