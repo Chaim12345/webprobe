@@ -765,7 +765,8 @@ final class Engine {
      *  anything else is refused) and the ranges of addRequest(request,
      *  ranges) restrict the insertion points attacked.
      *  requestCount counts audited items, not probe requests;
-     *  insertionPointCount is the points attacked; errorCount is always 0;
+     *  insertionPointCount is the points attacked; errorCount is the probe
+     *  requests that got no response (connect, TLS, timeout, reset);
      *  issues() lists the scanner issues on the hosts added. */
     @SuppressWarnings("unchecked")
     static Object startAudit(Object configuration) {
@@ -814,9 +815,7 @@ final class Engine {
                 .on("addRequest", add::apply)
                 .on("addRequestResponse", add::apply)
                 .on("requestCount", a -> (int) Wire.num(status.get().get("requests")))
-                // WebProbe's scan does not count failed probe requests, so
-                // there is no number to report (not planned, see the doc).
-                .on("errorCount", a -> 0)
+                .on("errorCount", a -> (int) Wire.num(status.get().get("errors")))
                 .on("insertionPointCount", a -> (int) Wire.num(status.get().get("points")))
                 .on("issues", a -> {
                     List<AuditIssue> out = new ArrayList<>();
