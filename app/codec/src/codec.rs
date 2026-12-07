@@ -1018,11 +1018,11 @@ mod tests {
         assert_eq!(ended, vec![false]);
         // The sink's idle limit applies: the stream ends incomplete.
         let (out, ended) = read(Some(50), Some(200));
-        assert_eq!(out.unwrap(), false);
+        assert!(!out.unwrap());
         assert_eq!(ended, vec![false]);
         // No send timeout: unchanged, the stream ends incomplete.
         let (out, ended) = read(None, Some(200));
-        assert_eq!(out.unwrap(), false);
+        assert!(!out.unwrap());
         assert_eq!(ended, vec![false]);
     }
 
