@@ -1256,7 +1256,9 @@ mod tests {
         );
         let back = scope_from_options(&out, &mut Vec::new()).unwrap();
         assert!(back.rules() == scope.rules());
-        // A literal that matches anywhere and a hand-written regex have no Burp form.
+        // A literal that matches anywhere and a hand-written regex have no
+        // Burp form, and any enabled unexportable rule fails the export
+        // closed (#768): no scope section at all, not one missing the rules.
         let own = crate::net::ScopeRules::new(vec![
             crate::net::ScopeRule::include("shop.test", false),
             crate::net::ScopeRule::include("^https://x\\.test/(a|b)", true),
@@ -1264,15 +1266,19 @@ mod tests {
         ]);
         let mut out = json!({});
         add_scope_options(&mut out, &own);
-        assert_eq!(
-            out["target"]["scope"]["include"],
-            json!([{"enabled": true, "include_subdomains": false, "prefix": "https://y.test/"}])
+        assert!(
+            out.pointer("/target/scope").is_none(),
+            "an unexportable include omits the whole section: {out}"
         );
+        let notes = scope_export_notes(&own);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes.iter().all(|n| n.contains("the include rule")), "{notes:?}");
     }
 
     /// #768: a literal exclude that is a URL start is exported as a prefix,
-    /// which excludes less in Burp, and the export says so; includes, rules
-    /// read from a Burp prefix and advanced scope give no note.
+    /// which excludes less in Burp, and the export says so; includes and
+    /// rules read from a Burp prefix give no note. (An enabled rule with no
+    /// Burp form at all fails the export closed instead: the test below.)
     #[test]
     fn an_anchored_literal_exclude_is_noted_at_export() {
         use crate::net::{ScopeRule, ScopeRules};
@@ -1285,7 +1291,6 @@ mod tests {
         let scope: ScopeRules = vec![
             literal(true, "https://a.test/"),
             literal(false, "https://a.test/logout"),
-            literal(false, "/admin"),
         ]
         .into();
         let notes = scope_export_notes(&scope);
@@ -1316,7 +1321,10 @@ mod tests {
             is_regex,
         };
         // A literal that is not a URL start, and a hand-written regex.
-        for bad in [rule(true, false, "/admin", false), rule(true, false, "admin|logout", true)] {
+        for bad in [
+            rule(true, false, "/admin", false),
+            rule(true, false, "admin|logout", true),
+        ] {
             let scope: ScopeRules = vec![rule(true, true, "https://a.test/", false), bad].into();
             let mut out = json!({});
             add_scope_options(&mut out, &scope);
