@@ -238,6 +238,20 @@ pub fn crawl_expanding(
     shared: &Arc<Shared>,
     start_url: &str,
 ) -> (Vec<HistEntry>, BTreeSet<String>) {
+    crawl_expanding_with(shared, start_url, true)
+}
+
+/// [`crawl_expanding`] with the robots.txt and sitemap.xml requests under the
+/// caller's control. With `extras` false neither is fetched and their
+/// locations are not queued: a run with several start URLs on one origin
+/// fetches them with the first crawl only, and does not queue every sitemap
+/// location again for each later start URL (#763). The locations the first
+/// crawl queued are subject to that crawl's limits.
+pub fn crawl_expanding_with(
+    shared: &Arc<Shared>,
+    start_url: &str,
+    extras: bool,
+) -> (Vec<HistEntry>, BTreeSet<String>) {
     let (https, rest) = if let Some(r) = start_url.strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = start_url.strip_prefix("http://") {
@@ -278,8 +292,8 @@ pub fn crawl_expanding(
     let mut expanded: BTreeSet<String> = BTreeSet::new();
     // request_robots_txt / request_sitemap
     let extras: Vec<&str> = [
-        ("/robots.txt", limits.robots),
-        ("/sitemap.xml", limits.sitemap),
+        ("/robots.txt", extras && limits.robots),
+        ("/sitemap.xml", extras && limits.sitemap),
     ]
     .into_iter()
     .filter(|(_, on)| *on)
@@ -483,6 +497,56 @@ mod tests {
             !expanded.contains(&id("/a")),
             "/a was fetched at the depth limit, its links were not followed: {expanded:?}"
         );
+    }
+
+    /// #763: the robots.txt and sitemap.xml requests are made by the crawl
+    /// that asks for them, and not by one that is told to leave them out
+    /// (the later start URLs of one origin in a run).
+    #[test]
+    fn crawl_can_leave_out_robots_and_sitemap() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let paths = Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+        let log = paths.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                log.lock().push(path);
+                let body = "end";
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let shared = Shared::new();
+        {
+            let cfg_slot = crate::scan_config::shared_config(&shared);
+            let mut c = cfg_slot.lock();
+            c.crawl = crate::scan_config::CrawlLimits {
+                max_depth: 1,
+                max_locations: 100,
+                robots: true,
+                sitemap: true,
+                ..Default::default()
+            };
+        }
+        let url = format!("http://127.0.0.1:{port}/");
+        let count = |want: &str| paths.lock().iter().filter(|p| *p == want).count();
+        crawl_expanding_with(&shared, &url, true);
+        assert_eq!((count("/robots.txt"), count("/sitemap.xml")), (1, 1));
+        crawl_expanding_with(&shared, &url, false);
+        assert_eq!(
+            (count("/robots.txt"), count("/sitemap.xml")),
+            (1, 1),
+            "the second crawl left both out"
+        );
+        assert_eq!(count("/"), 2, "it still fetched its start page");
     }
 
     /// The crawl follows the configured limits: depth 1 stops after the
