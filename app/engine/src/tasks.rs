@@ -116,17 +116,6 @@ pub fn enqueue_audit(
     })
 }
 
-fn set_state(shared: &Shared, id: u64, state: TaskState) {
-    if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
-        t.state = state;
-        if !state.is_open() {
-            t.finished = Some(webprobe_support::util::now_secs());
-        }
-    }
-    notify_change(shared);
-    shared.wake();
-}
-
 fn state_of(shared: &Shared, id: u64) -> Option<TaskState> {
     shared
         .tasks
@@ -137,49 +126,82 @@ fn state_of(shared: &Shared, id: u64) -> Option<TaskState> {
 }
 
 /// Pause a task: a running one stops sending at its next request.
+///
+/// Every transition below is decided and written under one acquisition of the
+/// tasks lock, and only from the state it read (#673). The runner claims a
+/// queued task under the same lock (`claim_next`), so a pause, resume or
+/// cancel can neither be overwritten by a start that read an older state nor
+/// overwrite a state that already ended.
 pub fn pause(shared: &Shared, id: u64) {
-    match state_of(shared, id) {
-        Some(TaskState::Running) => {
-            shared.scan.paused.store(true, Ordering::SeqCst);
-            set_state(shared, id, TaskState::Paused);
+    let changed = {
+        let mut tasks = shared.tasks.lock();
+        match tasks.iter_mut().find(|t| t.id == id) {
+            Some(t) if t.state == TaskState::Running => {
+                shared.scan.paused.store(true, Ordering::SeqCst);
+                t.state = TaskState::Paused;
+                true
+            }
+            Some(t) if t.state == TaskState::Queued => {
+                t.state = TaskState::Paused;
+                true
+            }
+            _ => false,
         }
-        Some(TaskState::Queued) => set_state(shared, id, TaskState::Paused),
-        _ => {}
+    };
+    if changed {
+        notify_change(shared);
+        shared.wake();
     }
 }
 
 /// Resume a paused task (a queued-then-paused one goes back in the queue).
 pub fn resume(shared: &Shared, id: u64) {
-    if state_of(shared, id) == Some(TaskState::Paused) {
-        let running = shared.scan.running_task.load(Ordering::SeqCst) == id;
-        if running {
-            shared.scan.paused.store(false, Ordering::SeqCst);
+    let changed = {
+        let mut tasks = shared.tasks.lock();
+        match tasks.iter_mut().find(|t| t.id == id) {
+            Some(t) if t.state == TaskState::Paused => {
+                let running = shared.scan.running_task.load(Ordering::SeqCst) == id;
+                if running {
+                    shared.scan.paused.store(false, Ordering::SeqCst);
+                }
+                t.state = if running {
+                    TaskState::Running
+                } else {
+                    TaskState::Queued
+                };
+                true
+            }
+            _ => false,
         }
-        set_state(
-            shared,
-            id,
-            if running {
-                TaskState::Running
-            } else {
-                TaskState::Queued
-            },
-        );
+    };
+    if changed {
+        notify_change(shared);
+        shared.wake();
     }
 }
 
-/// Cancel a task; a running one is stopped.
+/// Cancel a task; a running one is stopped. A task that already finished or
+/// was cancelled keeps that state.
 pub fn cancel(shared: &Shared, id: u64) {
-    let Some(state) = state_of(shared, id) else {
-        return;
+    let changed = {
+        let mut tasks = shared.tasks.lock();
+        match tasks.iter_mut().find(|t| t.id == id) {
+            Some(t) if t.state.is_open() => {
+                if shared.scan.running_task.load(Ordering::SeqCst) == id {
+                    shared.scan.stop.store(true, Ordering::SeqCst);
+                    shared.scan.paused.store(false, Ordering::SeqCst);
+                }
+                t.state = TaskState::Cancelled;
+                t.finished = Some(webprobe_support::util::now_secs());
+                true
+            }
+            _ => false,
+        }
     };
-    if !state.is_open() {
-        return;
+    if changed {
+        notify_change(shared);
+        shared.wake();
     }
-    if shared.scan.running_task.load(Ordering::SeqCst) == id {
-        shared.scan.stop.store(true, Ordering::SeqCst);
-        shared.scan.paused.store(false, Ordering::SeqCst);
-    }
-    set_state(shared, id, TaskState::Cancelled);
 }
 
 /// Remove a finished or cancelled task from the list.
@@ -212,20 +234,42 @@ pub fn ensure_runner(shared: &Arc<Shared>) {
     let shared = shared.clone();
     webprobe_support::util::try_spawn_named("scan-tasks", move || {
         loop {
-            let next = {
-                let tasks = shared.tasks.lock();
-                tasks
-                    .iter()
-                    .find(|t| t.state == TaskState::Queued)
-                    .map(|t| (t.id, t.kind.clone()))
-            };
-            match next {
-                Some((id, kind)) if !shared.scan.is_busy() => run(&shared, id, kind),
-                _ => wait_for_change(&shared, Duration::from_millis(200)),
+            match claim_next(&shared) {
+                Some((id, kind)) => run(&shared, id, kind),
+                None => wait_for_change(&shared, Duration::from_millis(200)),
             }
         }
     })
     .expect("scan task runner thread");
+}
+
+/// Take the next queued task for the runner: the lock that finds it also
+/// marks it running and points the scan state at it, so a pause that lands
+/// after the pick cannot be overwritten by the start (#673). `None` while the
+/// scanner is busy or nothing is queued.
+fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
+    let claimed = {
+        let mut tasks = shared.tasks.lock();
+        if shared.scan.is_busy() {
+            None
+        } else {
+            tasks
+                .iter_mut()
+                .find(|t| t.state == TaskState::Queued)
+                .map(|t| {
+                    shared.scan.running_task.store(t.id, Ordering::SeqCst);
+                    shared.scan.stop.store(false, Ordering::SeqCst);
+                    shared.scan.paused.store(false, Ordering::SeqCst);
+                    t.state = TaskState::Running;
+                    (t.id, t.kind.clone())
+                })
+        }
+    };
+    if claimed.is_some() {
+        notify_change(shared);
+        shared.wake();
+    }
+    claimed
 }
 
 fn wait_idle(shared: &Shared) {
@@ -234,10 +278,6 @@ fn wait_idle(shared: &Shared) {
 
 fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     let issues_before = shared.issues.lock().len();
-    shared.scan.running_task.store(id, Ordering::SeqCst);
-    shared.scan.stop.store(false, Ordering::SeqCst);
-    shared.scan.paused.store(false, Ordering::SeqCst);
-    set_state(shared, id, TaskState::Running);
     let _tool = crate::net::tool_scope("Scanner");
     // One stored-input store for the whole task; stage A4 runs as the
     // task ends (scan::StoredBatch).
@@ -417,12 +457,13 @@ mod tests {
                 cancel(&shared, b);
                 assert_eq!(state_of(&shared, b), Some(TaskState::Cancelled));
                 assert!(wait_for(&shared, b, TaskState::Cancelled, 5));
-                // Let the interrupted item wind down: it does not count as audited.
+                // Let the interrupted item wind down. An item the cancel stopped
+                // does not count as audited (done 0), but its one request can
+                // finish just before the cancel takes effect on a loaded
+                // machine, and then it counts (done 1, #673).
                 std::thread::sleep(Duration::from_millis(800));
-                assert_eq!(
-                    shared.tasks.lock().iter().find(|t| t.id == b).unwrap().done,
-                    0
-                );
+                let done = shared.tasks.lock().iter().find(|t| t.id == b).unwrap().done;
+                assert!(done <= 1, "a one-request task audited {done} items");
             }
             // It ran to completion before the cancel landed: the run order
             // and the audit are still proven by its done count. Cancelling
@@ -450,6 +491,85 @@ mod tests {
             Some(TaskState::Finished) => assert!(!ids.contains(&c), "a finished task is removed"),
             other => panic!("the third task should be paused or finished, got {other:?}"),
         }
+    }
+
+    /// A task in the queue without starting the runner thread, so a test can
+    /// drive the state machine step by step (#673).
+    fn parked(shared: &Shared, state: TaskState) -> u64 {
+        let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
+        shared.tasks.lock().push(ScanTask {
+            id,
+            name: "parked".into(),
+            kind: TaskKind::Audit(Vec::new()),
+            state,
+            done: 0,
+            total: Some(0),
+            issues_found: 0,
+            created: webprobe_support::util::now_secs(),
+            finished: None,
+        });
+        id
+    }
+
+    #[test]
+    fn a_pause_before_the_claim_is_not_overwritten_by_the_start() {
+        let shared = Shared::new();
+        let id = parked(&shared, TaskState::Queued);
+        pause(&shared, id);
+        assert_eq!(state_of(&shared, id), Some(TaskState::Paused));
+        assert!(
+            claim_next(&shared).is_none(),
+            "a paused task is not claimed"
+        );
+        assert_eq!(state_of(&shared, id), Some(TaskState::Paused));
+        // Back in the queue, it is claimed once and marked running with it.
+        resume(&shared, id);
+        assert_eq!(state_of(&shared, id), Some(TaskState::Queued));
+        let (claimed, _) = claim_next(&shared).expect("the queued task is claimed");
+        assert_eq!(claimed, id);
+        assert_eq!(state_of(&shared, id), Some(TaskState::Running));
+        assert_eq!(shared.scan.running_task.load(Ordering::SeqCst), id);
+    }
+
+    #[test]
+    fn pause_and_resume_of_a_claimed_task_keep_the_scan_flag_in_step() {
+        let shared = Shared::new();
+        let id = parked(&shared, TaskState::Queued);
+        claim_next(&shared).unwrap();
+        pause(&shared, id);
+        assert_eq!(state_of(&shared, id), Some(TaskState::Paused));
+        assert!(shared.scan.paused.load(Ordering::SeqCst));
+        resume(&shared, id);
+        assert_eq!(state_of(&shared, id), Some(TaskState::Running));
+        assert!(!shared.scan.paused.load(Ordering::SeqCst));
+        // A transition that does not fit the current state does nothing.
+        resume(&shared, id);
+        assert_eq!(state_of(&shared, id), Some(TaskState::Running));
+    }
+
+    #[test]
+    fn cancel_never_overwrites_a_state_that_already_ended() {
+        let shared = Shared::new();
+        let done = parked(&shared, TaskState::Finished);
+        cancel(&shared, done);
+        assert_eq!(state_of(&shared, done), Some(TaskState::Finished));
+        let gone = parked(&shared, TaskState::Cancelled);
+        pause(&shared, gone);
+        resume(&shared, gone);
+        assert_eq!(state_of(&shared, gone), Some(TaskState::Cancelled));
+        let open = parked(&shared, TaskState::Queued);
+        cancel(&shared, open);
+        assert_eq!(state_of(&shared, open), Some(TaskState::Cancelled));
+        assert!(
+            shared
+                .tasks
+                .lock()
+                .iter()
+                .find(|t| t.id == open)
+                .unwrap()
+                .finished
+                .is_some()
+        );
     }
 
     /// Cancelling a running task stops it: the item in flight is not
