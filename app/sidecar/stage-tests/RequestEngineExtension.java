@@ -307,6 +307,18 @@ public class RequestEngineExtension implements BurpExtension {
         RequestExecutionResult lres = le.sendAll(Duration.ofSeconds(Long.MAX_VALUE)).lifetime().awaitCompletion();
         check(count(lres, RequestStatus.RESPONDED) == 1, "a very long deadline still sends the request");
 
+        // 12. A timeout that is null, zero or negative is refused, and the
+        //     queued request stays queued for the next sendAll.
+        RequestExecutionEngine ne = api.http().createRequestEngine();
+        ne.queue(req(svc, 10, "n0"), "N0");
+        for (Duration bad : new Duration[] { null, Duration.ZERO, Duration.ofMillis(-1), Duration.ofSeconds(Long.MIN_VALUE) }) {
+            boolean refused = false;
+            try { ne.sendAll(bad); } catch (IllegalArgumentException e) { refused = true; }
+            check(refused, "sendAll timeout " + bad + " is refused");
+        }
+        RequestExecutionResult nres = ne.sendAll().lifetime().awaitCompletion();
+        check(count(nres, RequestStatus.RESPONDED) == 1, "the request of a refused sendAll is still queued");
+
         // 8. An empty queue finishes at once.
         RequestExecution empty = api.http().createRequestEngine().sendAll();
         check(empty.lifetime().finished() && empty.lifetime().awaitCompletion().results().isEmpty(), "empty queue");

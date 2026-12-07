@@ -577,7 +577,10 @@ final class Bridge {
         });
         o.onP("sendAll", 0, (self, px, a) -> executionObj(sendAll(((EngineState) self.state), null)));
         o.onP("sendAll", 1, (self, px, a) -> {
+            // Montoya: the timeout must be positive. Checked before the queue is taken.
+            if (a[0] == null) throw new IllegalArgumentException("sendAll timeout must not be null");
             if (!(a[0] instanceof java.time.Duration d)) throw Api.unsupported("RequestExecutionEngine", "sendAll");
+            if (d.isZero() || d.isNegative()) throw new IllegalArgumentException("sendAll timeout must be positive: " + d);
             return executionObj(sendAll(((EngineState) self.state), d));
         });
         return o.as(burp.api.montoya.http.execution.RequestExecutionEngine.class);
