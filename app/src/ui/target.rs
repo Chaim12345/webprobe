@@ -1190,14 +1190,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // The site contents are rebuilt only when the history, the crawl, the
     // scope or the filter changed, not on every frame.
     let (hist_len, crawl_len) = (app.shared.history.len(), app.shared.crawl.items.len());
-    let scope_key = app
-        .shared
-        .scope
-        .lock()
-        .iter()
-        .map(|r| format!("{}{}{}{}", r.enabled, r.include, r.is_regex, r.pattern))
-        .collect::<Vec<_>>()
-        .join("|");
+    let scope_key = app.shared.scope.lock().cache_key();
     let key = format!(
         "{hist_len}|{crawl_len}|{}|{}|{}|{scope_key}",
         app.target.site_filter.text,
@@ -1267,12 +1260,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             )
         })
         .collect();
-    let scope_set = app
-        .shared
-        .scope
-        .lock()
-        .iter()
-        .any(|r| r.enabled && r.include);
+    let scope_set = app.shared.scope.lock().has_includes();
     if entries.is_empty() && links.is_empty() {
         ui.add_space(ui.available_height() * 0.25);
         ui.vertical_centered(|ui| {

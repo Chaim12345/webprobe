@@ -504,6 +504,45 @@ pub struct ProjectScope {
     pub is_regex: bool,
 }
 
+/// One advanced target-scope entry ("Use advanced scope control"). The
+/// protocol is "any", "http" or "https", as in Burp's options file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectAdvancedScope {
+    pub enabled: bool,
+    pub include: bool,
+    pub protocol: String,
+    pub host: String,
+    pub port: String,
+    pub file: String,
+}
+
+impl ProjectAdvancedScope {
+    pub fn from_rule(rule: &crate::net::AdvancedScopeRule) -> Self {
+        Self {
+            enabled: rule.enabled,
+            include: rule.include,
+            protocol: rule.protocol.key().into(),
+            host: rule.host.clone(),
+            port: rule.port.clone(),
+            file: rule.file.clone(),
+        }
+    }
+
+    pub fn to_rule(&self) -> crate::net::AdvancedScopeRule {
+        // A protocol that is none of the three (a hand-edited file) must
+        // not read as "any": the rule is kept and switched off.
+        let protocol = crate::net::ScopeProtocol::from_key(&self.protocol);
+        crate::net::AdvancedScopeRule {
+            enabled: self.enabled && protocol.is_some(),
+            include: self.include,
+            protocol: protocol.unwrap_or_default(),
+            host: self.host.clone(),
+            port: self.port.clone(),
+            file: self.file.clone(),
+        }
+    }
+}
+
 /// One session-handling rule.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectSessionRule {
@@ -1621,6 +1660,12 @@ pub struct ProjectData {
     pub match_response: Vec<ProjectRule>,
     #[serde(default)]
     pub scope: Vec<ProjectScope>,
+    /// "Use advanced scope control": the advanced rules decide. Absent in
+    /// older files, which load with the simple rules in force.
+    #[serde(default)]
+    pub scope_advanced_mode: bool,
+    #[serde(default)]
+    pub scope_advanced: Vec<ProjectAdvancedScope>,
     #[serde(default)]
     pub session_rules: Vec<ProjectSessionRule>,
     /// The session-handling cookie jar; absent in older files, which load
@@ -1726,6 +1771,8 @@ impl Default for ProjectData {
             match_request: Vec::new(),
             match_response: Vec::new(),
             scope: Vec::new(),
+            scope_advanced_mode: false,
+            scope_advanced: Vec::new(),
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,
@@ -1941,6 +1988,8 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         match_request: settings.match_request.clone(),
         match_response: settings.match_response.clone(),
         scope: settings.scope.clone(),
+        scope_advanced_mode: settings.scope_advanced_mode,
+        scope_advanced: settings.scope_advanced.clone(),
         session_rules: settings.session_rules.clone(),
         cookie_jar,
         intercept_rules: settings.intercept_rules.clone(),
@@ -2015,7 +2064,11 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
                 apply_to: vec!["Scanner".into()],
             });
         }
-        SettingsSection::Scope => out.scope = d.scope,
+        SettingsSection::Scope => {
+            out.scope = d.scope;
+            out.scope_advanced_mode = d.scope_advanced_mode;
+            out.scope_advanced = d.scope_advanced;
+        }
         SettingsSection::Collaborator => {
             out.collaborator.server = None;
             out.collaborator.poll_secs = None;
@@ -2374,17 +2427,22 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
     };
     *shared.mr_request.lock() = rules_of(&data.match_request, "request");
     *shared.mr_response.lock() = rules_of(&data.match_response, "response");
-    *shared.scope.lock() = data
-        .scope
-        .iter()
-        .map(|s| crate::net::ScopeRule {
-            enabled: s.enabled,
-            include: s.include,
-            pattern: s.pattern.clone(),
-            is_regex: s.is_regex,
-        })
-        .collect::<Vec<_>>()
-        .into();
+    *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
+        data.scope
+            .iter()
+            .map(|s| crate::net::ScopeRule {
+                enabled: s.enabled,
+                include: s.include,
+                pattern: s.pattern.clone(),
+                is_regex: s.is_regex,
+            })
+            .collect(),
+        data.scope_advanced
+            .iter()
+            .map(ProjectAdvancedScope::to_rule)
+            .collect(),
+        data.scope_advanced_mode,
+    );
     *shared.session.cookie_jar.lock() = data
         .cookie_jar
         .as_ref()
@@ -2694,6 +2752,41 @@ mod tests {
         ));
     }
 
+    /// Advanced scope rules and the mode survive a save and a load, reach
+    /// the engine, and a file from before them loads with simple scope.
+    #[test]
+    fn advanced_scope_round_trips_and_reaches_the_engine() {
+        let data = ProjectData {
+            scope_advanced_mode: true,
+            scope_advanced: vec![ProjectAdvancedScope {
+                enabled: true,
+                include: true,
+                protocol: "https".into(),
+                host: "^a\\.test$".into(),
+                port: "^443$".into(),
+                file: String::new(),
+            }],
+            ..Default::default()
+        };
+        let back = import_json(&export_json(&data).unwrap()).unwrap();
+        assert!(back.scope_advanced_mode);
+        assert_eq!(back.scope_advanced, data.scope_advanced);
+        let shared = crate::net::Shared::in_memory();
+        apply_engine_settings(&shared, &back);
+        let scope = shared.scope.lock().clone();
+        assert!(scope.advanced_mode());
+        assert!(scope.in_scope("https://a.test/x") && !scope.in_scope("http://a.test/x"));
+        assert_eq!(
+            ProjectAdvancedScope::from_rule(&scope.advanced_rules()[0]),
+            data.scope_advanced[0]
+        );
+        let old = import_json("{\"version\":1,\"scope\":[]}").unwrap();
+        assert!(!old.scope_advanced_mode && old.scope_advanced.is_empty());
+        // Resetting the Scope page clears both lists and the mode.
+        let reset = with_section_defaults(&back, SettingsSection::Scope);
+        assert!(!reset.scope_advanced_mode && reset.scope_advanced.is_empty());
+    }
+
     #[test]
     fn one_settings_page_resets_and_the_rest_stays() {
         let mut cur = ProjectData {
@@ -2778,6 +2871,15 @@ mod tests {
                 include: true,
                 pattern: "example\\.com".into(),
                 is_regex: true,
+            }],
+            scope_advanced_mode: false,
+            scope_advanced: vec![ProjectAdvancedScope {
+                enabled: true,
+                include: false,
+                protocol: "http".into(),
+                host: "10.0.0.0/24".into(),
+                port: String::new(),
+                file: "^/admin".into(),
             }],
             session_rules: vec![ProjectSessionRule {
                 enabled: true,

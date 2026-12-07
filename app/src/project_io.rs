@@ -185,18 +185,27 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         .iter()
         .map(|r| project::ProjectRule::from_rule("response", r))
         .collect();
-    let locked_scope = app
-        .shared
-        .scope
-        .lock()
-        .iter()
-        .map(|s| project::ProjectScope {
-            enabled: s.enabled,
-            include: s.include,
-            pattern: s.pattern.clone(),
-            is_regex: s.is_regex,
-        })
-        .collect();
+    // One look at one state of the scope: both lists and the mode.
+    let (locked_scope, locked_scope_advanced_mode, locked_scope_advanced) = {
+        let scope = app.shared.scope.lock();
+        (
+            scope
+                .iter()
+                .map(|s| project::ProjectScope {
+                    enabled: s.enabled,
+                    include: s.include,
+                    pattern: s.pattern.clone(),
+                    is_regex: s.is_regex,
+                })
+                .collect(),
+            scope.advanced_mode(),
+            scope
+                .advanced_rules()
+                .iter()
+                .map(project::ProjectAdvancedScope::from_rule)
+                .collect(),
+        )
+    };
     let locked_cookie_jar = Some(project::ProjectCookieJar::from_jar(
         &app.shared.session.cookie_jar.lock(),
     ));
@@ -403,6 +412,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         match_request: locked_match_request,
         match_response: locked_match_response,
         scope: locked_scope,
+        scope_advanced_mode: locked_scope_advanced_mode,
+        scope_advanced: locked_scope_advanced,
         cookie_jar: locked_cookie_jar,
         intercept_rules: locked_intercept_rules,
         session_rules: locked_session_rules,
