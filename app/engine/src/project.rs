@@ -2415,9 +2415,11 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
         .egress
         .embed_client_keys
         .store(data.proxy.embed_client_keys, Ordering::SeqCst);
-    *shared.egress.client_certs.lock() =
-        load_client_certificates(&data.proxy.client_certificates, data.proxy.embed_client_keys)
-            .rules;
+    *shared.egress.client_certs.lock() = load_client_certificates(
+        &data.proxy.client_certificates,
+        data.proxy.embed_client_keys,
+    )
+    .rules;
     shared
         .crawl
         .capture
@@ -2949,6 +2951,7 @@ mod tests {
                     key_pem: "key".into(),
                     ..Default::default()
                 }],
+                embed_client_keys: true,
                 listeners: vec![ProjectListener {
                     bind: "127.0.0.1".into(),
                     port: 18_090,
