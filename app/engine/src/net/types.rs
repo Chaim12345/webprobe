@@ -189,16 +189,11 @@ fn dns_results() -> &'static webprobe_support::sync::Mutex<std::collections::Has
 }
 
 fn drain_dns(shared: &Shared) {
-    let results: Vec<(String, String)> = {
-        let mail = dns_results().lock();
-        mail.iter()
-            .map(|(host, ip)| (host.clone(), ip.clone()))
-            .collect()
-    };
-    if results.is_empty() {
-        return;
-    }
-    dns_results().lock().clear();
+    // One lock acquisition: an answer inserted while the drain runs stays
+    // in the mailbox for the next drain instead of being cleared unseen.
+    let results = std::mem::take(&mut *dns_results().lock());
+    #[cfg(test)]
+    drain_dns_hook();
     for (host, ip) in results {
         remember_and_backfill(shared, &host, &ip);
     }
@@ -238,6 +233,20 @@ thread_local! {
     static DNS_TIMEOUT: std::cell::Cell<Option<std::time::Duration>> =
         const { std::cell::Cell::new(None) };
     static DNS_OS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DRAIN_HOOK: std::cell::RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test seam at the point where `drain_dns` has read the mailbox and has
+/// not delivered it yet, so a test can stage the racy mailbox insert
+/// deterministically instead of relying on timing.
+#[cfg(test)]
+fn drain_dns_hook() {
+    DRAIN_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook();
+        }
+    });
 }
 
 fn current_lookup_mode() -> LookupMode {
@@ -903,6 +912,50 @@ mod resolve_ip_tests {
         assert!(
             ip == "127.0.0.1" || ip == "::1",
             "unexpected localhost address {ip}"
+        );
+    }
+
+    /// An answer inserted while a drain is between reading and clearing
+    /// the mailbox must still be delivered. The drain hook forces the
+    /// interleaving deterministically: the insert happens after the
+    /// mailbox is read and before `drain_dns` returns, never on a timer.
+    #[test]
+    fn drain_dns_delivers_answers_inserted_during_the_drain() {
+        let _serial = serial();
+        let shared = crate::net::Shared::new();
+        // Clean slate: answers parked by earlier tests must not leak into
+        // the assertions below.
+        super::drain_dns(&shared);
+        super::dns_results()
+            .lock()
+            .insert("a.example".to_string(), "192.0.2.1".to_string());
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (inserted_tx, inserted_rx) = std::sync::mpsc::channel::<()>();
+        let inserter = std::thread::spawn(move || {
+            entered_rx.recv().unwrap();
+            super::dns_results()
+                .lock()
+                .insert("b.example".to_string(), "192.0.2.2".to_string());
+            inserted_tx.send(()).unwrap();
+        });
+        let inserted_rx = Mutex::new(inserted_rx);
+        let drain_hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            entered_tx.send(()).unwrap();
+            inserted_rx.lock().unwrap().recv().unwrap();
+        });
+        super::DRAIN_HOOK.with(|slot| *slot.borrow_mut() = Some(drain_hook));
+        super::drain_dns(&shared);
+        inserter.join().unwrap();
+        super::DRAIN_HOOK.with(|slot| *slot.borrow_mut() = None);
+        assert!(
+            shared.ip_cache.lock().get("a.example").is_some(),
+            "the drained answer was not delivered"
+        );
+        super::drain_dns(&shared);
+        assert_eq!(
+            shared.ip_cache.lock().get("b.example").map(String::as_str),
+            Some("192.0.2.2"),
+            "an answer inserted while the drain was in progress was dropped"
         );
     }
 }
