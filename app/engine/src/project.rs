@@ -530,12 +530,16 @@ impl ProjectAdvancedScope {
 
     pub fn to_rule(&self) -> crate::net::AdvancedScopeRule {
         // A protocol that is none of the three (a hand-edited file) must
-        // not read as "any": the rule is kept and switched off.
-        let protocol = crate::net::ScopeProtocol::from_key(&self.protocol);
+        // not read as "any", and the rule must not vanish: a dropped
+        // include would leave an include-less scope matching everything,
+        // and a dropped exclude would stop excluding. It stays enabled
+        // with a protocol that matches no include and every exclude.
+        let protocol = crate::net::ScopeProtocol::from_key(&self.protocol)
+            .unwrap_or(crate::net::ScopeProtocol::Unknown);
         crate::net::AdvancedScopeRule {
-            enabled: self.enabled && protocol.is_some(),
+            enabled: self.enabled,
             include: self.include,
-            protocol: protocol.unwrap_or_default(),
+            protocol,
             host: self.host.clone(),
             port: self.port.clone(),
             file: self.file.clone(),
@@ -4413,6 +4417,44 @@ mod engine_restore_tests {
 mod rule_scope_tests {
     use super::*;
     use webprobe_analysis::rules::{MrRule, MrScope};
+
+    fn advanced_entry(include: bool, protocol: &str, host: &str) -> ProjectAdvancedScope {
+        ProjectAdvancedScope {
+            enabled: true,
+            include,
+            protocol: protocol.into(),
+            host: host.into(),
+            port: String::new(),
+            file: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_unknown_protocol_key_does_not_widen_the_scope() {
+        use crate::net::ScopeRules;
+        // Only include, "htps": nothing is in scope (not everything).
+        let only = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced_entry(true, "htps", "").to_rule()],
+            true,
+        );
+        assert!(!only.in_scope("https://other.test/"));
+        assert!(!only.in_scope("http://other.test/"));
+        // A valid include plus an exclude with a bad key: the exclude still
+        // excludes.
+        let both = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![
+                advanced_entry(true, "any", "").to_rule(),
+                advanced_entry(false, "htps", "^bad\\.test$").to_rule(),
+            ],
+            true,
+        );
+        assert!(both.in_scope("https://other.test/"));
+        assert!(!both.in_scope("https://bad.test/"));
+        assert!(!both.in_scope("http://bad.test/"));
+        assert!(advanced_entry(true, "htps", "").to_rule().enabled);
+    }
 
     #[test]
     fn every_rule_type_survives_a_save_and_load() {

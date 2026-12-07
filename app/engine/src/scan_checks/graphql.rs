@@ -1053,6 +1053,51 @@ impl PointCheck for OsCommandInjection {
             cx.progress();
             cx.pace(50);
         }
+        // Burp's echo flow (burp.Zx8l.ZO, OS_CMD_ECHO_BASED), after the
+        // Collaborator payloads as in Zx8l.Zw. It needs no Collaborator and
+        // no timing. Speed as Zx8l.ZW picks it: the scan's, but fast on a
+        // path folder and on the User-Agent and Referer headers unless the
+        // scan is thorough.
+        let scan_speed = cx.settings.speed;
+        let light = matches!(ip.kind, IpKind::PathFolder(_))
+            || (matches!(ip.kind, IpKind::Header)
+                && (ip.name.eq_ignore_ascii_case("user-agent")
+                    || ip.name.eq_ignore_ascii_case("referer")));
+        let speed = if light && scan_speed != crate::scan::ScanSpeed::Thorough {
+            crate::scan::ScanSpeed::Fast
+        } else {
+            scan_speed
+        };
+        let mut shown: Option<(Vec<u8>, Vec<u8>)> = None;
+        let hit = active_checks::run_os_cmd_echo_check(speed, &ip.value, |value| {
+            if cx.stopped() {
+                return None;
+            }
+            let new_req = inject_payload(&cx.req, ip, value);
+            let resp = cx.send(new_req.as_bytes())?;
+            shown = Some((new_req.into_bytes(), resp.clone()));
+            cx.progress();
+            Some(resp)
+        });
+        if let (Some(hit), Some((new_req, resp))) = (hit, shown) {
+            cx.report(vec![
+                mk_point(
+                    "OS command injection",
+                    "high",
+                    "Firm",
+                    &cx.entry,
+                    ip,
+                    format!(
+                        "The payload {} was appended to the {}. The response contains {}, the output of the injected echo command, and not the command itself.",
+                        hit.payload,
+                        ip.describe(),
+                        hit.tokens
+                    ),
+                )
+                .with_evidence(vec![ScanEvidence::new(&new_req, Some(&resp))]),
+            ]);
+            pt.cmd_reported = true;
+        }
     }
 }
 

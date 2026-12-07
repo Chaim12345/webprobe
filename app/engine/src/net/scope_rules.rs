@@ -29,6 +29,10 @@ pub enum ScopeProtocol {
     Any,
     Http,
     Https,
+    /// A name that is none of the three (a hand-edited file). Not offered in
+    /// the rule table. An include rule with it matches nothing; an exclude
+    /// rule with it matches every protocol, so neither widens the scope.
+    Unknown,
 }
 
 impl ScopeProtocol {
@@ -40,6 +44,7 @@ impl ScopeProtocol {
             Self::Any => "Any",
             Self::Http => "HTTP",
             Self::Https => "HTTPS",
+            Self::Unknown => "Unknown",
         }
     }
 
@@ -49,6 +54,7 @@ impl ScopeProtocol {
             Self::Any => "any",
             Self::Http => "http",
             Self::Https => "https",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -294,6 +300,7 @@ impl CompiledAdvancedRule {
             ScopeProtocol::Any => true,
             ScopeProtocol::Http => !url.secure,
             ScopeProtocol::Https => url.secure,
+            ScopeProtocol::Unknown => !self.include,
         };
         protocol
             && self.host.is_match(&url.host)
