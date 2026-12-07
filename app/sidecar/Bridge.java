@@ -824,6 +824,14 @@ final class Bridge {
     /** Start the queue on worker threads and return at once; the caller
      *  watches the execution (stats, lifetime). */
     static Run sendAll(EngineState st, java.time.Duration deadline) {
+        synchronized (st) {
+            if (st.activeRuns > 0)
+                // #713 t: one execution at a time per engine, as Montoya's
+                // single-use contract implies; unverified against Burp,
+                // chosen for safety (recorded on the issue).
+                throw new IllegalStateException(
+                        "sendAll: this request engine already has an active run; wait for it to end or cancel it first");
+        }
         List<HttpRequest> todo;
         List<String> labels;
         synchronized (st.queued) {
