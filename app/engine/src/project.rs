@@ -308,14 +308,91 @@ pub fn decode_message(text: &str, b64: Option<&str>) -> Vec<u8> {
 }
 
 /// A client TLS certificate presented to the hosts `host` matches (an exact
-/// name or `*.example.com`). Both PEM texts; the key may be in the
-/// certificate text.
+/// name or `*.example.com`). The certificate is PEM text. The private key is
+/// not saved unless the project opts in (`ProjectProxy::embed_client_keys`,
+/// issue #571): by default only the paths of the files it was read from are
+/// saved, and the key is read from `key_path` again when the project opens.
+/// `key_pem` is also what older projects hold, and it is still read.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectClientCertificate {
     pub host: String,
     pub certificate_pem: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key_pem: String,
+    /// The certificate file (or `.p12`/`.pfx` archive) it came from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cert_path: String,
+    /// The private key file, when it was a separate one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key_path: String,
+}
+
+/// What opening a project's client certificates produced.
+#[derive(Default)]
+pub struct ClientCertLoad {
+    pub rules: Vec<crate::net::ClientCertRule>,
+    /// Entries that held a cleartext private key although the project does
+    /// not opt in to storing keys (a project from before #571).
+    pub legacy_embedded: usize,
+    /// Hosts whose rule has no usable private key: the key file is gone or
+    /// moved, or the key was inside a PKCS#12 archive (its password is never
+    /// saved). The user supplies the key again.
+    pub key_missing: Vec<String>,
+}
+
+/// Turn a project's client certificates into rules. A saved key is used as
+/// it is; otherwise the key file is read from `key_path`. A certificate PEM
+/// that carries its own key counts as having one.
+pub fn load_client_certificates(
+    certs: &[ProjectClientCertificate],
+    embed_keys: bool,
+) -> ClientCertLoad {
+    let mut out = ClientCertLoad::default();
+    for c in certs {
+        let mut key_pem = c.key_pem.clone();
+        if !key_pem.is_empty() && !embed_keys {
+            out.legacy_embedded += 1;
+        }
+        if key_pem.is_empty() && !c.key_path.is_empty() {
+            key_pem = std::fs::read_to_string(&c.key_path).unwrap_or_default();
+        }
+        if webprobe_support::tls::client_identity(&c.certificate_pem, &key_pem).is_err() {
+            // Not a working identity: do not keep half a key.
+            key_pem.clear();
+            out.key_missing.push(c.host.clone());
+        }
+        out.rules.push(crate::net::ClientCertRule {
+            host_pattern: c.host.clone(),
+            cert_pem: c.certificate_pem.clone(),
+            key_pem,
+            cert_path: c.cert_path.clone(),
+            key_path: c.key_path.clone(),
+        });
+    }
+    out
+}
+
+/// The lines to tell the user after opening `data`; empty when there is
+/// nothing to say.
+pub fn client_certificate_notes(data: &ProjectData) -> Vec<String> {
+    let load = load_client_certificates(
+        &data.proxy.client_certificates,
+        data.proxy.embed_client_keys,
+    );
+    let mut notes = Vec::new();
+    if load.legacy_embedded > 0 {
+        notes.push(format!(
+            "This project holds {} client certificate private key(s) as cleartext. They work now, but a save no longer writes keys into the project unless \"Store private keys in the project\" is on (Settings > Network). Anyone with the project file can read keys saved this way.",
+            load.legacy_embedded
+        ));
+    }
+    if !load.key_missing.is_empty() {
+        notes.push(format!(
+            "No private key for the client certificate of {}: add it again (Settings > Network).",
+            load.key_missing.join(", ")
+        ));
+    }
+    notes
 }
 
 /// The key never goes into a log or a failed assertion.
@@ -993,9 +1070,15 @@ pub struct ProjectProxy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tls_pass_through: Vec<String>,
     /// Client TLS certificates, each for the hosts its pattern matches. The
-    /// private key is in the project file, as in a Burp project.
+    /// private key is saved only when `embed_client_keys` is on; otherwise
+    /// the entry has the file paths (issue #571).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub client_certificates: Vec<ProjectClientCertificate>,
+    /// Save client-certificate private keys inside the project file, as a
+    /// Burp project does. Off by default: project files are shared and
+    /// attached to reports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embed_client_keys: bool,
     /// Streaming responses (Burp's project_options.http.streaming_responses,
     /// same key names inside).
     #[serde(default)]
@@ -1030,6 +1113,7 @@ impl Default for ProjectProxy {
     fn default() -> Self {
         Self {
             client_certificates: Vec::new(),
+            embed_client_keys: false,
             listeners: Vec::new(),
             ws_intercept_client: true,
             ws_intercept_server: true,
@@ -1905,6 +1989,7 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
             out.upstream = d.upstream;
             out.upstream_rules = d.upstream_rules;
             out.proxy.client_certificates = d.proxy.client_certificates;
+            out.proxy.embed_client_keys = d.proxy.embed_client_keys;
         }
     }
     out
@@ -2326,16 +2411,13 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
         .strip_extensions
         .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
     *shared.egress.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
-    *shared.egress.client_certs.lock() = data
-        .proxy
-        .client_certificates
-        .iter()
-        .map(|c| crate::net::ClientCertRule {
-            host_pattern: c.host.clone(),
-            cert_pem: c.certificate_pem.clone(),
-            key_pem: c.key_pem.clone(),
-        })
-        .collect();
+    shared
+        .egress
+        .embed_client_keys
+        .store(data.proxy.embed_client_keys, Ordering::SeqCst);
+    *shared.egress.client_certs.lock() =
+        load_client_certificates(&data.proxy.client_certificates, data.proxy.embed_client_keys)
+            .rules;
     shared
         .crawl
         .capture
@@ -2865,6 +2947,7 @@ mod tests {
                     host: "*.mtls.test".into(),
                     certificate_pem: "cert".into(),
                     key_pem: "key".into(),
+                    ..Default::default()
                 }],
                 listeners: vec![ProjectListener {
                     bind: "127.0.0.1".into(),

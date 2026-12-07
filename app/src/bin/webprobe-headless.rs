@@ -1208,6 +1208,7 @@ mod tests {
             host_pattern: "mtls.test".into(),
             cert_pem: "CERT-NOT-SAVED".into(),
             key_pem: "KEY-NOT-SAVED".into(),
+            ..Default::default()
         });
         assert_eq!(shared.scan_cfg.concurrency.load(Ordering::SeqCst), 9);
         assert_eq!(shared.scan_cfg.speed.load(Ordering::SeqCst), 0);

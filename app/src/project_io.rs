@@ -107,6 +107,21 @@ fn report_save_result(
     match result {
         Ok(()) => {
             app.proj.status = format!("saved {target}");
+            // Issue #571: say it every time keys went into the file.
+            if app.shared.egress.embed_client_keys.load(Ordering::SeqCst)
+                && app
+                    .shared
+                    .egress
+                    .client_certs
+                    .lock()
+                    .iter()
+                    .any(|r| !r.key_pem.is_empty())
+            {
+                crate::feedback::toast(
+                    crate::feedback::Level::Warn,
+                    "This project file holds client certificate private keys as cleartext. Do not share it or attach it to a report.",
+                );
+            }
             if !quiet {
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
@@ -298,6 +313,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     settings.scan.save_into(&mut locked_scanner);
     locked_scanner.library = crate::scan_library_ui::project_entries(app);
     locked_scanner.library_selection = app.dash.scan_lib.launch.clone();
+    let embed_client_keys = app.shared.egress.embed_client_keys.load(Ordering::SeqCst);
     let locked_proxy = project::ProjectProxy {
         listeners: settings
             .listeners
@@ -333,9 +349,17 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .map(|r| project::ProjectClientCertificate {
                 host: r.host_pattern.clone(),
                 certificate_pem: r.cert_pem.clone(),
-                key_pem: r.key_pem.clone(),
+                // The key is saved only when the project opts in (#571).
+                key_pem: if embed_client_keys {
+                    r.key_pem.clone()
+                } else {
+                    String::new()
+                },
+                cert_path: r.cert_path.clone(),
+                key_path: r.key_path.clone(),
             })
             .collect(),
+        embed_client_keys,
         streaming_responses: app.shared.streaming.lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
         http2_enabled: settings.scan.http.http2_enabled,
@@ -761,6 +785,12 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     // front so a later restore does not drop them.
     project::apply_engine_settings(&app.shared, data);
     install_config_client_certs(app);
+    // Issue #571: a project from before keys stayed out of the file may hold
+    // cleartext keys, and a moved key file leaves a certificate without one.
+    for note in project::client_certificate_notes(data) {
+        app.shared.log(&note);
+        crate::feedback::toast(crate::feedback::Level::Warn, note);
+    }
     // Older files saved no scope: their rules come back as header rules
     // (issue #508). Say so, so the user knows to set the scope again.
     let legacy_rules = data

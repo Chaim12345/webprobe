@@ -2166,6 +2166,7 @@ fn h2_pool_key_covers_route_tls_and_protocol_choice() {
             host_pattern: "localhost".into(),
             cert_pem: "not a pem".into(),
             key_pem: "not a key".into(),
+            ..Default::default()
         });
     assert_eq!(base, key(&shared, &config, None));
     // A valid matching mTLS rule is a different identity than the fallback.
@@ -2177,6 +2178,7 @@ fn h2_pool_key_covers_route_tls_and_protocol_choice() {
             host_pattern: "localhost".into(),
             cert_pem: cert_pem.clone(),
             key_pem: key_pem.clone(),
+            ..Default::default()
         });
     }
     let mtls = key(&shared, &config, None);
@@ -2395,6 +2397,7 @@ fn client_certificate_presented_to_mtls_server() {
         host_pattern: "localhost".into(),
         cert_pem,
         key_pem,
+        ..Default::default()
     });
     let server_config = shared
         .mitm
@@ -2459,6 +2462,7 @@ fn ten_concurrent_mtls_connections_all_get_the_client_certificate() {
         host_pattern: "localhost".into(),
         cert_pem,
         key_pem,
+        ..Default::default()
     });
     let server_config = shared
         .mitm
