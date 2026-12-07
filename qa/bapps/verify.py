@@ -307,9 +307,8 @@ def drive_smuggler(name):
     seed_traffic(("/",))
     off = plant_offset()
     if not open_history_extensions():
-        raise Inconclusive("no Extensions flyout on the history row (#622); "
-                           "scan-type attribution would be unproven anyway - "
-                           "control run without smuggler.jar owed (#706)")
+        raise Harness("no Extensions flyout on the history row "
+                      "(#622: smuggler contributes no usable items)")
     if find_label("uninitialised") > 0:
         shot(name, "uninitialised-items")
         sh("xdotool", "key", "Escape", timeout=10)
@@ -321,7 +320,11 @@ def drive_smuggler(name):
         and "transfer-encoding" in json.dumps(r.get("headers", {})).lower()
         and "content-length" in json.dumps(r.get("headers", {})).lower(),
         90, "smuggle probes (CL+TE shaped requests)", after=off)
-    return f"{len(hits)} CL+TE probe request(s) seen"
+    raise Inconclusive(
+        f"{len(hits)} CL+TE probe request(s) seen, but attribution is "
+        "unproven: plant traffic alone cannot show the extension sent "
+        "them. Control run without smuggler.jar owed, or require an "
+        "extension marker in the probe (#706, #622)")
 
 
 def drive_paramminer(name):
