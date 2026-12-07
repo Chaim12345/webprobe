@@ -501,6 +501,28 @@ public class RequestEngineExtension implements BurpExtension {
         RequestExecutionResult t2res = jt.sendAll().lifetime().awaitCompletion();
         check(count(t2res, RequestStatus.RESPONDED) == 1, "singlej: the queued request runs after the first run ends");
 
+        // 21. Two racing sendAll calls on one engine: exactly one wins
+        //     (#713 t review). The gate keeps the first run active until
+        //     both racers returned, so the loser's rejection is forced.
+        RequestExecutionEngine jr = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("racej"));
+        jr.queue(reqGate(svc, "jr0"));
+        AtomicInteger wins = new AtomicInteger(), losses = new AtomicInteger();
+        Runnable race = () -> {
+            try {
+                jr.sendAll();
+                wins.incrementAndGet();
+            } catch (IllegalStateException e) {
+                losses.incrementAndGet();
+            }
+        };
+        Thread ra = new Thread(race), rb = new Thread(race);
+        ra.start(); rb.start(); ra.join(); rb.join();
+        check(wins.get() == 1 && losses.get() == 1,
+                "one winner, one rejection: " + wins.get() + "/" + losses.get());
+        release("jr0");
+        check(until(() -> hits("jr0") == 1), "racej: the winning run sent the request");
+
         api.logging().logToOutput("request engine regression passed");
     }
 }
