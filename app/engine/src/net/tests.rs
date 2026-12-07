@@ -416,8 +416,19 @@ fn extension_drop_returns_html_without_contacting_origin() {
                 "unexpected write error: {error}"
             );
         }
+        // The same race can reset the connection while the answer is read. Keep
+        // what arrived: the drop page assertion below fails if it is incomplete.
         let mut response = Vec::new();
-        client.read_to_end(&mut response).unwrap();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match client.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => response.extend_from_slice(&chunk[..n]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
+                Err(error) => panic!("unexpected read error: {error}"),
+            }
+        }
         worker.join().unwrap();
         assert_extension_drop_page(&response);
         assert_eq!(
