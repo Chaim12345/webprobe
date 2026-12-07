@@ -355,8 +355,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 // never re-embedded; the saved entry keeps the path and
                 // the key loads again on the machine that has the file.
                 // Fail closed: only material from outside a project file
-                // is embedded.
-                let embed = embed_client_keys && !r.key_from_project_path;
+                // is embedded. #690: a keychain-backed rule writes the
+                // reference, never the secret, opt-in or not.
+                let embed =
+                    embed_client_keys && !r.key_from_project_path && r.key_keychain.is_empty();
                 project::ProjectClientCertificate {
                     host: r.host_pattern.clone(),
                     // A certificate file may carry the key too: without the
@@ -375,6 +377,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                     },
                     cert_path: r.cert_path.clone(),
                     key_path: r.key_path.clone(),
+                    key_keychain: r.key_keychain.clone(),
                 }
             })
             .collect(),
