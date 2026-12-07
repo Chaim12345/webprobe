@@ -326,23 +326,32 @@ fn to_scan_issue(
         "firm" => "Firm",
         _ => "Tentative",
     };
+    let detail = format!(
+        "<b>{}</b> (BCheck)<br><br>{}{}{}",
+        i.name,
+        i.detail,
+        if i.remediation.is_empty() {
+            String::new()
+        } else {
+            format!("<br><br><b>Remediation:</b> {}", i.remediation)
+        },
+        String::new()
+    );
+    // Distinct BChecks can report the same name for the same host/path;
+    // key the merge identity on the finding's text so different findings
+    // do not collapse into the first (FNV-1a over the detail).
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in detail.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
     ScanIssue {
         id: 0, // assigned by add_issues
         sev: i.severity.to_ascii_lowercase(),
         name: i.name.clone(),
         host: e.host.clone(),
         path: e.path.split('?').next().unwrap_or("").to_string(),
-        detail: format!(
-            "<b>{}</b> (BCheck)<br><br>{}{}{}",
-            i.name,
-            i.detail,
-            if i.remediation.is_empty() {
-                String::new()
-            } else {
-                format!("<br><br><b>Remediation:</b> {}", i.remediation)
-            },
-            String::new()
-        ),
+        detail,
         false_positive: false,
         confidence: confidence.to_string(),
         ts: util::now_secs(),
@@ -350,7 +359,7 @@ fn to_scan_issue(
         // (burp.Zcot.BCHECK_GENERATED), whatever the BCheck calls it.
         type_id: webprobe_support::issues::issue_type_id("BCheck generated issue"),
         evidence,
-        ident: String::new(),
+        ident: format!("bcheck-{h:016x}"),
     }
 }
 

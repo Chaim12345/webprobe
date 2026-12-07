@@ -25,20 +25,23 @@ pub fn passive_merge_key(i: &ScanIssue) -> String {
     format!("{}|{}|{}|{}", i.name, i.host, path, i.ident)
 }
 
+/// Whether an issue belongs on the default (Burp-shaped) issue list:
+/// a Burp KB issue by name, a BCheck issue by its generated-issue type
+/// (BChecks carry the check's own display name, not a KB name), or an
+/// extension-reported issue.
+pub fn burp_visible(i: &ScanIssue) -> bool {
+    is_burp_issue(&i.name)
+        || i.type_id == webprobe_support::issues::issue_type_id("BCheck generated issue")
+        || i.detail.contains("<p>Reported by the extension ")
+}
+
 pub fn add_passive_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
     // WebProbe-only passive checks (no Burp KnowledgeBase entry) stay off
     // unless Settings > Scanner > "WebProbe extra checks" is on, so the
     // default issue list is the one Burp would produce.
     if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
-        // Issues extensions report are theirs to name. BCheck issues carry
-        // the check's own display name (not a KB name) under the KB
-        // "BCheck generated issue" type, so key them by type_id.
-        let bcheck_type = webprobe_support::issues::issue_type_id("BCheck generated issue");
-        issues.retain(|i| {
-            is_burp_issue(&i.name)
-                || i.type_id == bcheck_type
-                || i.detail.contains("<p>Reported by the extension ")
-        });
+        // Issues extensions report are theirs to name.
+        issues.retain(|i| burp_visible(i));
     }
     if issues.is_empty() {
         return;

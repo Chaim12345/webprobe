@@ -57,8 +57,13 @@ pub fn passive_check_filtered(
         };
         v.extend(x.scan_passive(&msg));
     }
-    // BCheck `given response` definitions (R-14).
-    v.extend(super::bcheck_checks::bcheck_passive_issues(shared, e));
+    // BCheck `given response` definitions (R-14). The configured issue
+    // selection applies to them like any other passive finding.
+    let mut bchecks = super::bcheck_checks::bcheck_passive_issues(shared, e);
+    if let Some(f) = issues {
+        bchecks.retain(|i| webprobe_support::scan_filter::filter_allows(f, &i.name, false));
+    }
+    v.extend(bchecks);
     v
 }
 

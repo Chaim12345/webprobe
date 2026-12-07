@@ -1247,9 +1247,7 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         passive.extend(passive_check_for(shared, &e));
         // The same visibility rule add_passive_issues applies.
         if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
-            passive.retain(|i| {
-                is_burp_issue(&i.name) || i.detail.contains("<p>Reported by the extension ")
-            });
+            passive.retain(|i| burp_visible(i));
         }
         shared.scan.collect(collect_gen, &passive);
         add_passive_issues(shared, passive);
