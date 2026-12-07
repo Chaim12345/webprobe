@@ -374,6 +374,34 @@ pub fn strip_private_keys(pem: &str) -> String {
     out
 }
 
+/// Largest key or certificate file read when a project opens.
+pub const SAVED_PEM_MAX: u64 = 1 << 20;
+
+/// The text of a key or certificate file a project names (#698 d, e). The
+/// path comes from the project file, which may be someone else's, so:
+/// only an absolute path (a relative one would mean a file under whatever
+/// directory WebProbe was started in), only a regular file (a pipe or a
+/// device could block the open for ever), and at most [`SAVED_PEM_MAX`]
+/// bytes. Anything else reads as no file, and the rule has no key.
+fn read_saved_pem(path: &str) -> Option<String> {
+    use std::io::Read;
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > SAVED_PEM_MAX {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(SAVED_PEM_MAX + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= SAVED_PEM_MAX).then_some(text)
+}
+
 /// Turn a project's client certificates into rules. A saved key is used as
 /// it is; otherwise the key file is read from `key_path`. A certificate PEM
 /// that carries its own key counts as having one.
@@ -389,11 +417,11 @@ pub fn load_client_certificates(
             out.legacy_embedded += 1;
         }
         if key_pem.is_empty() && !c.key_path.is_empty() {
-            key_pem = std::fs::read_to_string(&c.key_path).unwrap_or_default();
+            key_pem = read_saved_pem(&c.key_path).unwrap_or_default();
         } else if key_pem.is_empty() && !has_private_key(&cert_pem) && !c.cert_path.is_empty() {
             // The key was in the certificate file: that file is the source
             // again, and the rule is what it was before the save.
-            if let Ok(text) = std::fs::read_to_string(&c.cert_path)
+            if let Some(text) = read_saved_pem(&c.cert_path)
                 && has_private_key(&text)
             {
                 cert_pem = text;

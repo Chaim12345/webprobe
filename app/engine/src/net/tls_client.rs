@@ -45,6 +45,20 @@ fn pkcs12_file(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("p12") || ext.eq_ignore_ascii_case("pfx"))
 }
 
+/// The path as it is saved with the rule: absolute, so that reopening the
+/// project from another directory finds the same file (a project's saved
+/// relative path is not read, see `project::read_saved_pem`). Empty stays
+/// empty; a path that cannot be made absolute is kept as typed.
+fn absolute_path(path: &str) -> String {
+    let path = path.trim();
+    if path.is_empty() {
+        return String::new();
+    }
+    std::path::absolute(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string())
+}
+
 impl ClientCertRule {
     /// A rule from PEM files, or from a `.p12` / `.pfx` archive.
     ///
@@ -80,7 +94,7 @@ impl ClientCertRule {
                 host_pattern: host.to_string(),
                 cert_pem,
                 key_pem,
-                cert_path: cert_path_trimmed.to_string(),
+                cert_path: absolute_path(cert_path_trimmed),
                 key_path: String::new(),
             });
         }
@@ -103,8 +117,8 @@ impl ClientCertRule {
             host_pattern: host.to_string(),
             cert_pem,
             key_pem,
-            cert_path: cert_path.trim().to_string(),
-            key_path: key_path.trim().to_string(),
+            cert_path: absolute_path(cert_path),
+            key_path: absolute_path(key_path),
         })
     }
 
@@ -428,5 +442,42 @@ mod tests {
         assert_eq!(p12_chain[0].as_ref(), pem_chain[0].as_ref());
         let pem_flag = ClientCertRule::from_option(&format!("mtls.test={cert},{key}")).unwrap();
         assert_eq!(pem_flag.cert_pem, pem.cert_pem);
+
+        // #698 d, e: the paths saved with a rule are absolute, and a project
+        // reads a key file only from an absolute path to a regular file of
+        // at most SAVED_PEM_MAX bytes.
+        assert!(std::path::Path::new(&pem.key_path).is_absolute());
+        assert!(std::path::Path::new(&pem.cert_path).is_absolute());
+        let cert_only = crate::project::strip_private_keys(&pem.cert_pem);
+        let saved = |key_path: &str| {
+            let load = crate::project::load_client_certificates(
+                &[crate::project::ProjectClientCertificate {
+                    host: "mtls.test".into(),
+                    certificate_pem: cert_only.clone(),
+                    key_pem: String::new(),
+                    cert_path: String::new(),
+                    key_path: key_path.to_string(),
+                }],
+                false,
+            );
+            (!load.rules[0].key_pem.is_empty(), load.key_missing.len())
+        };
+        assert_eq!(saved(&pem.key_path), (true, 0), "the key file is read");
+        assert_eq!(saved("key.pem"), (false, 1), "a relative path is not read");
+        assert_eq!(
+            saved(dir.to_str().unwrap()),
+            (false, 1),
+            "a directory is not a key file"
+        );
+        let big = std::env::temp_dir().join(format!("webprobe-big-key-{}.pem", std::process::id()));
+        let mut text = std::fs::read_to_string(&pem.key_path).unwrap();
+        text.push_str(&"\n".repeat(crate::project::SAVED_PEM_MAX as usize));
+        std::fs::write(&big, text).unwrap();
+        assert_eq!(
+            saved(big.to_str().unwrap()),
+            (false, 1),
+            "a file over the size limit is not read"
+        );
+        let _ = std::fs::remove_file(big);
     }
 }
