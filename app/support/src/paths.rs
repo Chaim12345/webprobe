@@ -241,6 +241,21 @@ impl Lookup {
             return Ok(BurpResources::Dir(d));
         }
         let mut looked = dirs;
+        let jars = self.burp_jar_candidates();
+        if let Some(j) = jars.iter().find(|p| p.is_file()) {
+            return Ok(BurpResources::Jar(j.clone()));
+        }
+        looked.extend(jars);
+        Err(Missing {
+            what: "Burp's built-in scan configurations (BuiltInConfigs/*.json or burpsuite.jar)",
+            looked,
+            how: "Only WebProbe's own library entries are listed. Set WEBPROBE_BURP_JAR to your burpsuite.jar, or extract resources/ from it and set WEBPROBE_BURP_RESOURCES.",
+        })
+    }
+
+    /// Where a burpsuite.jar may be: `$WEBPROBE_BURP_JAR` (unless it names
+    /// the Montoya API jar), then the Burp install directories.
+    fn burp_jar_candidates(&self) -> Vec<PathBuf> {
         let mut jars: Vec<PathBuf> = self
             .var("WEBPROBE_BURP_JAR")
             .into_iter()
@@ -251,15 +266,12 @@ impl Lookup {
             jars.push(d.join("burpsuite_pro.jar"));
             jars.push(d.join("burpsuite_community.jar"));
         }
-        if let Some(j) = jars.iter().find(|p| p.is_file()) {
-            return Ok(BurpResources::Jar(j.clone()));
-        }
-        looked.extend(jars);
-        Err(Missing {
-            what: "Burp's built-in scan configurations (BuiltInConfigs/*.json or burpsuite.jar)",
-            looked,
-            how: "Only WebProbe's own library entries are listed. Set WEBPROBE_BURP_JAR to your burpsuite.jar, or extract resources/ from it and set WEBPROBE_BURP_RESOURCES.",
-        })
+        jars
+    }
+
+    /// The burpsuite.jar to read resources from, when there is one.
+    pub fn burp_jar(&self) -> Option<PathBuf> {
+        self.burp_jar_candidates().into_iter().find(|p| p.is_file())
     }
 
     /// A retire.js vulnerability repository: `$WEBPROBE_RETIREJS`, then
@@ -274,7 +286,7 @@ impl Lookup {
         looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
             what: "a retire.js repository (retirejs_repository.json or jsrepository.json)",
             looked,
-            how: "\"Vulnerable JavaScript dependency\" is not checked. Set WEBPROBE_RETIREJS to a retire.js jsrepository.json, or extract resources/ from your burpsuite.jar and set WEBPROBE_BURP_RESOURCES.",
+            how: "\"Vulnerable JavaScript dependency\" is not checked. Set WEBPROBE_RETIREJS to a retire.js jsrepository.json, set WEBPROBE_BURP_JAR to your burpsuite.jar, or extract resources/ from it and set WEBPROBE_BURP_RESOURCES.",
         })
     }
 
@@ -598,6 +610,11 @@ pub fn payload_list(dir: &Path, name: &str) -> Result<Vec<String>, String> {
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect())
+}
+
+/// [`Lookup::burp_jar`] in the process environment.
+pub fn burp_jar() -> Option<PathBuf> {
+    Lookup::process().burp_jar()
 }
 
 /// [`Lookup::retirejs_repository`] in the process environment.

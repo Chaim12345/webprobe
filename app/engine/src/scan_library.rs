@@ -560,6 +560,16 @@ fn jar_files(jar: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, Resourc
     Ok(out)
 }
 
+/// One `<stem>.json` directly under `prefix` in a jar, or None when the jar
+/// cannot be read or has no such entry.
+pub(crate) fn jar_json(jar: &Path, prefix: &str, stem: &str) -> Option<Vec<u8>> {
+    jar_files(jar, prefix)
+        .ok()?
+        .into_iter()
+        .find(|(name, _)| name == stem)
+        .map(|(_, bytes)| bytes)
+}
+
 // ---------------------------------------------------------------- issue selection
 
 /// Selected, enabled issue types no WebProbe check reports (kept in the
