@@ -121,8 +121,13 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
                 ui.colored_label(
                     c(theme::ORANGE),
                     format!(
-                        "Rule {}: invalid {name} expression, never matches ({e})",
-                        i + 1
+                        "Rule {}: invalid {name} expression, {} ({e})",
+                        i + 1,
+                        if rule.include {
+                            "never matches"
+                        } else {
+                            "matches everything"
+                        }
                     ),
                 );
             }
