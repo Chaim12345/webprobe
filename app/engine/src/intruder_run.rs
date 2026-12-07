@@ -2519,6 +2519,14 @@ mod tests {
             assert!(Instant::now() < until, "the processor returned");
             std::thread::sleep(Duration::from_millis(2));
         }
+        // Settle: `returned` is set inside the processor closure, so it does
+        // not show that the dispatcher has taken the answer and reached its
+        // pause check. Pause was set before the release, so that check can
+        // only find it set; this wait just gives the dispatcher time to get
+        // there, so the window below starts after the point where a request
+        // that was not held would already be on its way. It is a fixed time,
+        // there is no signal for "waiting for Resume" to wait on.
+        std::thread::sleep(Duration::from_millis(100));
         // The request is held, not sent: the wait for Resume polls every
         // 30 ms, so a request that was not held would be a row well inside
         // this window. A held one stays out of it.
