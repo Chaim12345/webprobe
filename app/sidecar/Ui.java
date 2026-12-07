@@ -411,8 +411,10 @@ final class Ui {
     static final String WS_HISTORY = "WEBSOCKET_HISTORY";
 
     static burp.api.montoya.ui.contextmenu.WebSocketMessage wsMessage(HttpRequest upgrade, ByteArray payload, burp.api.montoya.websocket.Direction direction) {
+        // One annotations object per message, so notes set on it can be read back.
+        var notes = Messages.annotations("", HighlightColor.NONE);
         return Api.obj()
-                .on("annotations", a -> Messages.annotations("", HighlightColor.NONE))
+                .on("annotations", a -> notes)
                 .on("direction", a -> direction)
                 .on("payload", a -> payload)
                 .on("upgradeRequest", a -> upgrade)

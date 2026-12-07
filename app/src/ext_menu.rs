@@ -160,16 +160,29 @@ pub fn message_of(e: &HistEntry) -> MenuMessage {
 /// or `:server` for the message's direction; the one message carries the
 /// connection's upgrade request as `request` and the message payload as
 /// `response`.
+/// Host, port and TLS flag of a WebSockets history row. A live connection
+/// knows its TLS flag and port; a row whose connection is gone has only
+/// "host:port", where port 443 is taken to mean TLS (a guess, plain ws://
+/// on 443 is rare) and no port means 80.
+fn ws_menu_service(live: Option<(bool, u16)>, row_host: &str) -> (String, u16, bool) {
+    let default = if live.is_some_and(|l| l.0) { 443 } else { 80 };
+    let (host, port) = webprobe_core::net::split_h_p(row_host, default);
+    let port = match live {
+        Some((_, p)) if p != 0 => p,
+        _ => port,
+    };
+    let tls = live.map_or(port == 443, |l| l.0);
+    (host, port, tls)
+}
+
 pub fn ws_menu_context(shared: &Shared, e: &webprobe_core::net::WsEntry) -> MenuContext {
-    let (live_tls, live_port) = shared
+    let live = shared
         .ws
         .live
         .lock()
         .get(&e.socket)
-        .map(|l| (l.tls, l.port))
-        .unwrap_or((false, 0));
-    let (host, port) = webprobe_core::net::split_h_p(&e.host, if live_tls { 443 } else { 80 });
-    let port = if live_port != 0 { live_port } else { port };
+        .map(|l| (l.tls, l.port));
+    let (host, port, tls) = ws_menu_service(live, &e.host);
     let upgrade = shared.ws.history.with_rows(|rows| {
         rows.iter()
             .find(|r| {
@@ -198,11 +211,7 @@ pub fn ws_menu_context(shared: &Shared, e: &webprobe_core::net::WsEntry) -> Menu
         messages: vec![MenuMessage {
             request: upgrade,
             response: Some(e.payload.to_vec()),
-            service: webprobe_core::ext_host::HttpService::new(
-                &host,
-                port,
-                live_tls || port == 443,
-            ),
+            service: webprobe_core::ext_host::HttpService::new(&host, port, tls),
         }],
         editor: None,
     }
@@ -479,6 +488,28 @@ mod tests {
         static LOCK: StdMutex<()> = StdMutex::new(());
         LOCK.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// #667: a live ws:// connection on port 443 is not TLS; a closed
+    /// connection's row falls back to the port.
+    #[test]
+    fn ws_menu_service_trusts_the_live_tls_flag() {
+        assert_eq!(
+            ws_menu_service(Some((false, 443)), "h.test:443"),
+            ("h.test".to_string(), 443, false)
+        );
+        assert_eq!(
+            ws_menu_service(Some((true, 8443)), "h.test:8443"),
+            ("h.test".to_string(), 8443, true)
+        );
+        assert_eq!(
+            ws_menu_service(None, "h.test:443"),
+            ("h.test".to_string(), 443, true)
+        );
+        assert_eq!(
+            ws_menu_service(None, "h.test"),
+            ("h.test".to_string(), 80, false)
+        );
     }
 
     struct Gate {
