@@ -198,6 +198,20 @@ fn b64(v: &Value, k: &str) -> Option<Vec<u8>> {
     util::b64_decode(s).ok()
 }
 
+/// Adds a Bambda script, given as the text of a `.bambda` file, to the
+/// script library and returns what it could not import (empty on success).
+/// The library lives above this crate, so the app registers the importer at
+/// start-up (`webprobe_core::bambda_import::register`). Never compiles or
+/// runs the script.
+pub type BambdaImporter = fn(&str) -> Vec<String>;
+
+static BAMBDA_IMPORTER: std::sync::OnceLock<BambdaImporter> = std::sync::OnceLock::new();
+
+/// Register the `bambda.import` importer. The first registration is kept.
+pub fn register_bambda_import(importer: BambdaImporter) {
+    let _ = BAMBDA_IMPORTER.set(importer);
+}
+
 /// Crawls extensions started with `Scanner.startCrawl`: id to (items found
 /// so far, finished). Kept in a tool-state slot (ADR 0002).
 /// One crawl's progress.
@@ -750,6 +764,12 @@ pub fn dispatch(
                 None => Ok(json!({"items": 0, "done": true, "deleted": true})),
             }
         }
+        // Montoya bambda().importBambda(text): add the script to the
+        // library (M4 row 4, #612).
+        "bambda.import" => match BAMBDA_IMPORTER.get() {
+            Some(import) => Ok(json!({"errors": import(args["text"].as_str().unwrap_or_default())})),
+            None => Err(CallError::Unsupported(op.to_string())),
+        },
         // burpSuite().exportProjectOptionsAsJson(paths...): the options
         // WebProbe models in Burp's shape (the proxy listener and the
         // HTTP/2 switch), filtered to the named paths.
@@ -966,6 +986,24 @@ fn interaction_json(i: &webprobe_collab::collaborator::Interaction) -> Value {
 
 #[cfg(test)]
 mod tests {
+    fn fake_bambda_import(text: &str) -> Vec<String> {
+        if text.starts_with("id:") {
+            Vec::new()
+        } else {
+            vec![format!("not a bambda: {}", text.lines().next().unwrap_or_default())]
+        }
+    }
+
+    #[test]
+    fn bambda_import_reports_the_importers_errors() {
+        register_bambda_import(fake_bambda_import);
+        let shared = Shared::in_memory();
+        let ok = dispatch(&shared, "x", "bambda.import", &json!({"text": "id: 1"})).unwrap();
+        assert_eq!(ok["errors"], json!([]));
+        let bad = dispatch(&shared, "x", "bambda.import", &json!({"text": "junk"})).unwrap();
+        assert_eq!(bad["errors"], json!(["not a bambda: junk"]));
+    }
+
     use super::*;
 
     /// R-20 redirect: mode gates following, 302 becomes a bodyless GET,

@@ -12,7 +12,7 @@ so WebProbe does not ship it.
 | `MontoyaApi` accessor | State | Missing |
 |---|---|---|
 | ai | partial | `isEnabled` returns false; `prompt` unsupported |
-| bambda | unsupported | |
+| bambda | full | `importBambda(text)` adds the script to WebProbe's Bambda library and returns LOADED_WITHOUT_ERRORS, or LOADED_WITH_ERRORS with the reason (text that is not a valid `.bambda`, or an id already in the library, which is never replaced). The script is stored only: it is not compiled or run, and it stays off until the user enables it |
 | burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener, the HTTP/2 switch and HTTP/1 keep-alive (other paths come back empty); `importProjectOptionsFromJson` applies the HTTP/2 switch and HTTP/1 keep-alive only, read at the top level or under `project_options`: a proxy listener change (an extension would rebind the proxy) and every other setting are reported in the event log and left alone, and text that is not JSON throws; import of user options is bridged with extension-boundary hardening (REST API keys redacted on export, only the API port accepted on import from an extension), and `shutdown` is unsupported; setting the task engine state is recorded only |
 | collaborator | full | custom-data payloads |
 | comparer | full | |

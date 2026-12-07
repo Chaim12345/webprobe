@@ -6,6 +6,7 @@
 pub mod ai;
 pub use webprobe_bambda::bambda;
 pub mod bambda_active;
+pub mod bambda_import;
 pub use webprobe_bambda::bambda_library;
 pub mod bambda_rows;
 pub mod bambda_scan;
@@ -128,4 +129,5 @@ pub fn register_runtime() {
     scan::register_type_checks();
     headless::register_browser_crawl();
     bambda_scan::register_post_scan();
+    bambda_import::register();
 }

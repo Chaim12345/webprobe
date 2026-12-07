@@ -2008,6 +2008,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// M4 (#612): bambda().importBambda reaches the registered importer and
+    /// reports its errors. The importer here is a stand-in for the library.
+    #[test]
+    fn montoya_bambda_import_reports_the_librarys_answer() {
+        fn stand_in(text: &str) -> Vec<String> {
+            if text.starts_with("id:") {
+                Vec::new()
+            } else {
+                vec![format!("not a bambda: {}", text.lines().next().unwrap_or_default())]
+            }
+        }
+        let Some(dir) = stage_extension("BambdaImportExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        // The first registration in the process wins; the unit test in
+        // ext_calls registers an identical stand-in.
+        crate::ext_calls::register_bambda_import(stand_in);
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("bambda import extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("bambda import regression passed")),
+            "bambda import checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-20: burpSuite().exportUserOptionsAsJson / importUserOptionsFromJson
     /// answer from the engine's modelled REST API settings, invalid JSON is
     /// refused, and shutdown() stays unsupported.
@@ -2494,20 +2532,13 @@ mod tests {
             "[out] via output stream".into(),
             "[out] version=WebProbe edition=COMMUNITY_EDITION".into(),
             "[out] state=PAUSED args=0".into(),
-            "[out] caught: MontoyaApi.bambda is not supported by WebProbe".into(),
+            "[out] bambda accessor answers: true".into(),
             "[out] caught: BurpSuite.shutdown is not supported by WebProbe".into(),
             "[event info] stage1 event".into(),
             "[out] stage1 unloaded".into(),
         ] {
             assert!(log.contains(&want), "missing {want:?} in {log:#?}");
         }
-        assert_eq!(
-            log.iter()
-                .filter(|l| *l == "[error] MontoyaApi.bambda is not supported by WebProbe")
-                .count(),
-            1,
-            "reported once"
-        );
         assert!(events.lock().contains(&"info: stage1 event".to_string()));
         let _ = std::fs::remove_dir_all(dir);
     }
