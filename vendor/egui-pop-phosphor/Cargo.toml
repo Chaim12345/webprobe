@@ -3,6 +3,7 @@ name = "egui-pop-phosphor"
 description = "Phosphor icons for egui: a maintained fork of egui-phosphor for egui 0.38 (vendored for WebProbe), until upstream releases"
 version = "0.15.0"
 edition = "2021"
+publish = false
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/quazardous/egui-phosphor"
 readme = "README.md"
