@@ -3293,9 +3293,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Issue #508: a file written before tab history, the Logger row's
-    /// tool/source link, the Decoder step's hex flag, saved Intruder
-    /// results and Repeater options existed still loads, with defaults.
     /// #802: a project saved before the three protocol flags existed has
     /// Repeater options without them: off, on, off (the new-app defaults).
     #[test]
@@ -3308,6 +3305,9 @@ mod tests {
         assert!(!o.enforce_protocol_in_redirections);
     }
 
+    /// Issue #508: a file written before tab history, the Logger row's
+    /// tool/source link, the Decoder step's hex flag, saved Intruder
+    /// results and Repeater options existed still loads, with defaults.
     #[test]
     fn older_project_loads_without_the_issue_508_fields() {
         let mut v = serde_json::to_value(sample()).unwrap();
