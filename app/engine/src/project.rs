@@ -4452,6 +4452,7 @@ mod rule_scope_tests {
         );
         assert!(both.in_scope("https://other.test/"));
         assert!(!both.in_scope("https://bad.test/"));
+        assert!(!both.in_scope("http://bad.test/"));
         assert!(advanced_entry(true, "htps", "").to_rule().enabled);
     }
 
