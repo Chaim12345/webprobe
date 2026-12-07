@@ -106,22 +106,20 @@ impl AtspiClient {
         Ok(client)
     }
 
-    /// Cheap liveness probe: the registry root answers its name.
+    /// Cheap liveness probe: bus-level Ping to the registry daemon
+    /// (answered by the bus itself, no application traversal), bounded
+    /// so a wedged bus cannot stall tool calls behind the probe.
     async fn alive(&self) -> bool {
-        let probe = async {
-            let proxy: AccessibleProxy<'_> = AccessibleProxy::builder(self.connection.connection())
-                .destination("org.a11y.atspi.Registry")
-                .ok()?
-                .path("/org/a11y/atspi/accessible/root")
-                .ok()?
-                .build()
-                .await
-                .ok()?;
-            proxy.name().await.ok()
-        };
+        let ping = self.connection.connection().call_method(
+            Some("org.a11y.atspi.Registry"),
+            "/org/a11y/atspi/accessible/root",
+            Some("org.freedesktop.DBus.Peer"),
+            "Ping",
+            &(),
+        );
         matches!(
-            tokio::time::timeout(std::time::Duration::from_millis(200), probe).await,
-            Ok(Some(_))
+            tokio::time::timeout(std::time::Duration::from_millis(250), ping).await,
+            Ok(Ok(_))
         )
     }
 
