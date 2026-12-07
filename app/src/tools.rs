@@ -805,6 +805,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
             let http = webprobe_core::scan_config::http_options(&app.shared);
             let mut json = webprobe_core::burp_config::export_project_options(&listener, &http);
             webprobe_core::burp_config::add_scope_options(&mut json, &app.shared.scope.lock());
+            webprobe_core::burp_config::add_repeater_options(
+                &mut json,
+                &app.rops.options_snapshot(),
+            );
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
@@ -845,6 +849,15 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         *app.shared.scope.lock() = scope;
                         webprobe_core::ext_host::scope_changed(&app.shared);
+                    }
+                    let mut repeater =
+                        webprobe_core::burp_config::RepeaterOptions::default();
+                    if webprobe_core::burp_config::apply_repeater_options(
+                        &json,
+                        &mut repeater,
+                        &mut notes,
+                    ) {
+                        app.rops.apply_options(&repeater);
                     }
                     if let Ok(mut cfg) = webprobe_core::scan_library::parse_config(
                         opts_path.trim(),

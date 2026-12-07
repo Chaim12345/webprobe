@@ -1529,6 +1529,44 @@ impl Default for State {
     }
 }
 
+impl State {
+    /// Snapshot of the send options for the project-options `repeater`
+    /// section (#805). The engine models the section; this state stays
+    /// the owner, the snapshot is only the wire shape.
+    pub fn options_snapshot(&self) -> webprobe_core::burp_config::RepeaterOptions {
+        use webprobe_core::burp_config::{RepeaterFollow, RepeaterOptions};
+        RepeaterOptions {
+            allow_http2_alpn_override: self.h2_alpn_override,
+            enforce_protocol_in_redirections: self.enforce_protocol_in_redirections,
+            follow_redirections: match self.follow {
+                FollowMode::Never => RepeaterFollow::Never,
+                FollowMode::OnSite => RepeaterFollow::OnSite,
+                FollowMode::InScope => RepeaterFollow::InScope,
+                FollowMode::Always => RepeaterFollow::Always,
+            },
+            normalize_line_endings: self.normalize_line_endings,
+            process_cookies_in_redirections: self.process_cookies,
+            strip_connection_header_over_http2: self.h2_strip_connection,
+        }
+    }
+
+    /// Apply a project-options `repeater` snapshot (#805).
+    pub fn apply_options(&mut self, options: &webprobe_core::burp_config::RepeaterOptions) {
+        use webprobe_core::burp_config::RepeaterFollow;
+        self.h2_alpn_override = options.allow_http2_alpn_override;
+        self.enforce_protocol_in_redirections = options.enforce_protocol_in_redirections;
+        self.follow = match options.follow_redirections {
+            RepeaterFollow::Never => FollowMode::Never,
+            RepeaterFollow::OnSite => FollowMode::OnSite,
+            RepeaterFollow::InScope => FollowMode::InScope,
+            RepeaterFollow::Always => FollowMode::Always,
+        };
+        self.normalize_line_endings = options.normalize_line_endings;
+        self.process_cookies = options.process_cookies_in_redirections;
+        self.h2_strip_connection = options.strip_connection_header_over_http2;
+    }
+}
+
 // ====================== E-03 Repeater request menu ======================
 
 /// Actions of the Repeater request editor's context menu that need the App.
@@ -4452,5 +4490,40 @@ mod protocol_tests {
             retarget_request("GET / HTTP/1.1\r\nHost: old.test\r\n\r\n", "[::1]", 8443),
             "GET / HTTP/1.1\r\nHost: [::1]:8443\r\n\r\n"
         );
+    }
+
+    #[test]
+    fn options_snapshot_round_trips_into_state() {
+        // #805: the desktop state and the engine snapshot agree in both
+        // directions, field for field.
+        use webprobe_core::burp_config::{RepeaterFollow, RepeaterOptions};
+        let mut state = State::default();
+        state.follow = FollowMode::InScope;
+        state.process_cookies = true;
+        state.h2_alpn_override = true;
+        state.h2_strip_connection = false;
+        state.normalize_line_endings = false;
+        state.enforce_protocol_in_redirections = true;
+        let snapshot = state.options_snapshot();
+        assert_eq!(
+            snapshot,
+            RepeaterOptions {
+                allow_http2_alpn_override: true,
+                enforce_protocol_in_redirections: true,
+                follow_redirections: RepeaterFollow::InScope,
+                normalize_line_endings: false,
+                process_cookies_in_redirections: true,
+                strip_connection_header_over_http2: false,
+            }
+        );
+        // Applying it to a fresh state restores every send option.
+        let mut fresh = State::default();
+        fresh.apply_options(&snapshot);
+        assert_eq!(fresh.follow, FollowMode::InScope);
+        assert!(fresh.process_cookies && fresh.h2_alpn_override);
+        assert!(!fresh.h2_strip_connection && !fresh.normalize_line_endings);
+        assert!(fresh.enforce_protocol_in_redirections);
+        // And the snapshot of the restored state is the same snapshot.
+        assert_eq!(fresh.options_snapshot(), snapshot);
     }
 }
