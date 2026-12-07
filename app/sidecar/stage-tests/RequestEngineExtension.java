@@ -340,6 +340,46 @@ public class RequestEngineExtension implements BurpExtension {
                     + " dropped=" + (count(ended, RequestStatus.DROPPED) > 0));
         });
 
+        // 14. Engines built on one resource pool share its limit (#713 r):
+        //     two engines on a pool of 2 put 2 sends on the wire, not 4.
+        ResourcePool sharedPool = ResourcePool.resourcePool().withConcurrentRequestLimit(2);
+        RequestExecutionEngine s1 = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("shared1").withResourcePool(sharedPool));
+        RequestExecutionEngine s2 = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("shared2").withResourcePool(sharedPool));
+        for (int i = 0; i < 2; i++) { s1.queue(reqGate(svc, "s1" + i)); s2.queue(reqGate(svc, "s2" + i)); }
+        MAX.set(0);
+        s1.sendAll();
+        s2.sendAll();
+        check(until(() -> hits("s10") + hits("s11") + hits("s20") + hits("s21") == 2), "shared pool: two sends on the wire");
+        Thread.sleep(300);
+        check(hits("s10") + hits("s11") + hits("s20") + hits("s21") == 2,
+                "the shared pool holds the other sends back, server saw " + (hits("s10") + hits("s11") + hits("s20") + hits("s21")));
+        check(MAX.get() <= 2, "shared pool limit 2, saw " + MAX.get());
+        for (int i = 0; i < 2; i++) { release("s1" + i); release("s2" + i); }
+        check(until(() -> hits("s10") + hits("s11") + hits("s20") + hits("s21") == 4), "shared pool: all four sent");
+
+        // 15. Engines created without a pool share the default pool's
+        //     capacity: two engines, 4 workers by default, 4 sends on the
+        //     wire in total, not 8.
+        RequestExecutionEngine d1 = api.http().createRequestEngine();
+        RequestExecutionEngine d2 = api.http().createRequestEngine();
+        for (int i = 0; i < 4; i++) { d1.queue(reqGate(svc, "d1" + i)); d2.queue(reqGate(svc, "d2" + i)); }
+        MAX.set(0);
+        d1.sendAll();
+        d2.sendAll();
+        check(until(() -> {
+            int n = 0;
+            for (int i = 0; i < 4; i++) n += hits("d1" + i) + hits("d2" + i);
+            return n == 4;
+        }), "default pool: four sends on the wire");
+        Thread.sleep(300);
+        int dhits = 0;
+        for (int i = 0; i < 4; i++) dhits += hits("d1" + i) + hits("d2" + i);
+        check(dhits == 4, "the default pool is shared, server saw " + dhits);
+        check(MAX.get() <= 4, "default pool holds 4, saw " + MAX.get());
+        for (int i = 0; i < 4; i++) { release("d1" + i); release("d2" + i); }
+
         api.logging().logToOutput("request engine regression passed");
     }
 }
