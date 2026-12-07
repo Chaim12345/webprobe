@@ -582,6 +582,12 @@ pub struct OsCmdEcho {
 
 const ECHO_PIPE: &[&str] = &["|", "&#124;", "&#x7c;", "&#X7c;"];
 const ECHO_SEMICOLON: &[&str] = &[";", "&#59;", "&#x3b;", "&#X3b;"];
+// `&#00;` is the character reference for NUL; a line feed is `&#10;` or
+// `&#x0a;` (HTML Standard, numeric character references). Whether the
+// original's own list has the same entry could not be confirmed from public
+// documents or observed behaviour, so it is kept as it is and recorded as
+// unconfirmed (#757). A page that shows the payload's newline as `&#10;` is
+// therefore not rejected as a reflection here.
 const ECHO_NEWLINE: &[&str] = &["\n", "&#00;", "&#x0a;", "&#X0a;"];
 
 /// Zx8l.ZN, Ze and Zn in order.
