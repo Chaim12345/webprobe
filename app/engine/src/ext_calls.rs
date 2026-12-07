@@ -1821,15 +1821,25 @@ mod tests {
             json!({"urls": [], "use_text_event_stream_header": true, "store": true, "strip_chunked_encoding_metadata": true})
         );
         let import = |json: &str| {
-            dispatch(&shared, "Ext", "suite.import-project-options", &json!({"json": json}))
+            dispatch(
+                &shared,
+                "Ext",
+                "suite.import-project-options",
+                &json!({"json": json}),
+            )
         };
-        import(r#"{"http":{"streaming_responses":{"urls":["https://a.test/live"],"store":false}}}"#)
-            .unwrap();
+        import(
+            r#"{"http":{"streaming_responses":{"urls":["https://a.test/live"],"store":false}}}"#,
+        )
+        .unwrap();
         {
             let s = shared.streaming.lock();
             assert_eq!(s.urls, vec!["https://a.test/live".to_string()]);
             assert!(!s.store);
-            assert!(s.event_stream && s.strip_chunked, "keys not named stay as they were");
+            assert!(
+                s.event_stream && s.strip_chunked,
+                "keys not named stay as they were"
+            );
         }
         // Under project_options, as the settings' own names put it.
         import(r#"{"project_options":{"http":{"streaming_responses":{"use_text_event_stream_header":false}}}}"#)
@@ -1848,8 +1858,14 @@ mod tests {
         // The export reads back what was imported.
         let again = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
         let again: Value = serde_json::from_str(again.as_str().unwrap()).unwrap();
-        assert_eq!(again["http"]["streaming_responses"]["urls"], json!(["https://a.test/live"]));
-        assert_eq!(again["http"]["streaming_responses"]["use_text_event_stream_header"], json!(false));
+        assert_eq!(
+            again["http"]["streaming_responses"]["urls"],
+            json!(["https://a.test/live"])
+        );
+        assert_eq!(
+            again["http"]["streaming_responses"]["use_text_event_stream_header"],
+            json!(false)
+        );
     }
 
     /// R-20: an extension's project options import applies the HTTP/2

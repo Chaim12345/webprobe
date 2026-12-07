@@ -225,7 +225,10 @@ pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> V
 /// `http.streaming_responses` in Burp's key names (`urls`,
 /// `use_text_event_stream_header`, `store`,
 /// `strip_chunked_encoding_metadata`), added to an exported options tree.
-pub fn add_streaming_options(options: &mut Value, streaming: &webprobe_support::streaming::StreamSettings) {
+pub fn add_streaming_options(
+    options: &mut Value,
+    streaming: &webprobe_support::streaming::StreamSettings,
+) {
     let Some(root) = options.as_object_mut() else {
         return;
     };
@@ -260,18 +263,25 @@ pub fn apply_streaming_options(
                 .collect::<Option<Vec<String>>>()
         }) {
             Some(Some(list)) => streaming.urls = list,
-            _ => notes.push("streaming_responses.urls is not a list of strings; ignored".to_string()),
+            _ => {
+                notes.push("streaming_responses.urls is not a list of strings; ignored".to_string())
+            }
         }
     }
     for (key, slot) in [
         ("use_text_event_stream_header", &mut streaming.event_stream),
         ("store", &mut streaming.store),
-        ("strip_chunked_encoding_metadata", &mut streaming.strip_chunked),
+        (
+            "strip_chunked_encoding_metadata",
+            &mut streaming.strip_chunked,
+        ),
     ] {
         match section.get(key) {
             None => {}
             Some(Value::Bool(b)) => *slot = *b,
-            Some(_) => notes.push(format!("streaming_responses.{key} is not true or false; ignored")),
+            Some(_) => notes.push(format!(
+                "streaming_responses.{key} is not true or false; ignored"
+            )),
         }
     }
 }
