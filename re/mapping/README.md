@@ -75,3 +75,19 @@ java -cp asm.jar:asm-commons.jar:. JarRemapper \
   leave the name alone — a method map cannot tell them apart.
 - Add one line per rename with the evidence in the fourth column, and record the finding in the
   craft investigation (`core_finding_record`) so the claim is auditable.
+
+## Values the decompiled tree does not have
+
+The decompiled sources of build 51467 (`/root/burp-re/out/readable_strict`) were cleaned of ZKM's
+scaffolding, and with it of every static initialiser: a pattern table, a suffix list or a string
+that a class builds when it loads is not in its `.java` file. `re/tools/RuntimeStatics.java` reads
+them from the loaded class instead (its header has the commands). It loads one class, prints its
+static fields, and can call the class's private `a(int, int)` for a string the decompiler left as
+two numbers. Nothing of Burp is started.
+
+Read this way so far (build 51467, `/root/burp-re/in/burpsuite.jar`):
+
+| class | what | used by |
+|---|---|---|
+| `burp.Zx8l` | `Zw`, `Zm`, `ZH`, `ZZ`, `Za`: the byte strings that must not follow an echoed token; `a(-14821, 18843)` = "echo" | OS command injection, echo-based |
+| `burp.Zebr` | `ZD` (20 archive extensions), `Zg` (backup suffixes) | Backup file, appended extension |
