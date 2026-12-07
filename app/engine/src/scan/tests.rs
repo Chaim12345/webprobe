@@ -3965,6 +3965,13 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                     comments.lock().push(c);
                 }
                 Some("<html><body>thanks</body></html>".to_string())
+            } else if head.starts_with("GET /recent") {
+                // Only the eight newest comments, as a "latest" box does.
+                let c = comments.lock();
+                Some(format!(
+                    "<html><body>{}</body></html>",
+                    list(&c[c.len().saturating_sub(8)..].to_vec())
+                ))
             } else if head.starts_with("GET /list") && !post_only {
                 Some(format!(
                     "<html><body>{}</body></html>",
@@ -4207,6 +4214,45 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
     assert_eq!(
         shared.scan.total.load(Ordering::SeqCst),
         shared.scan.done.load(Ordering::SeqCst)
+    );
+}
+
+/// The page shows only the newest entries. The token was stored early in
+/// the audit of /comment and everything sent after it pushed it out, so
+/// the batch puts each token back before it asks for the pages again: the
+/// pair forms and stage A4 finds the stored XSS.
+#[test]
+fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
+    let (port, _) = guestbook(false);
+    let shared = Shared::new();
+    run_task(
+        &shared,
+        vec![
+            guestbook_entry(port, "POST", "/comment", "c=hi"),
+            guestbook_entry(port, "GET", "/recent", ""),
+        ],
+    );
+    let pairs = shared.stored.pairs();
+    assert!(
+        pairs.iter().any(|p| p.point.name == "c"
+            && p.item.url().ends_with("/comment")
+            && p.retrieval.url().ends_with("/recent")),
+        "pairs: {:?}",
+        pairs
+            .iter()
+            .map(|p| (p.item.url(), p.point.name.clone(), p.retrieval.url()))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        issues_named(&shared, "Input returned in response (stored)")
+            .iter()
+            .any(|i| i.path == "/comment")
+    );
+    assert!(
+        issues_named(&shared, "Cross-site scripting (stored)")
+            .iter()
+            .any(|i| i.path == "/comment"),
+        "stored XSS from stage A4"
     );
 }
 
