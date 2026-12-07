@@ -3340,10 +3340,7 @@ mod tests {
         got.sort();
         assert_eq!(
             got,
-            [
-                "GET /i?q=x&r=x-pb HTTP/1.1",
-                "GET /i?q=y&r=y-pb HTTP/1.1"
-            ],
+            ["GET /i?q=x&r=x-pb HTTP/1.1", "GET /i?q=y&r=y-pb HTTP/1.1"],
             "the copy position is processed (base of position 2), the source is not"
         );
         // A processor that skips a copied value is refused before any request.
@@ -3375,7 +3372,10 @@ mod tests {
         assert!(
             matches!(
                 specs[1],
-                webprobe_intruder::intruder::SetSpec::Copy { processed: None, .. }
+                webprobe_intruder::intruder::SetSpec::Copy {
+                    processed: None,
+                    ..
+                }
             ),
             "a refused copy stays unprocessed and no attack is built"
         );
@@ -3386,7 +3386,10 @@ mod tests {
             &[String::new(), "No such processor".to_string()],
         )
         .unwrap_err();
-        assert_eq!(err, crate::ext_calls::PayloadError::NoProcessor("No such processor".into()));
+        assert_eq!(
+            err,
+            crate::ext_calls::PayloadError::NoProcessor("No such processor".into())
+        );
         // A session rule invokes the extension's session handling action.
         let mut rule = crate::net::SessionRule::new();
         (rule.action, rule.value, rule.tools) = (
