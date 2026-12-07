@@ -2086,7 +2086,9 @@ mod tests {
                 let sees = self
                     .shared
                     .upgrade()
-                    .is_some_and(|shared| crate::net::in_scope(&shared, "https://imported.test/a"));
+                    .is_some_and(|shared| {
+                        crate::net::in_scope(&shared, "https://imported.test/a")
+                    });
                 if sees {
                     self.saw_import.fetch_add(1, Ordering::SeqCst);
                 }
