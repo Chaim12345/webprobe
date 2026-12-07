@@ -378,10 +378,22 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
         if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
             match net::ClientCertRule::from_files(&host, &cert_path, &key_path, &password) {
                 Ok(rule) => {
-                    app.shared.egress.client_certs.lock().push(rule);
+                    // An entry for this host that lost its key is replaced:
+                    // the first matching rule wins (#698 h).
+                    let replaced = net::ClientCertRule::add_to(
+                        &mut app.shared.egress.client_certs.lock(),
+                        rule,
+                    );
                     crate::feedback::toast(
                         crate::feedback::Level::Success,
-                        format!("Client certificate added for {}", host.trim()),
+                        if replaced {
+                            format!(
+                                "Client certificate for {} replaced the entry that had no key",
+                                host.trim()
+                            )
+                        } else {
+                            format!("Client certificate added for {}", host.trim())
+                        },
                     );
                     host.clear();
                     cert_path.clear();

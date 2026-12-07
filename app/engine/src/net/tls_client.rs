@@ -70,6 +70,32 @@ fn absolute_path(path: &str) -> Result<String, ClientCertError> {
 }
 
 impl ClientCertRule {
+    /// This rule has no private key (a project opened without its key
+    /// file): it matches its hosts and presents nothing.
+    pub fn keyless(&self) -> bool {
+        self.key_pem.is_empty() && !crate::project::has_private_key(&self.cert_pem)
+    }
+
+    /// Add `rule` to the list the user edits. A keyless entry for the same
+    /// host pattern is replaced in place: the first matching rule wins, so
+    /// a rule appended after it would never be used (#698 h). True when an
+    /// entry was replaced.
+    pub fn add_to(rules: &mut Vec<ClientCertRule>, rule: ClientCertRule) -> bool {
+        let stale = rules
+            .iter()
+            .position(|r| r.keyless() && r.host_pattern.eq_ignore_ascii_case(&rule.host_pattern));
+        match stale {
+            Some(i) => {
+                rules[i] = rule;
+                true
+            }
+            None => {
+                rules.push(rule);
+                false
+            }
+        }
+    }
+
     /// A rule from PEM files, or from a `.p12` / `.pfx` archive.
     ///
     /// PEM: both files are read and checked now, so a wrong file is reported
@@ -489,5 +515,27 @@ mod tests {
             "a file over the size limit is not read"
         );
         let _ = std::fs::remove_file(big);
+
+        // #698 h: adding the certificate again replaces the keyless entry
+        // the project left, so the new rule is the one that matches.
+        let keyless = ClientCertRule {
+            host_pattern: "MTLS.test".into(),
+            cert_pem: cert_only.clone(),
+            ..Default::default()
+        };
+        assert!(keyless.keyless() && !pem.keyless());
+        let other = ClientCertRule {
+            host_pattern: "other.test".into(),
+            cert_pem: cert_only.clone(),
+            ..Default::default()
+        };
+        let mut rules = vec![other.clone(), keyless];
+        assert!(ClientCertRule::add_to(&mut rules, pem.clone()), "replaced");
+        assert_eq!(rules.len(), 2);
+        assert!(!rules[1].keyless() && rules[1].host_pattern == "mtls.test");
+        assert!(rules[0].keyless(), "another host's entry is untouched");
+        // A working entry for the host is not replaced: the new one is added.
+        assert!(!ClientCertRule::add_to(&mut rules, pem.clone()));
+        assert_eq!(rules.len(), 3);
     }
 }
