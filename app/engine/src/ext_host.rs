@@ -290,16 +290,19 @@ impl SendOpts {
                 want_h2: Some(false),
                 strip_connection: false,
                 force_h2: false,
+                reuse: Default::default(),
             }),
             Some("HTTP_2") => Some(crate::net::Http2Choice {
                 want_h2: Some(true),
                 strip_connection: false,
                 force_h2: false,
+                reuse: Default::default(),
             }),
             Some("HTTP_2_IGNORE_ALPN") => Some(crate::net::Http2Choice {
                 want_h2: Some(true),
                 strip_connection: false,
                 force_h2: true,
+                reuse: Default::default(),
             }),
             _ => None,
         };

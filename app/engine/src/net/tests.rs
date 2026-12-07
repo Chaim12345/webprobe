@@ -2063,6 +2063,7 @@ fn forced_http1_bypasses_the_pooled_h2_connection() {
             want_h2: want,
             strip_connection: true,
             force_h2: false,
+            reuse: Default::default(),
         });
         let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
         send_tls_raw(&shared, "localhost", port, req.as_bytes())
@@ -4836,4 +4837,100 @@ fn a_direct_keep_alive_connection_is_not_reused_after_an_upstream_proxy_is_set()
     drop(shared);
     proxy_thread.join().unwrap();
     origin_thread.join().unwrap();
+}
+
+/// Repeater's own "Enable HTTP/1 connection reuse" decides for its sends,
+/// whatever the project's keep-alive setting says.
+#[test]
+fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
+    let shared = Shared::in_memory();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_srv = seen.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut s) = conn else { return };
+            let seen = seen_srv.clone();
+            std::thread::spawn(move || {
+                loop {
+                    let mut req = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !req.ends_with(b"\r\n\r\n") {
+                        match s.read(&mut b) {
+                            Ok(1) => req.push(b[0]),
+                            _ => return,
+                        }
+                    }
+                    seen.lock().push(String::from_utf8_lossy(&req).into_owned());
+                    if s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let send = |path: &str| {
+        let up = send_raw(
+            &shared,
+            "127.0.0.1",
+            port,
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes(),
+        );
+        assert!(
+            up.resp.is_some_and(|r| r.ends_with(b"ok")),
+            "{:?}",
+            up.error
+        );
+    };
+    let choice = |h1: bool| Http2Choice {
+        want_h2: None,
+        strip_connection: true,
+        force_h2: false,
+        reuse: ConnReuse {
+            h1: Some(h1),
+            h2: None,
+        },
+    };
+    // The project says no reuse; the sender asks for it.
+    shared.conn.keep_alive.store(false, Ordering::SeqCst);
+    {
+        let _own = http2_scope(choice(true));
+        send("/a");
+        send("/b");
+    }
+    assert_eq!(
+        (
+            shared.conn.opened.load(Ordering::SeqCst),
+            shared.conn.pool_hits.load(Ordering::SeqCst)
+        ),
+        (1, 1),
+        "one connection for the two requests"
+    );
+    // The project says reuse; the sender refuses it.
+    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    {
+        let _own = http2_scope(choice(false));
+        send("/c");
+        send("/d");
+    }
+    assert_eq!(
+        (
+            shared.conn.opened.load(Ordering::SeqCst),
+            shared.conn.pool_hits.load(Ordering::SeqCst)
+        ),
+        (3, 1),
+        "a connection of its own for each of the two"
+    );
+    let seen = seen.lock();
+    let connection = |path: &str| {
+        let req = seen.iter().find(|r| r.contains(path)).unwrap();
+        req.lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("connection:"))
+            .map(str::to_string)
+    };
+    assert_eq!(connection("/a").as_deref(), Some("Connection: keep-alive"));
+    assert_eq!(connection("/c").as_deref(), Some("Connection: close"));
 }

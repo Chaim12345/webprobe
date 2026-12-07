@@ -71,6 +71,18 @@ pub struct Http2Choice {
     /// selected (Zb0u.Ze, burp.Zpf9.Zq), on a fresh TLS connection that is
     /// neither taken from nor returned to a pool (Zb0u.ZN false).
     pub force_h2: bool,
+    /// The sender's own connection reuse choice (Repeater's "Enable HTTP/1
+    /// connection reuse" and "Enable HTTP/2 connection reuse"); unset means
+    /// the project's HTTP/1 keep-alive setting decides.
+    pub reuse: ConnReuse,
+}
+
+/// Whether a sender reuses connections, per protocol. `None`: as the
+/// project's keep-alive setting says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConnReuse {
+    pub h1: Option<bool>,
+    pub h2: Option<bool>,
 }
 
 /// [`last_protocol`] after a send with [`Http2Choice::force_h2`] that

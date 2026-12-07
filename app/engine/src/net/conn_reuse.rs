@@ -267,7 +267,9 @@ pub fn send_inner(
     let config = shared.upstream_for(host);
     let req = util::origin_form(req);
     let routed = webprobe_upstream::upstream::absolute_form_request(&config, &req, host, port);
-    let keep_alive = shared.conn.keep_alive.load(Ordering::SeqCst);
+    let keep_alive = ctx_choice(ctx)
+        .and_then(|c| c.reuse.h1)
+        .unwrap_or_else(|| shared.conn.keep_alive.load(Ordering::SeqCst));
     let routed = if keep_alive {
         set_connection(&routed, "keep-alive")
     } else {
@@ -477,13 +479,21 @@ pub fn send_tls_inner(
 
     let config = shared.upstream_for(host);
     let req = util::origin_form(req);
-    let keep_alive = shared.conn.keep_alive.load(Ordering::SeqCst);
+    let choice = ctx_choice(ctx);
+    // The sender's own reuse choice per protocol (Repeater), else the
+    // project's keep-alive setting for both.
+    let project_keep_alive = shared.conn.keep_alive.load(Ordering::SeqCst);
+    let keep_alive = choice
+        .and_then(|c| c.reuse.h1)
+        .unwrap_or(project_keep_alive);
+    let keep_h2 = choice
+        .and_then(|c| c.reuse.h2)
+        .unwrap_or(project_keep_alive);
     let req = if keep_alive {
         set_connection(&req, "keep-alive")
     } else {
         set_connection(&req, "close")
     };
-    let choice = ctx_choice(ctx);
     let want_h2 = choice.and_then(|c| c.want_h2);
     // A forced send speaks HTTP/2 on a connection of its own (Http2Choice).
     let force_h2 = choice.is_some_and(|c| c.force_h2);
@@ -505,7 +515,7 @@ pub fn send_tls_inner(
     // A pooled HTTP/2 connection answers on its next odd stream. Pooling is
     // off entirely when keep-alive is disabled or the sender pinned HTTP/1;
     // a dead socket, a GOAWAY connection or a retired connection is dropped.
-    let mut h2conn = if keep_alive && want_h2 != Some(false) && !custom_sni && !force_h2 {
+    let mut h2conn = if keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2 {
         shared.egress.h2_pool.lock().remove(&h2key)
     } else {
         None
@@ -527,7 +537,7 @@ pub fn send_tls_inner(
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
-                if keep_alive && conn.idle() {
+                if keep_h2 && conn.idle() {
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
@@ -548,7 +558,7 @@ pub fn send_tls_inner(
     }
     // Pooled HTTP/1 connections are HTTP/1.x: an HTTP/2 demand without a
     // pooled h2 connection needs a fresh one.
-    let pooled = if want_h2 == Some(true) || custom_sni || force_h2 {
+    let pooled = if want_h2 == Some(true) || custom_sni || force_h2 || !keep_alive {
         None
     } else {
         shared.egress.tls_pool.lock().take(&key)
@@ -609,7 +619,7 @@ pub fn send_tls_inner(
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
                 // Pool the connection for the next request to this origin.
-                if keep_alive && !custom_sni && !force_h2 && conn.idle() {
+                if keep_h2 && !custom_sni && !force_h2 && conn.idle() {
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
@@ -631,11 +641,7 @@ pub fn send_tls_inner(
                             #[cfg(test)]
                             scanner_send_admission(shared)?;
                             let r = retry_conn.exchange(&h2req, sink.as_deref_mut());
-                            if r.is_ok()
-                                && keep_alive
-                                && !custom_sni
-                                && !force_h2
-                                && retry_conn.idle()
+                            if r.is_ok() && keep_h2 && !custom_sni && !force_h2 && retry_conn.idle()
                             {
                                 restore_after_stream(&mut retry_conn);
                                 shared.egress.h2_pool.lock().insert(h2key, retry_conn);

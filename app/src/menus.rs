@@ -217,7 +217,6 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
         &mut app.rops.process_cookies,
         "Process cookies in redirections",
     );
-    let mut no = false;
     ui.checkbox(
         &mut app.rops.enforce_protocol_in_redirections,
         "Enforce protocol choice on cross-domain redirections",
@@ -226,12 +225,8 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
         &mut app.rops.normalize_line_endings,
         "Normalize HTTP/1 line endings",
     );
-    for label in [
-        "Enable HTTP/1 connection reuse",
-        "Enable HTTP/2 connection reuse",
-    ] {
-        ui.add_enabled(false, egui::Checkbox::new(&mut no, label));
-    }
+    ui.checkbox(&mut app.rops.reuse_h1, "Enable HTTP/1 connection reuse");
+    ui.checkbox(&mut app.rops.reuse_h2, "Enable HTTP/2 connection reuse");
     ui.checkbox(
         &mut app.rops.h2_strip_connection,
         "Strip Connection header over HTTP/2",
