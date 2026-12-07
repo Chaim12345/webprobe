@@ -72,13 +72,16 @@ impl ScopeProtocol {
 /// - host: an IPv4 range when the text parses as one (`burp.Zchq`), else a
 ///   case-insensitive regex searched in the host;
 /// - port: a case-insensitive regex searched in the decimal port;
-/// - file: as host, over the path with its query string.
+/// - file: a case-insensitive regex searched in the path with its query
+///   string (no IP range: only the host is "host or IP range", #737 H5).
 ///
 /// Two deliberate differences. Burp resolves a host name to test it against
 /// an IP range; here only a literal IPv4 host matches one, so looking at the
 /// scope never waits on DNS. And an expression that is not a valid regex
 /// matches nothing here (Burp falls back to matching everything), as for the
-/// simple rules: a typo must not widen the scope.
+/// simple rules: a typo must not widen the scope. For an exclude rule that
+/// means the invalid expression matches everything, so the rule excludes on
+/// its other fields (#737 H2).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdvancedScopeRule {
     pub enabled: bool,
@@ -236,12 +239,14 @@ enum FieldMatcher {
     Any,
     Ip([(u32, u32); 4]),
     Regex(regex::Regex),
-    /// An invalid regex: matches nothing (see [`AdvancedScopeRule`]).
-    Never,
+    /// An invalid regex: in an include rule it matches nothing, in an
+    /// exclude rule everything, so a typo never widens the scope (see
+    /// [`AdvancedScopeRule`]). The flag is that answer.
+    Invalid(bool),
 }
 
 impl FieldMatcher {
-    fn new(text: &str, ip_range: bool) -> Self {
+    fn new(text: &str, ip_range: bool, include: bool) -> Self {
         if text.is_empty() {
             return Self::Any;
         }
@@ -251,7 +256,7 @@ impl FieldMatcher {
         regex::RegexBuilder::new(text)
             .case_insensitive(true)
             .build()
-            .map_or(Self::Never, Self::Regex)
+            .map_or(Self::Invalid(!include), Self::Regex)
     }
 
     fn is_match(&self, text: &str) -> bool {
@@ -264,7 +269,7 @@ impl FieldMatcher {
                     .all(|(o, (low, high))| (*low..=*high).contains(&u32::from(*o)))
             }),
             Self::Regex(re) => re.is_match(text),
-            Self::Never => false,
+            Self::Invalid(matches) => *matches,
         }
     }
 }
@@ -283,9 +288,10 @@ impl CompiledAdvancedRule {
         Self {
             include: rule.include,
             protocol: rule.protocol,
-            host: FieldMatcher::new(&rule.host, true),
-            port: FieldMatcher::new(&rule.port, false),
-            file: FieldMatcher::new(&rule.file, true),
+            host: FieldMatcher::new(&rule.host, true, rule.include),
+            port: FieldMatcher::new(&rule.port, false, rule.include),
+            // Only the host takes an IP range (Burp's "Host or IP range").
+            file: FieldMatcher::new(&rule.file, false, rule.include),
         }
     }
 
@@ -384,15 +390,17 @@ struct CompiledScopeRule {
 enum PatternMatcher {
     Literal(String),
     Regex(regex::Regex),
-    /// An invalid regex: the rule stays in the set and matches nothing, so
-    /// an invalid include does not turn into "no includes, all in scope".
-    Never,
+    /// An invalid regex: the rule stays in the set. An include matches
+    /// nothing (so it does not turn into "no includes, all in scope"); an
+    /// exclude matches everything (so it does not stop excluding). The flag
+    /// is that answer.
+    Invalid(bool),
 }
 
 impl PatternMatcher {
-    fn new(pattern: &str, is_regex: bool) -> Option<Self> {
+    fn new(pattern: &str, is_regex: bool, include: bool) -> Option<Self> {
         if is_regex {
-            Some(regex::Regex::new(pattern).map_or(Self::Never, Self::Regex))
+            Some(regex::Regex::new(pattern).map_or(Self::Invalid(!include), Self::Regex))
         } else {
             Some(Self::Literal(pattern.to_string()))
         }
@@ -402,7 +410,7 @@ impl PatternMatcher {
         match self {
             Self::Literal(needle) => text.contains(needle.as_str()),
             Self::Regex(re) => re.is_match(text),
-            Self::Never => false,
+            Self::Invalid(matches) => *matches,
         }
     }
 }
@@ -414,7 +422,7 @@ impl ScopeRules {
             .iter()
             .filter(|r| r.enabled && !r.pattern.trim().is_empty())
             .filter_map(|r| {
-                PatternMatcher::new(&r.pattern, r.is_regex).map(|matcher| CompiledScopeRule {
+                PatternMatcher::new(&r.pattern, r.is_regex, r.include).map(|matcher| CompiledScopeRule {
                     include: r.include,
                     matcher,
                 })
@@ -522,7 +530,7 @@ impl ScopeRules {
     pub fn push(&mut self, rule: ScopeRule) {
         if rule.enabled
             && !rule.pattern.trim().is_empty()
-            && let Some(matcher) = PatternMatcher::new(&rule.pattern, rule.is_regex)
+            && let Some(matcher) = PatternMatcher::new(&rule.pattern, rule.is_regex, rule.include)
         {
             self.compiled.push(CompiledScopeRule {
                 include: rule.include,
@@ -923,6 +931,47 @@ mod tests {
         );
         assert_eq!(ScopeProtocol::from_key("HTTPS"), Some(ScopeProtocol::Https));
         assert_eq!(ScopeProtocol::from_key("ftp"), None);
+    }
+
+    /// An invalid regex must not widen the scope (#737 H2), and an IP-like
+    /// file expression is a regex over the path (#737 H5).
+    #[test]
+    fn a_bad_expression_never_widens_and_file_is_a_regex() {
+        // Invalid exclude host: the exclude still applies, to its other fields.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![
+                advanced(true, ScopeProtocol::Any, "", "", ""),
+                advanced(false, ScopeProtocol::Any, "(", "", "^/admin"),
+            ],
+            true,
+        );
+        assert!(!s.in_scope("https://a.test/admin/x"), "bad exclude still excludes");
+        assert!(s.in_scope("https://a.test/home"), "other fields still narrow it");
+        // Invalid include still matches nothing.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, "(", "", "")],
+            true,
+        );
+        assert!(!s.in_scope("https://a.test/"));
+        // A file expression that reads as an IP range is searched as a regex.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, "", "", "10.1.2.3")],
+            true,
+        );
+        assert!(s.in_scope("https://a.test/v10.1.2.3/x"));
+        // The simple list: an invalid regex exclude excludes everything.
+        let simple = ScopeRules::new(vec![
+            ScopeRule::include("a.test", false),
+            ScopeRule {
+                include: false,
+                ..ScopeRule::include("(", true)
+            },
+        ]);
+        assert!(!simple.in_scope("https://a.test/x"));
+        assert!(!s.in_scope("https://a.test/other"));
     }
 
     #[test]
