@@ -419,8 +419,8 @@ Burp's Sequencer panels [SRC-51467 `Zrdy` "Start live capture", `sequencerCookie
 ### Method
 
 API surface: the **live 52685** Montoya sources in `/tmp/burpcls/burp/api/montoya/**/*.java`
-(277 interfaces, 1,647 method declarations, including methods sub-interfaces redeclare from their
-parents, so counts overstate *unique* methods). Bridge surface: every `.on("<method>")`
+(277 types - 218 interfaces, 53 enums, 6 classes - with 1,647 method declarations, including
+methods sub-interfaces redeclare from their parents, so counts overstate *unique* methods). Bridge surface: every `.on("<method>")`
 registration in `app/sidecar/*.java`, plus generic dispatch in `Api.java`, `Factory.java` and
 `Persist.java`.
 
@@ -1438,65 +1438,6 @@ proven: Intruder encode set (`Zg3x.java:14-15`), Repeater CL/connection warnings
 WebSocket Repeater tab (`Zfw1.java:13-14`), HTTP/2 listener option (`Zg5l.java:1118`,
 `Zu5t.java:12`), command palette (`Zgw6.java:56-113`), REST API (`Zm1m.java:11-12,95`).
 
-## Verification addendum (lead session, live-Burp verification 2026-12-07, build 52685)
-
-Checks performed in the lead session AFTER this map was written; where they
-conflict, this section is the more recently measured evidence. Nothing above
-is silently rewritten.
-
-1. **Comparer is driven live, not merely code-verified.** On live Burp
-   52685: **Words** and **Bytes** runs on a 177-byte `POST /api/v1/orders`
-   pair (3 differences each); **Paste** + **Load** from file; **no Characters
-   mode exists in live Burp** (WebProbe adds it); `Compare …` is a label,
-   not a third mode. Burp has **no Compressor**; the compression extension
-   is **Decompressor v1.2**, checked live against a local gzip server.
-   Evidence `qa/comparer-2026-12-07/` (12 shots + README); this session
-   adds nothing contradicting. Correction to §1 row: Comparer = **FULL
-   (LIVE-52685 verified)**, verdict `match`-ward; not merely UNVERIFIED.
-   "Compressor" separately confirmed absent (public BApp store lists only
-   Decompressor; live Extensions > BApp Store search shows no Compressor).
-2. **Target > Scope advanced scope verified live.** Checking "Use advanced
-   scope control" renders **Enabled | Protocol | Host / IP range | Port |
-   File** on Include/Exclude; Paste URL / Load…; screenshot
-   `qa/parity-live-2026-12-07/04-target-scope-advanced.png`. Confirms this
-   map's "advanced scope fields (protocol/host-IP/port/file)" MISSING
-   classification against WebProbe `ScopeRule { enabled, include, pattern,
-   is_regex }`. Simple + advanced scope tables seen; out-of-scope request
-   handling (Proxy-settings side) still undriven.
-3. **Target verified live**: Sitemap / Scope / Issues; Target Issues =
-   Scanner **issue definitions**; empty instance findings until a scan; site
-   map empty because no proxy listeners running; screenshots
-   `qa/parity-live-2026-12-07/01..03`. Consistent with §2.2.
-4. **Repeater extension dispatch corrected.** An earlier lead-session scan
-   suggested Repeater hooks weren't called; re-checking current tip shows
-   `app/src/repeater_ops.rs` calls
-   `webprobe_core::ext_host::run_http_request_hooks(..., "Repeater", ...)`
-   (after match&replace, before `send_raw_with`/`send_tls_raw_with`; binary
-   preserved; drops short-circuit; WS?). Context menu incl. **Send to
-   Intruder**, Send to Repeater/Sequencer/Comparer/Decoder/Organizer,
-   Passive/Active scan selected message, Record an issue, Change request
-   method / body encoding, Engagement tools, Collaborator payload confirmed
-   live. Nov-22 "Missing Repeater HTTP-handler dispatch" is stale.
-5. **#508 verified + closed.** Field-by-field check of Repeater history +
-   per-tab options (`update_cl`/`follow`/`process_cookies`), Intruder
-   results + payload `sources` + run settings, Logger `source`, Decoder
-   `steps`, Organizer + Comparer view state, Proxy history + Target site
-   filters, match&replace `scope` + legacy-type restore log line, project
-   round trip. Full `webprobe` app suite 253 + 10 passed; `project::` 46
-   passed; `arch-gate` ok; then issue #508 closed on GitHub as verified
-   implemented. The `PARTIAL (#508)` tag in §6 is stale as of this session.
-6. **Repo hygiene.** Stray empty `app/Anything/` scratch removed. Nothing
-   committed. Working tree on `qa/uat-definitions-20261130` has
-   pre-existing user modifications; untouched.
-
-### Session note
-The JSON companion this map promised was not produced by the analysis run;
-a machine-readable **addendum** accompanies this appendix at
-`docs/parity/SAVANT-GAP-MAP-2026-12-07.addendum.json`. The full JSON is
-left for a follow-up transform of this MD.
-
----
-
 ## 2.15 Per-panel field inventory (follow-up pass)
 
 Burp controls are named from the **51467** decompiled string table (`map_root.tsv`, component
@@ -1885,3 +1826,124 @@ moved-parameter points, value-based exclusions (`SOURCE-PARITY:939-942`). **PART
 lost state; the lead's appended addendum records a 2026-12-07 verification and closes #508. **I did
 not run that verification**; for this report the round trip stays UNVERIFIED except for the
 addendum's recorded test run.
+## Verification addendum (lead session, live-Burp verification 2026-12-07, build 52685)
+
+Checks performed in the lead session AFTER this map was written; where they
+conflict, this section is the more recently measured evidence. Nothing above
+is silently rewritten.
+
+1. **Comparer is driven live, not merely code-verified.** On live Burp
+   52685: **Words** and **Bytes** runs on a 177-byte `POST /api/v1/orders`
+   pair (3 differences each); **Paste** + **Load** from file; **no Characters
+   mode exists in live Burp** (WebProbe adds it); `Compare …` is a label,
+   not a third mode. Burp has **no Compressor**; the compression extension
+   is **Decompressor v1.2**, checked live against a local gzip server.
+   Evidence `qa/comparer-2026-12-07/` (12 shots + README); this session
+   adds nothing contradicting. Correction to §1 row: Comparer = **FULL
+   (LIVE-52685 verified)**, verdict `match`-ward; not merely UNVERIFIED.
+   "Compressor" separately confirmed absent (public BApp store lists only
+   Decompressor; live Extensions > BApp Store search shows no Compressor).
+2. **Target > Scope advanced scope verified live.** Checking "Use advanced
+   scope control" renders **Enabled | Protocol | Host / IP range | Port |
+   File** on Include/Exclude; Paste URL / Load…; screenshot
+   `qa/parity-live-2026-12-07/04-target-scope-advanced.png`. Confirms this
+   map's "advanced scope fields (protocol/host-IP/port/file)" MISSING
+   classification against WebProbe `ScopeRule { enabled, include, pattern,
+   is_regex }`. Simple + advanced scope tables seen; out-of-scope request
+   handling (Proxy-settings side) still undriven.
+3. **Target verified live**: Sitemap / Scope / Issues; Target Issues =
+   Scanner **issue definitions**; empty instance findings until a scan; site
+   map empty because no proxy listeners running; screenshots
+   `qa/parity-live-2026-12-07/01..03`. Consistent with §2.2.
+4. **Repeater extension dispatch corrected.** An earlier lead-session scan
+   suggested Repeater hooks weren't called; re-checking current tip shows
+   `app/src/repeater_ops.rs` calls
+   `webprobe_core::ext_host::run_http_request_hooks(..., "Repeater", ...)`
+   (after match&replace, before `send_raw_with`/`send_tls_raw_with`; binary
+   preserved; drops short-circuit; WS?). Context menu incl. **Send to
+   Intruder**, Send to Repeater/Sequencer/Comparer/Decoder/Organizer,
+   Passive/Active scan selected message, Record an issue, Change request
+   method / body encoding, Engagement tools, Collaborator payload confirmed
+   live. Nov-22 "Missing Repeater HTTP-handler dispatch" is stale.
+5. **#508 verified + closed.** Field-by-field check of Repeater history +
+   per-tab options (`update_cl`/`follow`/`process_cookies`), Intruder
+   results + payload `sources` + run settings, Logger `source`, Decoder
+   `steps`, Organizer + Comparer view state, Proxy history + Target site
+   filters, match&replace `scope` + legacy-type restore log line, project
+   round trip. Full `webprobe` app suite 253 + 10 passed; `project::` 46
+   passed; `arch-gate` ok; then issue #508 closed on GitHub as verified
+   implemented. The `PARTIAL (#508)` tag in §6 is stale as of this session.
+6. **Repo hygiene.** Stray empty `app/Anything/` scratch removed. Nothing
+   committed. Working tree on `qa/uat-definitions-20261130` has
+   pre-existing user modifications; untouched.
+
+### Session note
+The JSON companion this map promised was not produced by the analysis run;
+a machine-readable **addendum** accompanies this appendix at
+`docs/parity/SAVANT-GAP-MAP-2026-12-07.addendum.json`. The full JSON is
+left for a follow-up transform of this MD.
+
+---
+
+
+---
+
+## Scanner count correction (lead session, verified 2026-12-07, appends to §4)
+
+**Retraction.** The claims in §4.2–4.3 resting on "149 referenced / 1
+test-only / 33 never referenced" (and my summary's "33/183 unreferenced")
+were measured against **`app/core/src` only**; WebProbe's scanner checks
+live in **`app/engine/src/scan_checks`, not `app/core`**. Registry
+`POINT_CHECKS` / `REQUEST_CHECKS` are at
+`app/engine/src/scan_checks/interface.rs`. Corrected measurements below
+supersede those counts for *name-reference*; per-issue `webprobe_status`
+rows in the JSON `scanner_checks.burp_issue_types` that say
+`not-implemented` on the basis of the narrow scan are **not reliable**;
+re-derivation against the engine tree is required and was not completed.
+
+**Verified counts** (Burp catalog `/root/burp-re/out/scanner_spec/issue_catalog.tsv`,
+183 names; WebProbe `app`, `src/`=app source):
+
+| Scan scope | Referenced | Missing |
+|---|---|---|
+| `app/core/src` only | 9 | 174 |
+| `app/core/src + app/engine/src` | 169 | 14 |
+| `app/core/src + app/engine/src + app/support/src + app/src` | 183 *name* presence | 0 name-presence |
+
+- The 14 names not in `app/core + app/engine` but found in `app/support`
+  (not checks) are: Server-side JavaScript / Perl / Ruby / Python /
+  Unidentified code injection; HTTP request smuggling; Client-side desync;
+  Client-side SQL injection (DOM / reflected DOM / stored DOM); CORS
+  unencrypted-origin-trusted; CORS all-subdomains-trusted; External
+  service interaction (SMTP); Browser cross-site scripting filter disabled.
+- But `app/support/src/issues.rs` holds only **163** issue names + ids;
+  Burp's 183 catalog minus it = 20 names not in that table
+  (e.g. `Client-side XPath injection (reflected DOM-based)`, `Content
+  security policy: allowlisted script resources`, `React Server Components
+  remote code execution (React2Shell)`…). Full name-presence across app
+  relied on string scan incl. tests/comments; **not proof of emission**,
+  which the caveat on `referenced-in-check-code` already says.
+- **Reconciliation with other counts.** Four different measures coexist;
+  no contradiction once named:
+  1. WebProbe **registry**: 27 `POINT_CHECKS` + 49 `REQUEST_CHECKS` +
+     88 passive entries (+others); registry entries ≠ Burp-issue-name
+     matches; one check can emit several issue types; some Burp types are
+     excluded or merged.
+  2. **Name-reference** (this session, `core+engine`): 169 / 183; plus
+     support/app name-tables scans are presence-only.
+  3. **Emitted-type tracking** (Instinct citing `#262`/`tasks.json`):
+     **172 of 183 reported; 11 excluded by decision; none to do**.
+  4. **BurpSy** (separate repo `/root/burpsy-master`, *not* WebProbe):
+     **183 runnable checks / 183 catalog; 0 declined** (its
+     `docs/SCANNER-COVERAGE.md`; its full scanner test run timed out
+     here on browser-dependent DOM tests, irrelevant per user scope) —
+     but BurpSy's own honest caveat says *runnable is registration, not
+     proof*.
+  5. Its narrow earlier verdict "**Scanner: 33 issue types with no
+     WebProbe reference**" = arithmetic on the mis-scoped scan, not a
+     finding; corrected name-reference count at `core+engine` is
+     **14 not in checks**, not 33.
+**Source-level status, unverified per type here:** which of the 183
+Burp types WebProbe *actually emits*, with what matching semantics, per
+type; per-issue correctness remains UNVERIFIED / accuracy unmeasured
+(#609); Instinct tracking says emission coverage 172 + 11 excluded.
