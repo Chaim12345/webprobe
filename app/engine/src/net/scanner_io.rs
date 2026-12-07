@@ -57,11 +57,16 @@ pub fn permit(_shared: &Shared) -> Option<BudgetedExecution> {
         _ => None,
     }
 }
-pub fn supported(shared: &Shared, host: &str, sink: bool) -> Result<(), BudgetError> {
+pub fn supported(
+    shared: &Shared,
+    ctx: &SendContext,
+    host: &str,
+    sink: bool,
+) -> Result<(), BudgetError> {
     if sink
         || shared.upstream_for(host).kind != webprobe_upstream::upstream::UpstreamKind::None
         || shared.conn.h2c_upgrade.load(Ordering::SeqCst)
-        || H2_CHOICE.with(|c| c.get().is_some_and(|c| c.want_h2 == Some(true)))
+        || ctx.http2.is_some_and(|c| c.want_h2 == Some(true))
         || !shared.streaming.lock().urls.is_empty()
         || !shared.session.cookie_jar.lock().cookies.is_empty()
         || !shared.session.rules.lock().is_empty()
@@ -163,7 +168,7 @@ pub fn exchange(
     let mut buffer = Vec::new();
     let result = (|| -> Result<Vec<u8>, String> {
         exact(shared, permit)?;
-        supported(shared, host, false)?;
+        supported(shared, &SendContext::capture(), host, false)?;
         permit
             .ledger()
             .reserve(&[(Resource::Input, request.len() as u64)])

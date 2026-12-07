@@ -78,8 +78,9 @@ fn browser_recovery_waits_for_the_login_and_uses_the_new_cookie() {
     shared.session.cookie_jar.lock().apply_to = vec!["Scanner".into()];
     let req = format!("GET /account HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes();
     let sh = shared.clone();
-    let worker =
-        std::thread::spawn(move || apply_session_rules_for(&sh, "Scanner", &req, port, false));
+    let worker = std::thread::spawn(move || {
+        apply_session_rules_for(&sh, &SendContext::capture(), "Scanner", &req, port, false)
+    });
     // The prompt appears; the user logs in (the proxy feeds the jar) and confirms.
     let t0 = std::time::Instant::now();
     let p = loop {
