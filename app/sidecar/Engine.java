@@ -173,9 +173,9 @@ final class Engine {
     }
 
     /** WebSockets.createWebSocket: a WebSocket the extension owns. The
-     *  sidecar connects by itself with the JDK client, so the connection
-     *  does not go through WebProbe's upstream proxy settings and is not
-     *  listed in WebSockets history. With a request, its headers are sent
+     *  sidecar connects with the JDK client: through WebProbe's proxy
+     *  listener for ws:// while it runs, directly for wss:// and when the
+     *  proxy is stopped. With a request, its headers are sent
      *  except the ones the JDK client sets itself. */
     static Object createWebSocket(Object[] a) {
         var Status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.class;
@@ -236,7 +236,9 @@ final class Engine {
         // in WebSockets history and its messages reach handlers and the
         // intercept; WebProbe's upstream proxy settings apply there.
         var client = java.net.http.HttpClient.newBuilder();
-        int proxyPort = proxyPort();
+        // wss:// stays direct: the JDK client does not trust WebProbe's CA, so a
+        // TLS handshake with the interception cert would fail.
+        int proxyPort = svc.secure() ? 0 : proxyPort();
         if (proxyPort > 0) client.proxy(java.net.ProxySelector.of(new java.net.InetSocketAddress("127.0.0.1", proxyPort)));
         var builder = client.build().newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10));
         if (upgrade != null) {

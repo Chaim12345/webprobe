@@ -2086,11 +2086,16 @@ mod tests {
             .proxy_port
             .store(0, std::sync::atomic::Ordering::SeqCst);
         crate::net::start_proxy(shared.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !shared
             .listen
             .running
             .load(std::sync::atomic::Ordering::SeqCst)
         {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "proxy did not start within 20 s"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let sc = JavaSidecar::spawn_with(
