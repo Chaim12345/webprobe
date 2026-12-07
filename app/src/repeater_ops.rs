@@ -1362,8 +1362,7 @@ pub fn ws_row_visible(f: &WsFilter, e: &net::WsEntry, in_scope: impl Fn(&str) ->
 /// included. The body is left as it is, and so is an HTTP/2 request, whose
 /// head is not sent as lines.
 pub fn normalize_http1_line_endings(req: &str) -> String {
-    let first = req.lines().next().unwrap_or("").trim_end();
-    if first.ends_with("HTTP/2") || first.ends_with("HTTP/2.0") {
+    if is_http2(req) {
         return req.to_string();
     }
     let mut out = String::with_capacity(req.len() + 16);
@@ -3809,6 +3808,9 @@ mod tests {
         assert_eq!(n("GET / HTTP/1.1"), "GET / HTTP/1.1");
         let h2 = "GET / HTTP/2\nhost: a\n\n";
         assert_eq!(n(h2), h2);
+        // The same test the send path uses: the version in any case.
+        let h2_lower = "GET / http/2\nhost: a\n\n";
+        assert_eq!(n(h2_lower), h2_lower);
     }
 
     #[test]

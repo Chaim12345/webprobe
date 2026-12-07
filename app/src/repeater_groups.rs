@@ -331,7 +331,12 @@ pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
                 https: r.https,
                 // AR-09: a binary body goes out as its bytes, not as
                 // the editor's lossy text.
-                request: app.repeater.wire(r.id, &r.request),
+                // "Normalize HTTP/1 line endings" applies here as in Send.
+                request: app.repeater.wire_for_group(
+                    r.id,
+                    &r.request,
+                    app.rops.normalize_line_endings && r.ws.is_none(),
+                ),
                 http2: crate::repeater_ops::is_http2(&r.request),
                 websocket: r.ws.is_some(),
             }

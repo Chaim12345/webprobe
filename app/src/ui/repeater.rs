@@ -534,10 +534,10 @@ pub(crate) fn repeater_send(app: &mut App) {
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
         let fixed = crate::repeater_ops::normalize_http1_line_endings(&reps[i].request);
         if fixed != reps[i].request {
-            // The remembered body bytes belong to the text before the
-            // change; the body itself is not touched.
-            app.repeater.sync_body(reps[i].id, &reps[i].request);
+            // Only the head changed: the body stays this tab's own.
             reps[i].request = fixed;
+            app.repeater
+                .keep_body_after_head_change(reps[i].id, &reps[i].request);
         }
     }
     let reps_len = app.shared.repeaters.lock().len();

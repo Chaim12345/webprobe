@@ -296,6 +296,46 @@ impl RepeaterState {
         }
     }
 
+    /// After the head of a tab's request was rewritten (line endings
+    /// normalized) and `request` is the new text: the body stays this
+    /// tab's. A tab whose body was only ever text keeps that text as its
+    /// bytes, so it does not take over the bytes another tab remembered
+    /// for the same lossy text.
+    pub fn keep_body_after_head_change(&mut self, tab: u64, request: &str) {
+        if self.own_body(tab, request).is_none() {
+            // Only text with U+FFFD in it can be mistaken for a binary body.
+            match body_at(request) {
+                Some(start) if request[start..].contains('\u{fffd}') => {
+                    self.bodies
+                        .insert(tab, request.as_bytes()[start..].to_vec());
+                }
+                _ => {
+                    self.bodies.remove(&tab);
+                }
+            }
+        }
+        if self.bodies.contains_key(&tab) {
+            self.sync_body(tab, request);
+        }
+    }
+
+    /// The bytes a group send puts on the wire for a tab: as [`Self::wire`],
+    /// with the head's line endings normalized first when `normalize` is
+    /// on. The body is this tab's own bytes, or its text.
+    pub fn wire_for_group(&self, tab: u64, request: &str, normalize: bool) -> Vec<u8> {
+        if !normalize {
+            return self.wire(tab, request);
+        }
+        let fixed = crate::repeater_ops::normalize_http1_line_endings(request);
+        if fixed == request {
+            return self.wire(tab, request);
+        }
+        match self.own_body(tab, &fixed) {
+            Some((start, body)) => [&fixed.as_bytes()[..start], body].concat(),
+            None => fixed.into_bytes(),
+        }
+    }
+
     /// The binary body to store with a saved tab, if it has one.
     pub fn body_of(&self, tab: u64, request: &str) -> Option<Vec<u8>> {
         match self.own_body(tab, request) {
@@ -389,5 +429,38 @@ mod repeater_body_tests {
         // newest, which is tab 1's hex edit.
         st.sync_body(3, &text);
         assert_eq!(st.wire(3, &text), raw(0xfd));
+    }
+
+    /// "Normalize HTTP/1 line endings" rewrites only the head: a tab keeps
+    /// its own body, and a body that was only ever text does not take the
+    /// bytes another tab remembered for the same lossy text.
+    #[test]
+    fn a_head_change_keeps_each_tabs_own_body() {
+        let mut st = RepeaterState::default();
+        let crlf = "POST /norm-own HTTP/1.1\r\nHost: a\r\n\r\n\u{fffd}";
+        let lf = "POST /norm-own HTTP/1.1\nHost: a\n\n\u{fffd}";
+        let raw = |b: u8| [&crlf.as_bytes()[..crlf.len() - 3], &[b][..]].concat();
+        // Tab 1 holds the byte ff under the CRLF head.
+        crate::util::remember_binary_body(&raw(0xff));
+        st.capture_body(1, crlf);
+        // Tab 2 has the same text with an LF head: its body is the typed
+        // character, three bytes of UTF-8.
+        st.sync_body(2, lf);
+        assert_eq!(st.wire_for_group(2, lf, true), crlf.as_bytes());
+        assert_eq!(st.wire_for_group(2, lf, false), lf.as_bytes());
+        let fixed = crate::repeater_ops::normalize_http1_line_endings(lf);
+        assert_eq!(fixed, crlf);
+        st.keep_body_after_head_change(2, &fixed);
+        assert_eq!(st.wire(2, &fixed), crlf.as_bytes(), "tab 2 sends its text");
+        assert_eq!(
+            crate::util::restore_binary_body(fixed.as_bytes()),
+            crlf.as_bytes(),
+            "the send worker, which has only the text, sees tab 2's body"
+        );
+        // Tab 1 still holds its byte, also for a group send.
+        assert_eq!(st.wire(1, crlf), raw(0xff));
+        assert_eq!(st.wire_for_group(1, crlf, true), raw(0xff));
+        st.keep_body_after_head_change(1, crlf);
+        assert_eq!(crate::util::restore_binary_body(crlf.as_bytes()), raw(0xff));
     }
 }
