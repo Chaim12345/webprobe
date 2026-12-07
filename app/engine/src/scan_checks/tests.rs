@@ -4353,8 +4353,9 @@ fn r10_header_dependent_response_against_a_live_lab() {
             .unwrap_or_default();
         // NB: the header values above come from the lower-cased line.
         let mut body = String::from("<html><body>home");
-        if referer.contains("google.com") {
-            body.push_str(" from-google");
+        // The scanner's foreign Referer is http://<random>.com/ (burp.Zxlg).
+        if referer.ends_with(".com/") && !referer.contains("127.0.0.1") {
+            body.push_str(" from-elsewhere");
         }
         if ua.contains("iphone") {
             body.push_str(" mobile");
