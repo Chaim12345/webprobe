@@ -825,6 +825,44 @@ mod tests {
         assert!(!s.in_scope("http://example.com/"));
     }
 
+    /// An invalid regex in the advanced list must not widen the scope (#737
+    /// H2), and an IP-like file expression is a regex over the path (#737 H5).
+    #[test]
+    fn a_bad_expression_never_widens_and_file_is_a_regex() {
+        // Invalid exclude host: the exclude still applies, to its other fields.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![
+                advanced(true, ScopeProtocol::Any, "", "", ""),
+                advanced(false, ScopeProtocol::Any, "(", "", "^/admin"),
+            ],
+            true,
+        );
+        assert!(
+            !s.in_scope("https://a.test/admin/x"),
+            "bad exclude still excludes"
+        );
+        assert!(
+            s.in_scope("https://a.test/home"),
+            "other fields still narrow it"
+        );
+        // Invalid include still matches nothing.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, "(", "", "")],
+            true,
+        );
+        assert!(!s.in_scope("https://a.test/"));
+        // A file expression that reads as an IP range is searched as a regex.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, "", "", "10.1.2.3")],
+            true,
+        );
+        assert!(s.in_scope("https://a.test/v10.1.2.3/x"));
+        assert!(!s.in_scope("https://a.test/other"));
+    }
+
     #[test]
     fn advanced_mode_decides_which_list_is_used() {
         let simple = vec![ScopeRule::include("simple.test", false)];
@@ -931,44 +969,6 @@ mod tests {
         );
         assert_eq!(ScopeProtocol::from_key("HTTPS"), Some(ScopeProtocol::Https));
         assert_eq!(ScopeProtocol::from_key("ftp"), None);
-    }
-
-    /// An invalid regex in the advanced list must not widen the scope (#737
-    /// H2), and an IP-like file expression is a regex over the path (#737 H5).
-    #[test]
-    fn a_bad_expression_never_widens_and_file_is_a_regex() {
-        // Invalid exclude host: the exclude still applies, to its other fields.
-        let s = ScopeRules::with_advanced(
-            Vec::new(),
-            vec![
-                advanced(true, ScopeProtocol::Any, "", "", ""),
-                advanced(false, ScopeProtocol::Any, "(", "", "^/admin"),
-            ],
-            true,
-        );
-        assert!(
-            !s.in_scope("https://a.test/admin/x"),
-            "bad exclude still excludes"
-        );
-        assert!(
-            s.in_scope("https://a.test/home"),
-            "other fields still narrow it"
-        );
-        // Invalid include still matches nothing.
-        let s = ScopeRules::with_advanced(
-            Vec::new(),
-            vec![advanced(true, ScopeProtocol::Any, "(", "", "")],
-            true,
-        );
-        assert!(!s.in_scope("https://a.test/"));
-        // A file expression that reads as an IP range is searched as a regex.
-        let s = ScopeRules::with_advanced(
-            Vec::new(),
-            vec![advanced(true, ScopeProtocol::Any, "", "", "10.1.2.3")],
-            true,
-        );
-        assert!(s.in_scope("https://a.test/v10.1.2.3/x"));
-        assert!(!s.in_scope("https://a.test/other"));
     }
 
     #[test]
