@@ -3543,11 +3543,7 @@ mod tests {
             "version": PROJECT_VERSION,
             "version_floor": PROJECT_VERSION + 1,
         });
-        std::fs::write(
-            &path,
-            format!("{PROJECT_MAGIC} {PROJECT_VERSION}\n{}", body.to_string()),
-        )
-        .unwrap();
+        std::fs::write(&path, format!("{PROJECT_MAGIC} {PROJECT_VERSION}\n{body}")).unwrap();
         let loaded = load(&path).unwrap();
         let out = temporary_project("floor-out");
         save(&out, &loaded).unwrap();
@@ -4741,7 +4737,6 @@ mod engine_restore_tests {
             key_pem: key_pem.clone(),
             cert_path: "/c/cert.pem".into(),
             key_path: "/k/key.pem".into(),
-            ..Default::default()
         }];
         let saved = capture_engine_over(&shared, base.clone());
         let entry = &saved.proxy.client_certificates[0];
