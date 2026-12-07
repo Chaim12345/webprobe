@@ -305,9 +305,12 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             let mut added = std::collections::BTreeSet::new();
             for e in entries {
                 let rule = format!("{}://{}", if e.https { "https" } else { "http" }, e.host);
-                if added.insert(rule.clone())
-                    && !scope.iter().any(|r| r.include && r.pattern == rule)
-                {
+                if !added.insert(rule.clone()) {
+                    continue;
+                }
+                if scope.advanced_mode() {
+                    scope.add_url(&rule, true);
+                } else if !scope.iter().any(|r| r.include && r.pattern == rule) {
                     scope.push(net::ScopeRule::include(rule, false));
                 }
             }

@@ -21,6 +21,280 @@ impl ScopeRule {
     }
 }
 
+/// The protocol an advanced scope rule applies to (Burp's `burp.Zik7.ZcT`
+/// index: 0 any, 1 HTTP, 2 HTTPS; build 51467).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScopeProtocol {
+    #[default]
+    Any,
+    Http,
+    Https,
+}
+
+impl ScopeProtocol {
+    pub const ALL: [ScopeProtocol; 3] = [Self::Any, Self::Http, Self::Https];
+
+    /// The name shown in the rule table.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Any",
+            Self::Http => "HTTP",
+            Self::Https => "HTTPS",
+        }
+    }
+
+    /// The lower-case name stored in a project and in Burp's options JSON.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Http => "http",
+            Self::Https => "https",
+        }
+    }
+
+    /// An unknown name reads as `Any`.
+    pub fn from_key(key: &str) -> Self {
+        match key.to_ascii_lowercase().as_str() {
+            "http" => Self::Http,
+            "https" => Self::Https,
+            _ => Self::Any,
+        }
+    }
+}
+
+/// One rule of "Use advanced scope control" (Target > Scope): a protocol and
+/// three expressions, all of which must match. An empty expression matches
+/// anything.
+///
+/// Matching follows Burp build 51467 (`burp.Zx84.ZE`, `burp.Zw_3.Zq`):
+/// - host: an IPv4 range when the text parses as one (`burp.Zchq`), else a
+///   case-insensitive regex searched in the host;
+/// - port: a case-insensitive regex searched in the decimal port;
+/// - file: as host, over the path with its query string.
+///
+/// Two deliberate differences. Burp resolves a host name to test it against
+/// an IP range; here only a literal IPv4 host matches one, so looking at the
+/// scope never waits on DNS. And an expression that is not a valid regex
+/// matches nothing here (Burp falls back to matching everything), as for the
+/// simple rules: a typo must not widen the scope.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdvancedScopeRule {
+    pub enabled: bool,
+    pub include: bool,
+    pub protocol: ScopeProtocol,
+    pub host: String,
+    pub port: String,
+    pub file: String,
+}
+
+impl AdvancedScopeRule {
+    /// The rule Burp makes from a URL (`burp.Zwq.Zt`): that protocol, exactly
+    /// that host and port, and every file under that path.
+    pub fn from_url(url: &str, include: bool) -> Option<Self> {
+        let parts = UrlParts::parse(url)?;
+        let path = parts.file.split('?').next().unwrap_or_default();
+        Some(Self {
+            enabled: true,
+            include,
+            protocol: if parts.secure {
+                ScopeProtocol::Https
+            } else {
+                ScopeProtocol::Http
+            },
+            host: format!("^{}$", regex::escape(&parts.host)),
+            port: format!("^{}$", parts.port),
+            file: format!("^{}.*", regex::escape(path)),
+        })
+    }
+}
+
+/// What an advanced rule looks at in a URL.
+#[derive(Debug, PartialEq, Eq)]
+struct UrlParts {
+    secure: bool,
+    host: String,
+    port: u16,
+    /// Path and query string; "/" when the URL has none.
+    file: String,
+}
+
+impl UrlParts {
+    fn parse(url: &str) -> Option<Self> {
+        let (scheme, rest) = url.trim().split_once("://")?;
+        let secure = match scheme.to_ascii_lowercase().as_str() {
+            "http" | "ws" => false,
+            "https" | "wss" => true,
+            _ => return None,
+        };
+        let rest = rest.split('#').next().unwrap_or_default();
+        let cut = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (authority, file) = rest.split_at(cut);
+        let authority = authority.rsplit('@').next().unwrap_or_default();
+        let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+            let (host, after) = v6.split_once(']')?;
+            (host, after.strip_prefix(':'))
+        } else {
+            match authority.rsplit_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            }
+        };
+        if host.is_empty() {
+            return None;
+        }
+        let port = match port {
+            Some(p) if !p.is_empty() => p.parse().ok()?,
+            _ if secure => 443,
+            _ => 80,
+        };
+        let file = match file {
+            "" => "/".to_string(),
+            f if f.starts_with('?') => format!("/{f}"),
+            f => f.to_string(),
+        };
+        Some(Self {
+            secure,
+            host: host.to_string(),
+            port,
+            file,
+        })
+    }
+}
+
+/// An IPv4 range in Burp's syntax (`burp.Zchq.Zv`): four octets, each `N` or
+/// `N-M` with M above N, and an optional `/prefix` after the fourth. With a
+/// prefix, the octet the prefix ends in is widened to its block and the
+/// octets after it are 0-255. Returns the low and high bound of each octet.
+fn parse_ip_range(text: &str) -> Option<[(u32, u32); 4]> {
+    fn number(b: &[u8], from: usize) -> Option<(u32, usize)> {
+        let end = from + b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let n = std::str::from_utf8(&b[from..end])
+            .ok()?
+            .parse::<u32>()
+            .ok()?;
+        (n <= 255).then_some((n, end))
+    }
+    let b = text.as_bytes();
+    let mut range = [(0u32, 0u32); 4];
+    let (mut pos, mut octet) = (0usize, 0usize);
+    while pos < b.len() {
+        if octet > 3 {
+            return None;
+        }
+        let (low, after) = number(b, pos)?;
+        pos = after;
+        let mut high = low;
+        if b.get(pos) == Some(&b'-') {
+            let (h, after) = number(b, pos + 1)?;
+            if h <= low {
+                return None;
+            }
+            (high, pos) = (h, after);
+        }
+        range[octet] = (low, high);
+        if octet == 3 && b.get(pos) == Some(&b'/') {
+            let digits = &text[pos + 1..];
+            if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let prefix = digits.parse::<usize>().ok().filter(|p| *p <= 32)?;
+            let whole = prefix / 8;
+            if whole < 4 {
+                let block = 1u32 << (8 - prefix % 8);
+                range[whole] = (
+                    block * (range[whole].0 / block),
+                    block * (1 + range[whole].1 / block) - 1,
+                );
+                for later in &mut range[whole + 1..] {
+                    *later = (0, 255);
+                }
+            }
+            return Some(range);
+        }
+        // The fourth octet ends the text; the others end in a dot with more
+        // to follow.
+        let ended = pos == b.len();
+        if (octet == 3) != ended || (!ended && (b[pos] != b'.' || pos + 1 == b.len())) {
+            return None;
+        }
+        pos += 1;
+        octet += 1;
+    }
+    Some(range)
+}
+
+/// One expression of an advanced rule, compiled.
+#[derive(Clone)]
+enum FieldMatcher {
+    Any,
+    Ip([(u32, u32); 4]),
+    Regex(regex::Regex),
+    /// An invalid regex: matches nothing (see [`AdvancedScopeRule`]).
+    Never,
+}
+
+impl FieldMatcher {
+    fn new(text: &str, ip_range: bool) -> Self {
+        if text.is_empty() {
+            return Self::Any;
+        }
+        if ip_range && let Some(range) = parse_ip_range(text) {
+            return Self::Ip(range);
+        }
+        regex::RegexBuilder::new(text)
+            .case_insensitive(true)
+            .build()
+            .map_or(Self::Never, Self::Regex)
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Ip(range) => text.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| {
+                ip.octets()
+                    .iter()
+                    .zip(range)
+                    .all(|(o, (low, high))| (*low..=*high).contains(&u32::from(*o)))
+            }),
+            Self::Regex(re) => re.is_match(text),
+            Self::Never => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CompiledAdvancedRule {
+    include: bool,
+    protocol: ScopeProtocol,
+    host: FieldMatcher,
+    port: FieldMatcher,
+    file: FieldMatcher,
+}
+
+impl CompiledAdvancedRule {
+    fn new(rule: &AdvancedScopeRule) -> Self {
+        Self {
+            include: rule.include,
+            protocol: rule.protocol,
+            host: FieldMatcher::new(&rule.host, true),
+            port: FieldMatcher::new(&rule.port, false),
+            file: FieldMatcher::new(&rule.file, true),
+        }
+    }
+
+    fn is_match(&self, url: &UrlParts) -> bool {
+        let protocol = match self.protocol {
+            ScopeProtocol::Any => true,
+            ScopeProtocol::Http => !url.secure,
+            ScopeProtocol::Https => url.secure,
+        };
+        protocol
+            && self.host.is_match(&url.host)
+            && self.port.is_match(&url.port.to_string())
+            && self.file.is_match(&url.file)
+    }
+}
+
 /// One session-handling rule. The local implementation supports the original's
 /// core actions: set a header, reuse a captured cookie, or run a macro first.
 #[derive(Clone)]
@@ -86,6 +360,11 @@ pub struct Macro {
 pub struct ScopeRules {
     rules: Vec<ScopeRule>,
     compiled: Vec<CompiledScopeRule>,
+    /// "Use advanced scope control": the advanced rules decide, the simple
+    /// ones are kept but not consulted (Burp keeps the two lists apart too).
+    advanced_mode: bool,
+    advanced: Vec<AdvancedScopeRule>,
+    advanced_compiled: Vec<CompiledAdvancedRule>,
 }
 
 #[derive(Clone)]
@@ -134,7 +413,87 @@ impl ScopeRules {
                 })
             })
             .collect();
-        Self { rules, compiled }
+        Self {
+            rules,
+            compiled,
+            ..Self::default()
+        }
+    }
+
+    /// The whole scope: the simple rules, the advanced rules and which of
+    /// the two lists decides.
+    pub fn with_advanced(
+        rules: Vec<ScopeRule>,
+        advanced: Vec<AdvancedScopeRule>,
+        advanced_mode: bool,
+    ) -> Self {
+        let mut scope = Self::new(rules);
+        scope.advanced_compiled = Self::compile_advanced(&advanced);
+        scope.advanced = advanced;
+        scope.advanced_mode = advanced_mode;
+        scope
+    }
+
+    fn compile_advanced(rules: &[AdvancedScopeRule]) -> Vec<CompiledAdvancedRule> {
+        rules
+            .iter()
+            .filter(|r| r.enabled)
+            .map(CompiledAdvancedRule::new)
+            .collect()
+    }
+
+    pub fn advanced_mode(&self) -> bool {
+        self.advanced_mode
+    }
+
+    pub fn advanced_rules(&self) -> &[AdvancedScopeRule] {
+        &self.advanced
+    }
+
+    pub fn push_advanced(&mut self, rule: AdvancedScopeRule) {
+        if rule.enabled {
+            self.advanced_compiled
+                .push(CompiledAdvancedRule::new(&rule));
+        }
+        self.advanced.push(rule);
+    }
+
+    /// Add a URL to the list that decides (include or exclude). In advanced
+    /// mode the rule is the one Burp makes from a URL
+    /// ([`AdvancedScopeRule::from_url`]); a URL that cannot be read as one
+    /// adds nothing there and false is returned.
+    pub fn add_url(&mut self, url: &str, include: bool) -> bool {
+        if self.advanced_mode {
+            let Some(rule) = AdvancedScopeRule::from_url(url, include) else {
+                return false;
+            };
+            if !self.advanced.contains(&rule) {
+                self.push_advanced(rule);
+            }
+            return true;
+        }
+        let mut rule = ScopeRule::include(url, false);
+        rule.include = include;
+        self.push(rule);
+        true
+    }
+
+    /// An enabled include rule exists in the list that decides.
+    pub fn has_includes(&self) -> bool {
+        if self.advanced_mode {
+            self.advanced.iter().any(|r| r.enabled && r.include)
+        } else {
+            self.rules.iter().any(|r| r.enabled && r.include)
+        }
+    }
+
+    /// Enabled rules in the list that decides.
+    pub fn enabled_count(&self) -> usize {
+        if self.advanced_mode {
+            self.advanced.iter().filter(|r| r.enabled).count()
+        } else {
+            self.rules.iter().filter(|r| r.enabled).count()
+        }
     }
 
     pub fn rules(&self) -> &[ScopeRule] {
@@ -168,12 +527,32 @@ impl ScopeRules {
 
     pub fn retain(&mut self, mut keep: impl FnMut(&ScopeRule) -> bool) {
         let rules = std::mem::take(&mut self.rules);
-        *self = Self::new(rules.into_iter().filter(|r| keep(r)).collect());
+        let advanced = std::mem::take(&mut self.advanced);
+        *self = Self::with_advanced(
+            rules.into_iter().filter(|r| keep(r)).collect(),
+            advanced,
+            self.advanced_mode,
+        );
     }
 
     /// True when the URL is in target scope: no include entries means
     /// everything is in scope, and an exclude entry always wins.
     pub fn in_scope(&self, url: &str) -> bool {
+        if self.advanced_mode {
+            // A URL that cannot be read has no protocol, host or port to
+            // match: no rule selects it.
+            let parts = UrlParts::parse(url);
+            let hit = |r: &CompiledAdvancedRule| parts.as_ref().is_some_and(|p| r.is_match(p));
+            if self.advanced_compiled.iter().any(|r| !r.include && hit(r)) {
+                return false;
+            }
+            let mut includes = self
+                .advanced_compiled
+                .iter()
+                .filter(|r| r.include)
+                .peekable();
+            return includes.peek().is_none() || includes.any(hit);
+        }
         if self
             .compiled
             .iter()
@@ -234,6 +613,204 @@ mod tests {
         assert!(!rules.in_scope("https://example.com/logout"));
         assert!(!rules.in_scope("https://other.test/a"));
         assert!(ScopeRules::default().in_scope("anything"));
+    }
+
+    fn advanced(
+        include: bool,
+        protocol: ScopeProtocol,
+        host: &str,
+        port: &str,
+        file: &str,
+    ) -> AdvancedScopeRule {
+        AdvancedScopeRule {
+            enabled: true,
+            include,
+            protocol,
+            host: host.into(),
+            port: port.into(),
+            file: file.into(),
+        }
+    }
+
+    /// Burp's IPv4 range syntax (burp.Zchq.Zv, build 51467).
+    #[test]
+    fn ip_ranges_parse_as_burp_does() {
+        let full = (0, 255);
+        assert_eq!(
+            parse_ip_range("10.1.2.3"),
+            Some([(10, 10), (1, 1), (2, 2), (3, 3)])
+        );
+        assert_eq!(
+            parse_ip_range("10.1.2-20.3"),
+            Some([(10, 10), (1, 1), (2, 20), (3, 3)])
+        );
+        assert_eq!(
+            parse_ip_range("10.1.2.3/32"),
+            Some([(10, 10), (1, 1), (2, 2), (3, 3)])
+        );
+        assert_eq!(
+            parse_ip_range("10.1.2.3/24"),
+            Some([(10, 10), (1, 1), (2, 2), full])
+        );
+        assert_eq!(
+            parse_ip_range("10.1.2.77/26"),
+            Some([(10, 10), (1, 1), (2, 2), (64, 127)])
+        );
+        assert_eq!(
+            parse_ip_range("172.16.5.9/12"),
+            Some([(172, 172), (16, 31), full, full])
+        );
+        assert_eq!(parse_ip_range("1.2.3.4/0"), Some([full, full, full, full]));
+        for bad in [
+            "10.1.2",
+            "10.1.2.",
+            "10.1.2.3.4",
+            "10.1.2.256",
+            "10.1.2.5-5",
+            "10.1.2.9-3",
+            "10.1.2.3/33",
+            "10.1.2.3/",
+            "10.1.2.3/x",
+            "10.1.2.3 ",
+            "a.b.c.d",
+            "10..2.3",
+            "example.com",
+            "^10\\.1\\.2\\.3$",
+            "10.1.2/24",
+        ] {
+            assert_eq!(parse_ip_range(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn urls_split_into_protocol_host_port_and_file() {
+        let p = UrlParts::parse("https://User@Example.com/a/b?x=1#frag").unwrap();
+        assert_eq!(
+            (p.secure, p.host.as_str(), p.port, p.file.as_str()),
+            (true, "Example.com", 443, "/a/b?x=1")
+        );
+        let p = UrlParts::parse("http://10.0.0.5:8080").unwrap();
+        assert_eq!(
+            (p.secure, p.host.as_str(), p.port, p.file.as_str()),
+            (false, "10.0.0.5", 8080, "/")
+        );
+        let p = UrlParts::parse("wss://[::1]:9443?x").unwrap();
+        assert_eq!(
+            (p.secure, p.host.as_str(), p.port, p.file.as_str()),
+            (true, "::1", 9443, "/?x")
+        );
+        for bad in [
+            "example.com/a",
+            "ftp://example.com/",
+            "http:///a",
+            "http://h:port/",
+        ] {
+            assert_eq!(UrlParts::parse(bad), None, "{bad}");
+        }
+    }
+
+    /// Every part of a rule must match; an empty expression matches anything
+    /// (burp.Zx84.ZE, burp.Zw_3.Zq).
+    #[test]
+    fn an_advanced_rule_matches_on_protocol_host_port_and_file() {
+        let scope = |rule| ScopeRules::with_advanced(Vec::new(), vec![rule], true);
+        let s = scope(advanced(
+            true,
+            ScopeProtocol::Https,
+            "^example\\.com$",
+            "^443$",
+            "^/app/.*",
+        ));
+        assert!(s.in_scope("https://example.com/app/x?y=1"));
+        assert!(s.in_scope("https://EXAMPLE.com/APP/x"), "case-insensitive");
+        assert!(!s.in_scope("http://example.com:443/app/x"), "protocol");
+        assert!(!s.in_scope("https://sub.example.com/app/x"), "host");
+        assert!(!s.in_scope("https://example.com:8443/app/x"), "port");
+        assert!(!s.in_scope("https://example.com/other"), "file");
+        assert!(!s.in_scope("not a url"));
+        // Expressions are searched, not anchored, and the file includes the query.
+        let s = scope(advanced(true, ScopeProtocol::Any, "example", "", "id=7"));
+        assert!(s.in_scope("http://www.example.org:81/item?id=7"));
+        assert!(!s.in_scope("http://www.example.org:81/item?id=8"));
+        // An IP range selects literal IPv4 hosts only.
+        let s = scope(advanced(true, ScopeProtocol::Any, "10.0.0-3.0/24", "", ""));
+        assert!(s.in_scope("http://10.0.2.200/"));
+        assert!(!s.in_scope("http://10.0.4.1/"));
+        assert!(!s.in_scope("http://ten.example/"));
+        // An invalid regex matches nothing, so it cannot widen the scope.
+        let s = scope(advanced(true, ScopeProtocol::Any, "(", "", ""));
+        assert!(!s.in_scope("http://example.com/"));
+    }
+
+    #[test]
+    fn advanced_mode_decides_which_list_is_used() {
+        let simple = vec![ScopeRule::include("simple.test", false)];
+        let rules = vec![
+            advanced(true, ScopeProtocol::Any, "^adv\\.test$", "", ""),
+            advanced(false, ScopeProtocol::Any, "", "", "^/logout"),
+            AdvancedScopeRule {
+                enabled: false,
+                ..advanced(true, ScopeProtocol::Any, "off\\.test", "", "")
+            },
+        ];
+        let on = ScopeRules::with_advanced(simple.clone(), rules.clone(), true);
+        assert!(on.in_scope("http://adv.test/a"));
+        assert!(!on.in_scope("http://adv.test/logout"), "exclude wins");
+        assert!(!on.in_scope("http://simple.test/"));
+        assert!(!on.in_scope("http://off.test/"), "disabled rule");
+        assert!(on.has_includes());
+        assert_eq!(on.enabled_count(), 2);
+        let off = ScopeRules::with_advanced(simple, rules, false);
+        assert!(off.in_scope("http://simple.test/"));
+        assert!(!off.in_scope("http://adv.test/a"));
+        assert_eq!(off.enabled_count(), 1);
+        assert_eq!(off.advanced_rules().len(), 3, "kept while not in use");
+        // No include rule: everything not excluded is in scope, as for simple rules.
+        let only_exclude = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(false, ScopeProtocol::Http, "", "", "")],
+            true,
+        );
+        assert!(only_exclude.in_scope("https://any.test/"));
+        assert!(!only_exclude.in_scope("http://any.test/"));
+        assert!(!only_exclude.has_includes());
+    }
+
+    /// The rule Burp makes from a URL (burp.Zwq.Zt): exact host and port,
+    /// everything under the path, query not included.
+    #[test]
+    fn a_url_becomes_an_advanced_rule_in_advanced_mode() {
+        let rule =
+            AdvancedScopeRule::from_url("https://a.example.com:8443/shop/cart?x=1", true).unwrap();
+        assert_eq!(
+            rule,
+            advanced(
+                true,
+                ScopeProtocol::Https,
+                "^a\\.example\\.com$",
+                "^8443$",
+                "^/shop/cart.*"
+            )
+        );
+        let mut scope = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        assert!(scope.add_url("http://b.test/x", true));
+        assert!(
+            scope.add_url("http://b.test/x", true),
+            "a repeat is accepted"
+        );
+        assert_eq!(scope.advanced_rules().len(), 1, "and not added twice");
+        assert!(!scope.add_url("b.test", true), "not a URL");
+        assert!(scope.in_scope("http://b.test/x/y") && !scope.in_scope("https://b.test/x"));
+        assert!(scope.rules().is_empty());
+        let mut simple = ScopeRules::default();
+        assert!(simple.add_url("b.test", false));
+        assert_eq!(
+            (simple.rules().len(), simple.rules()[0].include),
+            (1, false)
+        );
+        // retain keeps the advanced side.
+        scope.retain(|_| false);
+        assert!(scope.advanced_mode() && scope.advanced_rules().len() == 1);
     }
 
     #[test]

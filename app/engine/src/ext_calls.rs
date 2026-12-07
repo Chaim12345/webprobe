@@ -914,10 +914,10 @@ pub fn dispatch(
         "proxy.intercept-state" => Ok(shared.intercept.on.load(Ordering::SeqCst).into()),
         "scope.in" => Ok(crate::net::in_scope(shared, args["url"].as_str().unwrap_or_default()).into()),
         "scope.include" | "scope.exclude" => {
-            let url = args["url"].as_str().unwrap_or_default().to_string();
-            let mut rule = crate::net::ScopeRule::include(url, false);
-            rule.include = op == "scope.include";
-            shared.scope.lock().push(rule);
+            // In advanced mode the URL becomes the advanced rule Burp makes
+            // from it; one that cannot be read as a URL adds nothing there.
+            let url = args["url"].as_str().unwrap_or_default();
+            shared.scope.lock().add_url(url, op == "scope.include");
             shared.wake();
             Ok(Value::Null)
         }

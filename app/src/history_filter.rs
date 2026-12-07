@@ -355,7 +355,7 @@ impl HistoryFilter {
     }
 
     fn settings_ui(&mut self, ui: &mut Ui, shared: &std::sync::Arc<net::Shared>) {
-        let scope_rules = shared.scope.lock().iter().filter(|r| r.enabled).count();
+        let scope_rules = shared.scope.lock().enabled_count();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new("Filter by request type").strong());
