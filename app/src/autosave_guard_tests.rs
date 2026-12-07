@@ -161,7 +161,8 @@ fn autosave_resumes_after_a_successful_restore() {
     assert!(!app.proj.load_failed, "the repair loads");
     // restore_project applies the file over the session: the edit made
     // during the failed load is gone, replaced by the file's content.
-    assert_eq!(autosave_signature(&app), (0, 0, 0));
+    let (history, issues, repeater, _settings) = autosave_signature(&app);
+    assert_eq!((history, issues, repeater), (0, 0, 0));
 
     // The timer was never consumed, so the next tick writes the new edit.
     push_history(&mut app);
@@ -173,4 +174,35 @@ fn autosave_resumes_after_a_successful_restore() {
         "the post-restore edit autosaves: {saved}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #704 item 7, #705 item 5: a settings change with no new traffic is a
+/// change the minute autosave sees (scope, streaming responses, HTTP
+/// options), and the same settings give the same signature.
+#[test]
+fn a_settings_change_alone_changes_the_autosave_signature() {
+    let app = App::new(net::Shared::in_memory());
+    let fresh = autosave_signature(&app);
+    assert_eq!(
+        autosave_signature(&app),
+        fresh,
+        "stable while nothing changes"
+    );
+
+    app.shared.streaming.lock().store = false;
+    let streaming = autosave_signature(&app);
+    assert_ne!(streaming, fresh, "streaming settings");
+
+    app.shared.scope.lock().add_origin(true, "scope.test", 443);
+    let scoped = autosave_signature(&app);
+    assert_ne!(scoped, streaming, "target scope");
+
+    let mut http = webprobe_core::scan_config::http_options(&app.shared);
+    http.http2_enabled = !http.http2_enabled;
+    webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+    assert_ne!(autosave_signature(&app), scoped, "HTTP options");
+
+    // Only the settings part moved.
+    let (h, i, r, _) = autosave_signature(&app);
+    assert_eq!((h, i, r), (fresh.0, fresh.1, fresh.2));
 }
