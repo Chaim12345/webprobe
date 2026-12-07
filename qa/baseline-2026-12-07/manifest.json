@@ -1,0 +1,5000 @@
+[
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/search?q=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/account?greeting=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/products?sort_col=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/login",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/download?doc=report.txt",
+  "row": "File path traversal",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ping?host=127.0.0.1",
+  "row": "OS command injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/redirect?url=/",
+  "row": "Open redirection (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/redirect/origin?path=/",
+  "row": "Open redirection (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/echo?msg=seed",
+  "row": "HTTP response header injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/api/data",
+  "row": "Cross-origin resource sharing: arbitrary origin trusted",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/api/data",
+  "row": "Cross-origin resource sharing: arbitrary origin trusted",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/api/debug",
+  "row": "Database connection string disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dom/innerhtml",
+  "row": "Cross-site scripting (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dom/eval",
+  "row": "JavaScript injection (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dom/storage",
+  "row": "HTML5 storage manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dom/cookie",
+  "row": "Cookie manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dom/redirect",
+  "row": "Open redirection (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/dom/innerhtml",
+  "row": "Cross-site scripting (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/dom/eval",
+  "row": "JavaScript injection (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/dom/storage",
+  "row": "HTML5 storage manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/dom/cookie",
+  "row": "Cookie manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/safe/xml/parse",
+  "row": "XML external entity injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/safe/xml/expand",
+  "row": "XML entity expansion",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/search/xpath?name=seed",
+  "row": "XPath injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/directory?uid=alice",
+  "row": "LDAP injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/greet?greeting=seed",
+  "row": "Server-side template injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/profile?website=https://example.com/x",
+  "row": "Link manipulation (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/note?note=seed",
+  "row": "Unidentified code injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/include?tpl=seed",
+  "row": "SSI injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/dom/redirect",
+  "row": "Open redirection (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/dom/redirect/server",
+  "row": "Open redirection (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/xml/parse",
+  "row": "XML external entity injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/xml/expand",
+  "row": "XML entity expansion",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/search/xpath?name=seed",
+  "row": "XPath injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/directory?uid=alice",
+  "row": "LDAP injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/greet?greeting=seed",
+  "row": "Server-side template injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/profile?website=https://example.com/x",
+  "row": "Link manipulation (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/note?note=seed",
+  "row": "Unidentified code injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/include?tpl=seed",
+  "row": "SSI injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/esi?tpl=seed",
+  "row": "SSI injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/esi?tpl=seed",
+  "row": "SSI injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/comment?comment=seed",
+  "row": "Input returned in response (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/comments",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/search?q=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/products?sort_col=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/download?doc=report.txt",
+  "row": "File path traversal",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/ping?host=127.0.0.1",
+  "row": "OS command injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/redirect?url=/",
+  "row": "Open redirection (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/redirect/origin?path=/",
+  "row": "Open redirection (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/echo?msg=seed",
+  "row": "HTTP response header injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/cleartext",
+  "row": "Cleartext submission of password",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/cleartext",
+  "row": "Cleartext submission of password",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/autocomplete",
+  "row": "Password field with autocomplete enabled",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/autocomplete",
+  "row": "Password field with autocomplete enabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/getpw",
+  "row": "Password submitted using GET method",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/getpw",
+  "row": "Password submitted using GET method",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/pwdcookie",
+  "row": "Password value set in cookie",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/pwdcookie",
+  "row": "Password value set in cookie",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/pwdquery?password=hunter2",
+  "row": "Password returned in URL query string",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/pwdquery?user=alice",
+  "row": "Password returned in URL query string",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/xdomain",
+  "row": "Cross-domain POST",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/xdomain",
+  "row": "Cross-domain POST",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/referer?token=seed",
+  "row": "Cross-domain Referer leakage",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/referer",
+  "row": "Cross-domain Referer leakage",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/longredirect",
+  "row": "Long redirection response",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/longredirect",
+  "row": "Long redirection response",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/multict",
+  "row": "Multiple content types specified",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/multict",
+  "row": "Multiple content types specified",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/noct",
+  "row": "Content type is not specified",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/noct",
+  "row": "Content type is not specified",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/hsts",
+  "row": "Strict transport security not enforced",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/hsts",
+  "row": "Strict transport security not enforced",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/cacheable",
+  "row": "Cacheable HTTPS response",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/cacheable",
+  "row": "Cacheable HTTPS response",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/mixed",
+  "row": "Mixed content",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/mixed",
+  "row": "Mixed content",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/override",
+  "row": "Request URL override",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/override",
+  "row": "Request URL override",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/px/unencrypted",
+  "row": "Unencrypted communications",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/px/safe/unencrypted",
+  "row": "Unencrypted communications",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/cookie-no-httponly",
+  "row": "Cookie without HttpOnly flag set",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/cookie-httponly",
+  "row": "Cookie without HttpOnly flag set",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/cookie-no-secure",
+  "row": "TLS cookie without secure flag set",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/cookie-secure",
+  "row": "TLS cookie without secure flag set",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/spoofable-ip",
+  "row": "Spoofable client IP address",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/spoofable-ip",
+  "row": "Spoofable client IP address",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/frameable",
+  "row": "Frameable response (potential Clickjacking)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/framed",
+  "row": "Frameable response (potential Clickjacking)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/frameable/any-ancestor",
+  "row": "Frameable response (potential Clickjacking)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/framed/conflicting",
+  "row": "Frameable response (potential Clickjacking)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/xss-filter-disabled",
+  "row": "Browser cross-site scripting filter disabled",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/xss-filter",
+  "row": "Browser cross-site scripting filter disabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/no-charset",
+  "row": "HTML does not specify charset",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/charset",
+  "row": "HTML does not specify charset",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/bad-charset",
+  "row": "HTML uses unrecognized charset",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/charset-known",
+  "row": "HTML uses unrecognized charset",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/wrong-content-type",
+  "row": "Content type incorrectly stated",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/content-type",
+  "row": "Content type incorrectly stated",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/cross-domain-script",
+  "row": "Cross-domain script include",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/same-domain-script",
+  "row": "Cross-domain script include",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/session?sid=abc123def456",
+  "row": "Session token in URL",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/session?user=alice",
+  "row": "Session token in URL",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/b64-param?token=Lm9Np0Qr1St2Uv3Wx4Yz5Ab6Cd7Ef8Gh",
+  "row": "Base64-encoded data in parameter",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/b64-param?name=alice",
+  "row": "Base64-encoded data in parameter",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/disclosure/email",
+  "row": "Email addresses disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/disclosure/email",
+  "row": "Email addresses disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/disclosure/private-ip",
+  "row": "Private IP addresses disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/disclosure/private-ip",
+  "row": "Private IP addresses disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/disclosure/ssn",
+  "row": "Social security numbers disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/disclosure/ssn",
+  "row": "Social security numbers disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/disclosure/cc",
+  "row": "Credit card numbers disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/disclosure/cc",
+  "row": "Credit card numbers disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/disclosure/key",
+  "row": "Private key disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/disclosure/key",
+  "row": "Private key disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/disclosure/jwks",
+  "row": "Json Web Key Set disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/disclosure/jwks",
+  "row": "Json Web Key Set disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/disclosure/dir",
+  "row": "Directory listing",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/disclosure/dir",
+  "row": "Directory listing",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/disclosure/source",
+  "row": "Source code disclosure",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/disclosure/source",
+  "row": "Source code disclosure",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/viewstate",
+  "row": "ASP.NET ViewState without MAC enabled",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/viewstate",
+  "row": "ASP.NET ViewState without MAC enabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/serialized",
+  "row": "Serialized object in HTTP message",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/serialized",
+  "row": "Serialized object in HTTP message",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/csp/allowlisted",
+  "row": "Content security policy: allowlisted script resources",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/csp/allowlisted",
+  "row": "Content security policy: allowlisted script resources",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/csp/untrusted-script",
+  "row": "Content security policy: allows untrusted script execution",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/csp/untrusted-script",
+  "row": "Content security policy: allows untrusted script execution",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/csp/untrusted-style",
+  "row": "Content security policy: allows untrusted style execution",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/csp/untrusted-style",
+  "row": "Content security policy: allows untrusted style execution",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/csp/form-hijack",
+  "row": "Content security policy: allows form hijacking",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/csp/form-hijack",
+  "row": "Content security policy: allows form hijacking",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/an/csp/malformed",
+  "row": "Content security policy: malformed syntax",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/an/safe/csp/malformed",
+  "row": "Content security policy: malformed syntax",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hd/cors-unenc",
+  "row": "Cross-origin resource sharing: unencrypted origin trusted",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hd/safe/cors-unenc",
+  "row": "Cross-origin resource sharing: unencrypted origin trusted",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hd/cors-subs",
+  "row": "Cross-origin resource sharing: all subdomains trusted",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hd/safe/cors-subs",
+  "row": "Cross-origin resource sharing: all subdomains trusted",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hd/csp-none",
+  "row": "Content security policy: not enforced",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hd/safe/csp-enforced",
+  "row": "Content security policy: not enforced",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hd/csp-click",
+  "row": "Content security policy: allows clickjacking",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hd/safe/csp-click",
+  "row": "Content security policy: allows clickjacking",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hd/dup-cookie",
+  "row": "Duplicate cookies set",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hd/safe/dup-cookie",
+  "row": "Duplicate cookies set",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hd/cache-poison",
+  "row": "Web cache poisoning",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hd/safe/cache-poison",
+  "row": "Web cache poisoning",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hd/cache-poison-route/notice?msg=hello",
+  "row": "Web cache poisoning",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hd/safe/cache-poison-route/notice?msg=hello",
+  "row": "Web cache poisoning",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hd/cache-poison-cookie",
+  "row": "Web cache poisoning",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hd/safe/cache-poison-cookie",
+  "row": "Web cache poisoning",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hd/cache-decept",
+  "row": "Web cache deception",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hd/safe/cache-decept",
+  "row": "Web cache deception",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rf/greeting?display_name=quokka",
+  "row": "Input returned in response (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rf/safe/greeting?display_name=quokka",
+  "row": "Input returned in response (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rf/backup/notes.txt",
+  "row": "Backup file",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rf/safe/backup/report.txt",
+  "row": "Backup file",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rf/aspnet",
+  "row": "ASP.NET debugging enabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rf/aspnet/trace",
+  "row": "ASP.NET tracing enabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rf/catalogue",
+  "row": "User agent-dependent response",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rf/safe/catalogue",
+  "row": "User agent-dependent response",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rf/article",
+  "row": "Referer-dependent response",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rf/safe/article",
+  "row": "Referer-dependent response",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/robots.txt",
+  "row": "Robots.txt file",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/swagger.json",
+  "row": "OpenAPI definition found (active scan check)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/graphql",
+  "row": "GraphQL endpoint discovered",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/burpsy-put-probe/seed.txt",
+  "row": "HTTP PUT method is enabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/?probe=trace",
+  "row": "HTTP TRACE method is enabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/websocket",
+  "row": "WebSocket URL poisoning (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/websocket-reflected",
+  "row": "WebSocket URL poisoning (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/websocket",
+  "row": "WebSocket URL poisoning (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/websocket-reflected",
+  "row": "WebSocket URL poisoning (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/webmsg",
+  "row": "HTML5 web message manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/webmsg",
+  "row": "HTML5 web message manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/docdomain",
+  "row": "Document domain manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/docdomain-reflected",
+  "row": "Document domain manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/docdomain",
+  "row": "Document domain manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/docdomain-reflected",
+  "row": "Document domain manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/ajax",
+  "row": "Ajax request header manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/ajax-reflected",
+  "row": "Ajax request header manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/ajax",
+  "row": "Ajax request header manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/ajax-reflected",
+  "row": "Ajax request header manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/domdata",
+  "row": "DOM data manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/domdata",
+  "row": "DOM data manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/xpath",
+  "row": "Client-side XPath injection (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/xpath-reflected",
+  "row": "Client-side XPath injection (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/xpath",
+  "row": "Client-side XPath injection (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/xpath-reflected",
+  "row": "Client-side XPath injection (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/json",
+  "row": "Client-side JSON injection (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/json-reflected",
+  "row": "Client-side JSON injection (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/json",
+  "row": "Client-side JSON injection (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/json-reflected",
+  "row": "Client-side JSON injection (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/link",
+  "row": "Link manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/link-reflected",
+  "row": "Link manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/link",
+  "row": "Link manipulation (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/link-reflected",
+  "row": "Link manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/dos",
+  "row": "Denial of service (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/dos-reflected",
+  "row": "Denial of service (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/dos",
+  "row": "Denial of service (DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/dos-reflected",
+  "row": "Denial of service (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/xss-reflected",
+  "row": "Cross-site scripting (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/xss-reflected",
+  "row": "Cross-site scripting (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/js-reflected",
+  "row": "JavaScript injection (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/js-reflected",
+  "row": "JavaScript injection (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/redirect-reflected",
+  "row": "Open redirection (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/redirect-reflected",
+  "row": "Open redirection (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/storage-reflected",
+  "row": "HTML5 storage manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/storage-reflected",
+  "row": "HTML5 storage manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/cookie-reflected",
+  "row": "Cookie manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/cookie-reflected",
+  "row": "Cookie manipulation (reflected DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/proto",
+  "row": "Client-side prototype pollution",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/proto",
+  "row": "Client-side prototype pollution",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/prssi",
+  "row": "Path-relative style sheet import",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/prssi",
+  "row": "Path-relative style sheet import",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/template",
+  "row": "Client-side template injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/template-reflected?q=shoes",
+  "row": "Client-side template injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/template-bind?q=greeting",
+  "row": "Client-side template injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/dm/template-mustache?q=guest",
+  "row": "Client-side template injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/template",
+  "row": "Client-side template injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/template-reflected?q=shoes",
+  "row": "Client-side template injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/dm/safe/template-numbers?q=shoes",
+  "row": "Client-side template injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rm/catalog",
+  "row": "Cross-origin resource sharing",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rm/safe/catalog",
+  "row": "Cross-origin resource sharing",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rm/upload",
+  "row": "File upload functionality",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rm/safe/upload",
+  "row": "File upload functionality",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/crossdomain.xml",
+  "row": "Flash cross-domain policy",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/clientaccesspolicy.xml",
+  "row": "Silverlight cross-domain policy",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/rm/graphql",
+  "row": "GraphQL endpoint found",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rm/safe/graphql-absent",
+  "row": "GraphQL endpoint found",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/rm/graphql",
+  "row": "GraphQL introspection enabled",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/rm/safe/graphql",
+  "row": "GraphQL introspection enabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/rm/graphql",
+  "row": "GraphQL suggestions enabled",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/rm/safe/graphql",
+  "row": "GraphQL suggestions enabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/rm/graphql",
+  "row": "GraphQL content type not validated",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/rm/safe/graphql",
+  "row": "GraphQL content type not validated",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rm/jwt",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rm/safe/jwt",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rm/safe/jwt",
+  "row": "JWT none algorithm supported",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rm/safe/jwt",
+  "row": "JWT self-signed JWK header supported",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rm/jwks.json",
+  "row": "JWT private key disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rm/safe/jwks.json",
+  "row": "JWT private key disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rm/api-docs",
+  "row": "OpenAPI definition found (passive scan check)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rm/safe/api-docs",
+  "row": "OpenAPI definition found (passive scan check)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rm/react2shell",
+  "row": "React Server Components remote code execution (React2Shell)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/rm/safe/react2shell",
+  "row": "React Server Components remote code execution (React2Shell)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/rm/reports",
+  "row": "SQL statement in request parameter",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/rm/safe/reports",
+  "row": "SQL statement in request parameter",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/fn/reflect/mask?preview=quokka1234",
+  "row": "Suspicious input transformation (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fn/reflect/mask-safe?preview=quokka1234",
+  "row": "Suspicious input transformation (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/fn/reflect/theme?accent=teal",
+  "row": "CSS injection (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fn/reflect/theme-safe?accent=teal",
+  "row": "CSS injection (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/fn/reflect/widget?cb=metrics",
+  "row": "Client-side HTTP parameter pollution (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fn/reflect/widget-safe?cb=metrics",
+  "row": "Client-side HTTP parameter pollution (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/fn/reflect/checkout?returnTo=/cart",
+  "row": "Form action hijacking (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fn/reflect/checkout-safe?returnTo=/cart",
+  "row": "Form action hijacking (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/fn/jwt/jku",
+  "row": "JWT arbitrary jku header supported",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fn/jwt/jku-safe",
+  "row": "JWT arbitrary jku header supported",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/fn/jwt/x5u",
+  "row": "JWT arbitrary x5u header supported",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fn/jwt/x5u-safe",
+  "row": "JWT arbitrary x5u header supported",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/fn/access/admin",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fn/access/admin-safe",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/fn/csrf/transfer",
+  "row": "Cross-site request forgery",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/fn/csrf/transfer-safe",
+  "row": "Cross-site request forgery",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/feedback?message=seed",
+  "row": "Input returned in response (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/feedback/list",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/account/password?password=seed",
+  "row": "Password returned in later response",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/account/activity",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/profile/nickname?nickname=seed",
+  "row": "Suspicious input transformation (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/profile/card",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/support/ticket?subject=seed",
+  "row": "SQL injection (second order)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/support/tickets",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/note?text=seed",
+  "row": "Cross-site scripting (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/notes",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/theme?accent=seed",
+  "row": "CSS injection (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/theme/page",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/bookmark?destination=seed",
+  "row": "Open redirection (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/bookmark?destination=seed",
+  "row": "Link manipulation (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/bookmarks",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/st/bookmark/safe?destination=seed",
+  "row": "Open redirection (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/st/bookmark/safe?destination=seed",
+  "row": "Link manipulation (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/bookmarks/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/form?endpoint=seed",
+  "row": "Form action hijacking (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/forms",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/st/form/safe?endpoint=seed",
+  "row": "Form action hijacking (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/forms/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/st/widget?ref=seed",
+  "row": "Client-side HTTP parameter pollution (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/widgets",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/st/widget/safe?ref=seed",
+  "row": "Client-side HTTP parameter pollution (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/st/widgets/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/xss/plant?text=seed",
+  "row": "Cross-site scripting (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/xss",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/xss/safe/plant?text=seed",
+  "row": "Cross-site scripting (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/xss/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/domdata/plant?report=seed",
+  "row": "DOM data manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/domdata",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/domdata/safe/plant?report=seed",
+  "row": "DOM data manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/domdata/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/link/plant?destination=seed",
+  "row": "Link manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/link",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/link/safe/plant?destination=seed",
+  "row": "Link manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/link/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/js/plant?expr=seed",
+  "row": "JavaScript injection (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/js",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/js/safe/plant?expr=seed",
+  "row": "JavaScript injection (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/js/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/json/plant?payload=seed",
+  "row": "Client-side JSON injection (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/json",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/json/safe/plant?payload=seed",
+  "row": "Client-side JSON injection (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/json/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/xpath/plant?name=seed",
+  "row": "Client-side XPath injection (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/xpath",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/xpath/safe/plant?name=seed",
+  "row": "Client-side XPath injection (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/xpath/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/cookie/plant?pref=seed",
+  "row": "Cookie manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/cookie",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/cookie/safe/plant?pref=seed",
+  "row": "Cookie manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/cookie/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/storage/plant?pref=seed",
+  "row": "HTML5 storage manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/storage",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/storage/safe/plant?pref=seed",
+  "row": "HTML5 storage manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/storage/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/message/plant?body=seed",
+  "row": "HTML5 web message manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/message",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/message/safe/plant?body=seed",
+  "row": "HTML5 web message manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/message/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/domain/plant?host=seed",
+  "row": "Document domain manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/domain",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/domain/safe/plant?host=seed",
+  "row": "Document domain manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/domain/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/ws/plant?channel=seed",
+  "row": "WebSocket URL poisoning (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/ws",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/ws/safe/plant?channel=seed",
+  "row": "WebSocket URL poisoning (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/ws/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/dos/plant?pattern=seed",
+  "row": "Denial of service (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/dos",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/dos/safe/plant?pattern=seed",
+  "row": "Denial of service (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/dos/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sdm/ajax/plant?trace=seed",
+  "row": "Ajax request header manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/ajax",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sdm/ajax/safe/plant?trace=seed",
+  "row": "Ajax request header manipulation (stored DOM-based)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/sdm/ajax/safe",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/rewards?formula=seed",
+  "row": "Expression Language injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/rewards?formula=seed",
+  "row": "Expression Language injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/attachments?resource=seed",
+  "row": "File path manipulation",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/attachments?resource=seed",
+  "row": "File path manipulation",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/catalog?item=seed",
+  "row": "XML injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/catalog?item=seed",
+  "row": "XML injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/scripts/php?snippet=seed",
+  "row": "PHP code injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/scripts/php?snippet=seed",
+  "row": "PHP code injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/scripts/perl?snippet=seed",
+  "row": "Perl code injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/scripts/perl?snippet=seed",
+  "row": "Perl code injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/scripts/ruby?snippet=seed",
+  "row": "Ruby code injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/scripts/ruby?snippet=seed",
+  "row": "Ruby code injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/scripts/python?snippet=seed",
+  "row": "Python code injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/scripts/python?snippet=seed",
+  "row": "Python code injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/scripts/node?snippet=seed",
+  "row": "Server-side JavaScript code injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/scripts/node?snippet=seed",
+  "row": "Server-side JavaScript code injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/books?sort_col=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/books?sort_col=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/vehicles?id=1",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/vehicles?id=1",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/jobs?queue=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/jobs?queue=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/net/hosts?name=gateway",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/net/ping?host=127.0.0.1",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/ij/upload/preview",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/ij/safe/upload/preview",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/xss/decode/url?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/xss/safe/decode/url?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/xss/decode/html?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/xss/safe/decode/html?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/xss/decode/backslash?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/xss/safe/decode/backslash?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/xss/decode/overlong?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/xss/safe/decode/overlong?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/xss/decode/invalid?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/xss/safe/decode/invalid?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/xss/decode/url/escaped?term=seed",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/nt/session",
+  "row": "JWT weak HMAC secret",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/nt/safe/session",
+  "row": "JWT weak HMAC secret",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/nt/static/jquery-1.6.1.js",
+  "row": "Vulnerable JavaScript dependency",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/nt/static/safe/jquery-3.7.1.js",
+  "row": "Vulnerable JavaScript dependency",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/fu/upload",
+  "row": "Cross-site scripting (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/fu/upload",
+  "row": "File path traversal",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/fu/upload",
+  "row": "File upload functionality",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/fu/filtered/upload",
+  "row": "Cross-site scripting (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/fu/safe/attachment/upload",
+  "row": "Cross-site scripting (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/fu/safe/attachment/upload",
+  "row": "File path traversal",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/fu/safe/allowlist/upload",
+  "row": "File upload functionality",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/none",
+  "row": "JWT none algorithm supported",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/hs",
+  "row": "JWT none algorithm supported",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/jwk",
+  "row": "JWT self-signed JWK header supported",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/rs",
+  "row": "JWT self-signed JWK header supported",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/confusion",
+  "row": "JWT algorithm confusion",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/rs",
+  "row": "JWT algorithm confusion",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/jw/keyring",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/confusion/der",
+  "row": "JWT algorithm confusion",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/confusion/pin",
+  "row": "JWT algorithm confusion",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/confusion/nohs",
+  "row": "JWT algorithm confusion",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/confusion/anyhs",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/kid",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/kidsql",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/kid",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/anysig",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/nosig",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/empty",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/hs",
+  "row": "JWT signature not verified",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/url?t=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSJ9.dKYqiXCmVJ4GTgbZKkh_9KX2AFGidJRjQrwyh7GyhEE",
+  "row": "Session token in URL",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/url?t=release-2.4.1-build.7",
+  "row": "Session token in URL",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/expired",
+  "row": "JWT expired token accepted",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/expired",
+  "row": "JWT expired token accepted",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jw/expiry",
+  "row": "JWT expired token accepted",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jw/safe/expiry",
+  "row": "JWT expired token accepted",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ssrf/preview?src=https%3A%2F%2Fcdn.example.test%2Fabout.html",
+  "row": "Out-of-band resource load (HTTP)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ssrf/safe/preview?src=https%3A%2F%2Fcdn.example.test%2Fabout.html",
+  "row": "Out-of-band resource load (HTTP)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ssrf/thumbnail?item=https%3A%2F%2Fcdn.example.test%2Flogo.png",
+  "row": "Out-of-band resource load (HTTP)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ssrf/safe/thumbnail?item=https%3A%2F%2Fcdn.example.test%2Flogo.png",
+  "row": "Out-of-band resource load (HTTP)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/idor/profile?id=1",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/idor/orders/1001",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/rest/basket/1001",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/idor/account",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/idor/doc?id=1",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/idor/safe/profile?id=1",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/idor/safe/products?id=1",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/idor/safe/echo?id=1",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/idor/safe/generated?id=1",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/idor/safe/doc?id=1",
+  "row": "Insecure direct object reference",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/api/admin/users",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/api/safe/admin/users",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/api/admin/settings",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/api/safe/admin/settings",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/api/envelope/admin/settings",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/api/anon-envelope/admin/settings",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/api/users/2",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/api/safe/users/2",
+  "row": "Broken access control",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/nosql/login",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/nosql/search?category=books",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/nosql/where?category=books",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/nosql/report?category=books",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/nosql/lookup?sku=A-100",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/nosql/safe/login",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/nosql/safe/search?category=books",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/nosql/safe/strict/login",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/nosql/safe/echo?q=lamp",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/nosql/safe/where?category=books",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/nosql/safe/allowlist?category=books",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/nosql/safe/profile/update",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/nosql/safe/report?category=books",
+  "row": "NoSQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/auth/login",
+  "row": "Authentication attempts not rate limited",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/auth/otp/verify",
+  "row": "Authentication attempts not rate limited",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/auth/enum/login",
+  "row": "Username enumeration",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/auth/enum-redirect/login",
+  "row": "Username enumeration",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/auth/enum-json/login",
+  "row": "Username enumeration",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/auth/throttled/login",
+  "row": "Authentication attempts not rate limited",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/auth/slow/login",
+  "row": "Authentication attempts not rate limited",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/auth/static/form",
+  "row": "Authentication attempts not rate limited",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/auth/otp/capped",
+  "row": "Authentication attempts not rate limited",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/auth/login",
+  "row": "Username enumeration",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/auth/throttled/login",
+  "row": "Username enumeration",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/gql/api",
+  "row": "GraphQL query batching enabled",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/gql/safe/api",
+  "row": "GraphQL query batching enabled",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/gql/api",
+  "row": "GraphQL query depth not limited",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/gql/safe/api",
+  "row": "GraphQL query depth not limited",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/gql/api",
+  "row": "GraphQL debug information disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/gql/safe/api",
+  "row": "GraphQL debug information disclosed",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/gql/api",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/gql/safe/api",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dialect/mysql/orders?id=7",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dialect/mysql-filtered/orders?id=7",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dialect/oracle/staff?name=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dialect/sqlite/notes?id=7",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dialect/db2/ledger?sort=amount",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dialect/h2/cars?id=1",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dialect/hsqldb/parts?code=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/dialect/slow?id=7",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/dialect/jobs?step=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dberr/sqlite/accounts?owner=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dberr/h2/accounts?owner=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dberr/clickhouse/accounts?owner=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dberr/snowflake/accounts?owner=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dberr/hsqldb/accounts?owner=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dberr/firebird/accounts?owner=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/dberr/accounts?owner=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dyn/catalog?category=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/dyn/catalog?category=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/dyn/members?handle=nobody",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/dyn/members?handle=nobody",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/union/cars?id=1",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/union/cars-noorder?id=1",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/union/staff?name=alice",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/sqli/union-echo?q=seed",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/stacked/mysql/items?id=7",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/ij/stacked/single/items?id=7",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/ij/safe/union/cars?id=1",
+  "row": "SQL injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/leak/request",
+  "row": "Password reset token disclosed in response",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/clock/request",
+  "row": "Predictable password reset token",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/weak/request",
+  "row": "Password reset token with insufficient entropy",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/reuse/request",
+  "row": "Reusable password reset token",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/jwt/request",
+  "row": "Password reset token without expiry",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/poison/request",
+  "row": "Password reset poisoning",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/plain/request",
+  "row": "Password reset link over unencrypted HTTP",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/referer/request",
+  "row": "Password reset token leaked via Referer",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/referer-script/request",
+  "row": "Password reset token leaked via Referer",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/enum/request",
+  "row": "Username enumeration",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/pwreset/rate/request",
+  "row": "Password reset requests not rate limited",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-enum/request",
+  "row": "Username enumeration",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-rate/request",
+  "row": "Password reset requests not rate limited",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-leak/request",
+  "row": "Password reset token disclosed in response",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-pred/request",
+  "row": "Predictable password reset token",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-entropy/request",
+  "row": "Password reset token with insufficient entropy",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-reuse/request",
+  "row": "Reusable password reset token",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-jwt/request",
+  "row": "Password reset token without expiry",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-poison/request",
+  "row": "Password reset poisoning",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-plain/request",
+  "row": "Password reset link over unencrypted HTTP",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-referer/request",
+  "row": "Password reset token leaked via Referer",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/pwreset/safe-referer-script/request",
+  "row": "Password reset token leaked via Referer",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/session/fixation/login",
+  "row": "Session fixation",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/session/counter/login",
+  "row": "Predictable session token",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/session/encoded/login",
+  "row": "Predictable session token",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/session/clock/login",
+  "row": "Predictable session token",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/session/keep?action=login",
+  "row": "Session not invalidated after logout",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/session/counter/home",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/session/secure/login",
+  "row": "Session fixation",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/session/secure/login?twin=predict",
+  "row": "Predictable session token",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/session/secure/login?twin=logout",
+  "row": "Session not invalidated after logout",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/session/mixed/login",
+  "row": "Predictable session token",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/session/lax/login",
+  "row": "Session not invalidated after logout",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/session/guest?action=login",
+  "row": "Session not invalidated after logout",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/desync/clte",
+  "row": "HTTP request smuggling",
+  "listener": "http://127.0.0.1:41467"
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/desync/tecl",
+  "row": "HTTP request smuggling",
+  "listener": "http://127.0.0.1:45973"
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/desync/obfuscated",
+  "row": "HTTP request smuggling",
+  "listener": "http://127.0.0.1:37837"
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/desync/safe/compliant",
+  "row": "HTTP request smuggling",
+  "listener": "http://127.0.0.1:44719"
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/desync/safe/normalising",
+  "row": "HTTP request smuggling",
+  "listener": "http://127.0.0.1:40657"
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/desync/cl0",
+  "row": "HTTP request smuggling",
+  "listener": "http://127.0.0.1:35693"
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/desync/safe/cl0",
+  "row": "HTTP request smuggling",
+  "listener": "http://127.0.0.1:37589"
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/desync/clientside",
+  "row": "Client-side desync",
+  "listener": "http://127.0.0.1:46719"
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/desync/safe/clientside",
+  "row": "Client-side desync",
+  "listener": "http://127.0.0.1:45185"
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hh/home",
+  "row": "Host header injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hh/redirect",
+  "row": "Host header injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/hh/fwd",
+  "row": "Host header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hh/safe/home",
+  "row": "Host header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hh/safe/redirect",
+  "row": "Host header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/hh/safe/fwd",
+  "row": "Host header injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/crlf/r/home",
+  "row": "HTTP response header injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/crlf/ref",
+  "row": "HTTP response header injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/crlf/unicode?msg=seed",
+  "row": "HTTP response header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crlf/safe/r/home",
+  "row": "HTTP response header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crlf/safe/ref",
+  "row": "HTTP response header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crlf/safe/unicode?msg=seed",
+  "row": "HTTP response header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crlf/safe/body?msg=seed",
+  "row": "HTTP response header injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/mail/contact?subject=hello",
+  "row": "SMTP header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/mail/safe/contact?subject=hello",
+  "row": "SMTP header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/mail/safe/validate?email=hello@example.test",
+  "row": "SMTP header injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/mail/safe/dynamic?subject=hello",
+  "row": "SMTP header injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/deser/java/profile",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/deser/safe/java/profile",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/deser/php/cart?cart=O%3A4%3A%22Cart%22%3A1%3A%7Bs%3A5%3A%22items%22%3Bi%3A3%3B%7D",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/deser/safe/php/cart?cart=O%3A4%3A%22Cart%22%3A1%3A%7Bs%3A5%3A%22items%22%3Bi%3A3%3B%7D%7C446b9bf850737437105f2e2963a483712786a4b1900e83d28275e368412f2b69",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/deser/pickle/session",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/deser/safe/pickle/session",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/deser/activity",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/deser/safe/activity",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/deser/prefs",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/deser/safe/prefs-param?prefs=e30%3D",
+  "row": "Insecure deserialization",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/wsip/ws/chat",
+  "row": "Cross-site WebSocket hijacking",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/wsip/ws/feed",
+  "row": "Cross-site WebSocket hijacking",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/wsip/safe/ws/chat",
+  "row": "Cross-site WebSocket hijacking",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/wsip/safe/ws/public",
+  "row": "Cross-site WebSocket hijacking",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/wsip/safe/ws/token?ticket=Tk7f3a9c2e1b8d4f6a0",
+  "row": "Cross-site WebSocket hijacking",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/wsip/admin",
+  "row": "Access control bypass via spoofed client IP header",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/wsip/tci/admin",
+  "row": "Access control bypass via spoofed client IP header",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/wsip/safe/admin",
+  "row": "Access control bypass via spoofed client IP header",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/wsip/safe/via-proxy",
+  "row": "Access control bypass via spoofed client IP header",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/wsip/ratelimit?report=annual",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/wsip/safe/ratelimit?report=annual",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/wsip/safe/ratelimit-lapsing",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/wsip/whoami",
+  "row": "Spoofable client IP address",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/wsip/safe/whoami",
+  "row": "Spoofable client IP address",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/wsip/safe/echo-headers",
+  "row": "Spoofable client IP address",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/prefix/host-insecure",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/prefix/host-path",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/prefix/host-nopath",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/prefix/host-domain",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/prefix/secure-insecure",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/prefix/upper",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/prefix/logout",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/cookie/safe/prefix/host",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/cookie/safe/prefix/secure",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/cookie/safe/prefix/lookalike",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/cookie/safe/prefix/empty-domain",
+  "row": "Cookie prefix requirements not met",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/samesite/missing",
+  "row": "Session cookie without SameSite protection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/samesite/none-insecure",
+  "row": "Session cookie without SameSite protection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cookie/samesite/jwt",
+  "row": "Session cookie without SameSite protection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/cookie/safe/samesite/lax",
+  "row": "Session cookie without SameSite protection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/cookie/safe/samesite/none-secure",
+  "row": "Session cookie without SameSite protection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/cookie/safe/samesite/nonsession",
+  "row": "Session cookie without SameSite protection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/cookie/safe/samesite/logout",
+  "row": "Session cookie without SameSite protection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/takeover/s3",
+  "row": "Subdomain takeover",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/takeover/azure",
+  "row": "Subdomain takeover",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/takeover/safe/s3-live",
+  "row": "Subdomain takeover",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/takeover/safe/s3-docs",
+  "row": "Subdomain takeover",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/takeover/safe/s3-nokey",
+  "row": "Subdomain takeover",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/takeover/safe/no-cname",
+  "row": "Subdomain takeover",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/takeover/safe/lookalike",
+  "row": "Subdomain takeover",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/takeover/safe/azure-live",
+  "row": "Subdomain takeover",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/takeover/safe/azure-flaky",
+  "row": "Subdomain takeover",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sspp/query/search?name=carlos",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/sspp/query/lookup",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sspp/query/strict?name=carlos",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/sspp/path/user?name=carlos",
+  "row": "Server-side parameter pollution (REST path)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/sspp/json/profile",
+  "row": "Server-side parameter pollution (structured data)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/sspp/json/lookup",
+  "row": "Server-side parameter pollution (structured data)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/query/search?name=carlos",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/sspp/safe/query/lookup",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/query/strict?name=carlos",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/query/truncate?name=carlos",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/query/delete-alias?name=carlos",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/sspp/safe/query/forgot-password",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/sspp/safe/query/account",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/validator/query?name=carlos",
+  "row": "Server-side parameter pollution (query string)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/path/user?name=carlos",
+  "row": "Server-side parameter pollution (REST path)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/path/file?name=carlos",
+  "row": "Server-side parameter pollution (REST path)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/path/normalise?name=carlos",
+  "row": "Server-side parameter pollution (REST path)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/path/fetch?src=https%3A%2F%2Fcdn.example.test%2Flogo.png",
+  "row": "Server-side parameter pollution (REST path)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/sspp/safe/validator/path?name=carlos",
+  "row": "Server-side parameter pollution (REST path)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/sspp/safe/json/profile",
+  "row": "Server-side parameter pollution (structured data)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/sspp/safe/json/lookup",
+  "row": "Server-side parameter pollution (structured data)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/sspp/safe/json/echo",
+  "row": "Server-side parameter pollution (structured data)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/sspp/safe/json/cut",
+  "row": "Server-side parameter pollution (structured data)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/sspp/safe/validator/json",
+  "row": "Server-side parameter pollution (structured data)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/sppj/json/profile",
+  "row": "Server-side prototype pollution",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/sppj/safe/json/profile",
+  "row": "Server-side prototype pollution",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/race/redeem?coupon=welcome",
+  "row": "Race condition (single-packet)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/race/safe/redeem?coupon=welcome",
+  "row": "Race condition (single-packet)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/oauth/authorize?response_type=token&client_id=demo&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback",
+  "row": "OAuth implicit flow",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/oauth/safe/authorize?response_type=token&client_id=demo&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback&state=seedstate",
+  "row": "OAuth implicit flow",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/oauth/authorize?response_type=code&client_id=demo&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback",
+  "row": "OAuth state parameter missing",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/oauth/safe/authorize?response_type=code&client_id=demo&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback&code_challenge=abc&code_challenge_method=S256",
+  "row": "OAuth state parameter missing",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/oauth/authorize?response_type=code&client_id=demo&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback&state=seedstate&code_challenge=abc&code_challenge_method=plain",
+  "row": "OAuth PKCE absent or downgraded",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/oauth/safe/authorize?response_type=code&client_id=demo&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback&state=seedstate&code_challenge=abc&code_challenge_method=plain",
+  "row": "OAuth PKCE absent or downgraded",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/oauth/authorize?response_type=code&client_id=demo&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback&state=seedstate&code_challenge=abc&code_challenge_method=S256",
+  "row": "OAuth redirect_uri validation bypass",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/oauth/safe/authorize?response_type=code&client_id=demo&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback&state=seedstate&code_challenge=abc&code_challenge_method=S256",
+  "row": "OAuth redirect_uri validation bypass",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/llm/chat?prompt=What+are+your+opening+hours",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/llm/v1/chat/completions",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/helpdesk/reply?text=How+do+I+return+a+damaged+item",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/llm/safe/summary?prompt=What+are+your+opening+hours",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/llm/safe/echo?prompt=What+are+your+opening+hours",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/llm/safe/fixed?prompt=What+are+your+opening+hours",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/llm/safe/textutil?prompt=What+are+your+opening+hours",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/llm/safe/v1/chat/completions",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/helpdesk/safe/reply?text=How+do+I+return+a+damaged+item",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/llm/safe/support/contact",
+  "row": "LLM prompt injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/frag/img?src=a.png",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/frag/img?src=a.png",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/frag/img/inert?src=a.png",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/frag/comments?comment=hello",
+  "row": "Cross-site scripting (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/frag/comments?comment=hello",
+  "row": "Cross-site scripting (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/frag/img/page",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/frag/comments/page",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/crypto/digest?token=report-2024",
+  "row": "Weak hash algorithm applied to input",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/crypto/fingerprint?code=device-7",
+  "row": "Weak hash algorithm applied to input",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/crypto/check?password=letmein",
+  "row": "Password hash with insufficient computational effort",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/crypto/account/login",
+  "row": "Password hash with insufficient computational effort",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/crypto/account/login-legacy",
+  "row": "Password hash with insufficient computational effort",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/crypto/account/login-plain",
+  "row": "Password stored in plaintext",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/crypto/seal?data=hello",
+  "row": "Block cipher in ECB mode applied to input",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crypto/safe/digest?token=report-2024",
+  "row": "Weak hash algorithm applied to input",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crypto/safe/strong?token=report-2024",
+  "row": "Weak hash algorithm applied to input",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crypto/safe/static?token=report-2024",
+  "row": "Weak hash algorithm applied to input",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crypto/safe/check?password=letmein",
+  "row": "Password hash with insufficient computational effort",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/crypto/safe/account/login",
+  "row": "Password hash with insufficient computational effort",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/crypto/safe/account/login-echo",
+  "row": "Password stored in plaintext",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crypto/safe/seal?data=hello",
+  "row": "Block cipher in ECB mode applied to input",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crypto/safe/encode?data=hello",
+  "row": "Block cipher in ECB mode applied to input",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/crypto/safe/receipt?data=hello",
+  "row": "Block cipher in ECB mode applied to input",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/cx/banner/view?banner=hello",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/cx/banner/view?banner=hello",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/cx/field/view?banner=hello",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/cx/page",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jx/cookie",
+  "row": "JWT credential insufficiently protected",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jx/url?access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSJ9.dKYqiXCmVJ4GTgbZKkh_9KX2AFGidJRjQrwyh7GyhEE",
+  "row": "JWT credential insufficiently protected",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jx/safe/cookie",
+  "row": "JWT credential insufficiently protected",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jx/safe/optional",
+  "row": "JWT credential insufficiently protected",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jx/safe/unverified",
+  "row": "JWT credential insufficiently protected",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/jx/login",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jx/session",
+  "row": "JWT credential insufficiently protected",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/jx/safe/login",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jx/safe/session",
+  "row": "JWT credential insufficiently protected",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/jx/nullbyte",
+  "row": "JWT signature truncated at null byte",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jx/safe/nullbyte",
+  "row": "JWT signature truncated at null byte",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/jx/safe/trailing",
+  "row": "JWT signature truncated at null byte",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/client-state/dashboard",
+  "row": "Privilege escalation via forged client-side state",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/client-state/account",
+  "row": "Privilege escalation via forged client-side state",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/client-state/signed",
+  "row": "Privilege escalation via forged client-side state",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/client-state/echo",
+  "row": "Privilege escalation via forged client-side state",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/client-state/server-role",
+  "row": "Privilege escalation via forged client-side state",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/client-state/allowlist",
+  "row": "Privilege escalation via forged client-side state",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/client-state/reauth",
+  "row": "Privilege escalation via forged client-side state",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/directory/login?user=alice&pass=wonderland-7",
+  "row": "LDAP injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/directory/login?user=alice&pass=wonderland-7",
+  "row": "LDAP injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/fr/documents?name=report.txt",
+  "row": "File path manipulation",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fr/safe/documents?name=report.txt",
+  "row": "File path manipulation",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fr/safe/basename?name=report.txt",
+  "row": "File path manipulation",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/fr/safe/search?q=report.txt",
+  "row": "File path manipulation",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "POST",
+  "path": "/fr/xml/import",
+  "row": "XML external entity injection",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "POST",
+  "path": "/fr/safe/xml/import",
+  "row": "XML external entity injection",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/nullbyte/img?src=owl.jpg",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/nullbyte/img?src=owl.jpg",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/nullbyte/gallery?src=owl.jpg",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/nullbyte/gallery?src=owl.jpg",
+  "row": "Cross-site scripting (reflected)",
+  "listener": ""
+ },
+ {
+  "kind": "VULNERABLE",
+  "method": "GET",
+  "path": "/nullbyte/comments?comment=hello",
+  "row": "Cross-site scripting (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "safe",
+  "method": "GET",
+  "path": "/safe/nullbyte/comments?comment=hello",
+  "row": "Cross-site scripting (stored)",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/nullbyte/img/page",
+  "row": "",
+  "listener": ""
+ },
+ {
+  "kind": "support",
+  "method": "GET",
+  "path": "/nullbyte/comments/page",
+  "row": "",
+  "listener": ""
+ }
+]
