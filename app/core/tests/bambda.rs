@@ -19,7 +19,12 @@ fn rows() -> Vec<Exchange> {
         request: b"GET /pending HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(), response: None,
     }]
 }
-const LIMIT: Duration = Duration::from_secs(15);
+/// The limit for the compiles and runs that are expected to succeed. It is
+/// generous on purpose: each call starts a JVM, the tests run two at a time
+/// on a small CI runner, and 15 s was exceeded there twice on 2026-12-07
+/// (`Err(Timeout)` in tests that have nothing to do with time). The test
+/// of the limit itself passes its own short one.
+const LIMIT: Duration = Duration::from_secs(60);
 #[test]
 #[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
 fn java_filter_returns_booleans_for_complete_and_pending_exchanges() {
