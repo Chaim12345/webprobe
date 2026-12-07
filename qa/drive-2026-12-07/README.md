@@ -44,8 +44,11 @@ only: no Burp instance was used, so #613's Burp-side re-run is still open.
 2. **Organizer has no Highlight** action on items. (`15`)
 3. **Bambda cold compile exceeds the 15 s deadline** on first attempt on this
    host; retry succeeds. (`38`)
-4. **Collaborator is unusable without a configured server**: no way to stand
-   up a local listener from this UI state. (`37`)
+4. **Collaborator remote polling unverified**: the gear panel starts
+   loopback HTTP/DNS listeners and records local interactions (verified
+   in the #610 follow-up, `51`), but public/private interactsh server
+   registration + polling was not verified (sandbox egress to oast.*
+   hosts fails). (`37`)
 
 (Correction, post-drive review: Comparer Load was initially recorded here as
 diverging by appending to both lists; on inspection both panels render the
