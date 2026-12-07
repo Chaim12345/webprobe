@@ -52,6 +52,42 @@ impl fmt::Display for Missing {
 
 impl std::error::Error for Missing {}
 
+/// Zip entry the embedded Montoya bridge sources need (added in Montoya
+/// 2026.7; the request-engine API in `sidecar/Bridge.java`). A jar
+/// without it cannot compile the bridge (#575).
+const REQUIRED_API_ENTRY: &str = "burp/api/montoya/http/execution/RequestStatus.class";
+
+/// Whether the zip/jar at `path` carries `entry`. Zip entry names appear
+/// as plain bytes in the local file headers and again in the central
+/// directory, so a streaming scan finds them without a zip dependency;
+/// the tail of each chunk is carried over so a name straddling a chunk
+/// boundary still matches.
+fn jar_has_entry(path: &Path, entry: &str) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let needle = entry.as_bytes();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut tail: Vec<u8> = Vec::new();
+    loop {
+        let Ok(n) = f.read(&mut buf) else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        let mut window = std::mem::take(&mut tail);
+        window.extend_from_slice(&buf[..n]);
+        if window.windows(needle.len()).any(|w| w == needle) {
+            return true;
+        }
+        let keep = needle.len().saturating_sub(1);
+        let from = window.len().saturating_sub(keep);
+        tail = window.split_off(from);
+    }
+}
+
 /// Where a set of Burp resource files is read from: an extracted
 /// directory (for scan configurations, the `BuiltInConfigs` directory; its
 /// sibling `Preferences` holds Burp's defaults) or the burpsuite.jar itself.
@@ -248,11 +284,20 @@ impl Lookup {
     /// Maven repository (`~/.m2`), then a Burp installation. WebProbe does
     /// not ship the API: its POM names the Burp Suite Professional Licence
     /// Agreement, not an open licence.
+    ///
+    /// The two explicit sources (environment variable, config jar) win as
+    /// before. Among the discovered ones (`~/.m2`, Burp installs), the
+    /// first jar that carries [`REQUIRED_API_ENTRY`] wins, so a stale
+    /// `.m2` jar cannot shadow a newer bundled Burp jar whose API the
+    /// embedded bridge sources compile against (#575). When no discovered
+    /// jar carries it, the first existing candidate is used as before and
+    /// the bridge compile error names the gap.
     pub fn montoya_jar(&self) -> Result<PathBuf, Missing> {
         let mut looked: Vec<PathBuf> = self.var("WEBPROBE_BURP_JAR").into_iter().collect();
         if let Some(c) = self.config_dir() {
             looked.push(c.join("montoya-api.jar"));
         }
+        let explicit = looked.len();
         if let Some(h) = self.home() {
             let repo = h.join(".m2/repository/net/portswigger/burp/extensions/montoya-api");
             let mut versions: Vec<PathBuf> = std::fs::read_dir(&repo)
@@ -288,7 +333,21 @@ impl Lookup {
             looked.push(d.join("burpsuite_pro.jar"));
             looked.push(d.join("burpsuite_community.jar"));
         }
-        looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
+        let existing: Vec<&PathBuf> = looked.iter().filter(|p| p.is_file()).collect();
+        // An explicit choice (env var or config jar) stands even when it
+        // predates the required entry; only discovery is capability-aware.
+        let chosen = looked[..explicit]
+            .iter()
+            .find(|p| p.is_file())
+            .cloned()
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|p| jar_has_entry(p, REQUIRED_API_ENTRY))
+                    .map(|p| (*p).clone())
+                    .or_else(|| existing.first().map(|p| (*p).clone()))
+            });
+        chosen.ok_or(Missing {
             what: "a jar with the Montoya API (burpsuite.jar or montoya-api.jar)",
             looked,
             how: "Java (Montoya) extensions cannot load. Set WEBPROBE_BURP_JAR to burpsuite.jar or to montoya-api.jar from Maven Central (net.portswigger.burp.extensions:montoya-api).",
@@ -849,6 +908,57 @@ mod tests {
             "{}",
             ext.display()
         );
+    }
+
+    /// #575: a stale discovered jar (`.m2` 2026.4, no `http.execution`)
+    /// must not shadow a capable bundled Burp jar; with no capable jar
+    /// anywhere, the first existing candidate is still used.
+    #[test]
+    fn montoya_jar_prefers_a_capable_discovered_jar() {
+        let home = scratch("montoya-home");
+        let burp = scratch("montoya-burp");
+        let stale = home.join(".m2/repository/net/portswigger/burp/extensions/montoya-api/2026.4");
+        std::fs::create_dir_all(&stale).unwrap();
+        let stale_jar = stale.join("montoya-api-2026.4.jar");
+        std::fs::write(&stale_jar, b"PK no execution api here").unwrap();
+        let bundled = burp.join("burpsuite.jar");
+        let mut capable = vec![b'P', b'K'];
+        capable.extend_from_slice(b"pad");
+        capable.extend_from_slice(REQUIRED_API_ENTRY.as_bytes());
+        std::fs::write(&bundled, &capable).unwrap();
+        let lk = Lookup::with_vars([("HOME", home.clone()), ("WEBPROBE_BURP_HOME", burp.clone())]);
+        assert_eq!(
+            lk.montoya_jar().unwrap(),
+            bundled,
+            "capable bundled jar wins over stale .m2 jar"
+        );
+        // No capable jar anywhere: the first existing candidate stands.
+        std::fs::write(&bundled, b"PK also stale").unwrap();
+        assert_eq!(lk.montoya_jar().unwrap(), stale_jar);
+        // An explicit env choice stands even when it is the stale jar.
+        let lk = Lookup::with_vars([
+            ("HOME", home.clone()),
+            ("WEBPROBE_BURP_HOME", burp.clone()),
+            ("WEBPROBE_BURP_JAR", stale_jar.clone()),
+        ]);
+        assert_eq!(lk.montoya_jar().unwrap(), stale_jar);
+    }
+
+    #[test]
+    fn jar_has_entry_matches_across_chunk_boundaries() {
+        let dir = scratch("jar-entry");
+        let needle = REQUIRED_API_ENTRY.as_bytes();
+        // Entry name straddling the probe's 1 MiB read chunk.
+        let mut bytes = vec![b'x'; (1 << 20) - 10];
+        bytes.extend_from_slice(needle);
+        bytes.extend_from_slice(b"tail");
+        let hit = dir.join("hit.jar");
+        std::fs::write(&hit, &bytes).unwrap();
+        assert!(jar_has_entry(&hit, REQUIRED_API_ENTRY));
+        let miss = dir.join("miss.jar");
+        std::fs::write(&miss, b"no entry here").unwrap();
+        assert!(!jar_has_entry(&miss, REQUIRED_API_ENTRY));
+        assert!(!jar_has_entry(&dir.join("absent.jar"), REQUIRED_API_ENTRY));
     }
 
     /// The bridge is compiled once into `classes-<key>`; a partial
