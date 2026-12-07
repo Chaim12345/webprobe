@@ -488,6 +488,18 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
 /// The filter bar is text/regex plus method, status code, MIME type and "in scope
 /// only"; every column is sortable and resizable, and the view is virtualized.
 pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
+    proxy_history_with_browser_launcher(
+        app,
+        ui,
+        crate::browser_launch_task::launch_preconfigured_browser,
+    );
+}
+
+fn proxy_history_with_browser_launcher(
+    app: &mut App,
+    ui: &mut Ui,
+    mut launch_browser: impl FnMut(&std::sync::Arc<net::Shared>),
+) {
     let total = app.shared.history.len();
     app.bambdas.ensure_loaded();
     // Publish a finished run before the cache key is taken, so the table shows
@@ -987,7 +999,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         app.bambdas.tables.history.filter.reset();
     }
     if open_proxy_browser {
-        crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
+        launch_browser(&app.shared);
     }
     if let Some((id, ctrl, shift)) = click {
         app.hist.multi.click(&order, id, ctrl, shift);
@@ -1176,6 +1188,187 @@ mod microinteraction_tests {
     fn empty_history_state_distinguishes_no_traffic_from_filtered_results() {
         assert_eq!(history_empty_state(0), HistoryEmptyState::NoTraffic);
         assert_eq!(history_empty_state(4), HistoryEmptyState::NoMatches);
+    }
+
+    fn proxy_history_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        screen: egui::Rect,
+        events: Vec<egui::Event>,
+        browser_launch_requested: &std::cell::Cell<bool>,
+    ) -> (
+        Vec<String>,
+        Vec<(egui::accesskit::Role, String, egui::Rect)>,
+    ) {
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    proxy_history_with_browser_launcher(app, ui, |_| {
+                        browser_launch_requested.set(true);
+                    });
+                });
+            },
+        );
+        let painted = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        let accessible = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| {
+                        let bounds = node.bounds()?;
+                        Some((
+                            node.role(),
+                            node.label().unwrap_or_default().to_owned(),
+                            egui::Rect::from_min_max(
+                                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                            ),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.drop_without_applying_deltas();
+        (painted, accessible)
+    }
+
+    fn click_proxy_history_action(
+        app: &mut App,
+        ctx: &egui::Context,
+        screen: egui::Rect,
+        center: egui::Pos2,
+        browser_launch_requested: &std::cell::Cell<bool>,
+    ) {
+        let click = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(center)],
+            vec![click(true)],
+            vec![click(false)],
+        ] {
+            proxy_history_frame(app, ctx, screen, events, browser_launch_requested);
+        }
+    }
+
+    #[test]
+    fn no_traffic_empty_state_renders_and_dispatches_open_browser() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let browser_launch_requested = std::cell::Cell::new(false);
+        let mut painted = Vec::new();
+        let mut accessible = Vec::new();
+        for _ in 0..2 {
+            (painted, accessible) =
+                proxy_history_frame(&mut app, &ctx, screen, vec![], &browser_launch_requested);
+        }
+
+        assert!(
+            painted
+                .iter()
+                .any(|text| text == "No HTTP traffic captured yet")
+        );
+        assert!(painted.iter().any(|text| {
+            text == "Configure a client to use WebProbe's proxy, or launch its pre-configured browser."
+        }));
+        let open_browser = accessible
+            .iter()
+            .find(|(role, label, _)| {
+                *role == egui::accesskit::Role::Button && label == "Open browser"
+            })
+            .map(|(_, _, bounds)| *bounds)
+            .expect("the no-traffic state should render an accessible Open browser action");
+        click_proxy_history_action(
+            &mut app,
+            &ctx,
+            screen,
+            open_browser.center(),
+            &browser_launch_requested,
+        );
+        assert!(
+            browser_launch_requested.get(),
+            "Open browser dispatches its action"
+        );
+    }
+
+    #[test]
+    fn no_matches_empty_state_renders_and_applies_show_all_history() {
+        let shared = net::Shared::in_memory();
+        shared.history.push(net::HistEntry {
+            id: 41,
+            method: "GET".into(),
+            host: "example.test".into(),
+            path: "/visible".into(),
+            ..Default::default()
+        });
+        let mut app = App::new(shared);
+        app.hist.filter.text = "definitely-not-present".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let browser_launch_requested = std::cell::Cell::new(false);
+        let mut painted = Vec::new();
+        let mut accessible = Vec::new();
+        for _ in 0..2 {
+            (painted, accessible) =
+                proxy_history_frame(&mut app, &ctx, screen, vec![], &browser_launch_requested);
+        }
+
+        assert!(
+            painted
+                .iter()
+                .any(|text| text == "No HTTP history matches the current filters")
+        );
+        assert!(
+            painted
+                .iter()
+                .any(|text| text == "Clear the search or restore all visible history.")
+        );
+        let show_all = accessible
+            .iter()
+            .find(|(role, label, _)| {
+                *role == egui::accesskit::Role::Button && label == "Show all history"
+            })
+            .map(|(_, _, bounds)| *bounds)
+            .expect("the no-matches state should render an accessible Show all history action");
+        click_proxy_history_action(
+            &mut app,
+            &ctx,
+            screen,
+            show_all.center(),
+            &browser_launch_requested,
+        );
+
+        assert!(
+            app.hist.filter.text.is_empty(),
+            "Show all clears the active search"
+        );
+        assert_eq!(app.hist.filter.summary(), "Showing all items");
+        assert!(
+            !browser_launch_requested.get(),
+            "Show all history must not dispatch a browser launch"
+        );
     }
 
     #[test]

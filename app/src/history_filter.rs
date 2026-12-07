@@ -376,6 +376,8 @@ impl HistoryFilter {
                 + filter_label_width
                 + 10.0
                 + count_width;
+        // Both conditional layouts share one editor ID so a width switch keeps focus.
+        let search_id = ui.make_persistent_id("proxy-history-search");
         let compact_layout = available_width < fixed_width + min_search_width + min_settings_width;
         let draw_count = |ui: &mut Ui| {
             let count_response = ui.label(
@@ -407,6 +409,7 @@ impl HistoryFilter {
                 let search_width = (ui.available_width() - clear_button_width).max(60.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.text)
+                        .id(search_id)
                         .desired_width(search_width)
                         .hint_text("Search"),
                 );
@@ -443,6 +446,7 @@ impl HistoryFilter {
                 ui.add_space(10.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.text)
+                        .id(search_id)
                         .desired_width(search_width)
                         .hint_text("Search"),
                 );
@@ -1030,6 +1034,100 @@ mod tests {
     }
 
     #[test]
+    fn long_count_at_360pt_keeps_settings_usable_and_count_below() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(376.0, 240.0));
+        let shared = net::Shared::in_memory();
+        let count = format!("{} shown of {} captured", usize::MAX, usize::MAX);
+        let mut filter = HistoryFilter {
+            text: "admin".into(),
+            ..Default::default()
+        };
+        let mut filter_on_y = None;
+        let mut count_y = None;
+        let mut settings_bounds = None;
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, usize::MAX, usize::MAX);
+                    });
+                },
+            );
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    match text.galley.job.text.as_str() {
+                        "Filter on" => filter_on_y = Some(text.pos.y),
+                        value if value == count => count_y = Some(text.pos.y),
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(update) = &out.platform_output.accesskit_update {
+                for (_, node) in &update.nodes {
+                    if node.role() == egui::accesskit::Role::Button
+                        && node.label().is_some_and(|label| label == "Filter settings")
+                    {
+                        settings_bounds = node.bounds();
+                    }
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+
+        let filter_on_y = filter_on_y.expect("filter toggle label should be painted");
+        let count_y = count_y.expect("the long count should be painted");
+        assert!(
+            count_y > filter_on_y + 4.0,
+            "the long count belongs below controls"
+        );
+        let bounds = settings_bounds.expect("filter settings should be accessible");
+        assert!(bounds.x1 <= f64::from(screen.right()) - 7.5);
+        assert!(
+            bounds.x1 - bounds.x0 >= 80.0,
+            "settings must retain a usable hitbox: {bounds:?}"
+        );
+
+        let center = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let run = |filter: &mut HistoryFilter, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, usize::MAX, usize::MAX);
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let click = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run(&mut filter, vec![egui::Event::PointerMoved(center)]);
+        run(&mut filter, vec![click(true)]);
+        run(&mut filter, vec![click(false)]);
+        assert!(
+            filter.open,
+            "the settings action stays clickable with a long count"
+        );
+    }
+
+    #[test]
     fn filter_clear_button_stays_inside_compact_and_wide_toolbars() {
         for width in [180.0, 800.0] {
             let ctx = egui::Context::default();
@@ -1072,6 +1170,81 @@ mod tests {
                 "clear-search control should fit the {width}px toolbar: {bounds:?}"
             );
         }
+    }
+
+    #[test]
+    fn search_focus_survives_switch_to_compact_filter_layout() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(380.0, 240.0));
+        let shared = net::Shared::in_memory();
+        let mut filter = HistoryFilter::default();
+        let search_bounds = |filter: &mut HistoryFilter, events| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, 3, 17);
+                    });
+                },
+            );
+            let bounds = out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .and_then(|update| {
+                    update.nodes.iter().find_map(|(_, node)| {
+                        if node.role() == egui::accesskit::Role::TextInput {
+                            node.bounds()
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .map(|bounds| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    )
+                });
+            out.drop_without_applying_deltas();
+            bounds
+        };
+
+        let wide_bounds =
+            search_bounds(&mut filter, vec![]).expect("wide search input is accessible");
+        let search_center = wide_bounds.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos: search_center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        search_bounds(&mut filter, vec![egui::Event::PointerMoved(search_center)]);
+        search_bounds(&mut filter, vec![click(true)]);
+        search_bounds(&mut filter, vec![click(false)]);
+
+        search_bounds(&mut filter, vec![egui::Event::Text("a".into())]);
+        assert_eq!(
+            filter.text, "a",
+            "the focused search field accepts its first character"
+        );
+        let compact_bounds =
+            search_bounds(&mut filter, vec![]).expect("compact search input is accessible");
+        assert_ne!(
+            compact_bounds.min.y, wide_bounds.min.y,
+            "typing the first character should exercise the wide-to-compact layout switch"
+        );
+
+        search_bounds(&mut filter, vec![egui::Event::Text("b".into())]);
+        assert_eq!(
+            filter.text, "ab",
+            "keyboard focus must stay on the search field after the layout switch"
+        );
     }
 
     #[test]
