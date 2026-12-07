@@ -234,7 +234,6 @@ public class RequestEngineExtension implements BurpExtension {
         RequestExecutionEngine de = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("deadline").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
         for (int i = 0; i < 6; i++) de.queue(reqGate(svc, "d" + i), "D" + i);
-        long dStart = System.nanoTime();
         RequestExecution dexec = de.sendAll(Duration.ofMillis(1500));
         check(until(() -> hits("d0") + hits("d1") == 2), "deadline test: first two sends on the wire");
         release("d0");
@@ -244,7 +243,7 @@ public class RequestEngineExtension implements BurpExtension {
         // thread saw them is not when they started, so it is not asserted.
         check(until(() -> hits("d2") + hits("d3") == 2), "deadline test: next two sends on the wire");
         // Hold them until the run's own clock is past the deadline: the
-        // run starts its clock inside sendAll, after dStart.
+        // run starts its clock inside sendAll.
         check(until(() -> dexec.stats().elapsed().toMillis() >= 1600), "deadline test: the run's deadline has passed");
         release("d2");
         release("d3");
