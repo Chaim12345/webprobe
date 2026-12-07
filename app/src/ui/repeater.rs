@@ -583,11 +583,16 @@ pub(crate) fn repeater_send(app: &mut App) {
     // E-02: Repeater settings > Follow redirections / Process cookies.
     let (follow, cookies) = (app.rops.follow, app.rops.process_cookies);
     // HTTP/1 or HTTP/2 as the request says (Burp's protocol control).
-    let h2 = crate::repeater_ops::http2_choice(
+    let mut h2 = crate::repeater_ops::http2_choice(
         &request,
         app.rops.h2_alpn_override,
         app.rops.h2_strip_connection,
     );
+    // Repeater's own connection reuse switches, not the project's.
+    h2.reuse = net::ConnReuse {
+        h1: Some(app.rops.reuse_h1),
+        h2: Some(app.rops.reuse_h2),
+    };
     webprobe_core::util::spawn_contained("ui", move || {
         let _tool = net::tool_scope("Repeater");
         let _h2 = net::http2_scope(h2);

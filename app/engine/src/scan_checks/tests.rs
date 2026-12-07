@@ -1141,6 +1141,7 @@ fn hidden_http2_is_not_reported_for_status_zero() {
             want_h2: Some(true),
             strip_connection: true,
             force_h2: true,
+            reuse: Default::default(),
         });
         crate::net::send_tls_raw(&shared, "127.0.0.1", port, req.as_bytes())
     };
@@ -1185,6 +1186,7 @@ fn forced_http2_send_is_not_pooled() {
             want_h2: Some(true),
             strip_connection: true,
             force_h2: true,
+            reuse: Default::default(),
         });
         let up = crate::net::send_tls_raw(&shared, "127.0.0.1", port, req.as_bytes());
         assert_eq!(up.protocol, crate::net::HTTP2_WITHOUT_ALPN);

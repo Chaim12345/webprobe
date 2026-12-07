@@ -1395,6 +1395,12 @@ pub struct State {
     /// Repeater "Normalize HTTP/1 line endings" (ProjectDefaults.json
     /// repeater.normalize_line_endings, default on in build 52685).
     pub normalize_line_endings: bool,
+    /// Repeater "Enable HTTP/1 connection reuse"
+    /// (repeater.enable_http1_keep_alive, default off).
+    pub reuse_h1: bool,
+    /// Repeater "Enable HTTP/2 connection reuse"
+    /// (repeater.enable_http2_connection_reuse, default on).
+    pub reuse_h2: bool,
     /// "URL-encode as you type" in the Repeater request editor.
     pub url_encode_live: bool,
     /// Tab being renamed: (tab id, edit buffer).
@@ -1437,6 +1443,8 @@ impl Default for State {
             h2_alpn_override: false,
             h2_strip_connection: true,
             normalize_line_endings: true,
+            reuse_h1: false,
+            reuse_h2: true,
             url_encode_live: false,
             renaming: None,
             rename_focus: false,
@@ -4209,6 +4217,7 @@ pub fn http2_choice(req: &str, alpn_override: bool, strip_connection: bool) -> n
         want_h2,
         strip_connection,
         force_h2: false,
+        reuse: Default::default(),
     }
 }
 

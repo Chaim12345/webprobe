@@ -58,6 +58,7 @@ fn a_forced_http2_choice_does_not_reach_session_sends() {
         want_h2: Some(true),
         strip_connection: true,
         force_h2: true,
+        reuse: Default::default(),
     };
     let pinned = Http2Choice {
         force_h2: false,
@@ -76,11 +77,13 @@ fn http2_scopes_nest_and_restore_on_drop() {
         want_h2: Some(true),
         strip_connection: false,
         force_h2: false,
+        reuse: Default::default(),
     };
     let inner = Http2Choice {
         want_h2: Some(false),
         strip_connection: true,
         force_h2: false,
+        reuse: Default::default(),
     };
     {
         let _o = http2_scope(outer);
@@ -330,6 +333,7 @@ fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
         want_h2: Some(true),
         strip_connection: false,
         force_h2: false,
+        reuse: Default::default(),
     };
     let _tool = tool_scope("Scanner");
     let _http2 = http2_scope(choice);

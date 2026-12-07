@@ -920,6 +920,7 @@ mod tests {
                                 want_h2: Some(true),
                                 strip_connection: true,
                                 force_h2: false,
+                                reuse: Default::default(),
                             });
                             let _ = send_raw(
                                 &shared,
