@@ -142,8 +142,8 @@ def verify_jar(name):
     return path
 
 
-def up(name, jar_path, tab="extensions"):
-    sh("bash", QA_SH, "up", f"WEBPROBE_TAB={tab}",
+def up(name, jar_path, tab="proxy"):
+    sh("bash", QA_SH, "up", f"WEBPROBE_TAB={tab}", "WEBPROBE_PROXY_SUB=1",
        f"WEBPROBE_EXT_JAR={jar_path}",
        f"WEBPROBE_JAVA={JAVA}",
        env={"QA_PORT": PROXY, "QA_WM": WM, "QA_DISPLAY": DISPLAY},
@@ -191,7 +191,8 @@ def load_check():
              timeout=30)
     bad = mcp("call", "find_by_label",
               json.dumps({"pattern": "Sidecar JVM failed"}), timeout=30)
-    sh("xdotool", "key", "Escape")
+    sh("bash", QA_SH, "click", "797", "118")  # Event log window close (X)
+    time.sleep(0.5)
     if "Sidecar JVM failed" in bad:
         raise Harness("sidecar failed to load the jar (Event log)")
     if "Sidecar JVM loaded Montoya extension" not in ok:
@@ -221,7 +222,7 @@ def drive_backslash(name):
     hits = wait_plant(
         lambda r: r.get("kind") == "http" and r.get("path") == "/reflect"
         and re.search(r"input=[^&]*[<\"'\\\\]", r.get("query", "")),
-        120, "Backslash probe payloads on /reflect")
+        90, "Backslash probe payloads on /reflect")
     errs = [e for e in extensions_pane_errors() if UNSUPPORTED in e]
     if errs:
         raise Harness(f"unsupported calls logged: {errs[0][:120]}")
@@ -230,23 +231,42 @@ def drive_backslash(name):
 
 def drive_smuggler(name):
     """D1 #622 criterion: probe sends probes to the planted target and
-    reaches a verdict."""
+    reaches a verdict. Pre-fix signatures: menu items render as
+    'uninitialised >...' and LiveScan NPEs on every response."""
     seed_traffic(("/",))
-    # history row > Extensions > smuggler probe
-    open_extensions_menu_on_first_row()
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the history row "
+                      "(#622: smuggler contributes no usable items)")
+    if find_label("uninitialised") > 0:
+        shot(name, "uninitialised-items")
+        sh("xdotool", "key", "Escape", timeout=10)
+        raise Harness("menu items render as 'uninitialised >...' "
+                      "(#622: legacy globalSettings null)")
+    key("Enter")  # invoke the first probe item
     hits = wait_plant(
         lambda r: r.get("kind") == "http"
-        and ("transfer-encoding" in json.dumps(r.get("headers", {})).lower()
-             and "content-length" in json.dumps(r.get("headers", {})).lower()),
-        180, "smuggle probes (CL.TE-shaped requests)")
+        and "transfer-encoding" in json.dumps(r.get("headers", {})).lower()
+        and "content-length" in json.dumps(r.get("headers", {})).lower(),
+        90, "smuggle probes (CL+TE shaped requests)")
     return f"{len(hits)} CL+TE probe request(s) seen"
 
 
 def drive_paramminer(name):
     """D1 #623 criterion: guess workflow identifies the planted hidden
-    param."""
+    param. Pre-fix signature: the flyout has only 'Route requests via',
+    no Guess items (M2's under-shaped ContextMenuEvent)."""
     seed_traffic(("/pm",))
-    open_extensions_menu_on_first_row()
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the history row (#623)")
+    if find_label("Guess") == 0:
+        shot(name, "no-guess-items")
+        sh("xdotool", "key", "Escape", timeout=10)
+        raise Harness("no 'Guess ...' items in the flyout "
+                      "(#623: editor context missing)")
+    # pick 'Guess everything!' when present, else the first Guess item
+    if find_label("Guess everything") > 0:
+        key("Down", find_label_count_guess_offset())
+    key("Enter")
     hits = wait_plant(
         lambda r: r.get("kind") == "http" and r.get("path") == "/pm"
         and "debug=1" in r.get("query", ""),
@@ -254,46 +274,64 @@ def drive_paramminer(name):
     return f"hidden param found ({len(hits)} request(s) with debug=1)"
 
 
+def find_label_count_guess_offset():
+    return 4  # query, body, headers, cookies -> everything is the 5th
+
+
 def drive_turbointruder(name):
     """D1 #624 criterion: script sends >=5 requests, results table shows
-    responses."""
+    responses. Pre-fix signature: no Extensions flyout (legacy factory
+    contributes nothing until M1's shim lands)."""
     seed_traffic(("/",))
-    open_extensions_menu_on_first_row()  # opens the Turbo Intruder window
-    # Swing window: not AT-SPI visible; click the Attack button by position.
-    time.sleep(4)
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the history row "
+                      "(#624: legacy context-menu factory not bridged)")
+    key("Enter")  # Send to turbo intruder
+    time.sleep(5)
     shot(name, "ti-window")
+    base = count_plant(lambda r: r.get("kind") == "http")
+    # Swing window: AT-SPI blind; the default script races on Attack.
     sh("xdotool", "search", "--name", "Turbo Intruder", "windowactivate",
        timeout=10)
-    # default script attacks on click of the attack button (top-left area)
     sh("bash", QA_SH, "click", "120", "40")
-    base = count_plant(lambda r: r.get("kind") == "http")
-    wait_plant(lambda r: r.get("kind") == "http", 5, "any request")
-    time.sleep(6)
+    time.sleep(8)
     now = count_plant(lambda r: r.get("kind") == "http")
     if now - base < 5:
-        raise Harness(f"only {now - base} requests after attack start")
+        raise Harness(f"only {now - base} request(s) after Attack start")
     return f"{now - base} requests sent by the script"
 
 
 def drive_wsturbointruder(name):
     """D1 #626 criterion: script sends WS messages to the planted echo and
-    shows replies."""
-    # WS history: open a real WS through the proxy first
-    sh("python3", "-c", WS_CLIENT, timeout=20)
-    open_extensions_menu_on_first_row(tab="proxy-ws")
-    wait_plant(lambda r: r.get("kind") == "ws_msg", 120,
-               "WS message from the extension")
+    shows replies. Pre-fix: createWebSocket unsupported -> no message can
+    be sent."""
+    sh("python3", "-c", WS_CLIENT, timeout=20)  # WS history rows
+    time.sleep(1)
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the history row, and WS "
+                      "history rows expose no context menu (#626)")
+    key("Enter")
+    time.sleep(4)
+    shot(name, "wsti-window")
+    try:
+        wait_plant(lambda r: r.get("kind") == "ws_msg", 60,
+                   "WS message from the extension")
+    except Harness:
+        raise Harness("extension sent no WS message in 60s "
+                      "(#626: websockets().createWebSocket unsupported)")
     return "extension opened a socket and sent messages"
 
 
 def drive_stepper(name):
-    """#608 done-when: Stepper runs a sequence."""
+    """#608 done-when: Stepper runs a sequence. Sequence construction is a
+    multi-window Swing flow; the harness currently reaches the send-to
+    step and checks the flyout."""
     seed_traffic(("/", "/pm"))
-    open_extensions_menu_on_first_row()  # Send to Stepper
-    time.sleep(3)
-    shot(name, "stepper")
-    # A sequence exists once a step is added; running it re-sends in order.
-    raise Harness("HARNESS: Stepper sequence run not automated yet")
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the history row (Stepper)")
+    shot(name, "stepper-menu")
+    raise Harness("HARNESS: Stepper sequence run not automated yet "
+                  "(send-to reached; Swing sequence builder pending)")
 
 
 def drive_reshaper(name):
@@ -303,7 +341,7 @@ def drive_reshaper(name):
     errs = extensions_pane_errors()
     if errs:
         raise Harness(f"errors at load: {errs[0][:120]}")
-    return "loaded, no errors at load"
+    return "sidecar-load line in the Event log, Swing UI rendered, no errors at load"
 
 
 def drive_sharpener(name):
@@ -318,7 +356,7 @@ def drive_sharpener(name):
                    timeout=30)
     failed = mcp("call", "find_by_label",
                  json.dumps({"pattern": "Sidecar JVM failed"}), timeout=30)
-    sh("xdotool", "key", "Escape")
+    sh("bash", QA_SH, "click", "797", "118")  # close the Event log window
     if "extension unloaded itself" in unloaded:
         raise Harness("Sharpener's version/edition gate rejected the bridge "
                       "identity and it unloaded itself (#627 still open)")
@@ -353,20 +391,54 @@ print(s.recv(64)[:40])
 """ % PLANT_WS
 
 
-def open_extensions_menu_on_first_row(tab="proxy"):
-    """Select the first history row and open its Extensions submenu."""
-    mcp("key", "ctrl+l", timeout=15)  # no-op safety focus
-    sh("bash", QA_SH, "rclick", "300", "279")  # first data row
+# History context menu order (app/src/ui/history.rs): 24 fixed interactive
+# items, then "Extensions" (ext_menu::submenu) when an extension contributes
+# items for this context. Keyboard: rclick the row, then Down x N selects
+# the Nth item; Right opens a submenu; Enter activates.
+HISTORY_MENU_EXTENSIONS_AT = 25
+
+
+def key(combo, n=1, pause=0.25):
+    for _ in range(n):
+        sh("xdotool", "key", combo, timeout=10)
+        time.sleep(pause)
+
+
+def find_label(pattern, role=None, exact=False):
+    out = mcp("call", "find_by_label", json.dumps({"pattern": pattern}),
+              timeout=30)
+    try:
+        els = json.loads(out).get("elements", [])
+    except (json.JSONDecodeError, AttributeError):
+        return 0
+    if role is not None:
+        els = [e for e in els if e.get("role") == role]
+    if exact:
+        els = [e for e in els if e.get("label") == pattern]
+    return len(els)
+
+
+def open_history_extensions(row_y=217):
+    """rclick the first 200-status history row and open the Extensions
+    submenu. Returns False when no extension contributes items (the
+    signature of the missing legacy shim, M1)."""
+    sh("xdotool", "key", "Escape", timeout=10)
+    time.sleep(0.3)
+    sh("bash", QA_SH, "rclick", "300", str(row_y))
     time.sleep(1)
-    shot("menu", "ctx")
-    mcp_call("click_element_by_label", {"label": "Extensions"}, timeout=30)
-    time.sleep(1)
-    shot("menu", "ext")
-    items = mcp("find", "Montoya bridge", timeout=30)
-    if not items:
-        raise Harness("no 'Montoya bridge' item in the Extensions flyout")
-    mcp_call("click_element_by_label",
-             {"label_contains": "Montoya bridge"}, timeout=30)
+    if find_label("Extensions", role="Button", exact=True) == 0:
+        shot("menu", "no-extensions")
+        sh("xdotool", "key", "Escape", timeout=10)
+        return False
+    key("Down", HISTORY_MENU_EXTENSIONS_AT)
+    key("Right")
+    time.sleep(0.8)
+    shot("menu", "extensions-open")
+    key("Down")   # into the extension-name submenu
+    key("Right")
+    time.sleep(0.8)
+    shot("menu", "items-open")
+    return True
 
 
 def run_bapp(name):
