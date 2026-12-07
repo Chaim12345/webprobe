@@ -94,6 +94,7 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     // Recompile only on an actual edit: this runs every frame.
     if rules != saved {
         *app.shared.scope.lock() = net::ScopeRules::new(rules);
+        webprobe_core::ext_host::scope_changed(&app.shared);
     }
     hint(
         ui,

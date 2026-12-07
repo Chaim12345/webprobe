@@ -381,6 +381,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             .scope
             .lock()
             .push(crate::net::ScopeRule::include(location.clone(), false));
+        webprobe_core::ext_host::scope_changed(&app.shared);
         crate::feedback::toast(
             crate::feedback::Level::Success,
             format!("Added {location} to target scope"),
@@ -394,6 +395,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             pattern: location.clone(),
             is_regex: false,
         });
+        webprobe_core::ext_host::scope_changed(&app.shared);
         crate::feedback::toast(
             crate::feedback::Level::Success,
             format!("Excluded {location} from target scope"),
