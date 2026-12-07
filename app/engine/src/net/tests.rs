@@ -398,7 +398,10 @@ fn extension_drop_returns_html_without_contacting_origin() {
             .unwrap();
         // A buffered follow-up must not be served after this local response's
         // Connection: close. This also guards future HTTP/1 pipelining work.
-        let sent = write!(client, "{method} http://127.0.0.1:{port}/admin-drop?<script> HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntestGET http://127.0.0.1:{port}/after-drop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        let sent = write!(
+            client,
+            "{method} http://127.0.0.1:{port}/admin-drop?<script> HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntestGET http://127.0.0.1:{port}/after-drop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
         // The proxy answers the drop and closes (Connection: close) while this
         // single write may still be sending the pipelined follow-up, so the write
         // can fail with a broken pipe or a reset. That is the behaviour under
