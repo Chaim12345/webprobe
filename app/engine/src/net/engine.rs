@@ -652,7 +652,7 @@ pub fn handle_connect_pending(
     }
     let config = match shared.mitm.listener_config(
         &host,
-        listener_supports_http2(&shared, LISTENER_PORT.with(|p| p.get())),
+        listener_supports_http2(&shared, SendContext::capture().listener_port),
     ) {
         Ok(config) => config,
         Err(e) => {

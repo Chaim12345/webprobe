@@ -31,7 +31,7 @@ pub fn send_raw_with(
     }
     #[cfg(test)]
     if let Some(permit) = scanner_io::permit(shared) {
-        if let Err(error) = scanner_io::supported(shared, host, sink.is_some()) {
+        if let Err(error) = scanner_io::supported(shared, ctx, host, sink.is_some()) {
             permit.mark_incomplete();
             return Upstream {
                 resp: None,

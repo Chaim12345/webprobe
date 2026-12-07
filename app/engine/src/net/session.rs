@@ -271,7 +271,14 @@ pub fn apply_session_rules(
     req: &[u8],
     default_port: u16,
 ) -> Result<Vec<u8>, String> {
-    apply_session_rules_for(shared, "Proxy", req, default_port, default_port == 443)
+    apply_session_rules_for(
+        shared,
+        &SendContext::capture(),
+        "Proxy",
+        req,
+        default_port,
+        default_port == 443,
+    )
 }
 
 /// Apply the enabled session rules whose tool scope includes `tool` and
@@ -288,12 +295,13 @@ pub fn apply_session_rules(
 ///   run the named macro (a login) and update the request's cookies
 pub fn apply_session_rules_for(
     shared: &Shared,
+    ctx: &SendContext,
     tool: &str,
     req: &[u8],
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
-    if IN_SESSION.with(|s| s.get()) {
+    if ctx.in_session {
         return Ok(req.to_vec());
     }
     let rules = shared.session.rules.lock().clone();
@@ -456,8 +464,8 @@ pub fn apply_session_rules_for(
 }
 
 /// Run the "post-request macro" rules for a request that was just sent.
-pub fn run_post_request_rules(shared: &Shared, tool: &str, host: &str) {
-    if IN_SESSION.with(|s| s.get()) {
+pub fn run_post_request_rules(shared: &Shared, ctx: &SendContext, tool: &str, host: &str) {
+    if ctx.in_session {
         return;
     }
     let rules = shared.session.rules.lock().clone();

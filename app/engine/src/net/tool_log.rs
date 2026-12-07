@@ -166,7 +166,7 @@ pub fn session_request<'a>(
     if shared.session.rules.lock().is_empty() {
         return Ok(request);
     }
-    apply_session_rules_for(shared, tool, &request, port, https).map(Into::into)
+    apply_session_rules_for(shared, ctx, tool, &request, port, https).map(Into::into)
 }
 
 /// Post-request macros for the tool working on this thread.
@@ -178,7 +178,7 @@ pub fn session_after(shared: &Shared, ctx: &SendContext, host: &str) {
         // "last exchange was reusable" flag the proxy engine reads for the
         // OUTER response. Keep the outer result across them.
         let outer = LAST_EXCHANGE_REUSABLE.with(|c| c.get());
-        run_post_request_rules(shared, tool, host);
+        run_post_request_rules(shared, ctx, tool, host);
         LAST_EXCHANGE_REUSABLE.with(|c| c.set(outer));
     }
 }

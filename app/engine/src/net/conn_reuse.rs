@@ -183,7 +183,7 @@ pub fn send_inner(
     scanner_send_admission(shared)?;
     #[cfg(test)]
     if let Some(permit) = scanner_io::permit(shared) {
-        scanner_io::supported(shared, host, sink.is_some())
+        scanner_io::supported(shared, &SendContext::capture(), host, sink.is_some())
             .inspect_err(|_| permit.mark_incomplete())?;
         let outcome = scanner_io::exchange(shared, &permit, host, port, req);
         return if outcome.status == scanner_io::ExchangeStatus::Complete {
