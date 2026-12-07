@@ -467,8 +467,15 @@ pub fn load_client_certificates(
             }
         }
         // #690: still no key, and the entry names a keychain reference:
-        // resolve it through the machine's store.
-        if key_pem.is_empty() && !has_private_key(&cert_pem) && !c.key_keychain.is_empty() {
+        // resolve it through the machine's store. Only the reference this
+        // host's own entry would carry resolves (CTO review of #879):
+        // anything else could point this host at another host's key, so
+        // it reads as unresolvable and takes the keychain-missing note.
+        if key_pem.is_empty()
+            && !has_private_key(&cert_pem)
+            && !c.key_keychain.is_empty()
+            && c.key_keychain == crate::keystore::client_cert_key_reference(&c.host)
+        {
             key_pem = key_store.get(&c.key_keychain).unwrap_or_default();
         }
         if webprobe_support::tls::client_identity(&cert_pem, &key_pem).is_err() {
@@ -3154,6 +3161,38 @@ mod tests {
             "{notes:?}"
         );
         assert!(!notes[0].contains(&key_pem));
+    }
+
+    /// #690, CTO review of #879: an entry whose keychain reference is not
+    /// the one its own host would carry reads as unresolvable - a crafted
+    /// project cannot point a host at another host's key.
+    #[test]
+    fn a_keychain_reference_for_another_host_does_not_resolve() {
+        use crate::keystore::KeyStore;
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let store = crate::keystore::InMemoryKeyStore::default();
+        // The store holds victim.test's key; a crafted entry for evil.test
+        // names victim.test's reference.
+        let victim = crate::keystore::client_cert_key_reference("victim.test");
+        store.set(&victim, &key_pem).unwrap();
+        let entry = |host: &str, keychain: &str| ProjectClientCertificate {
+            host: host.into(),
+            certificate_pem: cert_pem.clone(),
+            key_keychain: keychain.into(),
+            ..Default::default()
+        };
+        let load = load_client_certificates(&[entry("evil.test", &victim)], false, &store);
+        assert!(load.rules[0].key_pem.is_empty());
+        assert_eq!(load.keychain_missing.len(), 1);
+        assert_eq!(load.keychain_missing[0].0, "evil.test");
+        assert_eq!(load.keychain_missing[0].1, victim);
+        // The reference this host would carry still resolves.
+        let own = crate::keystore::client_cert_key_reference("evil.test");
+        store.set(&own, &key_pem).unwrap();
+        let load = load_client_certificates(&[entry("evil.test", &own)], false, &store);
+        assert_eq!(load.rules[0].key_pem, key_pem);
+        assert!(load.keychain_missing.is_empty());
     }
 
     /// Advanced scope rules and the mode survive a save and a load, reach
