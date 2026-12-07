@@ -167,8 +167,11 @@ with real helpers, then `initialize`, matching real Burp 2026.3.3
 unsupported and do not stop it, #656). InQL gets past the legacy entry and
 then stops on `HttpRequest.withDefaultHeaders` (#657); it is not working. The
 shim does not change what the bridge reports as its Burp version; that claim
-belongs to #637. Legacy scan checks and proxy listeners are accepted and logged
-as "not run" until slice 2. Lane run log: `docs/specs/legacy-shim-lane-gate.md`
+belongs to #637. Legacy scan checks (slice 2, #625) now run in real passive and active
+scans, with insertion points; legacy proxy listeners are still logged as "not
+run" (#658). `makeScannerInsertionPoint`, `doActiveScan` and `addScanIssue`
+callbacks are not supported and are logged. The insertion point type names
+(`INS_*`) are mapped by name and the mapping is inferred. Lane run log: `docs/specs/legacy-shim-lane-gate.md`
 (CI does not run those tests).
 
 Montoya-native BApps already on disk load in the same survey: JWT Monitor
