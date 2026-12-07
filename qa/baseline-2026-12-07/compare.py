@@ -17,8 +17,14 @@ get_only = {(p(r['path']), r['row']) for r in man if r['method'] == 'GET' and no
 
 def burp():
     out = set()
+    # A report that is missing or broken must not score as "found nothing".
+    # ALLOW_MISSING=1 is for a look at one side while the other still runs.
     try: d = json.load(open('burp-issues.json'))
-    except Exception: return out, {}
+    except Exception:
+        if os.environ.get('ALLOW_MISSING') != '1': raise
+        return out, {}
+    if d.get('scan_status') != 'succeeded' and os.environ.get('ALLOW_MISSING') != '1':
+        raise SystemExit('burp-issues.json: scan_status is %r, not succeeded' % d.get('scan_status'))
     for e in d.get('issue_events', []):
         i = e.get('issue', {})
         out.add((p(i.get('path', '/')), i.get('name', '')))
@@ -27,7 +33,9 @@ def burp():
 def webprobe():
     out = set()
     try: root = ET.parse(os.environ.get('WP_REPORT', 'wp-report.xml')).getroot()
-    except Exception: return out
+    except Exception:
+        if os.environ.get('ALLOW_MISSING') != '1': raise
+        return out
     for i in root.iter('issue'):
         name = (i.findtext('name') or '').strip()
         path = (i.findtext('path') or i.findtext('location') or '/').strip()

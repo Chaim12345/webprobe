@@ -29,6 +29,13 @@ and a sample JWT, which a secret scanner rightly flags.
 `compare.py`: a scanner finds a vulnerable row when it reports an issue of the row's name on the
 row's path (query ignored). An issue of a row's name on a path marked safe for that name is a
 false positive. Output: `compare.md`, `compare.json`.
+It stops on a report that is missing, unreadable or (for Burp) not from a scan that succeeded;
+`ALLOW_MISSING=1` scores one side alone while the other still runs.
+
+The scripts here were hardened after the run (they remove old reports first, stop when a scan does
+not succeed, and record whether the measured checkout had uncommitted changes). The run itself used
+their first versions; `run_burp.sh`'s scan was started by hand after a first attempt posted too
+early, and the measured WebProbe checkout was a clean detached `parity` tip.
 
 ## Result
 

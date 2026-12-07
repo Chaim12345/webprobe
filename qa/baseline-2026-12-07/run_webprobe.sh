@@ -7,9 +7,13 @@ cd "$(dirname "$0")"
 WT=${WT:?set WT to a checkout of the tree to measure}
 ( cd "$WT/app" && find . -maxdepth 3 \( -name lib.rs -o -name main.rs \) -path '*/src/*' -exec touch {} + \
   && cargo build --bin webprobe-headless ) > wp-build.log 2>&1 || { echo "build failed" > wp-status.txt; exit 1; }
-cp "${CARGO_TARGET_DIR:-$WT/app/target}/debug/webprobe-headless" ./webprobe-headless
-( cd "$WT" && git rev-parse HEAD ) > wp-commit.txt
+rm -f wp-report.xml wp-status.txt ./webprobe-headless
+BIN=$(cd "$WT/app" && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/webprobe-headless
+cp "$BIN" ./webprobe-headless || { echo "copy failed" > wp-status.txt; exit 1; }
+# The commit, and whether the tree that was built differs from it.
+( cd "$WT" && git rev-parse HEAD && git status --porcelain | wc -l | sed 's/^/uncommitted files: /' ) > wp-commit.txt
 date -Is > wp-start.txt; echo running > wp-status.txt
 mapfile -t URLS < urls.txt
 ./webprobe-headless --data-dir "$PWD/wp-data" scan "${URLS[@]}" --crawl --report "$PWD/wp-report.xml" > wp-scan.log 2>&1
-echo "exit=$?" > wp-status.txt; date -Is > wp-end.txt
+RC=$?; echo "exit=$RC" > wp-status.txt; date -Is > wp-end.txt
+[ "$RC" -eq 0 ] && [ -s wp-report.xml ] || exit 1

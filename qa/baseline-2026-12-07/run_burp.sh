@@ -3,9 +3,14 @@
 # temporary project and the REST API on 127.0.0.1:6570, one crawl-and-audit of
 # the local Juice Shop, issues written to burp-issues.json. Nothing here
 # touches the user's Burp settings: the API is switched on by a config file
-# passed on the command line.
+# passed on the command line. That API has no key and listens on loopback
+# only: run this on a machine whose local users you trust, and stop the
+# instance when the scan ends (the script does).
 set -u
 cd "$(dirname "$0")"
+rm -f burp-issues.json burp-status.txt burp-end.txt
+# Port 6570 must be free: a Burp already there would get the scan instead.
+if curl -s -m 2 -o /dev/null http://127.0.0.1:6570/v0.1/; then echo "something already answers on 127.0.0.1:6570" >&2; exit 1; fi
 TARGET=${1:-http://127.0.0.1:3011/}
 for i in $(seq 1 100); do curl -s -m 2 -o /dev/null "$TARGET" && break; sleep 3; done
 /opt/BurpSuite/jre/bin/java -Djava.awt.headless=true -Xmx3g -jar /opt/BurpSuite/burpsuite.jar \
@@ -27,3 +32,4 @@ for i in $(seq 1 1080); do
 done
 date -Is > burp-end.txt
 kill "$(cat burp.pid)" 2>/dev/null
+case "$ST" in succeeded*) exit 0;; *) echo "scan did not succeed: $ST" >&2; exit 1;; esac
