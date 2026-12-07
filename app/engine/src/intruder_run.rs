@@ -1611,6 +1611,11 @@ impl Dispatch<'_> {
             let Some(attack) = attack else {
                 return;
             };
+            // The processor call can take seconds: a Pause or Stop pressed
+            // meanwhile holds this request too, not only the next one.
+            if processor.is_some() && self.paused_out().await {
+                return;
+            }
             let number = made.fetch_add(1, Ordering::SeqCst) + 1;
             if self.napped(self.throttle_wait()).await {
                 return;
@@ -2444,8 +2449,75 @@ mod tests {
     /// attack request is sent, says so in the event log, and the status line
     /// reports it instead of "Finished".
     #[test]
+    fn a_pause_during_the_processor_call_holds_that_request() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let template = &format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(template).unwrap();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::RecursiveGrep {
+                initial: "i0".into(),
+                extract_index: 0,
+                stop_on_duplicate: true,
+            }],
+        )
+        .unwrap();
+        let mut settings = AttackSettings::default();
+        settings.grep_extract.enabled = true;
+        settings.grep_extract.items = vec![Default::default()];
+        let in_call = Arc::new(AtomicBool::new(false));
+        let seen = in_call.clone();
+        let processor: RecursiveProcessor = Arc::new(move |p, _| {
+            seen.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(p.to_string())
+        });
+        let run = start_with_processor(
+            net::Shared::in_memory(),
+            template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+            Some(processor),
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !in_call.load(Ordering::SeqCst) {
+            assert!(Instant::now() < until, "the processor was called");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        run.paused.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(900));
+        assert_eq!(
+            run.progress().0,
+            1,
+            "only the baseline row: the processed request waits for Resume"
+        );
+        run.paused.store(false, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(5);
+        while run.progress().0 < 2 {
+            assert!(
+                Instant::now() < until,
+                "the held request is sent after Resume"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        run.stop.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
     fn recursive_processor_failure_stops_the_attack_and_status_says_so() {
-        let template = "GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n";
+        // A port that refuses connections: bound, then closed again.
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let template = &format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
         let parsed = Template::parse(template).unwrap();
         let specs = intruder::resolve_specs(
             &parsed,
@@ -2468,7 +2540,7 @@ mod tests {
             template,
             AttackType::Sniper,
             specs,
-            ("127.0.0.1".into(), 9, false),
+            ("127.0.0.1".into(), port, false),
             settings,
             Some(processor),
         )
