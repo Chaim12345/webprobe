@@ -23,6 +23,10 @@ pub struct ClientCertRule {
     /// from outside a project file (a file the user picked, `--config-
     /// file`, a legacy embedded key) may be embedded.
     pub key_from_project_path: bool,
+    /// #690: the keychain reference holding this rule's private key. A
+    /// save writes the reference, never the secret; opening the project
+    /// resolves the reference through the machine's key store.
+    pub key_keychain: String,
 }
 
 /// Why a client certificate could not be taken from the files named.
@@ -223,6 +227,7 @@ impl ClientCertRule {
                 cert_path: absolute_path(cert_path_trimmed)?,
                 key_path: String::new(),
                 key_from_project_path: false,
+                key_keychain: String::new(),
             });
         }
         let read = |path: &str| {
@@ -247,6 +252,7 @@ impl ClientCertRule {
             cert_path: absolute_path(cert_path)?,
             key_path: absolute_path(key_path)?,
             key_from_project_path: false,
+            key_keychain: String::new(),
         })
     }
 
@@ -456,6 +462,7 @@ mod tests {
             cert_path: cert_path.into(),
             key_path: key_path.into(),
             key_from_project_path: false,
+            key_keychain: String::new(),
         };
         // Keyless entries are not kept: nothing to lose.
         assert!(!rule("", "", "").key_has_no_way_back());
@@ -483,6 +490,7 @@ mod tests {
                 cert_path: cert_path.into(),
                 key_path: key_path.into(),
                 key_from_project_path: false,
+                key_keychain: String::new(),
             };
         let config = vec![rule(
             "h.test",
@@ -647,6 +655,7 @@ mod tests {
         assert!(std::path::Path::new(&pem.cert_path).is_absolute());
         let cert_only = crate::project::strip_private_keys(&pem.cert_pem);
         let saved = |key_path: &str| {
+            let empty_store = crate::keystore::InMemoryKeyStore::default();
             let load = crate::project::load_client_certificates(
                 &[crate::project::ProjectClientCertificate {
                     host: "mtls.test".into(),
@@ -654,8 +663,10 @@ mod tests {
                     key_pem: String::new(),
                     cert_path: String::new(),
                     key_path: key_path.to_string(),
+                    key_keychain: String::new(),
                 }],
                 false,
+                &empty_store,
             );
             (!load.rules[0].key_pem.is_empty(), load.key_missing.len())
         };

@@ -32,6 +32,7 @@ pub use webprobe_session::history;
 #[cfg(test)]
 mod intercept_release_tests;
 pub use webprobe_engine::intruder_run;
+pub use webprobe_engine::keystore;
 pub use webprobe_intruder::intruder;
 pub use webprobe_js_static::js_static;
 #[cfg(test)]

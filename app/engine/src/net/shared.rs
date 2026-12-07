@@ -79,6 +79,10 @@ pub struct Shared {
     pub tool_log: Mutex<Vec<ToolExchange>>,
     /// Monotonic counter of proxied messages, for the status bar's activity read.
     pub messages: std::sync::atomic::AtomicUsize,
+    /// #690: the store behind client-certificate keychain references. The
+    /// in-memory default keeps secrets for the run; the desktop swaps in
+    /// the OS store at startup when the `keychain` feature is on.
+    pub key_store: Mutex<Arc<dyn crate::keystore::KeyStore>>,
 }
 
 /// Minimum gap between front-end wake-ups (see [`Shared::wake`]).
@@ -109,6 +113,12 @@ impl Shared {
     /// `with_ca_dir`) so no test reads or creates the user's CA.
     pub fn in_memory() -> Arc<Self> {
         Self::with_ca_dir(None).expect("failed to initialize in-memory test CA")
+    }
+
+    /// #690: swap the key store (the desktop installs the OS store at
+    /// startup). Returns the previous one.
+    pub fn set_key_store(&self, store: Arc<dyn crate::keystore::KeyStore>) {
+        *self.key_store.lock() = store;
     }
 
     /// Build a `Shared` on an explicitly chosen CA: `Some(dir)` loads or
@@ -152,6 +162,7 @@ impl Shared {
                 ws: None,
             }]),
             messages: std::sync::atomic::AtomicUsize::new(0),
+            key_store: Mutex::new(Arc::new(crate::keystore::InMemoryKeyStore::default())),
             browsers: Mutex::new(Vec::new()),
             issues: Mutex::new(Vec::new()),
             streaming: Mutex::new(webprobe_support::streaming::StreamSettings::default()),
