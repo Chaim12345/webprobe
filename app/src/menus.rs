@@ -100,16 +100,25 @@ pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
         ui.close();
     }
     ui.separator();
-    for label in [
-        "Save attack config",
-        "Load attack config",
-        "Copy attack config",
-    ] {
+    for (label, save) in [("Save attack config", true), ("Load attack config", false)] {
         ui.menu_button(label, |ui| {
-            off(ui, "With payload positions");
-            off(ui, "Without payload positions");
+            for (item, with_positions) in [
+                ("With payload positions", true),
+                ("Without payload positions", false),
+            ] {
+                if ui.button(item).clicked() {
+                    crate::intruder_ui::attack_config::open(ui.ctx(), save, with_positions);
+                    ui.close();
+                }
+            }
         });
     }
+    // Burp copies the configuration to another Intruder tab; WebProbe has
+    // one Intruder tab.
+    ui.menu_button("Copy attack config", |ui| {
+        off(ui, "With payload positions");
+        off(ui, "Without payload positions");
+    });
     ui.separator();
     let prefs_id = egui::Id::unique("intruder_menu_prefs");
     let mut prefs: IntruderPrefs = ui.data_mut(|d| d.get_temp(prefs_id)).unwrap_or_default();

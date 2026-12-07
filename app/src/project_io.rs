@@ -12,7 +12,7 @@ use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
 /// A stored history row back as a live entry (derived columns filled in).
-fn attack_name(a: crate::intruder::AttackType) -> &'static str {
+pub(crate) fn attack_name(a: crate::intruder::AttackType) -> &'static str {
     match a {
         crate::intruder::AttackType::Sniper => "sniper",
         crate::intruder::AttackType::BatteringRam => "battering_ram",
@@ -21,7 +21,7 @@ fn attack_name(a: crate::intruder::AttackType) -> &'static str {
     }
 }
 
-fn attack_of(name: &str) -> Option<crate::intruder::AttackType> {
+pub(crate) fn attack_of(name: &str) -> Option<crate::intruder::AttackType> {
     match name {
         "sniper" => Some(crate::intruder::AttackType::Sniper),
         "battering_ram" => Some(crate::intruder::AttackType::BatteringRam),

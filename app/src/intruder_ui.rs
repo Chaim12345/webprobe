@@ -1216,3 +1216,299 @@ pub(crate) fn escape_closes_window(ctx: &egui::Context) -> bool {
     }
     ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
+
+/// Intruder > "Save attack config" / "Load attack config" (burp.Zcur): the
+/// attack's settings as a file, with or without the payload positions.
+///
+/// The file holds what the project file holds for Intruder, without the
+/// results. "With payload positions" includes the request template (its
+/// § markers are the positions) and the target; "Without payload positions"
+/// leaves both out, and loading such a file keeps the request and target the
+/// tab has.
+pub mod attack_config {
+
+    use eframe::egui::{self, RichText};
+    use serde::{Deserialize, Serialize};
+    use webprobe_core::project::ProjectIntruder;
+
+    use crate::App;
+    use crate::feedback::{self, Level};
+    use crate::theme;
+
+    /// The file: a version, whether it carries positions, and the settings.
+    #[derive(Serialize, Deserialize)]
+    pub struct AttackConfigFile {
+        pub webprobe_intruder_attack_config: u32,
+        pub with_positions: bool,
+        pub attack: ProjectIntruder,
+    }
+
+    /// The current attack configuration, without results.
+    pub fn attack_config(app: &App, with_positions: bool) -> AttackConfigFile {
+        AttackConfigFile {
+            webprobe_intruder_attack_config: 1,
+            with_positions,
+            attack: ProjectIntruder {
+                attack: crate::project_io::attack_name(app.intr.attack).into(),
+                // The target as the tab shows it ("https://host:port").
+                host: if with_positions {
+                    app.intr.target.clone()
+                } else {
+                    String::new()
+                },
+                port: 0,
+                https: app.intr.https,
+                base_request: if with_positions {
+                    app.intr.req.clone()
+                } else {
+                    String::new()
+                },
+                payload_sets: app.intr.sets.clone(),
+                results: Vec::new(),
+                sources: app.intr.sources.clone(),
+                settings: Some(app.intr.x.settings.clone()),
+                run_settings: None,
+                extension_processors: app.intr.ext_proc.clone(),
+                update_host: Some(app.intr.update_host),
+            },
+        }
+    }
+
+    /// Put a configuration into the Intruder tab. The request and the target
+    /// change only when both the file carries positions and the user asked for
+    /// them.
+    pub fn apply_attack_config(app: &mut App, file: &AttackConfigFile, with_positions: bool) {
+        let cfg = &file.attack;
+        if let Some(a) = crate::project_io::attack_of(&cfg.attack) {
+            app.intr.attack = a;
+        }
+        if with_positions && file.with_positions {
+            app.intr.req = cfg.base_request.clone();
+            app.intr.https = cfg.https;
+            if !cfg.host.trim().is_empty() {
+                app.intr.target = cfg.host.clone();
+            }
+        }
+        app.intr.sets = if cfg.payload_sets.is_empty() {
+            vec![String::new()]
+        } else {
+            cfg.payload_sets.clone()
+        };
+        app.intr.set_sel = 0;
+        app.intr.sources = cfg.sources.clone();
+        app.intr.x.settings = cfg.settings.clone().unwrap_or_default();
+        app.intr.ext_proc = cfg.extension_processors.clone();
+        app.intr.update_host = cfg.update_host.unwrap_or(true);
+    }
+
+    pub fn save(app: &App, path: &str, with_positions: bool) -> std::io::Result<()> {
+        let text = serde_json::to_string_pretty(&attack_config(app, with_positions))
+            .map_err(std::io::Error::other)?;
+        std::fs::write(path, text)
+    }
+
+    /// Largest attack config file read (payload lists can be long).
+    const MAX_FILE: u64 = 64 << 20;
+
+    pub fn load(app: &mut App, path: &str, with_positions: bool) -> std::io::Result<bool> {
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() || meta.len() > MAX_FILE {
+            return Err(std::io::Error::other(
+                "not a regular file, or larger than 64 MiB",
+            ));
+        }
+        let file: AttackConfigFile =
+            serde_json::from_str(&std::fs::read_to_string(path)?).map_err(std::io::Error::other)?;
+        if file.webprobe_intruder_attack_config != 1 {
+            return Err(std::io::Error::other(format!(
+                "attack config version {} is not supported",
+                file.webprobe_intruder_attack_config
+            )));
+        }
+        apply_attack_config(app, &file, with_positions);
+        Ok(with_positions && file.with_positions)
+    }
+
+    /// What the window is open for.
+    #[derive(Clone, PartialEq)]
+    pub struct Dialog {
+        pub save: bool,
+        pub with_positions: bool,
+        pub path: String,
+    }
+
+    pub fn dialog_id() -> egui::Id {
+        egui::Id::unique("intruder_attack_config_dialog")
+    }
+
+    /// Open the window from the Intruder menu.
+    pub fn open(ctx: &egui::Context, save: bool, with_positions: bool) {
+        let path = ctx
+            .data_mut(|d| d.get_temp::<String>(dialog_id().with("path")))
+            .unwrap_or_else(|| {
+                std::env::temp_dir()
+                    .join("intruder-attack.json")
+                    .display()
+                    .to_string()
+            });
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                dialog_id(),
+                Some(Dialog {
+                    save,
+                    with_positions,
+                    path,
+                }),
+            )
+        });
+    }
+
+    /// The small window behind the two menu entries: a path and one button.
+    pub fn window(app: &mut App, ctx: &egui::Context) {
+        let Some(mut dialog) = ctx
+            .data_mut(|d| d.get_temp::<Option<Dialog>>(dialog_id()))
+            .flatten()
+        else {
+            return;
+        };
+        let mut open = true;
+        let mut done = false;
+        let title = if dialog.save {
+            "Save attack config"
+        } else {
+            "Load attack config"
+        };
+        egui::Window::new(title)
+            .default_pos(theme::window_pos(ctx))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(if dialog.with_positions {
+                        "With payload positions: the request template and target are included."
+                    } else {
+                        "Without payload positions: payloads and settings only; the request and target stay as they are."
+                    })
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("File");
+                    ui.add(egui::TextEdit::singleline(&mut dialog.path).desired_width(360.0));
+                });
+                ui.add_space(4.0);
+                let path = dialog.path.trim().to_string();
+                let label = if dialog.save { "Save" } else { "Load" };
+                if ui
+                    .add_enabled(!path.is_empty(), egui::Button::new(label))
+                    .clicked()
+                {
+                    let result = if dialog.save {
+                        save(app, &path, dialog.with_positions)
+                            .map(|()| format!("Attack config saved to {path}"))
+                    } else {
+                        load(app, &path, dialog.with_positions).map(|positions| {
+                            if dialog.with_positions && !positions {
+                                format!(
+                                    "Attack config loaded from {path}; the file holds no payload positions, so the request was kept"
+                                )
+                            } else {
+                                format!("Attack config loaded from {path}")
+                            }
+                        })
+                    };
+                    match result {
+                        Ok(message) => {
+                            feedback::toast(Level::Success, message);
+                            done = true;
+                        }
+                        Err(e) => feedback::toast(
+                            Level::Error,
+                            format!("Attack config {path}: {e}"),
+                        ),
+                    }
+                }
+            });
+        let keep = open && !done;
+        ctx.data_mut(|d| {
+            // The path is remembered for the next time the window opens.
+            d.insert_temp(dialog_id().with("path"), dialog.path.clone());
+            d.insert_temp(dialog_id(), keep.then_some(dialog));
+        });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use webprobe_core::net;
+
+        fn configured() -> App {
+            let mut app = App::new(net::Shared::in_memory());
+            app.intr.attack = crate::intruder::AttackType::Pitchfork;
+            app.intr.target = "https://a.test:8443".into();
+            app.intr.https = true;
+            app.intr.req = "GET /?a=§1§&b=§2§ HTTP/1.1\r\nHost: a.test\r\n\r\n".into();
+            app.intr.sets = vec!["x\ny".into(), "1\n2".into()];
+            app.intr.update_host = false;
+            app
+        }
+
+        /// With payload positions the file brings the request, the target and
+        /// the payloads back; results are never part of it.
+        #[test]
+        fn an_attack_config_round_trips_through_a_file() {
+            let saved = configured();
+            let path = std::env::temp_dir().join(format!(
+                "webprobe-attack-config-{}-with.json",
+                std::process::id()
+            ));
+            let path = path.to_str().unwrap();
+            save(&saved, path, true).unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(text.contains("\"with_positions\": true") && text.contains("\"results\": []"));
+
+            let mut app = App::new(net::Shared::in_memory());
+            assert!(load(&mut app, path, true).unwrap());
+            assert_eq!(app.intr.req, saved.intr.req);
+            assert_eq!(app.intr.target, "https://a.test:8443");
+            assert_eq!(app.intr.sets, saved.intr.sets);
+            assert!(app.intr.attack == crate::intruder::AttackType::Pitchfork);
+            assert!(app.intr.https && !app.intr.update_host);
+            let _ = std::fs::remove_file(path);
+        }
+
+        /// Without payload positions the request and the target stay the tab's
+        /// own, on save and on load.
+        #[test]
+        fn without_positions_the_request_and_target_are_kept() {
+            let saved = configured();
+            let path = std::env::temp_dir().join(format!(
+                "webprobe-attack-config-{}-without.json",
+                std::process::id()
+            ));
+            let path = path.to_str().unwrap();
+            save(&saved, path, false).unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(!text.contains("a.test"), "no request or target in the file");
+
+            let mut app = App::new(net::Shared::in_memory());
+            app.intr.req = "GET /mine HTTP/1.1\r\nHost: b.test\r\n\r\n".into();
+            app.intr.target = "http://b.test".into();
+            // Asked for positions, but the file has none: reported as false.
+            assert!(!load(&mut app, path, true).unwrap());
+            assert!(app.intr.req.contains("/mine") && app.intr.target == "http://b.test");
+            assert_eq!(app.intr.sets, saved.intr.sets);
+
+            // A file with positions loaded "without": the request stays too.
+            save(&saved, path, true).unwrap();
+            assert!(!load(&mut app, path, false).unwrap());
+            assert!(app.intr.req.contains("/mine"));
+
+            std::fs::write(path, "{\"webprobe_intruder_attack_config\":2}").unwrap();
+            assert!(load(&mut app, path, true).is_err(), "not this format");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
