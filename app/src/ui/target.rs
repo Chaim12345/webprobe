@@ -1655,6 +1655,7 @@ mod dashboard_missing_task_tests {
             done: 0,
             total: None,
             issues_found: 0,
+            errors: 0,
             created: 0,
             finished: None,
         }

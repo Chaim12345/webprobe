@@ -1033,6 +1033,7 @@ pub fn dispatch(
                 "note": note,
                 "requests": mine.iter().map(|t| t.done).sum::<usize>(),
                 "issues": mine.iter().map(|t| t.issues_found).sum::<usize>(),
+                "errors": mine.iter().map(|t| crate::tasks::errors_of(shared, t)).sum::<usize>(),
                 "open": open,
                 "known": mine.len(),
             }))
@@ -1317,6 +1318,53 @@ mod tests {
         assert_eq!(ok["errors"], json!([]));
         let bad = dispatch(&shared, "x", "bambda.import", &json!({"text": "junk"})).unwrap();
         assert_eq!(bad["errors"], json!(["not a bambda: junk"]));
+    }
+
+    /// #661: `scanner.audit-status` sums the failed probe requests of the
+    /// audit's own tasks.
+    #[test]
+    fn audit_status_reports_the_failed_requests_of_its_own_tasks() {
+        let shared = Shared::in_memory();
+        let task = |id: u64, errors: usize| crate::tasks::ScanTask {
+            id,
+            name: "audit".into(),
+            kind: crate::tasks::TaskKind::Audit(Vec::new()),
+            state: crate::tasks::TaskState::Finished,
+            done: 1,
+            total: Some(1),
+            issues_found: 0,
+            errors,
+            created: 0,
+            finished: Some(0),
+        };
+        shared
+            .tasks
+            .lock()
+            .extend([task(1, 2), task(2, 3), task(3, 50)]);
+        let status = dispatch(
+            &shared,
+            "x",
+            "scanner.audit-status",
+            &json!({"ids": [1, 2]}),
+        )
+        .unwrap();
+        assert_eq!(status["errors"], 5);
+        assert_eq!(status["known"], 2);
+        // The task that is running reports its failures as they happen.
+        let mut running = task(4, 0);
+        running.state = crate::tasks::TaskState::Running;
+        shared.tasks.lock().push(running);
+        shared.scan.running_task.store(4, Ordering::SeqCst);
+        shared.scan.probe_errors.store(10, Ordering::SeqCst);
+        shared.scan.task_errors_base.store(7, Ordering::SeqCst);
+        let status = dispatch(
+            &shared,
+            "x",
+            "scanner.audit-status",
+            &json!({"ids": [1, 4]}),
+        )
+        .unwrap();
+        assert_eq!(status["errors"], 2 + 3);
     }
 
     #[test]
