@@ -804,7 +804,13 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
             };
             let http = webprobe_core::scan_config::http_options(&app.shared);
             let mut json = webprobe_core::burp_config::export_project_options(&listener, &http);
-            webprobe_core::burp_config::add_scope_options(&mut json, &app.shared.scope.lock());
+            {
+                let scope = app.shared.scope.lock();
+                webprobe_core::burp_config::add_scope_options(&mut json, &scope);
+                for note in webprobe_core::burp_config::scope_export_notes(&scope) {
+                    app.shared.log(&note);
+                }
+            }
             webprobe_core::burp_config::add_repeater_options(
                 &mut json,
                 &app.rops.options_snapshot(),
