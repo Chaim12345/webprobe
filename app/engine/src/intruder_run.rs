@@ -1598,6 +1598,12 @@ impl Dispatch<'_> {
                 // The abort point: a probe still waiting on the pool is
                 // cancelled before any side effect.
                 let permit = pool.acquire().await;
+                // A pause set while this probe waited for its slot (by
+                // hand, or by auto-pause on the response before it) holds
+                // it here: nothing is sent until Resume. Stop ends the wait.
+                while state.paused.load(Ordering::SeqCst) && !state.stop.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
                 if state.stop.load(Ordering::SeqCst) {
                     return;
                 }
@@ -2711,7 +2717,9 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(400));
         let held = run.progress().0;
-        assert!(held < 9, "not every request went out while paused: {held}");
+        // One slot: the first response (the baseline row) pauses the attack
+        // and the probe queued behind it is held, not sent.
+        assert_eq!(held, 1, "nothing went out after the pause");
         assert!(run.is_running(), "paused, not finished");
         assert!(
             shared
@@ -2721,14 +2729,19 @@ mod tests {
                 .any(|l| l.contains("paused automatically") && l.contains("\"locked\"")),
             "the event log says why"
         );
-        // Resume: the next response pauses it again.
+        // Resume: the next response pauses it again, after exactly one
+        // more request. The count is polled: it rises just after the flag.
         run.paused.store(false, Ordering::SeqCst);
         let until = Instant::now() + Duration::from_secs(10);
-        while !run.paused.load(Ordering::SeqCst) {
-            assert!(Instant::now() < until, "paused again after Resume");
+        while !(run.paused.load(Ordering::SeqCst) && run.progress().0 > held) {
+            assert!(
+                Instant::now() < until,
+                "paused again after one more request"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(run.progress().0 > held, "one more request was sent");
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(run.progress().0, held + 1, "one request per Resume");
         run.stop.store(true, Ordering::SeqCst);
     }
 
