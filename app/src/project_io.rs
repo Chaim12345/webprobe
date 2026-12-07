@@ -432,6 +432,9 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 collection: o.collection,
                 status: o.status.name().into(),
                 highlight: o.highlight,
+                service_host: o.service_host.clone(),
+                service_port: o.service_port,
+                service_https: o.service_https,
             })
             .collect(),
         organizer_collections: org
@@ -1196,6 +1199,9 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             collection: o.collection,
             status: crate::organizer::Status::from_name(&o.status),
             highlight: o.highlight,
+            service_host: o.service_host.clone(),
+            service_port: o.service_port,
+            service_https: o.service_https,
         })
         .collect();
     org.collections = data

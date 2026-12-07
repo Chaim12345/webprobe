@@ -694,18 +694,20 @@ pub fn dispatch(
             let resp = b64(args, "response").unwrap_or_default();
             let parts = util::parse_http(&req);
             let name = format!("{} {}", parts.method, parts.path);
-            shared.organizer.lock().add(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs());
+            // The bridge (`msg()` in Engine.java) already sends the
+            // request's HttpService; store it instead of re-guessing from
+            // the Host header later (issue #584).
+            let svc_host = args["host"].as_str().unwrap_or_default();
+            let svc_port = u16::try_from(args["port"].as_u64().unwrap_or(80)).unwrap_or(80);
+            let svc_secure = args["secure"].as_bool().unwrap_or(false);
+            shared.organizer.lock().add_with_service(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs(), svc_host, svc_port, svc_secure);
             shared.wake();
             Ok(Value::Null)
         }
         "organizer.items" => Ok(Value::Array(
             shared.organizer.lock().list().into_iter().map(|i| {
-                let host = i.request.lines().skip(1).take_while(|l| !l.is_empty()).find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_string())).unwrap_or_default();
-                let (h, port) = match host.rsplit_once(':') {
-                    Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.parse::<u16>().unwrap_or(80)),
-                    _ => (host.clone(), 80),
-                };
-                let mut v = json!({"id": i.id, "request": util::b64_encode(i.request.as_bytes()), "host": h, "port": port, "secure": port == 443, "notes": i.note, "status": i.status.name()});
+                let (h, port, secure) = i.http_service();
+                let mut v = json!({"id": i.id, "request": util::b64_encode(i.request.as_bytes()), "host": h, "port": port, "secure": secure, "notes": i.note, "status": i.status.name()});
                 if !i.response.is_empty() {
                     v["response"] = util::b64_encode(i.response.as_bytes()).into();
                 }
@@ -1175,6 +1177,41 @@ mod tests {
             Some("marker")
         );
         assert!(collab_custom_data(&shared).0.lock().get("nope").is_none());
+    }
+
+    /// #584: organizer items report the service captured with them, not a
+    /// guess from the Host header (`secure` used to be `port == 443`).
+    #[test]
+    fn organizer_items_report_the_captured_service() {
+        let shared = crate::net::Shared::in_memory();
+        shared.organizer.lock().add_with_service(
+            "GET /secure",
+            "",
+            "GET /secure HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+            1,
+            "example.com",
+            8443,
+            true,
+        );
+        // The organizer.send path stores the bridge-supplied service too.
+        let req = util::b64_encode(b"GET /sent HTTP/1.1\r\nHost: other.test\r\n\r\n");
+        dispatch(
+            &shared,
+            "x",
+            "organizer.send",
+            &json!({"request": req, "host": "other.test", "port": 443, "secure": true}),
+        )
+        .unwrap();
+        let out = dispatch(&shared, "x", "organizer.items", &json!({})).unwrap();
+        let items = out.as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["host"], "example.com");
+        assert_eq!(items[0]["port"], 8443);
+        assert_eq!(items[0]["secure"], true);
+        assert_eq!(items[1]["host"], "other.test");
+        assert_eq!(items[1]["port"], 443);
+        assert_eq!(items[1]["secure"], true);
     }
 
     /// Security: the REST API keys never reach an extension. Export hands

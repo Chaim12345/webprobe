@@ -95,6 +95,56 @@ pub struct OrganizerItem {
     pub status: Status,
     /// Row highlight, an index into Burp's nine highlight colours.
     pub highlight: Option<u8>,
+    /// The service the request was captured against, stored at capture
+    /// time (issue #584). An empty host means unknown (items saved before
+    /// this was tracked); `http_service` then falls back to the Host
+    /// header.
+    pub service_host: String,
+    pub service_port: u16,
+    pub service_https: bool,
+}
+
+impl OrganizerItem {
+    /// `(host, port, https)` for this item: the service stored at capture
+    /// time when there is one, else parsed from the request's Host header
+    /// (port 80, not secure) — the pre-#584 behaviour, kept for items and
+    /// project files that predate service capture.
+    pub fn http_service(&self) -> (String, u16, bool) {
+        if !self.service_host.is_empty() {
+            return (
+                self.service_host.clone(),
+                self.service_port,
+                self.service_https,
+            );
+        }
+        let host = self
+            .request
+            .lines()
+            .skip(1)
+            .take_while(|l| !l.is_empty())
+            .find_map(|l| {
+                l.split_once(':')
+                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("host"))
+                    .map(|(_, v)| v.trim().to_string())
+            })
+            .unwrap_or_default();
+        // `[v6]:port` keeps its brackets host-side here; a bare IPv6
+        // literal has too many colons to carry a port unambiguously.
+        if let Some(rest) = host.strip_prefix('[') {
+            if let Some((h, p)) = rest.split_once("]:")
+                && let Ok(port) = p.parse::<u16>()
+            {
+                return (format!("[{h}]"), port, false);
+            }
+            return (host, 80, false);
+        }
+        match host.rsplit_once(':') {
+            Some((h, p)) if p.parse::<u16>().is_ok() => {
+                (h.to_string(), p.parse::<u16>().unwrap_or(80), false)
+            }
+            _ => (host, 80, false),
+        }
+    }
 }
 
 /// A named user collection (Burp's Organizer "New collection").
@@ -269,6 +319,27 @@ impl Organizer {
     /// the Inbox, even with a custom collection selected; items move into
     /// collections only via move/copy.
     pub fn add(&mut self, name: &str, note: &str, request: &str, response: &str, now: u64) -> u64 {
+        self.add_with_service(name, note, request, response, now, "", 80, false)
+    }
+
+    /// Like `add`, recording the service the request was captured against
+    /// so `OrganizerItem::http_service` never has to guess it from the
+    /// Host header (issue #584).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "add() plus the service captured with the item; a struct would only move the list to the call sites"
+    )]
+    pub fn add_with_service(
+        &mut self,
+        name: &str,
+        note: &str,
+        request: &str,
+        response: &str,
+        now: u64,
+        service_host: &str,
+        service_port: u16,
+        service_https: bool,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.inbox_new = self.inbox_new.saturating_add(1);
@@ -282,6 +353,9 @@ impl Organizer {
             collection: 0,
             status: Status::New,
             highlight: None,
+            service_host: service_host.to_string(),
+            service_port,
+            service_https,
         });
         id
     }
@@ -647,5 +721,70 @@ mod tests {
         let b = o.add("b", "", "", "", 2);
         let ids: Vec<u64> = o.list().iter().map(|i| i.id).collect();
         assert_eq!(ids, vec![a, b]);
+    }
+
+    /// #584: an HTTPS capture reports the service stored at capture time,
+    /// even when the Host header carries no port (or a misleading one).
+    #[test]
+    fn http_service_prefers_the_stored_service() {
+        let mut o = Organizer::new();
+        let id = o.add_with_service(
+            "GET /",
+            "",
+            "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            "",
+            1,
+            "example.com",
+            8443,
+            true,
+        );
+        assert_eq!(
+            o.get(id).unwrap().http_service(),
+            ("example.com".to_string(), 8443, true)
+        );
+        // HTTP on 443 must not masquerade as HTTPS either.
+        let id = o.add_with_service(
+            "GET /",
+            "",
+            "GET / HTTP/1.1\r\nHost: plain.example:443\r\n\r\n",
+            "",
+            2,
+            "plain.example",
+            443,
+            false,
+        );
+        assert_eq!(
+            o.get(id).unwrap().http_service(),
+            ("plain.example".to_string(), 443, false)
+        );
+    }
+
+    /// Items saved before service capture fall back to the Host header:
+    /// explicit port honoured, bare host is port 80 and not secure.
+    #[test]
+    fn http_service_falls_back_to_the_host_header() {
+        let mut o = Organizer::new();
+        let id = o.add(
+            "GET /",
+            "",
+            "GET / HTTP/1.1\r\nHost: explicit.example:8080\r\n\r\n",
+            "",
+            1,
+        );
+        assert_eq!(
+            o.get(id).unwrap().http_service(),
+            ("explicit.example".to_string(), 8080, false)
+        );
+        let id = o.add(
+            "GET /",
+            "",
+            "GET / HTTP/1.1\r\nHost: bare.example\r\n\r\n",
+            "",
+            2,
+        );
+        assert_eq!(
+            o.get(id).unwrap().http_service(),
+            ("bare.example".to_string(), 80, false)
+        );
     }
 }

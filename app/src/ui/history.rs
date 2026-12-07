@@ -350,12 +350,15 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                     .as_ref()
                     .map(|r| String::from_utf8_lossy(r).into_owned())
                     .unwrap_or_default();
-                app.shared.organizer.lock().add(
+                app.shared.organizer.lock().add_with_service(
                     &format!("{} {}", e.method, e.path),
                     "",
                     &req_text,
                     &resp_text,
                     util::now_secs(),
+                    &e.host,
+                    e.port,
+                    e.https,
                 );
             }
             feedback::toast(
