@@ -493,6 +493,9 @@ final class Legacy {
                     return out;
                 })
                 .on("getHttpService", a -> service(Messages.svcOf(i.httpService())))
+                .on("getHost", a -> i.httpService().host())
+                .on("getPort", a -> i.httpService().port())
+                .on("getProtocol", a -> i.httpService().secure() ? "https" : "http")
                 .text("IScanIssue " + i.name()));
     }
 
