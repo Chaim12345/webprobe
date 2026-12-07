@@ -28,7 +28,7 @@ only: no Burp instance was used, so #613's Burp-side re-run is still open.
 | Target Issues subtab | **Driven.** Passive scan had raised "Unencrypted communications" (Low/Certain, 127.0.0.1); severity/confidence filters, Group by, Columns, Report/Clear issues present. | `30` |
 | Repeater groups | **Not found.** Repeater shows flat numbered tabs (1/2/3); right-clicking a tab shows no menu and no groups pane exists in this build. | `35` |
 | Collaborator DNS listener / polling | **Not driven.** Landing page and polling UI open, but the server is "not configured" and Poll now is a no-op in this environment. | `36`, `37` |
-| Sequencer Manual load | **Driven.** 20 tokens loaded from file and analyzed (pooled entropy 3.9901 bits/byte, chi-square; UI notes bit-level needs ≥100 tokens). Live capture panel opened but not executed with live tokens. | `17`, `18` |
+| Sequencer Manual load + Live capture | **Both driven.** Manual: 20 tokens from file analyzed (pooled entropy 3.9901 bits/byte). Live (#683 follow-up): POST /two sent to Sequencer, Custom location regex `"n": ([0-9]+)` against the echo server's counter, capture replayed the request 11,530 times with 0 errors, stop + auto-analyze (samples 11503, pooled entropy 3.3102, chi-square 840.39 df9 p≈4e-175 — sequential counters correctly flagged). | `17`, `18`; `49`, `49b`, `49c` |
 | Decoder Encode-as and Hash | **Driven.** `hello world` → Base64 `aGVsbG8gd29ybGQ=`; SHA-256 matches the known digest of `hello world`. Hash menu exposes ~100 algorithms. | `10`, `09` |
 | Comparer Bytes / Characters / Paste / Load | **Driven.** Paste from clipboard; file Load (single shared item list shown in both panels, matching Burp's model); Words (3 diffs), Bytes hex (9 diffs) and Character (9 diffs) windows; HTML export written. | `19`–`23`, `29`, `22b` |
 | Organizer collections / Move / Copy / Highlight / Delete / Export | New collection + rename **driven**; Move to collection **driven** end to end; Share = JSON export to clipboard **verified** (request+response in clipboard); Delete item **driven**. Copy to collection is in the same submenu but was not clicked separately. **Highlight does not exist** in the item context menu (Move/Copy only) — gap vs Burp. | `12`–`16`, `31`/`31b`, `32` |
@@ -59,7 +59,7 @@ not-a-bug.)
 - Intruder payload types beyond the seven in the dropdown's default list
   (Numbers, Dates, Character blocks, Bit flipper, Username generator, ECB
   shuffler, Copy-other-payload, Collaborator, Extension-generated).
-- Sequencer live capture and Collaborator polling.
+- Collaborator polling (no server configured in this environment; #610).
 - Dashboard, Discover, Logger and Proxy settings were already scored in
   `qa/parity-scores-2026-12-07.md`; Logger/Proxy history were exercised
   incidentally by the flows above.
