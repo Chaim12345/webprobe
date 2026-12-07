@@ -51,6 +51,9 @@ pub struct TableState {
     pub hidden: Vec<bool>,
     /// Whether the column chooser is expanded.
     pub chooser_open: bool,
+    /// What an empty body says in place of "no matching entries"; an empty
+    /// text says nothing (the owner explains the empty table itself).
+    pub empty_text: Option<&'static str>,
 }
 
 impl Default for TableState {
@@ -63,6 +66,7 @@ impl Default for TableState {
             widths: Vec::new(),
             hidden: Vec::new(),
             chooser_open: false,
+            empty_text: None,
         }
     }
 }
@@ -471,12 +475,11 @@ fn table_body_inner<R, F>(
             let stride = row_height;
             ui.set_min_height(stride * rows.len() as f32);
             if rows.is_empty() {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("no matching entries")
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
+                let text = state.empty_text.unwrap_or("no matching entries");
+                if !text.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(text).size(12.0).color(theme::ink_faint()));
+                }
                 return;
             }
             // Virtualization: only the rows that intersect the viewport (plus one

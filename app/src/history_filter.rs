@@ -12,6 +12,21 @@ use eframe::egui::{self, RichText, Ui};
 use crate::net::{self, HistEntry};
 use crate::theme::{self, c};
 
+/// Why the history table shows no rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyState {
+    /// Nothing was captured.
+    NoTraffic,
+    /// Items exist and none is shown.
+    Hidden {
+        total: usize,
+        /// The search box holds text.
+        search: bool,
+        /// The display filter is switched on.
+        filter_on: bool,
+    },
+}
+
 #[derive(Clone)]
 pub struct HistoryFilter {
     pub text: String,
@@ -283,6 +298,72 @@ impl HistoryFilter {
         self.compile(shared).matches(entry)
     }
 
+    /// The count shown beside the filter bar.
+    pub fn count_label(shown: usize, total: usize) -> String {
+        if shown == total {
+            format!("{total} items")
+        } else {
+            format!("{shown} of {total} shown")
+        }
+    }
+
+    /// Why the table is empty, if it is.
+    pub fn empty_state(&self, shown: usize, total: usize) -> Option<EmptyState> {
+        if shown > 0 {
+            None
+        } else if total == 0 {
+            Some(EmptyState::NoTraffic)
+        } else {
+            Some(EmptyState::Hidden {
+                total,
+                search: !self.text.trim().is_empty(),
+                filter_on: self.enabled,
+            })
+        }
+    }
+
+    /// The line over an empty table: what is missing and the way out.
+    pub fn empty_ui(&mut self, ui: &mut Ui, state: EmptyState) {
+        ui.horizontal(|ui| {
+            match state {
+                EmptyState::NoTraffic => {
+                    ui.label(
+                        RichText::new(
+                            "No requests captured yet. Send traffic through the proxy listener and it appears here.",
+                        )
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                    );
+                }
+                EmptyState::Hidden {
+                    total,
+                    search,
+                    filter_on,
+                } => {
+                    ui.label(
+                        RichText::new(format!(
+                            "{total} captured item(s), none shown: the filter or the search hides them all."
+                        ))
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                    );
+                    if search && ui.button("Clear search").clicked() {
+                        self.text.clear();
+                    }
+                    if filter_on
+                        && ui
+                        .button("Show all items")
+                            .on_hover_text("Clear the search and switch the display filter off")
+                            .clicked()
+                    {
+                        self.text.clear();
+                        self.enabled = false;
+                    }
+                }
+            }
+        });
+    }
+
     /// Burp's filter bar: one clickable "Filter settings: ..." strip, the
     /// search box and the "Filter on" switch. Clicking the strip opens the
     /// settings popup. Returns true when the search text is a broken regex.
@@ -299,7 +380,8 @@ impl HistoryFilter {
         }
         ui.horizontal(|ui| {
             ui.set_height(24.0);
-            let right_w = 400.0;
+            // Room for the search box, the switch and the result count.
+            let right_w = 520.0;
             let w = (ui.available_width() - right_w).max(200.0);
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::click());
             resp.widget_info(|| {
@@ -339,6 +421,20 @@ impl HistoryFilter {
                     .size(12.5)
                     .color(theme::ink_dim()),
             );
+            ui.add_space(8.0);
+            // Always visible, not only in the strip's tooltip (#700).
+            let count = ui.label(
+                RichText::new(Self::count_label(shown, total))
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+            count.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::accesskit::Role::Label,
+                    true,
+                    format!("History result count: {}", Self::count_label(shown, total)),
+                )
+            });
         });
         if self.open {
             let mut open = self.open;
@@ -547,6 +643,35 @@ pub fn toggle(on: &mut bool) -> impl egui::Widget + '_ {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_count_and_the_empty_state_say_what_is_shown() {
+        use super::{EmptyState, HistoryFilter};
+        assert_eq!(HistoryFilter::count_label(340, 340), "340 items");
+        assert_eq!(HistoryFilter::count_label(12, 340), "12 of 340 shown");
+        assert_eq!(HistoryFilter::count_label(0, 0), "0 items");
+        let mut f = HistoryFilter::default();
+        assert_eq!(f.empty_state(3, 10), None, "rows are shown");
+        assert_eq!(f.empty_state(0, 0), Some(EmptyState::NoTraffic));
+        assert_eq!(
+            f.empty_state(0, 10),
+            Some(EmptyState::Hidden {
+                total: 10,
+                search: false,
+                filter_on: true
+            })
+        );
+        f.text = "  token ".into();
+        f.enabled = false;
+        assert_eq!(
+            f.empty_state(0, 10),
+            Some(EmptyState::Hidden {
+                total: 10,
+                search: true,
+                filter_on: false
+            })
+        );
+    }
+
     use super::*;
 
     fn entry(

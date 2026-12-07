@@ -505,6 +505,12 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 .color(c(theme::BAD)),
         );
     }
+    // #700: an empty table says why it is empty and offers the way out.
+    let empty = app.hist.filter.empty_state(rows.len(), total);
+    app.hist.table.empty_text = empty.map(|_| "");
+    if let Some(state) = empty {
+        app.hist.filter.empty_ui(ui, state);
+    }
     // R-16: apply a Bambda filter or add a Bambda custom column to this table.
     {
         let shared = app.shared.clone();
