@@ -419,8 +419,10 @@ final class Ui {
                 Map<String, Object> mm = (Map<String, Object>) o;
                 HttpRequest upgrade = pair(mm).request();
                 ByteArray payload = Messages.bytes(Wire.unb64(Wire.str(mm, "response", "")));
+                // One object per message, so notes set on it can be read back.
+                var notes = Messages.annotations("", HighlightColor.NONE);
                 selected.add(Api.obj()
-                        .on("annotations", a -> Messages.annotations("", HighlightColor.NONE))
+                        .on("annotations", a -> notes)
                         .on("direction", a -> direction)
                         .on("payload", a -> payload)
                         .on("upgradeRequest", a -> upgrade)

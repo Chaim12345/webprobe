@@ -2611,6 +2611,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #667: an HttpHandler that calls createWebSocket synchronously gets its
+    /// socket (it connects directly) instead of waiting on itself through
+    /// the proxy.
+    #[test]
+    fn montoya_create_websocket_from_inside_a_handler_does_not_stall() {
+        let Some(dir) = stage_extension("HandlerWebSocketExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        shared
+            .listen
+            .proxy_port
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !shared
+            .listen
+            .running
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "proxy did not start within 20 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("handler extension loads");
+        let started = std::time::Instant::now();
+        let mut req = b"GET / HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
+        let _ = sc.handle_request(
+            &HttpService::new("qa.test", 80, false),
+            "GET",
+            "/",
+            &mut req,
+            &mut Annotations::default(),
+        );
+        let took = started.elapsed();
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l.contains("handler createWebSocket SUCCESS")),
+            "the handler's createWebSocket did not succeed: {log:?}"
+        );
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "the handler stalled for {took:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// #34: the sidecar's start and exchange failures are typed and read as
     /// they always did.
     #[test]

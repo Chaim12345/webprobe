@@ -238,7 +238,9 @@ final class Engine {
         var client = java.net.http.HttpClient.newBuilder();
         // wss:// stays direct: the JDK client does not trust WebProbe's CA, so a
         // TLS handshake with the interception cert would fail.
-        int proxyPort = svc.secure() ? 0 : proxyPort();
+        // A handler that calls this synchronously would be called again by
+        // the proxy for the handshake and wait on itself, so it connects directly.
+        int proxyPort = svc.secure() || Bridge.inHandler() ? 0 : proxyPort();
         if (proxyPort > 0) client.proxy(java.net.ProxySelector.of(new java.net.InetSocketAddress("127.0.0.1", proxyPort)));
         var builder = client.build().newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10));
         if (upgrade != null) {
