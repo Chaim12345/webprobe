@@ -478,13 +478,21 @@ pub fn apply_repeater_options(
     true
 }
 
+/// The include that matches nothing, added to a scope read from a
+/// `target.scope` with no enabled include rule (#751 J2). It is an
+/// internal marker, not a rule the operator wrote, so the export does not
+/// treat it as unexportable: the empty include list is written, and a
+/// re-importing Burp clears its scope, as on a fresh export.
+const NOTHING: &str = "[^\\s\\S]";
+
 /// Enabled simple rules that have no form in Burp's simple list: a literal
 /// that is not a URL start, or a hand-written regex. When there is one,
 /// [`add_scope_options`] leaves the whole `target.scope` section out (fail
 /// closed: an importing Burp keeps its own scope rather than taking one
 /// that is missing a rule - a missing exclude widens it, and a missing
-/// include can widen it too, since Burp reads "no includes" as everything)
-/// and [`scope_export_notes`] names each.
+/// include narrows it, since Burp reads "no includes" as nothing in scope)
+/// and [`scope_export_notes`] names each. The internal [`NOTHING`] include
+/// is skipped: it is not a rule the operator wrote.
 fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool)> {
     if scope.advanced_mode() {
         return Vec::new();
@@ -492,7 +500,11 @@ fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool)> {
     scope
         .rules()
         .iter()
-        .filter(|r| r.enabled && burp_prefix_of(r).is_none())
+        .filter(|r| {
+            r.enabled
+                && !(r.include && r.is_regex && r.pattern == NOTHING)
+                && burp_prefix_of(r).is_none()
+        })
         .map(|r| (r.pattern.clone(), r.include))
         .collect()
 }
@@ -712,7 +724,6 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
         // Burp puts nothing in scope without an enabled include. WebProbe's
         // own scope reads "no includes" as everything, so the file's scope
         // gets an include that matches nothing (#751 J2).
-        const NOTHING: &str = "[^\\s\\S]";
         if advanced_mode {
             advanced.push(AdvancedScopeRule {
                 enabled: true,
@@ -1361,6 +1372,21 @@ mod tests {
     }
 
     /// Input that cannot be read must not widen the scope.
+    #[test]
+    fn an_imported_empty_scope_exports_as_an_empty_include_list() {
+        // #768 review: the internal "matches nothing" include is not a rule
+        // the operator wrote; leaving target.scope out on export would keep
+        // the destination's old scope instead of clearing it.
+        let empty = json!({"target": {"scope": {"include": []}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&empty, &mut notes).unwrap();
+        assert!(!scope.in_scope("https://a.test/"));
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        assert_eq!(out["target"]["scope"]["include"], json!([]));
+        assert!(scope_export_notes(&scope).is_empty());
+    }
+
     #[test]
     fn malformed_target_scope_is_refused_not_widened() {
         let mut notes = Vec::new();

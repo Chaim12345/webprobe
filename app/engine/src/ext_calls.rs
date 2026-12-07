@@ -1102,18 +1102,23 @@ pub fn dispatch(
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
             crate::burp_config::add_streaming_options(&mut all, &shared.streaming.lock());
-            {
+            let scope_notes = {
                 let scope = shared.scope.lock();
                 crate::burp_config::add_scope_options(&mut all, &scope);
-                for note in crate::burp_config::scope_export_notes(&scope) {
-                    shared.log(&note);
-                }
-            }
+                crate::burp_config::scope_export_notes(&scope)
+            };
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
                 .unwrap_or_default();
             let chosen = crate::burp_config::select_paths(&all, &paths);
+            // The notes describe target.scope; log them only when the
+            // caller's paths keep that section in the export.
+            if paths.is_empty() || paths.iter().any(|p| p == "target" || p.starts_with("target.")) {
+                for note in scope_notes {
+                    shared.log(&note);
+                }
+            }
             Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
         }
         // The extension imports project options JSON. The HTTP/2 switch,
