@@ -38,6 +38,12 @@
 //!         stored in an opened project are not printed. `--https` sends
 //!         every `--request` file over TLS. --report also writes Burp's
 //!         HTML report or XML issue export, by the file's extension.
+//!         `--collaborator-from-project` (also in proxy mode) uses the
+//!         Collaborator server saved in the --project file. Only use it
+//!         with a project file you trust: a project can name any server,
+//!         and payload hits then go to it. The token for such a server
+//!         comes from `--collaborator-token-env NAME` or
+//!         `--collaborator-token-file PATH`, never from the command line.
 //!
 //! Burp's command line flags (R-15), accepted before or after the
 //! subcommand: --config-file FILE (project options JSON, repeatable,
@@ -781,11 +787,29 @@ fn start_collaborator(
 
 /// The Collaborator server a run uses, its token, and whether it came from
 /// the project file.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct CollabChoice {
     server: String,
     token: String,
     restored: bool,
+}
+
+/// The token never shows in debug output or a failed assertion.
+impl std::fmt::Debug for CollabChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CollabChoice")
+            .field("server", &self.server)
+            .field(
+                "token",
+                &if self.token.is_empty() {
+                    ""
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("restored", &self.restored)
+            .finish()
+    }
 }
 
 /// What `--collaborator-from-project` and the token options say, taken out of
@@ -852,7 +876,7 @@ fn choose_collaborator(
 
 fn egress_note(server: &str) -> String {
     format!(
-        "Collaborator: using the server saved in the project, {server}. Payload hits leave this machine for that server; a public relay is a third party and can see them."
+        "Collaborator: using the server saved in the project, {server}. Payload hits leave this machine for that server; a public relay is a third party and can see them. Only use a project file you trust, since a project can name any server."
     )
 }
 
