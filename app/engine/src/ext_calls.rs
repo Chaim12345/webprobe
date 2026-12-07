@@ -37,6 +37,26 @@ pub enum PayloadError {
     NoGenerator(String),
     #[error("No loaded extension provides the payload processor {0}")]
     NoProcessor(String),
+    /// A processor on a copy position changed the number of payloads (it
+    /// skipped one or added one), which a copy cannot represent.
+    #[error(
+        "The payload processor {name} on position {position} returned {got} payloads for {expected} copied values; a copy of another payload cannot skip or add payloads, so no request was sent"
+    )]
+    CopyProcessorCount {
+        name: String,
+        position: usize,
+        expected: usize,
+        got: usize,
+    },
+    /// A processor was chosen for a copy of a set that is not a plain list.
+    #[error(
+        "The payload processor {name} on position {position} cannot run: it copies position {source_position}, whose payloads come from responses"
+    )]
+    CopyOfRecursive {
+        name: String,
+        position: usize,
+        source_position: usize,
+    },
     /// The extension's own failure (its text).
     #[error("{0}")]
     Extension(String),
@@ -132,7 +152,47 @@ pub fn apply_extension_processors(
                         .map_err(PayloadError::Extension)?;
                 }
             }
-            SetSpec::Copy(_) | SetSpec::Recursive { .. } => {}
+            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
+        }
+    }
+    // Copy-other sets run after their sources, on the sources' processed
+    // lists. The batch is one call per copy position, exactly like a list
+    // (no deduplication), and the whole map is built before any request.
+    for position in 0..specs.len() {
+        let Some(name) = processors.get(position).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let SetSpec::Copy { src, .. } = &specs[position] else {
+            continue;
+        };
+        let src = *src;
+        let ext = exts
+            .iter()
+            .find(|e| {
+                e.ui()
+                    .is_some_and(|u| u.processors.iter().any(|p| p == name))
+            })
+            .ok_or_else(|| PayloadError::NoProcessor(name.clone()))?;
+        let SetSpec::List(source) = &specs[src] else {
+            return Err(PayloadError::CopyOfRecursive {
+                name: name.clone(),
+                position: position + 1,
+                source_position: src + 1,
+            });
+        };
+        let done = ext
+            .process_payloads(name, source, bases.get(position).map_or("", String::as_str))
+            .map_err(PayloadError::Extension)?;
+        if done.len() != source.len() {
+            return Err(PayloadError::CopyProcessorCount {
+                name: name.clone(),
+                position: position + 1,
+                expected: source.len(),
+                got: done.len(),
+            });
+        }
+        if let SetSpec::Copy { processed, .. } = &mut specs[position] {
+            *processed = Some(done);
         }
     }
     Ok(())

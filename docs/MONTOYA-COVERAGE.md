@@ -19,7 +19,7 @@ so WebProbe does not ship it.
 | decoder | full | |
 | extension | full | |
 | http | partial | `RequestOptions.withHttpMode` selects the protocol for that send: `HTTP_1` pins HTTP/1.1, `HTTP_2` offers h2 through ALPN, `HTTP_2_IGNORE_ALPN` forces h2 on its own connection. The other `RequestOptions` are carried to the sender but only some take effect: `withResponseTimeout` is logged and not applied (the sender's own read deadlines govern); `withConnectionId` is accepted and logged, the connection is not pinned (the pooled one is used); `withUpstreamTLSVerification` is logged and has no effect, because upstream TLS verification is always on. The request execution engine is synchronous: `stats()` reports `inFlight` and `pending` as 0, `lifetime().pause/resume/cancel` do nothing, and `queue` and `onComplete` throw as unsupported |
-| intruder | full | generator sees the first position's base value for every position; copy-other and recursive-grep sets are not processed; `sendToIntruder` replaces the current request and ignores the tab name |
+| intruder | full | generator sees the first position's base value for every position; a payload processor on a copy-other set runs once over the source set's payloads (one batched call, no deduplication) and a skipped or added payload is refused before any request is sent; Recursive payload processors are not run (#664); `sendToIntruder` replaces the current request and ignores the tab name |
 | logging | full | |
 | organizer | full | |
 | persistence | full | |

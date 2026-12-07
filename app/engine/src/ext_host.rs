@@ -3289,6 +3289,104 @@ mod tests {
             ],
             "processor appends, and skips the second"
         );
+        // A payload processor on a Copy other payload set runs on the copied
+        // value only: the source keeps its own (here unprocessed) value.
+        let copy_request = format!(
+            "GET /i?q=\u{a7}a\u{a7}&r=\u{a7}b\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        );
+        let copy_template = webprobe_intruder::intruder::Template::parse(&copy_request).unwrap();
+        let copy_sources = |items: &[&str]| {
+            vec![
+                webprobe_intruder::intruder::PayloadSource::SimpleList {
+                    items: items.iter().map(|s| s.to_string()).collect(),
+                },
+                webprobe_intruder::intruder::PayloadSource::CopyOtherPayload { from_position: 1 },
+            ]
+        };
+        let mut specs = webprobe_intruder::intruder::resolve_specs(
+            &copy_template,
+            webprobe_intruder::intruder::AttackType::Pitchfork,
+            &copy_sources(&["x", "y"]),
+        )
+        .unwrap();
+        crate::ext_calls::apply_extension_processors(
+            &shared,
+            &copy_template,
+            &mut specs,
+            &[String::new(), "Stage4 processor".to_string()],
+        )
+        .unwrap();
+        let run = crate::intruder_run::start(
+            shared.clone(),
+            &copy_request,
+            webprobe_intruder::intruder::AttackType::Pitchfork,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            Default::default(),
+        )
+        .unwrap();
+        eventually(|| (!run.is_running()).then_some(()));
+        let mut got: Vec<String> = run
+            .snapshot_rows()
+            .iter()
+            .map(|r| {
+                String::from_utf8_lossy(r.response.as_deref().unwrap_or_default())
+                    .rsplit("\r\n\r\n")
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                "GET /i?q=x&r=x-pb HTTP/1.1",
+                "GET /i?q=y&r=y-pb HTTP/1.1"
+            ],
+            "the copy position is processed (base of position 2), the source is not"
+        );
+        // A processor that skips a copied value is refused before any request.
+        let mut specs = webprobe_intruder::intruder::resolve_specs(
+            &copy_template,
+            webprobe_intruder::intruder::AttackType::Pitchfork,
+            &copy_sources(&["x", "x-2-"]),
+        )
+        .unwrap();
+        let err = crate::ext_calls::apply_extension_processors(
+            &shared,
+            &copy_template,
+            &mut specs,
+            &[String::new(), "Stage4 processor".to_string()],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                crate::ext_calls::PayloadError::CopyProcessorCount {
+                    position: 2,
+                    expected: 2,
+                    got: 1,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(
+            matches!(
+                specs[1],
+                webprobe_intruder::intruder::SetSpec::Copy { processed: None, .. }
+            ),
+            "a refused copy stays unprocessed and no attack is built"
+        );
+        let err = crate::ext_calls::apply_extension_processors(
+            &shared,
+            &copy_template,
+            &mut specs,
+            &[String::new(), "No such processor".to_string()],
+        )
+        .unwrap_err();
+        assert_eq!(err, crate::ext_calls::PayloadError::NoProcessor("No such processor".into()));
         // A session rule invokes the extension's session handling action.
         let mut rule = crate::net::SessionRule::new();
         (rule.action, rule.value, rule.tools) = (
