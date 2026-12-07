@@ -1,0 +1,9 @@
+POST /two HTTP/1.1
+Host: 127.0.0.1:18765
+User-Agent: curl/8.23.0
+Accept: */*
+Content-Length: 8
+Content-Type: application/x-www-form-urlencoded
+Connection: close
+
+x=a1&y=2
