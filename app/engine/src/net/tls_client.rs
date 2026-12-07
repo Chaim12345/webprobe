@@ -5,11 +5,17 @@ use super::*;
 
 /// Client certificate rule for upstream mTLS: presented when `host_pattern`
 /// matches the upstream host (exact name or `*.example.com` wildcard).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ClientCertRule {
     pub host_pattern: String,
     pub cert_pem: String,
     pub key_pem: String,
+    /// The certificate file (or `.p12`/`.pfx` archive) the rule was read
+    /// from; empty when the rule did not come from a file. A project saves
+    /// this path, not the private key (issue #571).
+    pub cert_path: String,
+    /// The separate key file, when there was one.
+    pub key_path: String,
 }
 
 /// Why a client certificate could not be taken from the files named.
@@ -74,6 +80,8 @@ impl ClientCertRule {
                 host_pattern: host.to_string(),
                 cert_pem,
                 key_pem,
+                cert_path: cert_path_trimmed.to_string(),
+                key_path: String::new(),
             });
         }
         let read = |path: &str| {
@@ -95,6 +103,8 @@ impl ClientCertRule {
             host_pattern: host.to_string(),
             cert_pem,
             key_pem,
+            cert_path: cert_path.trim().to_string(),
+            key_path: key_path.trim().to_string(),
         })
     }
 
