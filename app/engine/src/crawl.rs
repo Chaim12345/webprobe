@@ -287,7 +287,7 @@ pub fn crawl_expanding_with(
     // host, with the query kept on the start path (#827 review).
     let (authority, start_path) = match rest.find(['/', '?', '#']) {
         Some(i) => {
-            let tail = rest[i..].split('#').next().unwrap_or(rest[i..]);
+            let tail = rest[i..].split('#').next().unwrap_or_default();
             let path = if tail.starts_with('?') {
                 format!("/{tail}")
             } else if tail.is_empty() {
