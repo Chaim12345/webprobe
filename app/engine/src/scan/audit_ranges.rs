@@ -299,7 +299,7 @@ mod tests {
                 .into_bytes()
                 .into(),
             resp_raw: with_response.then(|| resp.to_vec().into()),
-            status: 200,
+            status: "200".into(),
             ..Default::default()
         }
     }
