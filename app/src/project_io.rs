@@ -944,10 +944,6 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     app.target.map_cache_len = usize::MAX;
 }
 
-/// `--config-file` client certificates go in front of the project's.
-/// The first matching rule wins. Rules already present (a project saved
-/// while they were prepended, or this function running again) are kept
-/// once, in the config-file order.
 /// #698 c: the in-memory client-certificate keys a settings reset would
 /// lose for good (a PKCS#12 archive whose password is never saved, or an
 /// entry that names no file). Take them before the reset, give them back
@@ -974,6 +970,10 @@ pub(crate) fn restore_kept_client_keys(app: &App, kept: Vec<net::ClientCertRule>
     n
 }
 
+/// `--config-file` client certificates go in front of the project's.
+/// The first matching rule wins. Rules already present (a project saved
+/// while they were prepended, or this function running again) are kept
+/// once, in the config-file order.
 pub(crate) fn install_config_client_certs(app: &App) {
     let config = &app.proj.config_client_certs;
     if config.is_empty() {
