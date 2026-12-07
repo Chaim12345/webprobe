@@ -1,0 +1,58 @@
+# UI parity inventory, 12 partial tabs (part of #605, #258)
+
+Prepared on 2026-12-08, the day this PR was opened, against `parity/2026-11-17` at `52ae9b76`. The evidence
+files below are dated 2026-12-07, so they predate this page. Built from the existing
+evidence only: `qa/parity-scores-2026-12-07.md` (GUI-driven scorecard),
+`qa/drive-2026-12-07/README.md` (#674), `qa/burp-comparison-2026-12-07/README.md`
+(#738, Burp driven end to end) and the merge history of `parity/2026-11-17`
+since. No row below was driven fresh by this document; rows that still need a
+live drive on the current head say so in the last column. Logger scored
+**match** and is not listed.
+
+Columns: **Burp public behaviour** is what Burp's published documentation or
+the live Burp run shows. **Driven in WebProbe** names the evidence. **Live Burp**
+says whether the surface was compared against a running Burp (#738), as
+opposed to documentation only. **Open divergence** is what is still different
+on the current head, with the tracking issue where one exists.
+
+| # | Tab | Driven in WebProbe | Live Burp | Open divergence on current head | Needs a fresh drive |
+|--:|---|---|---|---|---|
+| 1 | Dashboard | Task cards, Summary, Audit items, Event log (#674). Merged but not driven: Live crawl view (#816, UI-DB-03) and per-task progress/log/audit items (#588, for #578). The scorecard found the view absent and these details global | No (docs only; #738 scoped Dashboard out) | Task configuration text: the live crawl and live audit lines are fixed strings, and a queued scan shows the placeholder "The scan configuration selected for this task" because `ScanTask` stores no configuration name (`app/src/dash_view.rs` `task_configuration`). Burp shows the chosen configuration per task. The Event log also clips text (reported by the CTO review; no issue linked here). The Task log card still reads the global event list (last eight events of all tasks), so the per-task log is an open divergence, not delivered. | Live crawl view, per-task counters and per-task log on 52ae9b76 |
+| 2 | Target | Site map, contents, Scope add/remove, Issues subtab (#674) | Scope behaviour confirmed from Burp docs; advanced scope fields confirmed in the live run (#605 comment) | Advanced scope control landed (#729, #747). Out-of-scope request handling (drop or intercept by scope) is not on Target: WebProbe has Proxy "Drop all" only. Not re-driven since #729 | Advanced scope table, Paste URL / Load, columns |
+| 3 | Proxy | HTTP history, filters, HTTP and WebSocket intercept, Match and replace end to end (#674, #686), history counts and empty states (#807) | Yes: intercept hold/forward, history (#738) | Proxy settings open the global Settings window, not an in-tab panel (deliberate, `app/src/ui/proxy.rs`). Hop-by-hop headers normalised differently upstream (`Connection`, `Proxy-Connection`) | History hover and tooltips (#807) |
+| 4 | Intruder | All four attack types, seven payload types, Resource pool, Settings, CSV export, attack config save/load (#674, #682, #812), Pitchfork (#819) | Yes: Sniper substitution (#738) | Burp sends one extra unmodified baseline request, WebProbe does not | Auto-pause and Save/Load attack config on the current head |
+| 5 | Repeater | Send cycle, tab groups (#674), connection reuse and options export (#799, #823) | Yes (#738) | None recorded. Not re-driven since the options and connection-reuse merges | Groups menu, options export |
+| 6 | Collaborator | Loopback HTTP and DNS listeners, payload, interaction row (#674) | Partly: #738 ran live Burp and checked payload generation; its comparison records that polling tools exist, not an exercised poll. Remote registration was blocked by sandbox egress | Public/private interactsh registration unverified (#610); private server CA via `WEBPROBE_EXTRA_CA` merged (#815) | Private server path needs a configured server |
+| 7 | Sequencer | Manual load (20 tokens), live capture (11,530 tokens), Stop and live counts (#587, #596) | Yes: capture and entropy (#738) | Burp's statistical suite is deeper (bit-level analysis, more tests). Pause/Resume, Copy and Save tokens, Analyze now: not checked on the current head | Controls row on the capture window |
+| 8 | Decoder | Smart decode, Decode-as, Encode-as Base64, SHA-256 known answer (#674) | Yes: Base64 and SHA-256 (#738) | None recorded | Hash list vs Burp's list (count differs in the notes: about 100 here) |
+| 9 | Comparer | Paste, file Load, Words, Bytes, Characters, HTML export (#674) | Yes: Words (#738) | None to fix. Characters mode is an extra (see Extras) | Bytes view |
+| 10 | Organizer | Collections, rename, Move, Share JSON export, Delete, Highlight, Status menu (#674, #817) | Yes: add and list (#738) | Different model: Burp keeps Organizer separate from the site map (#738 note). Copy to collection not clicked separately | Copy to collection |
+| 11 | Extensions | Installed > Add (Java and process), Details/Output/Errors, six subtabs, Bambda compile-and-preview, BCheck load (#674, #687, #701) | No (Burp docs only; #738 scoped it out) | Suite tabs open in a separate extension-owned window, not embedded. BApp Store is a 3-item local catalogue, not an online store. Both recorded as honest divergences | Open-tab window, Bambda cold compile (#687) |
+| 12 | Discover | Setup checklist live values, Send sample traffic (#674) | No (docs only) | Cards are mostly external-document links; Copy/Export CA certificate not clicked | CA copy and export actions |
+
+## Extras (WebProbe has it, the live Burp run did not)
+
+- Comparer Characters mode. The live Burp run (#605 comment) found no
+  Characters mode; WebProbe has Words, Bytes and Characters. Kept as an extra,
+  not treated as a divergence to remove.
+
+## What the table shows
+
+- The "never driven" list in #605 is closed on the WebProbe side. Many rows
+  still need a fresh drive on the current head (last column), so some surface
+  is unverified as well as divergent.
+- Three divergences are choices, not bugs: Proxy settings window, separate
+  extension window, local BApp catalogue.
+- Two Dashboard divergences are still open on this head: the task
+  configuration text (row 1) and clipping in the Event log.
+- Target out-of-scope request handling is not tracked by an issue I could find.
+- Collaborator remote registration and Discover have no live comparison. #738
+  ran Burp Suite Professional live: remote registration was blocked by sandbox
+  egress and Discover was out of its scope. Polling was not exercised.
+
+## Method and limits
+
+- Driven-vs-not comes from the evidence files named above, read at the base
+  commit. Nothing was built or run to write this page. Live-drive rows will be
+  added when a binary is available.
+- No licence, account or host text in any image referenced here.
