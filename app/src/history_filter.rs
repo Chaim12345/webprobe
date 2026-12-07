@@ -22,7 +22,8 @@ pub enum EmptyState {
         total: usize,
         /// The search box holds text.
         search: bool,
-        /// The display filter is switched on.
+        /// The display filter is on, or a method, status, MIME or in-scope
+        /// restriction is set.
         filter_on: bool,
     },
 }
@@ -317,9 +318,30 @@ impl HistoryFilter {
             Some(EmptyState::Hidden {
                 total,
                 search: !self.text.trim().is_empty(),
-                filter_on: self.enabled,
+                filter_on: self.restricts(),
             })
         }
+    }
+
+    /// Something besides the search can hide rows: the display filter, or
+    /// the method, status, MIME and in-scope restrictions, which apply also
+    /// while the display filter is off.
+    fn restricts(&self) -> bool {
+        self.enabled
+            || self.in_scope_only
+            || [&self.method, &self.status, &self.mime]
+                .iter()
+                .any(|s| !s.trim().is_empty())
+    }
+
+    /// "Show all items": nothing of this filter hides a row afterwards.
+    pub fn show_all(&mut self) {
+        self.text.clear();
+        self.method.clear();
+        self.status.clear();
+        self.mime.clear();
+        self.in_scope_only = false;
+        self.enabled = false;
     }
 
     /// The line over an empty table: what is missing and the way out.
@@ -353,11 +375,12 @@ impl HistoryFilter {
                     if filter_on
                         && ui
                         .button("Show all items")
-                            .on_hover_text("Clear the search and switch the display filter off")
+                            .on_hover_text(
+                                "Clear the search and the method, status, MIME and in-scope restrictions, and switch the display filter off",
+                            )
                             .clicked()
                     {
-                        self.text.clear();
-                        self.enabled = false;
+                        self.show_all();
                     }
                 }
             }
@@ -670,6 +693,23 @@ mod tests {
                 filter_on: false
             })
         );
+        // A method restriction hides rows also with the display filter off,
+        // so "Show all items" is offered and clears it.
+        f.method = "POST".into();
+        f.in_scope_only = true;
+        assert!(matches!(
+            f.empty_state(0, 10),
+            Some(EmptyState::Hidden {
+                filter_on: true,
+                ..
+            })
+        ));
+        f.show_all();
+        assert!(
+            f.text.is_empty() && f.method.is_empty() && !f.in_scope_only && !f.enabled,
+            "nothing of the filter hides a row"
+        );
+        assert!(!f.restricts());
     }
 
     use super::*;
