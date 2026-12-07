@@ -48,15 +48,25 @@ fn pkcs12_file(path: &str) -> bool {
 /// The path as it is saved with the rule: absolute, so that reopening the
 /// project from another directory finds the same file (a project's saved
 /// relative path is not read, see `project::read_saved_pem`). Empty stays
-/// empty; a path that cannot be made absolute is kept as typed.
-fn absolute_path(path: &str) -> String {
+/// empty. A path that is not valid UTF-8 once absolute (the working
+/// directory's name can be any bytes) is refused: saving it with replaced
+/// bytes would name another file.
+fn absolute_path(path: &str) -> Result<String, ClientCertError> {
     let path = path.trim();
     if path.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
+    let unreadable = |why: String| ClientCertError::Unreadable {
+        path: path.to_string(),
+        why,
+    };
     std::path::absolute(path)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| path.to_string())
+        .map_err(|e| unreadable(e.to_string()))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| {
+            unreadable("its absolute path is not valid UTF-8 and cannot be saved".to_string())
+        })
 }
 
 impl ClientCertRule {
@@ -94,7 +104,7 @@ impl ClientCertRule {
                 host_pattern: host.to_string(),
                 cert_pem,
                 key_pem,
-                cert_path: absolute_path(cert_path_trimmed),
+                cert_path: absolute_path(cert_path_trimmed)?,
                 key_path: String::new(),
             });
         }
@@ -117,8 +127,8 @@ impl ClientCertRule {
             host_pattern: host.to_string(),
             cert_pem,
             key_pem,
-            cert_path: absolute_path(cert_path),
-            key_path: absolute_path(key_path),
+            cert_path: absolute_path(cert_path)?,
+            key_path: absolute_path(key_path)?,
         })
     }
 
