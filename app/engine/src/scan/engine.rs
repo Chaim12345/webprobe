@@ -70,7 +70,7 @@ pub fn start_active_scan_collecting(
     let (host, port) = net::split_h_p(&host_header, entry.port);
     let config = crate::scan_config::shared_config(&shared).lock().clone();
     let points: Vec<InsertionPoint> =
-        crate::scan::audit_ranges::restrict_running(&shared, &req, audit_points(&req, &config));
+        crate::scan::audit_ranges::restrict_running(&shared, &entry.req_raw, &req, audit_points(&req, &config));
     if points.is_empty() {
         // Burp still runs its per-request and per-host checks (CORS,
         // path-relative style sheets, OpenAPI discovery) on such requests.
