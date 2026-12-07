@@ -55,10 +55,13 @@ final class Bridge {
     }
 
     static void unloadHandlers() {
+        // Request engine runs end first: an unloading handler that waits for
+        // a paused run would otherwise wait for a worker that waits for a
+        // resume (#713 p).
+        try { stopEngines(); } catch (Throwable t) { Logs.error("stopping request engines failed: " + Logs.trace(t)); }
         for (ExtensionUnloadingHandler h : UNLOADING) {
             try { h.extensionUnloaded(); } catch (Throwable t) { Logs.error("unloading handler failed: " + Logs.trace(t)); }
         }
-        try { stopEngines(); } catch (Throwable t) { Logs.error("stopping request engines failed: " + Logs.trace(t)); }
     }
 
     // ------------------------------------------------------------ accessors
@@ -495,6 +498,14 @@ final class Bridge {
 
         void fireHandlers(List<burp.api.montoya.http.execution.CompletionHandler> hs) {
             if (hs == null) return;
+            // Unloading: no completion callback into an extension that is
+            // being unloaded (#713 b). awaitCompletion still returns.
+            boolean unloading;
+            synchronized (this) { unloading = stopped; }
+            if (unloading) {
+                if (!hs.isEmpty()) Logs.error("request execution ended by unload: " + hs.size() + " completion handler(s) not called");
+                return;
+            }
             Object r = resultObj(this);
             for (burp.api.montoya.http.execution.CompletionHandler h : hs) runHandler(h, r);
         }
@@ -525,7 +536,21 @@ final class Bridge {
          *  interrupted (the JVM is about to exit); its worker records the
          *  result and ends without calling the bridge again. */
         void stop() {
-            synchronized (this) { stopped = true; notifyAll(); }
+            List<burp.api.montoya.http.execution.CompletionHandler> fire;
+            synchronized (this) {
+                // A run that finished by itself is left alone: its completion
+                // handlers may still be on their way, and they run.
+                if (finished) return;
+                // One critical section: a reader never sees stopped without
+                // cancelled (#713 s).
+                stopped = true;
+                cancelled = true;
+                paused = false;
+                sweepLocked();
+                fire = completeLocked();
+                notifyAll();
+            }
+            fireHandlers(fire);
         }
 
         void onComplete(burp.api.montoya.http.execution.CompletionHandler h) {
@@ -662,10 +687,7 @@ final class Bridge {
     static void stopEngines() {
         List<Run> runs;
         synchronized (RUNS) { runs = new ArrayList<>(RUNS); }
-        for (Run r : runs) {
-            r.stop();
-            r.cancel();
-        }
+        for (Run r : runs) r.stop();
     }
 
     static Object requestResult(String label, burp.api.montoya.http.execution.RequestStatus status, HttpRequestResponse rr) {

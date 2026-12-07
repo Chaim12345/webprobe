@@ -2347,6 +2347,18 @@ mod tests {
                 .any(|line| line.contains("request engine regression passed")),
             "request engine checks did not finish: {log:#?}"
         );
+        // #713 p, s, b: unload ends the paused run before the unloading
+        // handler waits for it, and calls no completion handler.
+        assert!(
+            log.iter().any(|line| line
+                .contains("unloading handler saw the run end: cancelled=true dropped=true")),
+            "the unloading handler did not see the run end: {log:#?}"
+        );
+        assert!(
+            !log.iter()
+                .any(|line| line.contains("completion handler ran during unload")),
+            "{log:#?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
