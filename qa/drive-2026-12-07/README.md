@@ -41,7 +41,8 @@ only: no Burp instance was used, so #613's Burp-side re-run is still open.
    request rule exists renders egui's red "Second use of widget ID 763A" and
    the response direction dropdown stops responding; removing the request
    rule restores it. (`26`, `27`)
-2. **Organizer has no Highlight** action on items. (`15`)
+2. ~~Organizer has no Highlight action on items.~~ Superseded: #679 verified
+   Organizer Highlight (nine colours, persistence, Copy). (`15`)
 3. **Bambda cold compile exceeds the 15 s deadline** on first attempt on this
    host; retry succeeds. (`38`)
 4. **Collaborator remote polling unverified**: the gear panel starts
@@ -58,7 +59,8 @@ not-a-bug.)
 
 ## Not covered by this drive
 
-- Burp side of every comparison (see #613 — needs a licensed Burp on this tip).
+- ~~Burp side of every comparison~~ Covered in
+  `qa/burp-comparison-2026-12-07/` (#613, PR #738).
 - Intruder payload types beyond the seven in the dropdown's default list
   (Numbers, Dates, Character blocks, Bit flipper, Username generator, ECB
   shuffler, Copy-other-payload, Collaborator, Extension-generated).
