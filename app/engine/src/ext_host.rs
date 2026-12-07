@@ -1134,11 +1134,21 @@ fn serve_send(
     let send_opts = SendOpts::from_wire(msg);
     let refused = back.clone();
     let accepted = sends.submit(move |expired| {
-        let result = match &link {
+        // A send that panics still answers: the bridge would otherwise wait
+        // its full 120 s. The panic is raised again after the reply so the
+        // pool contains it and tells the user as before (#732 F4).
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &link {
             // The bridge has stopped waiting for this answer: do not send.
             _ if expired => Err("the send waited too long for a free slot and was not sent".into()),
             Some(l) => (l.send)(&svc, &raw, Some(&send_opts)),
             None => Err("this extension host has no HTTP sender".into()),
+        }));
+        let (result, panicked) = match outcome {
+            Ok(result) => (result, None),
+            Err(payload) => (
+                Err("the send failed unexpectedly inside WebProbe and was not completed".to_string()),
+                Some(payload),
+            ),
         };
         let reply = match result {
             Ok(resp) => {
@@ -1147,6 +1157,9 @@ fn serve_send(
             Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),
         };
         let _ = back.send(reply.to_string());
+        if let Some(payload) = panicked {
+            std::panic::resume_unwind(payload);
+        }
     });
     if !accepted {
         let _ = refused.send(
@@ -4564,5 +4577,42 @@ mod hardening_hook_tests {
         ));
         assert_eq!(message, b"message");
         assert_eq!(annotations, before);
+    }
+}
+
+#[cfg(test)]
+mod send_panic_reply_tests {
+    use super::*;
+
+    /// A send that panics still answers the bridge with an error, so the
+    /// extension does not wait out its 120 s, and the pool's slot is free
+    /// for the next send (#732 F4).
+    #[test]
+    fn a_panicking_send_answers_with_an_error() {
+        let pool = crate::ext_send_pool::SendPool::new(
+            crate::ext_send_pool::Limits::default(),
+            |_: &str| {},
+        );
+        let link = Arc::new(HostLink {
+            send: Box::new(|_, _, _| panic!("a send that panics")),
+            event: Box::new(|_, _| {}),
+            call: Box::new(|_, _, _| Err("unused".into())),
+        });
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let msg =
+            serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
+        serve_send(&pool, &msg, Some(link), tx);
+        let reply = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the bridge gets a reply");
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["sid"], 7);
+        assert_eq!(reply["type"], "sent");
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("failed unexpectedly")),
+            "{reply}"
+        );
     }
 }
