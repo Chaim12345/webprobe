@@ -938,10 +938,12 @@ mod resolve_ip_tests {
     /// interleaving, so this stress must pass deterministically.
     ///
     /// Four producers and three rounds keep the pre-fix failure window
-    /// (between the old clone and clear) under near-constant contention:
-    /// measured 2026-12-07, the single-producer version failed on the old
-    /// code in 1 of 3 runs; this version is expected to fail there on
-    /// essentially every run.
+    /// (between the old clone and clear) under near-constant contention.
+    /// Measured 2026-12-07 against the pre-fix drain: the original
+    /// single-producer version failed 2 of 55 runs (Instinct) — real but
+    /// probabilistic; this version failed 20 of 20 runs locally. The
+    /// deterministic guard for the race itself is the handshake test in
+    /// #621; this stays as high-contention stress coverage.
     #[test]
     fn drain_dns_loses_nothing_while_delivering() {
         let _serial = serial();
