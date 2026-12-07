@@ -122,14 +122,23 @@ final class Bridge {
     }
 
     static BurpSuite burpSuite() {
+        // The name is honest. The numbers have Burp's shape, because BApps
+        // gate on them (#627: Sharpener rejected major 1, minor 0, build 0).
+        // They name the Burp release whose Montoya behaviour WebProbe was
+        // measured against (docs/parity/2026-11-22-real-burp: Burp Community
+        // 2026.11.2): major = year, minor = month number, build = patch.
+        // buildNumber is 17 digits, YYYYMMDD + 9 zeros: Sharpener decodes year,
+        // month and patch from it (BurpVersionNumber), and treats any value outside
+        // 10^16..10^17 as version 0. Real Burp internal
+        // number was not measured.
         Version version = Api.obj()
                 .on("name", a -> "WebProbe")
-                .on("major", a -> "1")
-                .on("minor", a -> "0")
-                .on("build", a -> "0")
-                .on("buildNumber", a -> 0L)
+                .on("major", a -> "2026")
+                .on("minor", a -> "11")
+                .on("build", a -> "2")
+                .on("buildNumber", a -> 20261102000000000L)
                 .on("edition", a -> BurpSuiteEdition.COMMUNITY_EDITION)
-                .text("WebProbe 1.0 (Montoya bridge)")
+                .text("WebProbe (Burp 2026.11.2 Montoya API, Community Edition)")
                 .as(Version.class);
         TaskExecutionEngine engine = Api.obj()
                 .on("getState", a -> taskState)
