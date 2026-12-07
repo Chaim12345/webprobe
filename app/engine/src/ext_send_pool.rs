@@ -32,6 +32,9 @@ const IDLE: Duration = Duration::from_secs(30);
 /// A queued send. It is called with `true` when it waited past the limit
 /// and must not send.
 type Job = Box<dyn FnOnce(bool) + Send + 'static>;
+/// Queue entries carry the wire sid, so the bridge can take a queued send
+/// back with `abort` when it stops waiting for the answer (#713 q). Sid 0
+/// marks a job that cannot be aborted (tests, internal sends).
 type Note = Box<dyn Fn(&str) + Send + Sync>;
 
 /// The pool's bounds.
@@ -56,7 +59,7 @@ impl Default for Limits {
 
 #[derive(Default)]
 struct State {
-    queue: VecDeque<(Instant, Job)>,
+    queue: VecDeque<(u64, Instant, Job)>,
     workers: usize,
     idle: usize,
     closed: bool,
@@ -99,13 +102,22 @@ impl SendPool {
     /// Run `job` when a slot is free; it gets `true` when it waited too long
     /// to be sent. False when the pool is closed, the queue is full or no
     /// worker could be started: the job was not and will not be run.
+    /// Test-only: production sends go through [`submit_sid`](Self::submit_sid)
+    /// so the bridge can take them back (#713 q).
+    #[cfg(test)]
     pub fn submit(&self, job: impl FnOnce(bool) + Send + 'static) -> bool {
+        self.submit_sid(0, job)
+    }
+
+    /// Like `submit`, but with the wire sid, so [`abort`](Self::abort) can
+    /// take the send back while it is still queued.
+    pub fn submit_sid(&self, sid: u64, job: impl FnOnce(bool) + Send + 'static) -> bool {
         let inner = &self.0;
         let mut s = inner.lock();
         if s.closed || s.queue.len() >= inner.limits.queued.max(1) {
             return false;
         }
-        s.queue.push_back((Instant::now(), Box::new(job)));
+        s.queue.push_back((sid, Instant::now(), Box::new(job)));
         if s.queue.len() <= s.idle {
             inner.wake.notify_one();
             return true;
@@ -135,6 +147,21 @@ impl SendPool {
         true
     }
 
+    /// Drop a queued send by its wire sid: the bridge stopped waiting for
+    /// the answer and said so (#713 q). True when a queued send was taken
+    /// out. A send already running is not interrupted: the pooled
+    /// connection it sits on has no abort handle, so it runs to its own
+    /// end and its late answer is discarded by the bridge.
+    pub fn abort(&self, sid: u64) -> bool {
+        if sid == 0 {
+            return false;
+        }
+        let mut s = self.0.lock();
+        let before = s.queue.len();
+        s.queue.retain(|(id, _, _)| *id != sid);
+        before != s.queue.len()
+    }
+
     /// Stop: queued jobs are dropped, running ones finish, workers end.
     pub fn close(&self) {
         let mut s = self.0.lock();
@@ -152,7 +179,7 @@ impl SendPool {
 
 fn work(inner: &Inner) {
     loop {
-        let (queued_at, job) = {
+        let (_sid, queued_at, job) = {
             let mut s = inner.lock();
             loop {
                 if let Some(job) = s.queue.pop_front() {
@@ -339,6 +366,47 @@ mod tests {
         // The queue has room again.
         assert!(pool.submit(move |expired| seen_tx.send((9, expired)).unwrap()));
         assert_eq!(seen_rx.recv_timeout(WAIT).unwrap(), (9, false));
+    }
+
+    /// An aborted queued send never runs; a running send is not
+    /// interrupted (#713 q).
+    #[test]
+    fn an_aborted_queued_send_never_runs() {
+        let (_lines, note) = notes();
+        let pool = SendPool::new(
+            Limits {
+                running: 1,
+                queued: 4,
+                ..Limits::default()
+            },
+            note,
+        );
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let (seen_tx, seen_rx) = mpsc::channel::<usize>();
+        assert!(pool.submit_sid(1, move |_| {
+            started_tx.send(()).unwrap();
+            gate_rx.recv().unwrap();
+        }));
+        started_rx.recv_timeout(WAIT).unwrap();
+        let seen = seen_tx.clone();
+        assert!(pool.submit_sid(7, move |_| {
+            seen.send(7).unwrap();
+        }));
+        assert!(pool.abort(7), "the queued send is found");
+        assert!(!pool.abort(7), "already gone");
+        assert!(!pool.abort(1), "running sends are not aborted");
+        assert!(!pool.abort(0), "sid 0 cannot be aborted");
+        gate_tx.send(()).unwrap();
+        assert!(
+            seen_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the aborted send ran"
+        );
+        // The queue works on: the next send runs.
+        assert!(pool.submit_sid(8, move |_| {
+            seen_tx.send(8).unwrap();
+        }));
+        assert_eq!(seen_rx.recv_timeout(WAIT).unwrap(), 8);
     }
 
     /// A closed pool (the extension unloaded) drops what was queued, lets
