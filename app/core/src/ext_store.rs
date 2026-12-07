@@ -366,10 +366,36 @@ mod tests {
 
     #[test]
     fn relative_script_paths_are_made_absolute() {
-        // Tests run in the crate dir; the example lives one level up.
-        let w = absolutize(split_command(
-            "python3 -I ../extensions/examples/marker_reflection.py --x 1",
-        ));
+        // `absolutize` only rewrites relative paths that exist relative to
+        // the process CWD, and tests run from different directories
+        // depending on the harness (crate dir vs workspace root). Build
+        // the relative word from the manifest dir so the example exists
+        // relative to wherever CWD is.
+        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../extensions/examples/marker_reflection.py");
+        let cwd = std::path::Path::new(".").canonicalize().unwrap();
+        let target = target.canonicalize().unwrap();
+        let cwd_parts: Vec<_> = cwd.components().collect();
+        let tgt_parts: Vec<_> = target.components().collect();
+        let common = cwd_parts
+            .iter()
+            .zip(&tgt_parts)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut rel = std::path::PathBuf::new();
+        for _ in common..cwd_parts.len() {
+            rel.push("..");
+        }
+        for part in &tgt_parts[common..] {
+            rel.push(part.as_os_str());
+        }
+        let w = absolutize(vec![
+            "python3".to_string(),
+            "-I".to_string(),
+            rel.to_string_lossy().into_owned(),
+            "--x".to_string(),
+            "1".to_string(),
+        ]);
         assert_eq!(
             &w[..2],
             ["python3", "-I"],
