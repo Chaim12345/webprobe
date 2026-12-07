@@ -4,7 +4,7 @@
 
 What an opened project gives the run: target scope, match and replace rules, session handling rules and macros, upstream proxy settings, scanner settings, streaming and TLS pass-through lists, WebSocket rules, the cookie jar, and its history, issues, site map and WebSocket history. The run adds to those lists. Everything else in the file (Repeater tabs, Organizer, Intruder, layout) is saved back unchanged.
 
-Options on the command line (`--scan-concurrency`, `--speed`, `--config-file`) apply to the run and are not written back into the project, and neither is a client certificate used for the run. The proxy listener is still `--port`, not the project's listeners. Interception settings do not apply: a headless proxy never holds a message. Unfinished scan tasks stay in the file.
+Options on the command line (`--scan-concurrency`, `--speed`, `--config-file`) apply to the run and are not written back into the project, and neither is a client certificate used for the run. The proxy listener is still `--port`, not the project's listeners. A `--config-file` does not carry target scope, simple or advanced: its `target` section is ignored and the run says so ("unsupported section `target` ignored"). Scope comes from the opened project, or from extensions that add to it (#737). Interception settings do not apply: a headless proxy never holds a message. Unfinished scan tasks stay in the file.
 
 `scan` prints only the issues this run found. Issues the opened project already held stay in the file and are not printed.
 

@@ -31,6 +31,11 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     ui.checkbox(&mut advanced, "Use advanced scope control");
     if advanced != was_advanced {
         let mut scope = app.shared.scope.lock();
+        // The mode may have changed since the read above (an extension):
+        // then this click is dropped, as the rule editors drop a stale edit.
+        if scope.advanced_mode() != was_advanced {
+            return;
+        }
         *scope = net::ScopeRules::with_advanced(
             scope.rules().to_vec(),
             scope.advanced_rules().to_vec(),
