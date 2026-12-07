@@ -190,11 +190,11 @@ updated for the #637 merge; the other rows stand until their fixes land:
 
 | BApp (store version) | Loaded | Exercised |
 |---|---|---|
-| Reshaper (28) | yes | loads, UI not exercised/failing: sidecar load line in the Event log, but no Reshaper Swing window or Extensions-tab UI renders in-app (the earlier "Swing UI rendered" PASS was vacuous, #666) |
+| Reshaper (28) | yes | loads; UI via Extensions > Open; exercised: window renders, functions not driven (#607 stays open for a real Reshaper rule run) |
 | Stepper (10) | yes | not automated: send-to reached; the Swing sequence builder is not driven yet |
-| Backslash Powered Scanner (29) | yes | INCONCLUSIVE: 36 probe payloads reach the plant in the harness, but WebProbe's own scanner sends the same payload shapes and reports reflected XSS on the loopback plant - attribution unproven, control run without the jar owed (#625, #706) |
+| Backslash Powered Scanner (29) | yes | INCONCLUSIVE: loads; scan check not run - the no-jar control scan produces identical traffic and findings (36 matching shapes, issues=1 x2 on both), so nothing attributes to the extension (#625, #706) |
 | HTTP Request Smuggler (52) | yes | FAIL: no Extensions flyout in the context menu (#622, a real bridge gap). Post-flyout probe traffic would be INCONCLUSIVE on plant traffic alone - control run without the jar owed (#706) |
 | Param Miner (39) | yes | FAIL: flyout shows only "Route requests..." (#623) |
-| Turbo Intruder (69) | yes | FAIL: no Extensions flyout in the context menu (#624) |
-| WebSocket Turbo Intruder (5) | yes | FAIL: no Extensions flyout in the context menu (#626) - menu check only, NOT a proxy-path measurement: the driver's WS probe bypasses the proxy and counts its own frame, so the WS evidence for #626 is unproven (#666) |
+| Turbo Intruder (69) | yes | PASS in the harness: the default script sends 10 requests after the driver clicks the window's Run button, and the results table fills with 200 responses (X-root capture evidence). The trailing "User Python error" after "done" is triaged: the jar's default script (examples/default.py) queues xrange(10,20) - the 10 requests - then hits open('/usr/share/dict/words') at line 8, which does not exist on the QA box; an environment artifact, not a bridge bug (#624) |
+| WebSocket Turbo Intruder (5) | yes | FAIL: no Extensions flyout in the context menu (#626) - menu check only; the driver seeds its socket THROUGH the proxy and excludes its own tagged frames, so only extension-sent messages can pass (#666) |
 | Sharpener (45) | yes (after #637) | PASS after #637: loads and stays loaded (evidence in `qa/bapps/evidence/2026-12-07-sharpener-637/`); pre-fix it unloaded itself at startup (#627) |
