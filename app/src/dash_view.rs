@@ -140,6 +140,16 @@ pub fn task_sub(card: usize, sub: usize) -> usize {
     if sub < task_tabs(card).len() { sub } else { 0 }
 }
 
+/// What the Live crawl view's rows were built from: they are rebuilt when
+/// any of these changes (new traffic, deleted rows, a replaced project,
+/// new links).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveCrawlStamp {
+    pub history_rows: usize,
+    pub history_last: u64,
+    pub links: usize,
+}
+
 /// One location the live passive crawl found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveCrawlRow {

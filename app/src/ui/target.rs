@@ -821,15 +821,39 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
 /// locations the live passive crawl found in proxied responses, and which
 /// of them have been requested since.
 fn live_crawl_view(app: &mut App, ui: &mut Ui) {
-    let links = app.shared.crawl.links.lock().clone();
-    let requested: std::collections::HashSet<(String, String)> =
-        app.shared.history.with_rows(|h| {
-            h.iter()
-                .map(|e| (history_host(e), e.path.clone()))
-                .filter(|key| links.contains(key))
-                .collect()
-        });
-    let rows = crate::dash_view::live_crawl_rows(&links, &requested);
+    // The rows are rebuilt only when the history or the links changed: a
+    // frame does not walk the history (and hold its lock) for nothing.
+    type Cache = (
+        crate::dash_view::LiveCrawlStamp,
+        std::sync::Arc<Vec<crate::dash_view::LiveCrawlRow>>,
+    );
+    let cache_id = egui::Id::unique("dash_live_crawl_rows");
+    let stamp = crate::dash_view::LiveCrawlStamp {
+        history_rows: app.shared.history.len(),
+        history_last: app.shared.history.max_id(),
+        links: app.shared.crawl.links.lock().len(),
+    };
+    let cached: Option<Cache> = ui.data_mut(|d| d.get_temp(cache_id));
+    let rows = match cached {
+        Some((at, rows)) if at == stamp => rows,
+        _ => {
+            let links = app.shared.crawl.links.lock().clone();
+            // No links: nothing to look up in the history.
+            let requested: std::collections::HashSet<(String, String)> = if links.is_empty() {
+                Default::default()
+            } else {
+                app.shared.history.with_rows(|h| {
+                    h.iter()
+                        .map(|e| (history_host(e), e.path.clone()))
+                        .filter(|key| links.contains(key))
+                        .collect()
+                })
+            };
+            let rows = std::sync::Arc::new(crate::dash_view::live_crawl_rows(&links, &requested));
+            ui.data_mut(|d| d.insert_temp::<Cache>(cache_id, (stamp, rows.clone())));
+            rows
+        }
+    };
     let capturing = app.shared.crawl.capture.load(Ordering::SeqCst);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
