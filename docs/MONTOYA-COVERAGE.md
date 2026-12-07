@@ -23,7 +23,7 @@ so WebProbe does not ship it.
 | logging | full | |
 | organizer | full | |
 | persistence | full | |
-| project | partial | `name` is fixed and `id` is new for each session: the sidecar is not told which project is open |
+| project | full | `name` is the open project file's name without its extension ("WebProbe project" when no file is open or it is the temporary recovery project); `id` is a UUID derived from the file's path: stable while the file stays where it is, different for a moved or copied file, and not stored in the project file |
 | proxy | full | a message an extension sends over a proxied WebSocket is written as given and listed in WebSockets history; it is not shown to message handlers or the intercept |
 | repeater | full | |
 | scanner | partial | `bChecks().importBCheck(script, loadAnyway)` accepts `loadAnyway` and ignores it on purpose (#561); `bChecks`; `startAudit` queues each added request as an active-scan task under WebProbe's own scan settings (the built-in configuration and the ranges of `addRequest(request, ranges)` are ignored; request count is audited items; error and insertion-point counts are 0); `startCrawl` crawls without auditing (its requests are sent and logged as the Scanner's), reports items found as its request count, never reports errors, and `delete` forgets the task: a running crawl finishes the seed URL it is on and does not start the next; `generateReport` writes the issues it is given without their requests and responses; an audit issue handler hears of a new issue within about a second (the issue list is polled) |

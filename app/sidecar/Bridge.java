@@ -90,9 +90,15 @@ final class Bridge {
                 .on("ai", a -> Api.obj().on("isEnabled", x -> false).as(burp.api.montoya.ai.Ai.class))
                 .on("scanner", a -> { Api.Obj o = Api.obj(); Engine.scannerApi(o); return o.as(burp.api.montoya.scanner.Scanner.class); })
                 .on("utilities", a -> Utils.utilities())
-                // WebProbe does not tell the sidecar which project is open:
-                // the name is fixed and the id is new for each session.
-                .on("project", a -> Api.obj().on("name", x -> "WebProbe project").on("id", x -> PROJECT_ID).text("WebProbe project").as(burp.api.montoya.project.Project.class))
+                // The open project's name and id come from WebProbe on every
+                // call (the project can change while an extension runs). If
+                // WebProbe cannot answer, fall back to a fixed name and the
+                // per-session id this sidecar always had.
+                .on("project", a -> Api.obj()
+                        .on("name", x -> projectField("name", "WebProbe project"))
+                        .on("id", x -> projectField("id", PROJECT_ID))
+                        .text("WebProbe project")
+                        .as(burp.api.montoya.project.Project.class))
                 .text("WebProbe MontoyaApi")
                 .as(MontoyaApi.class);
     }
@@ -117,6 +123,17 @@ final class Bridge {
                 })
                 .on("registerUnloadingHandler", a -> register(UNLOADING, (ExtensionUnloadingHandler) a[0]))
                 .as(Extension.class);
+    }
+
+    /** One field of WebProbe's `project.info` answer, or `fallback`. */
+    private static String projectField(String key, String fallback) {
+        try {
+            Object r = Wire.call("project.info", "{}");
+            if (r instanceof java.util.Map<?, ?> m && m.get(key) instanceof String s && !s.isEmpty()) return s;
+        } catch (RuntimeException e) {
+            // an older or absent host: use the fallback
+        }
+        return fallback;
     }
 
     static BurpSuite burpSuite() {
