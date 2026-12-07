@@ -1,0 +1,176 @@
+{
+ "rows_vulnerable": 324,
+ "rows_safe": 329,
+ "rows_vulnerable_get_seeded": 270,
+ "burp": {
+  "found": 78,
+  "false_positive": 3,
+  "issues": 402,
+  "metrics": {
+   "current_url": "",
+   "crawl_requests_made": 1997,
+   "crawl_network_errors": 0,
+   "crawl_unique_locations_visited": 613,
+   "crawl_requests_queued": 0,
+   "audit_queue_items_completed": 637,
+   "audit_queue_items_waiting": 0,
+   "audit_requests_made": 117470,
+   "audit_network_errors": 9,
+   "issue_events": 440,
+   "crawl_and_audit_caption": "Scanning",
+   "crawl_and_audit_progress": 100,
+   "total_elapsed_time": 3764,
+   "login_count": 0,
+   "login_skipped_count": 0
+  }
+ },
+ "webprobe": {
+  "found": 80,
+  "false_positive": 3,
+  "issues": 389
+ },
+ "burp_only": [
+  [
+   "/comment",
+   "Input returned in response (stored)"
+  ],
+  [
+   "/frag/comments",
+   "Cross-site scripting (stored)"
+  ],
+  [
+   "/frag/img",
+   "Cross-site scripting (reflected)"
+  ],
+  [
+   "/ij/xss/decode/url",
+   "Cross-site scripting (reflected)"
+  ],
+  [
+   "/nt/static/jquery-1.6.1.js",
+   "Vulnerable JavaScript dependency"
+  ],
+  [
+   "/nullbyte/comments",
+   "Cross-site scripting (stored)"
+  ],
+  [
+   "/ping",
+   "OS command injection"
+  ],
+  [
+   "/rf/backup/notes.txt",
+   "Backup file"
+  ],
+  [
+   "/st/bookmark",
+   "Link manipulation (stored)"
+  ],
+  [
+   "/st/feedback",
+   "Input returned in response (stored)"
+  ],
+  [
+   "/st/form",
+   "Form action hijacking (stored)"
+  ],
+  [
+   "/st/note",
+   "Cross-site scripting (stored)"
+  ],
+  [
+   "/st/widget",
+   "Client-side HTTP parameter pollution (stored)"
+  ]
+ ],
+ "webprobe_only": [
+  [
+   "/crlf/r/home",
+   "HTTP response header injection"
+  ],
+  [
+   "/dm/docdomain",
+   "Document domain manipulation (DOM-based)"
+  ],
+  [
+   "/dm/dos",
+   "Denial of service (DOM-based)"
+  ],
+  [
+   "/dm/json",
+   "Client-side JSON injection (DOM-based)"
+  ],
+  [
+   "/dm/link",
+   "Link manipulation (DOM-based)"
+  ],
+  [
+   "/dm/proto",
+   "Client-side prototype pollution"
+  ],
+  [
+   "/dm/webmsg",
+   "HTML5 web message manipulation (DOM-based)"
+  ],
+  [
+   "/dm/websocket",
+   "WebSocket URL poisoning (DOM-based)"
+  ],
+  [
+   "/dm/xpath",
+   "Client-side XPath injection (DOM-based)"
+  ],
+  [
+   "/dom/cookie",
+   "Cookie manipulation (DOM-based)"
+  ],
+  [
+   "/dom/eval",
+   "JavaScript injection (DOM-based)"
+  ],
+  [
+   "/dom/innerhtml",
+   "Cross-site scripting (DOM-based)"
+  ],
+  [
+   "/dom/storage",
+   "HTML5 storage manipulation (DOM-based)"
+  ],
+  [
+   "/fn/reflect/checkout",
+   "Form action hijacking (reflected)"
+  ],
+  [
+   "/fn/reflect/theme",
+   "CSS injection (reflected)"
+  ]
+ ],
+ "burp_false_positives": [
+  [
+   "/ij/net/ping",
+   "SQL injection"
+  ],
+  [
+   "/safe/frag/img/inert",
+   "Cross-site scripting (reflected)"
+  ],
+  [
+   "/wsip/safe/echo-headers",
+   "Spoofable client IP address"
+  ]
+ ],
+ "webprobe_false_positives": [
+  [
+   "/dm/safe/domdata",
+   "DOM data manipulation (DOM-based)"
+  ],
+  [
+   "/ij/net/ping",
+   "SQL injection"
+  ],
+  [
+   "/wsip/safe/echo-headers",
+   "Spoofable client IP address"
+  ]
+ ]
+}
