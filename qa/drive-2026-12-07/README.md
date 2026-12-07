@@ -30,7 +30,7 @@ only: no Burp instance was used, so #613's Burp-side re-run is still open.
 | Collaborator DNS listener / polling | **Not driven.** Landing page and polling UI open, but the server is "not configured" and Poll now is a no-op in this environment. | `36`, `37` |
 | Sequencer Manual load | **Driven.** 20 tokens loaded from file and analyzed (pooled entropy 3.9901 bits/byte, chi-square; UI notes bit-level needs ≥100 tokens). Live capture panel opened but not executed with live tokens. | `17`, `18` |
 | Decoder Encode-as and Hash | **Driven.** `hello world` → Base64 `aGVsbG8gd29ybGQ=`; SHA-256 matches the known digest of `hello world`. Hash menu exposes ~100 algorithms. | `10`, `09` |
-| Comparer Bytes / Characters / Paste / Load | **Driven.** Paste from clipboard; file Load (content appended to **both** lists — differs from Burp's selected-list load); Words (3 diffs), Bytes hex (9 diffs) and Character (9 diffs) windows; HTML export written. | `19`–`23`, `29`, `22b` |
+| Comparer Bytes / Characters / Paste / Load | **Driven.** Paste from clipboard; file Load (single shared item list shown in both panels, matching Burp's model); Words (3 diffs), Bytes hex (9 diffs) and Character (9 diffs) windows; HTML export written. | `19`–`23`, `29`, `22b` |
 | Organizer collections / Move / Copy / Highlight / Delete / Export | New collection + rename **driven**; Move to collection **driven** end to end; Share = JSON export to clipboard **verified** (request+response in clipboard); Delete item **driven**. Copy to collection is in the same submenu but was not clicked separately. **Highlight does not exist** in the item context menu (Move/Copy only) — gap vs Burp. | `12`–`16`, `31`/`31b`, `32` |
 | Bambda compile-and-preview | **Driven.** New filter (template code), trust checkbox gate, Compile and preview: first attempt hit the 15 s "Bambda deadline exceeded" on this cold host; retry succeeded — 6 recent exchanges evaluated, all `false` (correct: filter is status ≥ 400, history is all 200). Preview only, per UI text. | `38` |
 | BCheck loading | **Driven.** Shipped fixture `app/engine/tests/fixtures/bchecks/passive.bcheck` loads and is listed by name. A hand-written fixture with wrong cookbook syntax was rejected with the parse error in the Event log. Loaded-check execution inside an audit was not separately verified. | `39` |
@@ -41,13 +41,17 @@ only: no Burp instance was used, so #613's Burp-side re-run is still open.
    request rule exists renders egui's red "Second use of widget ID 763A" and
    the response direction dropdown stops responding; removing the request
    rule restores it. (`26`, `27`)
-2. **Comparer Load appends to both item lists**, where Burp loads into the
-   selected list. (`29`)
-3. **Organizer has no Highlight** action on items. (`15`)
-4. **Bambda cold compile exceeds the 15 s deadline** on first attempt on this
+2. **Organizer has no Highlight** action on items. (`15`)
+3. **Bambda cold compile exceeds the 15 s deadline** on first attempt on this
    host; retry succeeds. (`38`)
-5. **Collaborator is unusable without a configured server**: no way to stand
+4. **Collaborator is unusable without a configured server**: no way to stand
    up a local listener from this UI state. (`37`)
+
+(Correction, post-drive review: Comparer Load was initially recorded here as
+diverging by appending to both lists; on inspection both panels render the
+one shared item list — Burp's model, verified against live Burp 52685 in
+`app/src/ui/views.rs` — so that behavior is correct. Issue #676 closed as
+not-a-bug.)
 
 ## Not covered by this drive
 
