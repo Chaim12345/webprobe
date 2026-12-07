@@ -2800,7 +2800,10 @@ mod tests {
             started.elapsed()
         );
         eventually(|| logged("hotkey ran").then_some(()));
-        assert!(!logged("scope end 1"), "the hotkey ran while the handler slept");
+        assert!(
+            !logged("scope end 1"),
+            "the hotkey ran while the handler slept"
+        );
         // The nine changes made one more call; nothing else follows.
         eventually(|| logged("scope end 2").then_some(()));
         std::thread::sleep(std::time::Duration::from_millis(500));
