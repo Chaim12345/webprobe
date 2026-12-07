@@ -167,6 +167,18 @@ pub struct SequencerState {
     pub load_path: String,
     pub live_buf: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
     pub live_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Live-capture counters (requests made, transport errors) shared
+    /// with the capture thread; the Live capture view reads them each
+    /// frame while a capture runs (#577).
+    pub live_counts: Option<
+        Arc<(
+            std::sync::atomic::AtomicUsize,
+            std::sync::atomic::AtomicUsize,
+        )>,
+    >,
+    /// Outcome the capture thread leaves when it exits (auto-stop reason
+    /// or final token count); drained into `status` by the view (#577).
+    pub live_outcome: Option<Arc<Mutex<Option<String>>>>,
     pub mode: usize,
     pub ignore_abnormal: bool,
     /// Live capture: stop after this many tokens; re-analyse as they arrive.
@@ -196,6 +208,8 @@ impl Default for SequencerState {
             load_path: String::new(),
             live_buf: None,
             live_stop: None,
+            live_counts: None,
+            live_outcome: None,
             mode: 0,
             ignore_abnormal: true,
             capture_limit: 20_000,
