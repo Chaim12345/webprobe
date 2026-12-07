@@ -3548,10 +3548,16 @@ mod tests {
             seen.push((p.to_string(), at));
             Ok(p.to_uppercase())
         };
-        let first = walk.next_attack_with(&template, &mut upper).unwrap().unwrap();
+        let first = walk
+            .next_attack_with(&template, &mut upper)
+            .unwrap()
+            .unwrap();
         assert_eq!(first.payloads, vec![Some("I0".to_string()), None]);
         walk.feed(&[Some("t1".into())]);
-        let second = walk.next_attack_with(&template, &mut upper).unwrap().unwrap();
+        let second = walk
+            .next_attack_with(&template, &mut upper)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             second.payloads,
             vec![Some("T1".to_string()), None],
@@ -3560,7 +3566,10 @@ mod tests {
         // The duplicate check compares the raw extracted value, so a
         // processor that changes the payload does not hide a repeat.
         walk.feed(&[Some("t1".into())]);
-        let third = walk.next_attack_with(&template, &mut upper).unwrap().unwrap();
+        let third = walk
+            .next_attack_with(&template, &mut upper)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             third.payloads,
             vec![None, Some("I0".to_string())],

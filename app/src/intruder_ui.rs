@@ -595,13 +595,11 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         webprobe_core::ext_calls::apply_extension_processors(
             &shared, &template, &mut specs, &procs,
         )?;
-        let recursive = webprobe_core::ext_calls::recursive_processor(
-            &shared, &template, &specs, &procs,
-        )?;
-        let state = run::start_with_processor(
-            shared, &request, kind, specs, target, settings, recursive,
-        )
-        .map_err(|e| e.to_string())?;
+        let recursive =
+            webprobe_core::ext_calls::recursive_processor(&shared, &template, &specs, &procs)?;
+        let state =
+            run::start_with_processor(shared, &request, kind, specs, target, settings, recursive)
+                .map_err(|e| e.to_string())?;
         Ok((state, fetched))
     };
     // Extension calls and Collaborator minting can both wait on a slow
