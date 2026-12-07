@@ -3,7 +3,8 @@
 `verify.py` drives the desktop app on the QA display (Xvfb `:97`) with
 unmodified, SHA-256-pinned store jars against two planted servers from
 `planted_server.py` (HTTP `127.0.0.1:17668`, WebSocket echo `17669`). Each
-BApp has a fixed pass criterion anchored on a positive signal. See
+Pass criteria are fixed per BApp; some are still
+negative-only or traffic-only (tracked in #666). See
 `evidence/` for the captured runs and `docs/MONTOYA-COVERAGE.md` for the
 per-BApp status.
 
