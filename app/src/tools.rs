@@ -866,7 +866,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     ) {
                         cfg.tree.as_object_mut().map(|m| m.remove("proxy"));
                         let refs = [&cfg];
-                        notes.extend(webprobe_core::scan_library::not_applied(&refs));
+                        notes.extend(webprobe_core::scan_library::not_applied_options_import(&refs));
                         let slot = webprobe_core::scan_config::shared_config(&app.shared);
                         let base = slot.lock().clone();
                         let applied = webprobe_core::scan_library::apply(

@@ -1202,6 +1202,26 @@ mod tests {
 
     /// Input that cannot be read must not widen the scope.
     #[test]
+    fn an_unreadable_scope_rule_gets_its_own_note() {
+        // #855 review: the import drops the generic not-applied line for
+        // target.scope, so the precise note must always be there.
+        let mixed = json!({"target": {"scope": {"advanced_mode": true, "include": [
+            {"enabled": true, "host": 7}, {"enabled": true, "host": "^a\\.test$"}]}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&mixed, &mut notes).unwrap();
+        assert!(
+            scope.in_scope("https://a.test/"),
+            "the readable rule is kept"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("target.scope.include[0]") && n.contains("ignored")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
     fn malformed_target_scope_is_refused_not_widened() {
         let mut notes = Vec::new();
         let bad_mode = json!({"target": {"scope": {"advanced_mode": "yes", "include": []}}});

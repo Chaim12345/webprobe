@@ -1027,7 +1027,7 @@ fn main() {
     }
     if !scan_configs.is_empty() {
         let refs: Vec<&webprobe_core::scan_library::LibraryConfig> = scan_configs.iter().collect();
-        for line in webprobe_core::scan_library::not_applied(&refs) {
+        for line in webprobe_core::scan_library::not_applied_options_import(&refs) {
             eprintln!("not applied by WebProbe: {line}");
         }
         let slot = scan_config::shared_config(&shared);
