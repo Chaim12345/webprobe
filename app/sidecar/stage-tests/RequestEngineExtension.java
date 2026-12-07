@@ -209,10 +209,13 @@ public class RequestEngineExtension implements BurpExtension {
         // 4. Cancel: no new send starts; those on the wire finish.
         RequestExecutionEngine ce = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("cancel").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
-        for (int i = 0; i < 6; i++) ce.queue(req(svc, 400, "c" + i), "C" + i);
+        //    The two sends are held on gates, so "on the wire" does not
+        //    depend on how fast the workers start (#713 c).
+        for (int i = 0; i < 6; i++) ce.queue(reqGate(svc, "c" + i), "C" + i);
         RequestExecution cexec = ce.sendAll();
-        Thread.sleep(120);
+        check(until(() -> hits("c0") + hits("c1") == 2), "cancel test: two sends reached the server");
         cexec.lifetime().cancel();
+        for (int i = 0; i < 6; i++) release("c" + i);
         RequestExecutionResult cancelled = cexec.lifetime().awaitCompletion();
         check(cancelled.cancelled(), "cancelled flag");
         check(count(cancelled, RequestStatus.RESPONDED) == 2 && count(cancelled, RequestStatus.DROPPED) == 4,
@@ -224,11 +227,25 @@ public class RequestEngineExtension implements BurpExtension {
         check(hits == 2, "no send started after cancel, server saw " + hits);
 
         // 5. sendAll(Duration): sends started before the deadline finish,
-        //    the rest are TIMED_OUT. Two workers, 300 ms each, 450 ms deadline.
+        //    the rest are TIMED_OUT. Two workers; the sends are held on
+        //    gates, so the split does not depend on send timing (#713 c):
+        //    two finish, two more start before the 1.5 s deadline and are
+        //    held past it, and the last two never start.
         RequestExecutionEngine de = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("deadline").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
-        for (int i = 0; i < 6; i++) de.queue(req(svc, 300, "d" + i), "D" + i);
-        RequestExecutionResult dres = de.sendAll(Duration.ofMillis(450)).lifetime().awaitCompletion();
+        for (int i = 0; i < 6; i++) de.queue(reqGate(svc, "d" + i), "D" + i);
+        long dStart = System.nanoTime();
+        RequestExecution dexec = de.sendAll(Duration.ofMillis(1500));
+        check(until(() -> hits("d0") + hits("d1") == 2), "deadline test: first two sends on the wire");
+        release("d0");
+        release("d1");
+        check(until(() -> hits("d2") + hits("d3") == 2), "deadline test: next two sends on the wire");
+        check(System.nanoTime() - dStart < 1_500_000_000L, "deadline test: four sends started before the deadline");
+        long dWait = 1_700_000_000L - (System.nanoTime() - dStart);
+        if (dWait > 0) Thread.sleep(dWait / 1_000_000L + 1);
+        release("d2");
+        release("d3");
+        RequestExecutionResult dres = dexec.lifetime().awaitCompletion();
         check(count(dres, RequestStatus.RESPONDED) == 4 && count(dres, RequestStatus.TIMED_OUT) == 2,
                 "deadline: " + count(dres, RequestStatus.RESPONDED) + " responded, " + count(dres, RequestStatus.TIMED_OUT) + " timed out");
 
@@ -236,13 +253,22 @@ public class RequestEngineExtension implements BurpExtension {
         //    ends at it, with its unstarted requests TIMED_OUT.
         RequestExecutionEngine we = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("paused-deadline").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
-        for (int i = 0; i < 4; i++) we.queue(req(svc, 50, "w" + i), "W" + i);
-        RequestExecution wexec = we.sendAll(Duration.ofMillis(300));
+        //    Two sends are on the wire before the pause (#713 n), so the
+        //    split is exact: those two answer, the other two time out.
+        for (int i = 0; i < 4; i++) we.queue(reqGate(svc, "w" + i), "W" + i);
+        long wStart = System.nanoTime();
+        RequestExecution wexec = we.sendAll(Duration.ofMillis(1000));
+        check(until(() -> hits("w0") + hits("w1") == 2), "paused-deadline test: two sends on the wire");
         wexec.lifetime().pause();
-        Thread.sleep(700);
-        check(wexec.lifetime().finished(), "a paused execution ends at its deadline");
+        release("w0");
+        release("w1");
+        check(until(() -> wexec.lifetime().finished()), "a paused execution ends at its deadline");
+        check(System.nanoTime() - wStart >= 1_000_000_000L, "not before the deadline");
+        check(hits("w2") + hits("w3") == 0, "nothing was sent while paused");
         RequestExecutionResult wres = wexec.lifetime().awaitCompletion();
-        check(count(wres, RequestStatus.TIMED_OUT) >= 2, "unstarted requests timed out: " + count(wres, RequestStatus.TIMED_OUT));
+        check(count(wres, RequestStatus.RESPONDED) == 2 && count(wres, RequestStatus.TIMED_OUT) == 2,
+                "the two sends on the wire answered, the two unstarted timed out: "
+                        + count(wres, RequestStatus.RESPONDED) + "/" + count(wres, RequestStatus.TIMED_OUT));
 
         // 7. onComplete runs once per handler, also when it races
         //    awaitCompletion, also when registered after the end, and a
