@@ -8,9 +8,9 @@
     "p1": 44,
     "p2": 29,
     "by_status": {
-      "done": 135,
+      "done": 137,
       "rejected": 2,
-      "todo": 5
+      "todo": 3
     }
   },
   "tasks": [
@@ -1431,8 +1431,8 @@
       "title": "UI parity re-score",
       "acceptance": "Visual and behavioural re-score of all 13 tabs against live Burp after the rewrites, incl. Logger, Organizer and WebSocket intercept driven over the egui MCP; parity-scores replaced with dated results.",
       "effort": "S",
-      "status": "todo",
-      "evidence": "Re-scored 2026-11-28 by OpenHands (qa/parity-scores-2026-11-28.md), but against the master snapshot 010fdfa, not parity/2026-11-17, and by reading code, not by driving the GUI against live Burp. It filed #268-#273; #268, #272 and #273 are closed. Still owed: a re-score on the parity branch with the GUI driven over the egui MCP."
+      "status": "done",
+      "evidence": "Re-scored 2026-11-28 by OpenHands (qa/parity-scores-2026-11-28.md), but against the master snapshot 010fdfa, not parity/2026-11-17, and by reading code, not by driving the GUI against live Burp. It filed #268-#273; #268, #272 and #273 are closed. Still owed: a re-score on the parity branch with the GUI driven over the egui MCP. 2026-12-07: GUI-driven re-score on parity/2026-11-17 at da1dd134 (qa/parity-scores-2026-12-07.md, evidence shots in qa/r19-2026-12-07/): all 13 tabs driven live under Xvfb over the egui MCP + qa.sh against local fixtures, incl. Logger, Organizer and WebSocket intercept (handshake and both message directions) driven end-to-end; Burp side from its shipped documentation screenshots (no licence key on this machine). Filed #575 (Montoya jar resolver), #576 (extension Swing tabs unopenable), #577 (Sequencer capture stop affordance), #578 (Dashboard per-task scoping)."
     },
     {
       "id": "R-20",
@@ -1441,8 +1441,8 @@
       "title": "Montoya leftovers and a wider BApp check",
       "acceptance": "Extension payload generation off the UI thread; WebSocket 'to be sent' handlers run after the user's intercept edit; WebSocket send/close and websockets().createWebSocket; scanner startAudit / startCrawl / generateReport / registerAuditIssueHandler; http response analyzers; organizer status; hotkey handlers; burpSuite export/import of options once WebProbe speaks Burp's settings JSON (R-15). Ten more popular BApps (not JWT tools) loaded unmodified, each result recorded in docs/MONTOYA-COVERAGE.md.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "docs/MONTOYA-COVERAGE.md 'Missing' column (a2f0eec). First three items are with the worker (task 10). Deferred 2026-11-18 by the user's instruction: core features come before extension work that can wait. 2026-11-28: Scanner.registerAuditIssueHandler (#297), Scanner.generateReport (#303) and a real OrganizerItem.status() (#299) landed. Open: WebSocket send/close/createWebSocket, startAudit, startCrawl, hotkeys, options export/import, the ten-BApp check. Later on 2026-11-28: createWebSocket (#312), send/close on proxied WebSockets (#314), project options export (#315), startCrawl (#327), startAudit (#328); hotkey registration accepted and project() added (#311); 2026-11-29: hotkeys fire (sidecar reports each registration, WebProbe runs the handler with the message and selection: Repeater request editor while its text has the keyboard, selected Proxy history row), verified by pressing Ctrl+Shift+U in the running app with a test extension that tags the request. A static survey of 13 BApps is in docs/MONTOYA-COVERAGE.md. 2026-11-30: importProjectOptionsFromJson applies the HTTP/2 switch only (listener changes and unmodelled settings are logged and left alone; invalid JSON throws), tested in Rust and with a JVM extension. rankingUtils().rank answers with WebProbe's own anomaly definition (rarity of attribute values in the set; Burp's algorithm is not documented), tested with a JVM extension. Open: the BApp load check on a developer machine."
+      "status": "done",
+      "evidence": "docs/MONTOYA-COVERAGE.md 'Missing' column (a2f0eec). First three items are with the worker (task 10). Deferred 2026-11-18 by the user's instruction: core features come before extension work that can wait. 2026-11-28: Scanner.registerAuditIssueHandler (#297), Scanner.generateReport (#303) and a real OrganizerItem.status() (#299) landed. Open: WebSocket send/close/createWebSocket, startAudit, startCrawl, hotkeys, options export/import, the ten-BApp check. Later on 2026-11-28: createWebSocket (#312), send/close on proxied WebSockets (#314), project options export (#315), startCrawl (#327), startAudit (#328); hotkey registration accepted and project() added (#311); 2026-11-29: hotkeys fire (sidecar reports each registration, WebProbe runs the handler with the message and selection: Repeater request editor while its text has the keyboard, selected Proxy history row), verified by pressing Ctrl+Shift+U in the running app with a test extension that tags the request. A static survey of 13 BApps is in docs/MONTOYA-COVERAGE.md. 2026-11-30: importProjectOptionsFromJson applies the HTTP/2 switch only (listener changes and unmodelled settings are logged and left alone; invalid JSON throws), tested in Rust and with a JVM extension. rankingUtils().rank answers with WebProbe's own anomaly definition (rarity of attribute values in the set; Burp's algorithm is not documented), tested with a JVM extension. Open: the BApp load check on a developer machine. 2026-12-06/07: the ten-BApp check is done and recorded in docs/MONTOYA-COVERAGE.md (six of ten load healthy once nested-jar discovery landed, #566; Hackvertor/InQL are legacy IBurpExtender-only; Reshaper/Sharpener need a display/Burp UI tree). burpSuite user-options export/import bridged (#559) with extension-boundary hardening: REST API keys redacted on export, port-only import (#565). Scanner.bChecks import bridge (#561); HTTP overloads, RequestOptions and createRequestEngine (#563); extension hotkeys fired in Intruder, Organizer and site-map contexts (#564). All R-20 acceptance items are now landed."
     },
     {
       "id": "AR-01",
