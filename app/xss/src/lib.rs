@@ -283,7 +283,15 @@ pub fn xss_templates(context: u8) -> Vec<XssTemplate> {
             xt("{M}`><img src=a onerror={P}>{M2}", "`><img"),
             xt("{M}` a=b{M2}", "` a=b"),
         ],
-        7 => vec![xt("{M}><script>{P}</script>{M2}", "><script>")],
+        // burp.Zszd for an unquoted value: break out of the tag (Zw2t ">"),
+        // else add an attribute (Zc1c: " a=b" first, then, through Zpzu(32),
+        // an event handler after a space). Build 52685 sent
+        // `x onload=alert(1) y` for an `<img src=VALUE ...>`; which handler
+        // name Burp picks for other tags was not traced.
+        7 => vec![
+            xt("{M}><script>{P}</script>{M2}", "><script>"),
+            xt("{M} onload={P} {M2}", " onload="),
+        ],
         8..=11 => vec![xt("javascript:{P}//{M}", "javascript:")],
         12 => vec![xt("{M}\" onclick={P} x=\"{M2}", "\" onclick=")],
         13 => vec![xt("{M}' onclick={P} x='{M2}", "' onclick=")],
@@ -536,6 +544,39 @@ mod tests {
             hit.payload
         );
         assert_eq!(zw9s_for_wire("<a b>"), "%253ca%2520b%253e");
+    }
+
+    /// An unquoted attribute whose value is HTML-escaped: angle brackets and
+    /// quotes are gone, a space is not, so an event handler can be added
+    /// (burp.Zc1c). The same value quoted and escaped is not reported.
+    #[test]
+    fn an_escaped_value_in_an_unquoted_attribute_takes_an_event_handler() {
+        let escape = |v: &str| {
+            v.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&#39;")
+        };
+        let unquoted = |v: &str| {
+            Some(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<img src={} width=\"400\"/>",
+                    escape(v)
+                )
+                .into_bytes(),
+            )
+        };
+        let hit = run_xss_check("a.png", unquoted).expect("an added event handler");
+        assert_eq!(hit.context, 7);
+        assert!(hit.payload.contains(" onload=alert(1) "), "{}", hit.payload);
+        let quoted = |v: &str| {
+            Some(
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<img src=\"{}\" width=\"400\"/>", escape(v))
+                    .into_bytes(),
+            )
+        };
+        assert!(run_xss_check("a.png", quoted).is_none());
     }
 
     fn at(html: &str) -> u8 {
