@@ -211,7 +211,9 @@ public class RequestEngineExtension implements BurpExtension {
                 .withName("cancel").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
         for (int i = 0; i < 6; i++) ce.queue(req(svc, 400, "c" + i), "C" + i);
         RequestExecution cexec = ce.sendAll();
-        Thread.sleep(120);
+        // Not a sleep: cancel only once both sends are on the wire, so a
+        // slow start cannot turn this into zero in flight (#713 c).
+        check(until(() -> hits("c0") == 1 && hits("c1") == 1), "the first two sends reached the server");
         cexec.lifetime().cancel();
         RequestExecutionResult cancelled = cexec.lifetime().awaitCompletion();
         check(cancelled.cancelled(), "cancelled flag");
@@ -224,25 +226,31 @@ public class RequestEngineExtension implements BurpExtension {
         check(hits == 2, "no send started after cancel, server saw " + hits);
 
         // 5. sendAll(Duration): sends started before the deadline finish,
-        //    the rest are TIMED_OUT. Two workers, 300 ms each, 450 ms deadline.
+        //    the rest are TIMED_OUT. Two workers, 500 ms each, 750 ms
+        //    deadline: 250 ms clear of the second pair's start and end.
         RequestExecutionEngine de = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("deadline").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
-        for (int i = 0; i < 6; i++) de.queue(req(svc, 300, "d" + i), "D" + i);
-        RequestExecutionResult dres = de.sendAll(Duration.ofMillis(450)).lifetime().awaitCompletion();
+        for (int i = 0; i < 6; i++) de.queue(req(svc, 500, "d" + i), "D" + i);
+        RequestExecutionResult dres = de.sendAll(Duration.ofMillis(750)).lifetime().awaitCompletion();
         check(count(dres, RequestStatus.RESPONDED) == 4 && count(dres, RequestStatus.TIMED_OUT) == 2,
                 "deadline: " + count(dres, RequestStatus.RESPONDED) + " responded, " + count(dres, RequestStatus.TIMED_OUT) + " timed out");
 
         // 6. Pause time counts toward the deadline: a paused execution still
-        //    ends at it, with its unstarted requests TIMED_OUT.
+        //    ends at it, with its unstarted requests TIMED_OUT. The pause
+        //    waits for both sends to be in flight first, so the split is
+        //    exact: two RESPONDED, two TIMED_OUT (#713 n). 200 ms sends,
+        //    500 ms deadline.
         RequestExecutionEngine we = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("paused-deadline").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
-        for (int i = 0; i < 4; i++) we.queue(req(svc, 50, "w" + i), "W" + i);
-        RequestExecution wexec = we.sendAll(Duration.ofMillis(300));
+        for (int i = 0; i < 4; i++) we.queue(req(svc, 200, "w" + i), "W" + i);
+        RequestExecution wexec = we.sendAll(Duration.ofMillis(500));
+        check(until(() -> hits("w0") == 1 && hits("w1") == 1), "both sends in flight before the pause");
         wexec.lifetime().pause();
-        Thread.sleep(700);
-        check(wexec.lifetime().finished(), "a paused execution ends at its deadline");
+        check(until(() -> wexec.lifetime().finished()), "a paused execution ends at its deadline");
         RequestExecutionResult wres = wexec.lifetime().awaitCompletion();
-        check(count(wres, RequestStatus.TIMED_OUT) >= 2, "unstarted requests timed out: " + count(wres, RequestStatus.TIMED_OUT));
+        check(count(wres, RequestStatus.RESPONDED) == 2 && count(wres, RequestStatus.TIMED_OUT) == 2,
+                "in flight respond, the rest time out: " + count(wres, RequestStatus.RESPONDED) + "/"
+                        + count(wres, RequestStatus.TIMED_OUT));
 
         // 7. onComplete runs once per handler, also when it races
         //    awaitCompletion, also when registered after the end, and a
