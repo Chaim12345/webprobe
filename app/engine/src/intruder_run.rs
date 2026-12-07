@@ -1060,6 +1060,12 @@ impl From<String> for StartError {
     }
 }
 
+impl From<intruder::IntruderError> for StartError {
+    fn from(e: intruder::IntruderError) -> Self {
+        Self(e.to_string())
+    }
+}
+
 impl From<&str> for StartError {
     fn from(s: &str) -> Self {
         Self(s.to_string())
