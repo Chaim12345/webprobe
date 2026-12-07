@@ -348,7 +348,14 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .iter()
             .map(|r| project::ProjectClientCertificate {
                 host: r.host_pattern.clone(),
-                certificate_pem: r.cert_pem.clone(),
+                // A certificate file may carry the key too: without the
+                // opt-in the saved text has no private key block, and the
+                // path brings the key back.
+                certificate_pem: if embed_client_keys {
+                    r.cert_pem.clone()
+                } else {
+                    project::strip_private_keys(&r.cert_pem)
+                },
                 // The key is saved only when the project opts in (#571).
                 key_pem: if embed_client_keys {
                     r.key_pem.clone()

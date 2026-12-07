@@ -1689,6 +1689,75 @@ mod save_restore_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Issue #571, the combined file: a certificate file that also holds the
+    /// key. Without the opt-in the saved project has no private key block,
+    /// and reopening reads the key back from the certificate path. Throwaway
+    /// keys only.
+    #[test]
+    fn a_combined_certificate_and_key_file_does_not_leak_the_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-571b-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let combined = format!("{cert_pem}\n{key_pem}");
+        assert!(project::has_private_key(&combined));
+        let file = dir.join("both.pem");
+        std::fs::write(&file, &combined).unwrap();
+        let rule = net::ClientCertRule::from_files("mtls.test", file.to_str().unwrap(), "", "")
+            .expect("a combined file loads");
+        assert!(rule.key_pem.is_empty() && rule.key_path.is_empty());
+        assert!(project::has_private_key(&rule.cert_pem));
+        *app.shared.egress.client_certs.lock() = vec![rule];
+
+        // Default: the saved project has no private key block anywhere.
+        let data = project_snapshot(&mut app);
+        let text = serde_json::to_string(&data).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "key text in the project");
+        let saved = &data.proxy.client_certificates[0];
+        assert!(saved.certificate_pem.contains("BEGIN CERTIFICATE"));
+        assert_eq!(saved.cert_path, file.to_str().unwrap());
+        assert!(project::client_certificate_notes(&data).is_empty());
+
+        // Reopening reads the key back from the certificate path.
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        let back = fresh.shared.egress.client_certs.lock()[0].cert_pem.clone();
+        assert_eq!(back, combined);
+        assert!(webprobe_core::tls::client_identity(&back, "").is_ok());
+
+        // The file is gone: no key, and the user is told.
+        std::fs::remove_file(&file).unwrap();
+        let notes = project::client_certificate_notes(&data);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("mtls.test"));
+
+        // Opt-in embeds the whole text.
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(true, Ordering::SeqCst);
+        let embedded = project_snapshot(&mut app);
+        assert!(project::has_private_key(
+            &embedded.proxy.client_certificates[0].certificate_pem
+        ));
+
+        // A project from before: the key in the certificate text, no path.
+        let mut old = embedded.clone();
+        old.proxy.embed_client_keys = false;
+        old.proxy.client_certificates[0].cert_path.clear();
+        let notes = project::client_certificate_notes(&old);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("cleartext"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Issue #519: `--config-file` client certificates stay in front of the
     /// project's when a project is restored or applied, and a second pass
     /// does not stack another copy. Covers `restore_project` (startup, the

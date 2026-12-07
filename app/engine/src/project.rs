@@ -340,6 +340,40 @@ pub struct ClientCertLoad {
     pub key_missing: Vec<String>,
 }
 
+/// Whether `pem` holds a private key block (PKCS#8, RSA, EC, encrypted).
+pub fn has_private_key(pem: &str) -> bool {
+    pem.lines().any(is_private_key_begin)
+}
+
+fn is_private_key_begin(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("-----BEGIN ") && line.ends_with("PRIVATE KEY-----")
+}
+
+/// `pem` without its private key blocks; certificates and every other
+/// block stay. A project saved without the opt-in holds this (issue #571),
+/// so a certificate file that also carries the key does not leak it.
+pub fn strip_private_keys(pem: &str) -> String {
+    let mut out = String::with_capacity(pem.len());
+    let mut skipping = false;
+    for line in pem.lines() {
+        let t = line.trim();
+        if is_private_key_begin(t) {
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            if t.starts_with("-----END ") && t.ends_with("PRIVATE KEY-----") {
+                skipping = false;
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 /// Turn a project's client certificates into rules. A saved key is used as
 /// it is; otherwise the key file is read from `key_path`. A certificate PEM
 /// that carries its own key counts as having one.
@@ -349,21 +383,30 @@ pub fn load_client_certificates(
 ) -> ClientCertLoad {
     let mut out = ClientCertLoad::default();
     for c in certs {
+        let mut cert_pem = c.certificate_pem.clone();
         let mut key_pem = c.key_pem.clone();
-        if !key_pem.is_empty() && !embed_keys {
+        if (!key_pem.is_empty() || has_private_key(&cert_pem)) && !embed_keys {
             out.legacy_embedded += 1;
         }
         if key_pem.is_empty() && !c.key_path.is_empty() {
             key_pem = std::fs::read_to_string(&c.key_path).unwrap_or_default();
+        } else if key_pem.is_empty() && !has_private_key(&cert_pem) && !c.cert_path.is_empty() {
+            // The key was in the certificate file: that file is the source
+            // again, and the rule is what it was before the save.
+            if let Ok(text) = std::fs::read_to_string(&c.cert_path)
+                && has_private_key(&text)
+            {
+                cert_pem = text;
+            }
         }
-        if webprobe_support::tls::client_identity(&c.certificate_pem, &key_pem).is_err() {
+        if webprobe_support::tls::client_identity(&cert_pem, &key_pem).is_err() {
             // Not a working identity: do not keep half a key.
             key_pem.clear();
             out.key_missing.push(c.host.clone());
         }
         out.rules.push(crate::net::ClientCertRule {
             host_pattern: c.host.clone(),
-            cert_pem: c.certificate_pem.clone(),
+            cert_pem,
             key_pem,
             cert_path: c.cert_path.clone(),
             key_path: c.key_path.clone(),
@@ -2631,6 +2674,23 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #571: every private key block goes, certificates stay.
+    #[test]
+    fn strip_private_keys_keeps_certificates_only() {
+        let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n\
+-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n\
+-----BEGIN CERTIFICATE-----\nCCCC\n-----END CERTIFICATE-----\n\
+-----BEGIN RSA PRIVATE KEY-----\nDDDD\n-----END RSA PRIVATE KEY-----\n\
+-----BEGIN ENCRYPTED PRIVATE KEY-----\nEEEE\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        assert!(has_private_key(pem));
+        let out = strip_private_keys(pem);
+        assert!(!has_private_key(&out));
+        assert!(!out.contains("PRIVATE KEY") && !out.contains("BBBB") && !out.contains("DDDD"));
+        assert_eq!(out.matches("BEGIN CERTIFICATE").count(), 2);
+        assert!(out.contains("AAAA") && out.contains("CCCC"));
+        assert!(!has_private_key("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"));
+    }
 
     #[test]
     fn one_settings_page_resets_and_the_rest_stays() {
