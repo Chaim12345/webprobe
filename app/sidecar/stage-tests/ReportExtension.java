@@ -2,6 +2,9 @@
 // A purpose-built test extension, not evidence of unmodified BApp parity.
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
+import burp.api.montoya.http.message.HttpRequestResponse;
+import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.http.message.responses.HttpResponse;
 import burp.api.montoya.scanner.ReportFormat;
 import burp.api.montoya.scanner.audit.issues.AuditIssue;
 import burp.api.montoya.scanner.audit.issues.AuditIssueConfidence;
@@ -19,9 +22,12 @@ public class ReportExtension implements BurpExtension {
     public void initialize(MontoyaApi api) {
         api.extension().setName("Report regression");
         try {
+            HttpRequest req = HttpRequest.httpRequest("GET /admin?x=1 HTTP/1.1\r\nHost: a.test\r\n\r\n");
+            HttpResponse resp = HttpResponse.httpResponse("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n<b");
             var issues = List.of(
                 AuditIssue.auditIssue("First <issue>", "Detail with ]]> inside", "Fix it", "https://a.test:8443/admin?x=1",
-                    AuditIssueSeverity.HIGH, AuditIssueConfidence.CERTAIN, null, null, AuditIssueSeverity.HIGH),
+                    AuditIssueSeverity.HIGH, AuditIssueConfidence.CERTAIN, null, null, AuditIssueSeverity.HIGH,
+                    HttpRequestResponse.httpRequestResponse(req, resp)),
                 AuditIssue.auditIssue("Second", null, null, "http://b.test",
                     AuditIssueSeverity.INFORMATION, AuditIssueConfidence.TENTATIVE, null, null, AuditIssueSeverity.INFORMATION));
             Path xml = Files.createTempFile("wp-report", ".xml");
@@ -40,9 +46,19 @@ public class ReportExtension implements BurpExtension {
             check(doc.getElementsByTagName("severity").item(0).getTextContent().equals("High"), "severity label");
             check(doc.getElementsByTagName("severity").item(1).getTextContent().equals("Information"), "information label");
             check(doc.getElementsByTagName("confidence").item(1).getTextContent().equals("Tentative"), "confidence label");
+            // Requests and responses: only the first issue carries an exchange.
+            var rrs = doc.getElementsByTagName("requestresponse");
+            check(rrs.getLength() == 1, "one requestresponse: " + x);
+            var reqEl = (org.w3c.dom.Element) doc.getElementsByTagName("request").item(0);
+            check("GET".equals(reqEl.getAttribute("method")) && "true".equals(reqEl.getAttribute("base64")), "request attributes");
+            check(java.util.Arrays.equals(java.util.Base64.getDecoder().decode(reqEl.getTextContent()), req.toByteArray().getBytes()), "request bytes round-trip");
+            var respEl = (org.w3c.dom.Element) doc.getElementsByTagName("response").item(0);
+            check(java.util.Arrays.equals(java.util.Base64.getDecoder().decode(respEl.getTextContent()), resp.toByteArray().getBytes()), "response bytes round-trip");
+            check(doc.getElementsByTagName("responseRedirected").item(0).getTextContent().equals("false"), "responseRedirected");
             check(doc.getElementsByTagName("issueDetail").getLength() == 1, "an issue with no detail has no detail element");
             String h = Files.readString(html);
             check(h.contains("1. First &lt;issue&gt;") && h.contains("2. Second") && h.contains("Fix it"), "HTML lists both issues: " + h);
+            check(h.contains("<h3>Request</h3>") && h.contains("GET /admin?x=1 HTTP/1.1") && h.contains("&lt;b"), "HTML shows the exchange escaped: " + h);
             Files.deleteIfExists(xml);
             Files.deleteIfExists(html);
             api.logging().logToError("report regression passed");
