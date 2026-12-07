@@ -1119,7 +1119,10 @@ pub fn binary_body_of_raw(raw: &[u8]) -> Option<Vec<u8>> {
 pub fn remember_binary_body(raw: &[u8]) {
     let Some(start) = body_start(raw) else { return };
     let body = &raw[start..];
-    if body.is_empty() || std::str::from_utf8(body).is_ok() {
+    // Text that itself holds U+FFFD is remembered too: without an entry of
+    // its own, a lookup would hand it the bytes of a binary body that reads
+    // the same.
+    if body.is_empty() || std::str::from_utf8(body).is_ok_and(|t| !t.contains('\u{fffd}')) {
         return;
     }
     let text = String::from_utf8_lossy(body).into_owned();

@@ -529,6 +529,17 @@ pub(crate) fn repeater_send(app: &mut App) {
         let fixed = update_content_length(&reps[i].request);
         reps[i].request = fixed;
     }
+    if app.rops.normalize_line_endings {
+        let mut reps = app.shared.repeaters.lock();
+        let i = app.repeater.sel.min(reps.len().saturating_sub(1));
+        let fixed = crate::repeater_ops::normalize_http1_line_endings(&reps[i].request);
+        if fixed != reps[i].request {
+            // Only the head changed: the body stays this tab's own.
+            reps[i].request = fixed;
+            app.repeater
+                .keep_body_after_head_change(reps[i].id, &reps[i].request);
+        }
+    }
     let reps_len = app.shared.repeaters.lock().len();
     let i = app.repeater.sel.min(reps_len.saturating_sub(1));
     // Burp sends to the tab's Target; the Host header is just a header (so

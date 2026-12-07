@@ -1357,6 +1357,31 @@ pub fn ws_row_visible(f: &WsFilter, e: &net::WsEntry, in_scope: impl Fn(&str) ->
     hit != f.negative
 }
 
+/// Burp's "Normalize HTTP/1 line endings": every line of the request head
+/// that ends in a bare LF gets CRLF, the blank line that ends the head
+/// included. The body is left as it is, and so is an HTTP/2 request, whose
+/// head is not sent as lines.
+pub fn normalize_http1_line_endings(req: &str) -> String {
+    if is_http2(req) {
+        return req.to_string();
+    }
+    let mut out = String::with_capacity(req.len() + 16);
+    let mut rest = req;
+    while let Some(lf) = rest.find('\n') {
+        let line = rest[..lf].strip_suffix('\r').unwrap_or(&rest[..lf]);
+        out.push_str(line);
+        out.push_str("\r\n");
+        rest = &rest[lf + 1..];
+        if line.is_empty() {
+            // The head has ended: what follows is the body.
+            out.push_str(rest);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Repeater / intercept / WebSockets UI state owned by this module.
 pub struct State {
     pub follow: FollowMode,
@@ -1367,6 +1392,9 @@ pub struct State {
     pub h2_alpn_override: bool,
     /// Repeater "Strip Connection header over HTTP/2" (default on).
     pub h2_strip_connection: bool,
+    /// Repeater "Normalize HTTP/1 line endings" (ProjectDefaults.json
+    /// repeater.normalize_line_endings, default on in build 52685).
+    pub normalize_line_endings: bool,
     /// "URL-encode as you type" in the Repeater request editor.
     pub url_encode_live: bool,
     /// Tab being renamed: (tab id, edit buffer).
@@ -1408,6 +1436,7 @@ impl Default for State {
             process_cookies: false,
             h2_alpn_override: false,
             h2_strip_connection: true,
+            normalize_line_endings: true,
             url_encode_live: false,
             renaming: None,
             rename_focus: false,
@@ -3758,6 +3787,30 @@ mod tests {
         );
         assert_eq!(live_url_encode("q=é", "q=é="), Some(("q=é%3d".into(), 6)));
         assert_eq!(encode_typed("abc"), None);
+    }
+
+    /// "Normalize HTTP/1 line endings": bare LF in the head becomes CRLF,
+    /// the body and an HTTP/2 request are left alone.
+    #[test]
+    fn normalize_gives_the_head_crlf_and_leaves_the_body() {
+        let n = normalize_http1_line_endings;
+        assert_eq!(
+            n("POST /x HTTP/1.1\nHost: a\r\nX: 1\n\nline1\nline2"),
+            "POST /x HTTP/1.1\r\nHost: a\r\nX: 1\r\n\r\nline1\nline2"
+        );
+        let crlf = "GET / HTTP/1.1\r\nHost: a\r\n\r\nbody\nstays";
+        assert_eq!(n(crlf), crlf);
+        // No blank line yet: every line is a head line.
+        assert_eq!(
+            n("GET / HTTP/1.1\nHost: a\n"),
+            "GET / HTTP/1.1\r\nHost: a\r\n"
+        );
+        assert_eq!(n("GET / HTTP/1.1"), "GET / HTTP/1.1");
+        let h2 = "GET / HTTP/2\nhost: a\n\n";
+        assert_eq!(n(h2), h2);
+        // The same test the send path uses: the version in any case.
+        let h2_lower = "GET / http/2\nhost: a\n\n";
+        assert_eq!(n(h2_lower), h2_lower);
     }
 
     #[test]
