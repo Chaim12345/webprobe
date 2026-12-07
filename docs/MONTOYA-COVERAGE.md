@@ -19,7 +19,7 @@ so WebProbe does not ship it.
 | decoder | full | |
 | extension | full | |
 | http | partial | `RequestOptions.withHttpMode` selects the protocol for that send: `HTTP_1` pins HTTP/1.1, `HTTP_2` offers h2 through ALPN, `HTTP_2_IGNORE_ALPN` forces h2 on its own connection. The other `RequestOptions` are carried to the sender but only some take effect: `withResponseTimeout` is logged and not applied (the sender's own read deadlines govern); `withConnectionId` is accepted and logged, the connection is not pinned (the pooled one is used); `withUpstreamTLSVerification` is logged and has no effect, because upstream TLS verification is always on. The request execution engine is synchronous: `stats()` reports `inFlight` and `pending` as 0, `lifetime().pause/resume/cancel` do nothing, and `queue` and `onComplete` throw as unsupported |
-| intruder | full | generator sees the first position's base value for every position; copy-other and recursive-grep sets are not processed; `sendToIntruder` replaces the current request and ignores the tab name |
+| intruder | full | a payload generator is asked with the base value of the position it fills: Sniper asks once per position, Pitchfork and Cluster bomb ask for set *i* with position *i*'s base, and Battering ram (one payload in every position) uses the first position's base; a position whose base equals the first one reuses that answer, so the extension is not asked twice for it. Copy-other and recursive-grep sets are not processed by a payload processor. `sendToIntruder` replaces the current request and ignores the tab name: WebProbe has one Intruder tab, so a name has nowhere to go (not planned) |
 | logging | full | |
 | organizer | full | |
 | persistence | full | |
