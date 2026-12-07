@@ -1033,7 +1033,7 @@ pub fn dispatch(
                 "note": note,
                 "requests": mine.iter().map(|t| t.done).sum::<usize>(),
                 "issues": mine.iter().map(|t| t.issues_found).sum::<usize>(),
-                "errors": mine.iter().map(|t| t.errors).sum::<usize>(),
+                "errors": mine.iter().map(|t| crate::tasks::errors_of(shared, t)).sum::<usize>(),
                 "open": open,
                 "known": mine.len(),
             }))
@@ -1350,6 +1350,21 @@ mod tests {
         .unwrap();
         assert_eq!(status["errors"], 5);
         assert_eq!(status["known"], 2);
+        // The task that is running reports its failures as they happen.
+        let mut running = task(4, 0);
+        running.state = crate::tasks::TaskState::Running;
+        shared.tasks.lock().push(running);
+        shared.scan.running_task.store(4, Ordering::SeqCst);
+        shared.scan.probe_errors.store(10, Ordering::SeqCst);
+        shared.scan.task_errors_base.store(7, Ordering::SeqCst);
+        let status = dispatch(
+            &shared,
+            "x",
+            "scanner.audit-status",
+            &json!({"ids": [1, 4]}),
+        )
+        .unwrap();
+        assert_eq!(status["errors"], 2 + 3);
     }
 
     #[test]

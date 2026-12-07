@@ -273,6 +273,22 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
     claimed
 }
 
+/// The failed probe requests of a task so far (#661): counted live for the
+/// task that is running, the stored figure for the others. Scanner requests
+/// sent outside the task queue while a task runs (an extension's crawl, a
+/// direct scan) are counted with it: sends carry no task id.
+pub fn errors_of(shared: &Shared, task: &ScanTask) -> usize {
+    if task.state.is_open() && shared.scan.running_task.load(Ordering::SeqCst) == task.id {
+        shared
+            .scan
+            .probe_errors
+            .load(Ordering::SeqCst)
+            .saturating_sub(shared.scan.task_errors_base.load(Ordering::SeqCst))
+    } else {
+        task.errors
+    }
+}
+
 fn wait_idle(shared: &Shared) {
     shared.scan.wait_idle(None);
 }
@@ -282,6 +298,10 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     // Tasks run one at a time, so the failed sends counted from here to the
     // task's end are its own (#661).
     let errors_before = shared.scan.probe_errors.load(Ordering::SeqCst);
+    shared
+        .scan
+        .task_errors_base
+        .store(errors_before, Ordering::SeqCst);
     let errors = || {
         shared
             .scan

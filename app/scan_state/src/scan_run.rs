@@ -40,6 +40,9 @@ pub struct ScanRun {
     /// part counted while it ran (#661). A request a stop or cancel cut
     /// short has no error and is not counted.
     pub probe_errors: AtomicUsize,
+    /// `probe_errors` as it stood when the running task started, so the
+    /// task's count can be read while it runs.
+    pub task_errors_base: AtomicUsize,
     /// While a caller collects (the REST API's scan task), issues raised by
     /// the scan that owns this generation are copied here. The process-wide
     /// issue list is shared with the live proxy audit and manual findings,
