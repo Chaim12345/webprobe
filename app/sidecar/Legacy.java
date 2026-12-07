@@ -63,6 +63,7 @@ final class Legacy {
     static final List<Object> STATE_LISTENERS = new CopyOnWriteArrayList<>();
     static final List<Object> HTTP_LISTENERS = new CopyOnWriteArrayList<>();
     static final List<Object> MENU_FACTORIES = new CopyOnWriteArrayList<>();
+    static final List<Object> PROXY_LISTENERS = new CopyOnWriteArrayList<>();
     static final List<Object> SCANNER_CHECKS = new CopyOnWriteArrayList<>();
     private static final java.util.Map<Object, Object> REGISTRATIONS = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -145,6 +146,13 @@ final class Legacy {
              Logs.error("[bridge] legacy IScannerCheck " + a[0].getClass().getName() + " registered but not run: scan checks of the old API are not bridged yet");
              return null;
          })
+         .on("registerProxyListener", a -> {
+             addUnique(PROXY_LISTENERS, a[0]);
+             Logs.error("[bridge] legacy IProxyListener " + a[0].getClass().getName() + " registered but not run: proxy listeners of the old API are not bridged yet");
+             return null;
+         })
+         .on("getProxyListeners", a -> new ArrayList<>(PROXY_LISTENERS))
+         .on("removeProxyListener", a -> { PROXY_LISTENERS.remove(a[0]); return null; })
          .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
          .on("removeScannerCheck", a -> { SCANNER_CHECKS.remove(a[0]); return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
@@ -666,6 +674,8 @@ final class Legacy {
          .on("removeParameter", a -> editParam((byte[]) a[0], a[1], 'r'))
          .on("updateParameter", a -> editParam((byte[]) a[0], a[1], 'u'))
          .on("toggleRequestMethod", a -> toggleMethod((byte[]) a[0]))
+         .on("analyzeResponseVariations", a -> variations(Messages.many(a)))
+         .on("analyzeResponseKeywords", a -> keywords((List<String>) a[0], Arrays.asList((Object[]) a[1])))
          .on("buildHttpService", a -> service(new Messages.Svc(String.valueOf(a[0]), ((Number) a[1]).intValue(),
                  a[2] instanceof Boolean b ? b : "https".equalsIgnoreCase(String.valueOf(a[2])))))
          .on("buildParameter", a -> parameter(String.valueOf(a[0]), String.valueOf(a[1]), ((Number) a[2]).byteValue(), -1, -1, -1, -1))
@@ -673,6 +683,81 @@ final class Legacy {
                  .on("getName", x -> a[0]).on("getValue", x -> a[1]).text(a[0] + ": " + a[1])));
         helpersObject = proxy("burp.IExtensionHelpers", o);
         return helpersObject;
+    }
+
+    /** IResponseVariations over the bridge's attribute extraction. Attribute
+     *  names are the lower-case forms of the Montoya AttributeType names. */
+    @SuppressWarnings("unchecked")
+    private static Object variations(List<Object> initial) {
+        List<java.util.Map<burp.api.montoya.http.message.responses.analysis.AttributeType, Object>> seen = new ArrayList<>();
+        Runnable[] noop = {};
+        Api.Obj[] self = new Api.Obj[1];
+        Api.Obj o = Api.obj();
+        java.util.function.Consumer<Object[]> add = rs -> {
+            for (Object r : rs) {
+                if (r instanceof byte[] b) seen.add(VariationAnalysis.attributesOf((HttpResponse) Messages.response(b, null, HttpResponse.class)));
+            }
+        };
+        for (Object r : initial) {
+            if (r instanceof Object[] arr) add.accept(arr); else add.accept(new Object[] { r });
+        }
+        o.on("updateWith", a -> { synchronized (seen) { for (Object x : a) { if (x instanceof Object[] arr) add.accept(arr); else add.accept(new Object[] { x }); } } return null; })
+         .on("getVariantAttributes", a -> { synchronized (seen) { return attributeNames(seen, true); } })
+         .on("getInvariantAttributes", a -> { synchronized (seen) { return attributeNames(seen, false); } })
+         .on("getAttributeValue", a -> {
+             synchronized (seen) {
+                 var t = burp.api.montoya.http.message.responses.analysis.AttributeType.valueOf(String.valueOf(a[0]).toUpperCase(Locale.ROOT));
+                 Object v = seen.get(((Number) a[1]).intValue()).get(t);
+                 return v == null ? 0 : v instanceof Number n ? n.intValue() : v.hashCode();
+             }
+         });
+        return proxy("burp.IResponseVariations", o);
+    }
+
+    private static List<String> attributeNames(List<java.util.Map<burp.api.montoya.http.message.responses.analysis.AttributeType, Object>> seen, boolean variant) {
+        List<String> out = new ArrayList<>();
+        if (seen.isEmpty()) return out;
+        for (var t : burp.api.montoya.http.message.responses.analysis.AttributeType.values()) {
+            Object first = seen.get(0).get(t);
+            boolean differs = false;
+            for (var m : seen) differs |= !java.util.Objects.equals(first, m.get(t));
+            if (differs == variant) out.add(t.name().toLowerCase(Locale.ROOT));
+        }
+        return out;
+    }
+
+    /** IResponseKeywords: case-insensitive, non-overlapping counts over the whole response. */
+    private static Object keywords(List<String> words, List<Object> initial) {
+        List<int[]> counts = new ArrayList<>();
+        java.util.function.Consumer<Object> add = r -> {
+            if (!(r instanceof byte[] b)) return;
+            String folded = new String(b, L1).toLowerCase(Locale.ROOT);
+            int[] c = new int[words.size()];
+            for (int i = 0; i < c.length; i++) {
+                String k = words.get(i).toLowerCase(Locale.ROOT);
+                if (k.isEmpty()) continue;
+                for (int at = folded.indexOf(k); at >= 0; at = folded.indexOf(k, at + k.length())) c[i]++;
+            }
+            counts.add(c);
+        };
+        for (Object r : initial) add.accept(r);
+        Api.Obj o = Api.obj();
+        o.on("updateWith", a -> { synchronized (counts) { for (Object x : a) { if (x instanceof Object[] arr) for (Object y : arr) add.accept(y); else add.accept(x); } } return null; })
+         .on("getVariantKeywords", a -> { synchronized (counts) { return keywordNames(words, counts, true); } })
+         .on("getInvariantKeywords", a -> { synchronized (counts) { return keywordNames(words, counts, false); } })
+         .on("getKeywordCount", a -> { synchronized (counts) { return counts.get(((Number) a[1]).intValue())[words.indexOf(String.valueOf(a[0]))]; } });
+        return proxy("burp.IResponseKeywords", o);
+    }
+
+    private static List<String> keywordNames(List<String> words, List<int[]> counts, boolean variant) {
+        List<String> out = new ArrayList<>();
+        if (counts.isEmpty()) return out;
+        for (int i = 0; i < words.size(); i++) {
+            boolean differs = false;
+            for (int[] c : counts) differs |= c[i] != counts.get(0)[i];
+            if (differs == variant) out.add(words.get(i));
+        }
+        return out;
     }
 
     private static List<String> headerLines(byte[] raw) {
