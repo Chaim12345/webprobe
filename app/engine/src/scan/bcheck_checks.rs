@@ -326,23 +326,32 @@ fn to_scan_issue(
         "firm" => "Firm",
         _ => "Tentative",
     };
+    let detail = format!(
+        "<b>{}</b> (BCheck)<br><br>{}{}{}",
+        i.name,
+        i.detail,
+        if i.remediation.is_empty() {
+            String::new()
+        } else {
+            format!("<br><br><b>Remediation:</b> {}", i.remediation)
+        },
+        String::new()
+    );
+    // Distinct BChecks can report the same name for the same host/path;
+    // key the merge identity on the finding's text so different findings
+    // do not collapse into the first (FNV-1a over the detail).
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in detail.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
     ScanIssue {
         id: 0, // assigned by add_issues
         sev: i.severity.to_ascii_lowercase(),
         name: i.name.clone(),
         host: e.host.clone(),
         path: e.path.split('?').next().unwrap_or("").to_string(),
-        detail: format!(
-            "<b>{}</b> (BCheck)<br><br>{}{}{}",
-            i.name,
-            i.detail,
-            if i.remediation.is_empty() {
-                String::new()
-            } else {
-                format!("<br><br><b>Remediation:</b> {}", i.remediation)
-            },
-            String::new()
-        ),
+        detail,
         false_positive: false,
         confidence: confidence.to_string(),
         ts: util::now_secs(),
@@ -350,7 +359,7 @@ fn to_scan_issue(
         // (burp.Zcot.BCHECK_GENERATED), whatever the BCheck calls it.
         type_id: webprobe_support::issues::issue_type_id("BCheck generated issue"),
         evidence,
-        ident: String::new(),
+        ident: format!("bcheck-{h:016x}"),
     }
 }
 
@@ -965,6 +974,37 @@ mod tests {
             !issues2
                 .iter()
                 .any(|i| i.name == "Response-level (passive) check")
+        );
+    }
+
+    #[test]
+    fn burp_passive_example_survives_add_passive_issues_gate() {
+        // Regression: BCheck issues carry the check's own display name,
+        // which is not a KB issue name, so add_passive_issues dropped them
+        // while "WebProbe extra checks" was off (the existing test bypasses
+        // that gate by calling passive_check_for directly).
+        let shared = crate::net::Shared::new();
+        crate::scan_config::shared_config(&shared).lock().bchecks = vec![PASSIVE_BC.to_string()];
+        let mut e = crate::net::HistEntry {
+            host: "lab.local".into(),
+            path: "/".into(),
+            ..Default::default()
+        };
+        e.req_raw = b"GET / HTTP/1.1\r\nHost: lab.local\r\n\r\n".to_vec().into();
+        e.resp_raw = Some(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 25\r\n\r\nkey: AKIAIOSFODNN7EXAMPLE"
+                .to_vec()
+                .into(),
+        );
+        let issues = crate::scan::passive_check_for(&shared, &e);
+        crate::scan::add_passive_issues(&shared, issues);
+        let stored = shared.issues.lock();
+        assert!(
+            stored
+                .iter()
+                .any(|i| i.name == "Response-level (passive) check"),
+            "stored: {:?}",
+            stored.iter().map(|i| &i.name).collect::<Vec<_>>()
         );
     }
 

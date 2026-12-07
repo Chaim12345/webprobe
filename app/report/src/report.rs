@@ -414,7 +414,15 @@ pub fn build_report_issues(
                 type_index: if manual {
                     i.type_id
                 } else {
-                    k.map(|k| k.type_index).unwrap_or(EXTENSION_TYPE)
+                    // Preserve a stored type the KB cannot name (BCheck
+                    // issues carry the check's display name under the
+                    // BCheck generated type) instead of misclassifying
+                    // the export as an extension issue.
+                    k.map(|k| k.type_index).unwrap_or(if i.type_id != 0 {
+                        i.type_id
+                    } else {
+                        EXTENSION_TYPE
+                    })
                 },
                 name: i.name.clone(),
                 origin,
