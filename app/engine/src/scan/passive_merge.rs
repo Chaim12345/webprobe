@@ -41,7 +41,7 @@ pub fn add_passive_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
     // default issue list is the one Burp would produce.
     if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
         // Issues extensions report are theirs to name.
-        issues.retain(|i| burp_visible(i));
+        issues.retain(burp_visible);
     }
     if issues.is_empty() {
         return;

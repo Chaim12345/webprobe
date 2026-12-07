@@ -1247,7 +1247,7 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         passive.extend(passive_check_for(shared, &e));
         // The same visibility rule add_passive_issues applies.
         if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
-            passive.retain(|i| burp_visible(i));
+            passive.retain(burp_visible);
         }
         shared.scan.collect(collect_gen, &passive);
         add_passive_issues(shared, passive);
