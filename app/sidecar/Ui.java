@@ -279,7 +279,10 @@ final class Ui {
         onEdt(() -> {
             javax.swing.JMenuBar bar = new javax.swing.JMenuBar();
             for (javax.swing.JMenu m : BAR_MENUS) bar.add(m);
-            frame.setJMenuBar(BAR_MENUS.isEmpty() ? null : bar);
+            // Always set, even with no extension menus: Burp's suite frame
+            // always has a menu bar, and BApps such as Sharpener read it
+            // through suiteFrame().getJMenuBar() and fail on null (#627).
+            frame.setJMenuBar(bar);
             frame.revalidate();
         });
     }
