@@ -80,6 +80,26 @@ impl AtspiClient {
         Ok(Self { connection })
     }
 
+    /// Process-wide shared client.
+    ///
+    /// Every tool handler used to construct a fresh `AtspiClient`, i.e. a
+    /// new accessibility-bus connection per call. Those connections were
+    /// never released (one long-lived server accumulated 255 bus
+    /// connections / 520 FDs), which eventually stalled `get_ui_tree`
+    /// for every client. Reuse one connection for the life of the
+    /// process instead.
+    pub async fn shared() -> Result<&'static AtspiClient, BoxError> {
+        static CLIENT: tokio::sync::OnceCell<Result<AtspiClient, String>> =
+            tokio::sync::OnceCell::const_new();
+        match CLIENT
+            .get_or_init(|| async { AtspiClient::new().await.map_err(|e| e.to_string()) })
+            .await
+        {
+            Ok(client) => Ok(client),
+            Err(msg) => Err(msg.clone().into()),
+        }
+    }
+
     /// Get the UI tree for a specific application by name
     pub async fn get_ui_tree_by_app_name(
         &self,

@@ -15,7 +15,7 @@ pub async fn get_value(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -52,7 +52,7 @@ pub async fn set_value(app_name: &str, id_str: &str, value: f64) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };

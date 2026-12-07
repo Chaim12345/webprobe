@@ -16,7 +16,7 @@ pub type SnapshotStore = std::sync::Arc<RwLock<HashMap<String, String>>>;
 pub async fn save_snapshot(app_name: &str, snapshots: &SnapshotStore, name: &str) -> ToolResult {
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -152,7 +152,7 @@ pub async fn diff_current(app_name: &str, snapshots: &SnapshotStore, name: &str)
         };
 
         // Get current UI tree
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
