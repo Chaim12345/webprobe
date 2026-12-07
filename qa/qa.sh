@@ -34,14 +34,14 @@ x_up() { xdpyinfo >/dev/null 2>&1; }
 
 ensure_x() {
   if ! x_up; then
-    (Xvfb "$DISP" -screen 0 "$SCREEN" -nolisten tcp -ac +extension GLX +extension XTEST \
-        +extension RANDR +render -noreset >/tmp/webprobe-xvfb.log 2>&1 &)
+    (setsid Xvfb "$DISP" -screen 0 "$SCREEN" -nolisten tcp -ac +extension GLX +extension XTEST \
+        +extension RANDR +render -noreset >/tmp/webprobe-xvfb.log 2>&1 </dev/null &)
     for _ in $(seq 1 20); do x_up && break; sleep 0.5; done
     x_up || { echo "Xvfb $DISP did not start, see /tmp/webprobe-xvfb.log" >&2; exit 1; }
   fi
   # A window manager gives the app real focus, which keyboard input needs.
   if ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then
-    (openbox >/tmp/webprobe-openbox.log 2>&1 &)
+    (setsid "${QA_WM:-openbox}" >/tmp/webprobe-openbox.log 2>&1 </dev/null &)
     sleep 1
   fi
 }

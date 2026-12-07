@@ -2259,6 +2259,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// M4 (#612): ai().isEnabled() is false and ai().prompt().execute(..)
+    /// throws PromptException for every overload.
+    #[test]
+    fn montoya_ai_prompt_is_refused_gracefully() {
+        let Some(dir) = stage_extension("AiUnavailableExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("ai extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("ai unavailable regression passed")),
+            "ai checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// #627: burpSuite().version() is Burp-shaped (year.month.patch, nonzero
     /// build number) with an honest product name.
     #[test]
@@ -2283,6 +2311,35 @@ mod tests {
             log.iter()
                 .any(|line| line.contains("version regression passed")),
             "version checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// M4 (#612): project().name() and id() follow the project file the app
+    /// reports as open.
+    #[test]
+    fn montoya_project_info_follows_the_open_project() {
+        let Some(dir) = stage_extension("ProjectInfoExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        crate::ext_calls::set_open_project(&shared, "/home/u/work/acme-audit.json");
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("project info extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("project info regression passed")),
+            "project info checks did not finish: {log:#?}"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3540,6 +3597,65 @@ mod tests {
             ],
             "processor appends, and skips the second"
         );
+        // M4 row 17: the generator is asked with each position's base value.
+        {
+            use webprobe_intruder::intruder::{AttackType, PayloadSource, SetSpec, Template};
+            let two = format!(
+                "GET /i?q=\u{a7}one\u{a7}&r=\u{a7}two\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+            );
+            let template = Template::parse(&two).unwrap();
+            let mut sources = vec![PayloadSource::Extension {
+                provider: "Stage4 generator".into(),
+                payloads: Vec::new(),
+            }];
+            crate::ext_calls::fill_extension_payloads(&shared, &two, &mut sources).unwrap();
+            let specs_for = |kind: AttackType, sources: &[PayloadSource]| {
+                let mut specs =
+                    webprobe_intruder::intruder::resolve_specs(&template, kind, sources).unwrap();
+                crate::ext_calls::apply_extension_generators(
+                    &shared, &two, &template, kind, sources, &mut specs,
+                )
+                .unwrap();
+                specs
+            };
+            assert_eq!(
+                specs_for(AttackType::Sniper, &sources),
+                vec![SetSpec::PerPosition(vec![
+                    vec!["one-1-2".to_string(), "one-2-2".into(), "one-3-2".into()],
+                    vec!["two-1-2".to_string(), "two-2-2".into(), "two-3-2".into()],
+                ])],
+                "each sniper position gets payloads from its own base value"
+            );
+            assert_eq!(
+                specs_for(AttackType::BatteringRam, &sources),
+                vec![SetSpec::List(vec![
+                    "one-1-2".to_string(),
+                    "one-2-2".into(),
+                    "one-3-2".into()
+                ])],
+                "battering ram uses the first position's base"
+            );
+            let two_sets = [sources[0].clone(), sources[0].clone()];
+            let mut filled = two_sets.to_vec();
+            crate::ext_calls::fill_extension_payloads(&shared, &two, &mut filled).unwrap();
+            let specs = specs_for(AttackType::Pitchfork, &filled);
+            assert_eq!(
+                specs,
+                vec![
+                    SetSpec::List(vec![
+                        "one-1-2".to_string(),
+                        "one-2-2".into(),
+                        "one-3-2".into()
+                    ]),
+                    SetSpec::List(vec![
+                        "two-1-2".to_string(),
+                        "two-2-2".into(),
+                        "two-3-2".into()
+                    ]),
+                ],
+                "set i is asked with position i's base"
+            );
+        }
         // A session rule invokes the extension's session handling action.
         let mut rule = crate::net::SessionRule::new();
         (rule.action, rule.value, rule.tools) = (
