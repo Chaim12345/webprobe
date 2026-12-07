@@ -1,7 +1,7 @@
 # Plan: scanner accuracy on deliberately vulnerable applications (#609)
 
 Status: plan, not yet run. It builds on the labelled baseline in `qa/baseline-2026-12-07/` (one target,
-BurpSy's `demo-target`, with Burp 52685 as the comparison). #609 asks for a second kind of evidence:
+BurpSy's `demo-target`, with the Burp build used in the baseline as the comparison). #609 asks for a second kind of evidence:
 scans of well-known vulnerable applications that are not our own test target, with found, missed and
 false-positive counts against the application's published list of flaws, and one issue per miss.
 
@@ -18,14 +18,17 @@ false-positive counts against the application's published list of flaws, and one
 
 1. **OWASP Juice Shop** (local container, loopback only). A single-page app with a REST API: it tests the
    browser crawl and JSON insertion points, which the demo-target mostly does not. Ground truth: its
-   own challenge list (category, difficulty), which the app serves and its repository lists.
+   own challenge list (category, difficulty), which the app serves and its repository lists, as the
+   published known-vulnerability list.
    Only challenges that are scanner-detectable count as rows; the rest (business logic, multi-step) are
    listed as "out of reach by design" and are not misses.
-2. **DVWA** (container, loopback, security level "low", then "high" as the safe twin). Server-rendered PHP
+2. **DVWA** (container, loopback), at security level "low" and then "medium". Server-rendered PHP
    with one module per flaw class (SQL injection, blind SQL injection, reflected, stored and DOM XSS,
    command injection, file inclusion, open redirect and others). Ground truth: the module list; "low"
-   is the vulnerable row set, "high" the paired false-positive check. Needs a logged-in session and a
-   database reset step before each run.
+   and "medium" are the vulnerable row sets, scored as two runs. Level "impossible" is the
+   false-positive control: an issue reported on a module at that level is a false positive. "high" is
+   not used as a safe twin. Needs a logged-in session and
+   a database reset step before each run.
 3. **WebGoat**: last, and only if the first two finish. Its lessons need a login and ordered steps, so
    most rows would be "out of reach"; decide after the Juice Shop run whether it adds enough.
 
@@ -43,8 +46,10 @@ The first step of each target is to pin the image version and write the row list
    module pages after login. Authentication is set up through the scanner's session handling,
    and the setup is written down.
 4. Run WebProbe headless with the same default configuration that ships, crawl and audit, once.
-   Count requests with the logging proxy in the path (the baseline run lacked it). Optional second run
-   of Burp where a licence is available, for the Burp-only and WebProbe-only columns.
+   Count requests with the logging proxy in the path (the baseline run lacked it). No Burp numbers
+   are claimed or compared in these reports until the owner answers which Burp edition and box
+   can be used; the results are measured against each application's published known-vulnerability
+   list only.
 5. Score with `compare.py` extended with an `out of reach` status that counts as neither found nor
    missed.
 6. For each missed `scannable` row: reproduce by hand with one request, then file an issue with the row,
@@ -56,7 +61,9 @@ The first step of each target is to pin the image version and write the row list
 - `qa/accuracy-<target>-<date>/` with the row list, the compare output and the README (same shape as the
   baseline). Secrets in the target (sample passwords, tokens, flags) are not committed: the baseline
   was rewritten once for that reason (#766 replaces #764).
-- A table per target: scannable rows, found, missed, false positives, requests, wall time.
+- A table per target (for DVWA, per level): scannable rows, found, missed, false positives, requests,
+  wall time. All challenge and module counts stay "unverified" until they are measured from the pinned
+  version.
 - The summary goes on #609. #609 closes when the Juice Shop and DVWA tables exist and every miss has an issue.
 
 ## Owners and size
@@ -77,9 +84,11 @@ The first step of each target is to pin the image version and write the row list
   Rows that no scanner (including Burp) finds are listed apart, as in the baseline's 229.
 - Data in these apps is public sample data, but flags and credentials are not copied into the repo.
 
-## Decisions I need
+## Decisions
 
-1. Order and scope above (Juice Shop, then DVWA, WebGoat optional).
-2. Whether a Burp run is available for the new targets. Without it the report is WebProbe against the
-   labels only.
-3. Whether DVWA "high" counts as the safe twin set.
+Settled by the CEO: Juice Shop first; DVWA second at "low" and "medium"; WebGoat optional and last;
+loopback containers with pinned image versions; DVWA "impossible" is the false-positive control and
+"high" is not used as a safe twin; no Burp numbers claimed for now. The three decisions this plan first
+listed (order and scope, Burp run, DVWA "high") are all ruled. One question stays with the owner:
+which Burp edition and box can run the new targets. Until it is answered the report is WebProbe
+against the published lists only, with no Burp column.
