@@ -67,6 +67,16 @@ pub fn with_host<R>(shared: &crate::net::Shared, f: impl FnOnce(&mut ExtensionHo
         .expect("installed above"))
 }
 
+/// The Target scope changed through WebProbe's own UI (the scope editor,
+/// "Add to scope" / "Remove from scope" menu items): tell every running
+/// extension's scope change handlers. Call it with no scope lock held.
+pub fn scope_changed(shared: &crate::net::Shared) {
+    let hooks = with_host(shared, |h| h.active());
+    for h in hooks {
+        h.scope_changed();
+    }
+}
+
 /// Registry the proxy pipeline runs. Extensions run in registration order;
 /// the first Drop verdict stops the chain and the message.
 #[derive(Default)]
@@ -1203,6 +1213,13 @@ impl ProxyHooks for JavaSidecar {
             ok: reply["ok"].as_bool().unwrap_or(false),
             request: b64_field(&reply, "request"),
             response: b64_field(&reply, "response"),
+        }
+    }
+
+    /// Fire-and-forget: the UI thread must not wait for extension code.
+    fn scope_changed(&self) {
+        if !self.dead.load(Ordering::Relaxed) {
+            self.tell(serde_json::json!({"type": "scope-change", "id": 0}).to_string());
         }
     }
 
@@ -2640,6 +2657,64 @@ mod tests {
         assert!(sc.invoke_hotkey(&keys[2].id, &row).ok);
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Row 20: a scope change made in WebProbe's own UI reaches the
+    /// extension's scope change handler, once per change.
+    #[test]
+    fn montoya_scope_change_handler_hears_ui_changes() {
+        let Some(dir) = stage_extension("ScopeChangeExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("scope extension loads");
+        let heard = |n: u32| {
+            let want = format!("scope change heard: {n}");
+            move |sc: &JavaSidecar| sc.errors().iter().any(|l| l.contains(&want))
+        };
+        assert!(!sc.errors().iter().any(|l| l.contains("scope change heard")));
+        sc.scope_changed();
+        eventually(|| heard(1)(&sc).then_some(()));
+        sc.scope_changed();
+        eventually(|| heard(2)(&sc).then_some(()));
+        assert!(!heard(3)(&sc), "one message, one call");
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The host-level call reaches every enabled extension and none that is
+    /// switched off.
+    #[test]
+    fn scope_changed_reaches_enabled_extensions_only() {
+        use std::sync::atomic::AtomicUsize;
+        struct Counting(Arc<AtomicUsize>);
+        impl ProxyHooks for Counting {
+            fn extension_name(&self) -> &str {
+                "counting"
+            }
+            fn scope_changed(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let shared = crate::net::Shared::new();
+        let on = Arc::new(AtomicUsize::new(0));
+        let off = Arc::new(AtomicUsize::new(0));
+        with_host(&shared, |h| {
+            h.extensions
+                .push(LoadedExtension::new(Counting(on.clone())));
+            let mut disabled = LoadedExtension::new(Counting(off.clone()));
+            disabled.enabled = false;
+            h.extensions.push(disabled);
+        });
+        super::scope_changed(&shared);
+        assert_eq!(
+            (on.load(Ordering::SeqCst), off.load(Ordering::SeqCst)),
+            (1, 0)
+        );
     }
 
     /// R-20: an extension that registers hotkeys or asks for the project

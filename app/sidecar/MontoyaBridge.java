@@ -210,7 +210,7 @@ public class MontoyaBridge {
             case "request": case "response": return "http";
             case "scan-active": return "active";
             case "scan-passive": return "passive";
-            case "menu": case "menu-invoke": case "hotkey": case "editors": case "editor-get": return "ui";
+            case "menu": case "menu-invoke": case "hotkey": case "editors": case "editor-get": case "scope-change": return "ui";
             case "intruder-generate": case "intruder-process": return "intruder";
             case "ws-open": case "ws-message": case "ws-close": return "ws";
             case "session-action": return "session";
@@ -246,12 +246,13 @@ public class MontoyaBridge {
                 case "ws-message" -> Engine.wsMessage(mid, msg);
                 case "request", "response" -> exchange(msg, type.equals("request"));
                 case "ws-close" -> { Engine.wsClose(msg); yield null; }
+                case "scope-change" -> { Engine.scopeChanged(); yield null; }
                 default -> null;
             };
             if (reply != null) Wire.send(reply);
         } catch (Throwable t) {
             Logs.error("[bridge] " + type + " failed: " + Logs.trace(t));
-            if (!type.equals("ws-close")) Wire.send("{\"id\":" + mid + ",\"error\":" + Wire.Json.esc(String.valueOf(t)) + "}");
+            if (!type.equals("ws-close") && !type.equals("scope-change")) Wire.send("{\"id\":" + mid + ",\"error\":" + Wire.Json.esc(String.valueOf(t)) + "}");
         }
     }
 
