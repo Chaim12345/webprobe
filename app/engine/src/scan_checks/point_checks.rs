@@ -781,15 +781,16 @@ impl RequestCheck for HttpPutEnabled {
                 &[("Content-Type", "text/plain")],
                 marker.as_bytes(),
             );
+            // No answer here says nothing about the next directory.
             let Some(r1) = burp_send(cx, &put) else {
-                return;
+                continue;
             };
             if !(200..300).contains(&status_body(&r1).0) {
                 continue;
             }
             let get = host_request(cx, "GET", &path, &[], b"");
             let Some(r2) = burp_send(cx, &get) else {
-                return;
+                continue;
             };
             if !find_sub(status_body(&r2).1, marker.as_bytes()) {
                 continue;
