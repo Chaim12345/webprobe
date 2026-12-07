@@ -440,7 +440,9 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
         }
     }
     if unread_includes && !kept_includes {
-        notes.push("target.scope lists includes and none could be read; the scope is ignored".to_string());
+        notes.push(
+            "target.scope lists includes and none could be read; the scope is ignored".to_string(),
+        );
         return None;
     }
     let scope = ScopeRules::with_advanced(simple, advanced, advanced_mode);
@@ -900,7 +902,10 @@ mod tests {
             let mut notes = Vec::new();
             let got = scope_from_options(&json!({"target": {"scope": bad}}), &mut notes);
             assert!(got.is_none(), "{bad}");
-            assert!(notes.iter().any(|n| n.contains("none could be read")), "{notes:?}");
+            assert!(
+                notes.iter().any(|n| n.contains("none could be read")),
+                "{notes:?}"
+            );
         }
         // One readable include next to an unreadable one is kept.
         let mixed = json!({"target": {"scope": {"advanced_mode": true, "include": [
