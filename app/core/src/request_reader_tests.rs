@@ -1187,12 +1187,29 @@ fn decrypted_h1_refuses_bare_lf_heads_like_cleartext() {
                     break;
                 }
             }
+            drop(s);
+            // Read TLS records straight off the socket and process them
+            // on the connection: Stream::read would first retry the
+            // output whose write failed above and error out before the
+            // 400 record is decoded.
             let mut got = Vec::new();
             let mut buf = [0u8; 512];
             while !String::from_utf8_lossy(&got).contains("framing.") {
-                match s.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                match tls.read_tls(&mut c) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if tls.process_new_packets().is_err() {
+                            break;
+                        }
+                        loop {
+                            match tls.reader().read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => got.extend_from_slice(&buf[..n]),
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
             let text = String::from_utf8_lossy(&got).to_string();
