@@ -900,6 +900,111 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_column_divider_resizes_the_column() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [Column::new("Host", 120.0), Column::new("Path", 200.0)];
+        let rows: Vec<usize> = Vec::new();
+        let mut state = TableState::new();
+        let run = |state: &mut TableState, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        table_body(ui, "t", &cols, &rows, state, 19.0, 300.0, &mut |_, _| {});
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let start = egui::pos2(8.0 + 120.5, 8.0 + 9.0);
+        let end = start + egui::vec2(34.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+
+        run(&mut state, vec![]);
+        run(&mut state, vec![egui::Event::PointerMoved(start)]);
+        run(&mut state, vec![button(start, true)]);
+        run(&mut state, vec![egui::Event::PointerMoved(end)]);
+        run(&mut state, vec![button(end, false)]);
+
+        assert_eq!(state.width_of(&cols, 0), 154.0);
+    }
+
+    #[test]
+    fn row_context_menu_opens_over_a_long_cell() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [Column::new("Data", 300.0)];
+        let rows = ["a long cell value that is truncated in a narrow column"];
+        let mut state = TableState::new();
+        let run = |state: &mut TableState, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        table_body(
+                            ui,
+                            "t",
+                            &cols,
+                            &rows,
+                            state,
+                            19.0,
+                            300.0,
+                            &mut |value, ui| {
+                                let rect = egui::Rect::from_min_size(
+                                    ui.cursor().min,
+                                    egui::vec2(ui.available_width(), 19.0),
+                                );
+                                let row = ui.interact(
+                                    rect,
+                                    egui::Id::unique("history-row"),
+                                    egui::Sense::click(),
+                                );
+                                cell(ui, &cols[0], *value, None, 19.0);
+                                row.context_menu(|ui| {
+                                    ui.label("row context action");
+                                });
+                            },
+                        );
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let at = egui::pos2(100.0, 8.0 + 19.0 + 9.0 + 8.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        };
+
+        run(&mut state, vec![]);
+        run(&mut state, vec![egui::Event::PointerMoved(at)]);
+        run(&mut state, vec![button(true)]);
+        run(&mut state, vec![button(false)]);
+        run(&mut state, vec![]);
+
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "the row context menu should open"
+        );
+    }
+
+    #[test]
     fn multi_select_follows_click_ctrl_and_shift() {
         let order = [10, 11, 12, 13, 14];
         let mut s = MultiSelect::default();

@@ -337,6 +337,24 @@ pub(crate) fn history_view(
     (rows, false)
 }
 
+pub(crate) fn history_selection_after_arrow(
+    rows: &[net::HistEntry],
+    selected: Option<u64>,
+    up: bool,
+    down: bool,
+) -> Option<u64> {
+    if rows.is_empty() || (!up && !down) {
+        return selected;
+    }
+    let pos = selected.and_then(|id| rows.iter().position(|row| row.id == id));
+    let next = match (pos, down) {
+        (None, _) => 0,
+        (Some(index), true) => (index + 1).min(rows.len() - 1),
+        (Some(index), false) => index.saturating_sub(1),
+    };
+    Some(rows[next].id)
+}
+
 /// A history menu command applied to several selected rows at once.
 pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
     let n = entries.len();
@@ -628,16 +646,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
             )
         });
         if up || down {
-            let pos = app
-                .hist
-                .sel
-                .and_then(|id| rows.iter().position(|r| r.id == id));
-            let next = match (pos, down) {
-                (None, _) => 0,
-                (Some(p), true) => (p + 1).min(rows.len() - 1),
-                (Some(p), false) => p.saturating_sub(1),
-            };
-            app.hist.sel = Some(rows[next].id);
+            app.hist.sel = history_selection_after_arrow(&rows, app.hist.sel, up, down);
         }
     }
 
