@@ -353,7 +353,7 @@ pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
 /// without it each `prefix` becomes a simple rule that must match from the
 /// start of the URL, and `include_subdomains` also admits the host's
 /// subdomains. A rule that cannot be read is reported in `notes` and left
-/// out; one with an unknown protocol is kept switched off.
+/// out; one with an unknown protocol is kept, with a protocol that matches no include and every exclude (as in a project file).
 pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate::net::ScopeRules> {
     use crate::net::{AdvancedScopeRule, ScopeProtocol, ScopeRule, ScopeRules};
     let scope = json.pointer("/target/scope")?.as_object()?;
@@ -403,13 +403,13 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
                 );
                 if protocol.is_none() {
                     notes.push(format!(
-                        "target.scope.{list}[{i}] has an unknown protocol; the rule is switched off"
+                        "target.scope.{list}[{i}] has an unknown protocol; it matches no include and every exclude"
                     ));
                 }
                 advanced.push(AdvancedScopeRule {
-                    enabled: enabled && protocol.is_some(),
+                    enabled,
                     include,
-                    protocol: protocol.unwrap_or_default(),
+                    protocol: protocol.unwrap_or(ScopeProtocol::Unknown),
                     host: text("host"),
                     port: text("port"),
                     file: text("file"),
@@ -863,9 +863,19 @@ mod tests {
         assert!(!scope.in_scope("https://a.test/app/x"));
         assert_eq!(scope.advanced_rules().len(), 3);
         assert!(
-            !scope.advanced_rules()[2].enabled,
-            "unknown protocol: switched off"
+            scope.advanced_rules()[2].enabled,
+            "unknown protocol: kept, not dropped"
         );
+        // With an include that admits everything, the exclude with the
+        // unknown protocol still excludes its host over http and https.
+        let wide = json!({"target": {"scope": {
+            "advanced_mode": true,
+            "include": [{"enabled": true, "protocol": "any"}],
+            "exclude": [{"enabled": true, "protocol": "gopher", "host": "^x$"}],
+        }}});
+        let wide = scope_from_options(&wide, &mut Vec::new()).unwrap();
+        assert!(wide.in_scope("https://y/") && !wide.in_scope("https://x/"));
+        assert!(!wide.in_scope("http://x/"));
         assert_eq!(notes.len(), 2, "{notes:?}");
         // What is written reads back as the same rules.
         let mut out = json!({});
