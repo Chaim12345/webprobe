@@ -338,6 +338,7 @@ mod tests {
             done: 0,
             total: Some(0),
             issues_found: 0,
+            errors: 0,
             created: 0,
             finished: None,
         });

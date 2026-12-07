@@ -180,6 +180,39 @@ fn tool_log_is_a_ring_and_truncates_stored_messages() {
     );
 }
 
+/// #661: a Scanner send that failed (an error and no response) is counted;
+/// a failed send of another tool, a Scanner send that was answered and one
+/// cut short without an error (stop, cancel) are not.
+#[test]
+fn failed_scanner_sends_are_counted_as_probe_errors() {
+    let shared = Shared::in_memory();
+    let req = b"GET / HTTP/1.1\r\n\r\n";
+    let failed = || Upstream {
+        error: Some("connect: refused".into()),
+        ..Upstream::default()
+    };
+    let count = || shared.scan.probe_errors.load(Ordering::SeqCst);
+    let mut ctx = SendContext::capture();
+    ctx.tool = Some("Intruder");
+    log_tool_exchange(&shared, &ctx, "h", 80, false, req, &failed());
+    assert_eq!(count(), 0, "another tool's failure");
+    ctx.tool = Some("Scanner");
+    log_tool_exchange(
+        &shared,
+        &ctx,
+        "h",
+        80,
+        false,
+        req,
+        &up(Some(b"HTTP/1.1 200 OK\r\n\r\n")),
+    );
+    log_tool_exchange(&shared, &ctx, "h", 80, false, req, &up(None));
+    assert_eq!(count(), 0, "answered, or cut short without an error");
+    log_tool_exchange(&shared, &ctx, "h", 80, false, req, &failed());
+    log_tool_exchange(&shared, &ctx, "h", 443, true, req, &failed());
+    assert_eq!(count(), 2);
+}
+
 /// AR-04 explicit passing: an exchange logged with an explicit context
 /// is attributed to that context's tool, not the calling thread's scope
 /// (and logs at all when the thread itself is untagged).
