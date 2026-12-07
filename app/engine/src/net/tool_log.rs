@@ -8,6 +8,9 @@ use super::*;
 /// than the Proxy and Repeater, which bring their own.
 pub struct ToolSink<'a> {
     shared: &'a Shared,
+    /// The tool this sink was created for (from its send context, not
+    /// the thread's scope at head() time).
+    tool: &'static str,
     url: String,
     settings: webprobe_support::streaming::StreamSettings,
 }
@@ -19,7 +22,7 @@ impl webprobe_support::streaming::ResponseSink for ToolSink<'_> {
         {
             return webprobe_support::streaming::BodyMode::Buffer;
         }
-        let tool = TOOL.with(|t| t.get()).unwrap_or("A tool");
+        let tool = self.tool;
         self.shared.log(&format!(
             "{tool} ignored the streaming response from {} and closed the connection",
             self.url
@@ -35,17 +38,19 @@ impl webprobe_support::streaming::ResponseSink for ToolSink<'_> {
 
 pub fn tool_sink<'a>(
     shared: &'a Shared,
+    ctx: &SendContext,
     host: &str,
     port: u16,
     https: bool,
     request: &[u8],
 ) -> Option<ToolSink<'a>> {
-    let tool = TOOL.with(|t| t.get())?;
+    let tool = ctx.tool?;
     if tool == "Proxy" || tool == "Repeater" {
         return None;
     }
     Some(ToolSink {
         shared,
+        tool,
         url: request_url(host, port, https, request),
         settings: shared.streaming.lock().clone(),
     })
@@ -76,6 +81,12 @@ pub const HTTP2_WITHOUT_ALPN: &str = "HTTP/2 (not selected by ALPN)";
 /// belongs to its one request (Burp attaches FORCE_HTTP2_NON_POOLED to
 /// the request as a burp.Zil7 modifier): session-handling sends made on
 /// its behalf (macros, validation requests) ignore it.
+/// The HTTP/2 choice a captured context carries, with the same
+/// forced-choice session filter as [`sender_choice`].
+pub(crate) fn ctx_choice(ctx: &SendContext) -> Option<Http2Choice> {
+    ctx.http2.filter(|c| !(c.force_h2 && ctx.in_session))
+}
+
 pub fn sender_choice() -> Option<Http2Choice> {
     H2_CHOICE
         .with(|c| c.get())
@@ -125,11 +136,12 @@ pub fn as_http1(req: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// the jar's rule covers the tool working on this thread; otherwise as given.
 pub fn jar_request<'a>(
     shared: &Shared,
+    ctx: &SendContext,
     host: &str,
     https: bool,
     request: &'a [u8],
 ) -> std::borrow::Cow<'a, [u8]> {
-    let Some(tool) = TOOL.with(|t| t.get()) else {
+    let Some(tool) = ctx.tool else {
         return request.into();
     };
     let jar = shared.session.cookie_jar.lock();
@@ -143,11 +155,12 @@ pub fn jar_request<'a>(
 /// the request it is about to send.
 pub fn session_request<'a>(
     shared: &Shared,
+    ctx: &SendContext,
     port: u16,
     https: bool,
     request: std::borrow::Cow<'a, [u8]>,
 ) -> Result<std::borrow::Cow<'a, [u8]>, String> {
-    let Some(tool) = TOOL.with(|t| t.get()) else {
+    let Some(tool) = ctx.tool else {
         return Ok(request);
     };
     if shared.session.rules.lock().is_empty() {
@@ -157,8 +170,8 @@ pub fn session_request<'a>(
 }
 
 /// Post-request macros for the tool working on this thread.
-pub fn session_after(shared: &Shared, host: &str) {
-    if let Some(tool) = TOOL.with(|t| t.get())
+pub fn session_after(shared: &Shared, ctx: &SendContext, host: &str) {
+    if let Some(tool) = ctx.tool
         && !shared.session.rules.lock().is_empty()
     {
         // Macros send requests on this thread; each exchange rewrites the
@@ -171,8 +184,8 @@ pub fn session_after(shared: &Shared, host: &str) {
 }
 
 /// Feed a tool's response to the cookie jar when the jar monitors that tool.
-pub fn jar_response(shared: &Shared, host: &str, request: &[u8], up: &Upstream) {
-    let (Some(tool), Some(resp)) = (TOOL.with(|t| t.get()), up.resp.as_deref()) else {
+pub fn jar_response(shared: &Shared, ctx: &SendContext, host: &str, request: &[u8], up: &Upstream) {
+    let (Some(tool), Some(resp)) = (ctx.tool, up.resp.as_deref()) else {
         return;
     };
     let mut jar = shared.session.cookie_jar.lock();
@@ -234,11 +247,11 @@ impl Drop for ToolScope {
 /// where it runs (AR-04: the first, explicit form of the send context).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SendContext {
-    tool: Option<&'static str>,
-    http2: Option<Http2Choice>,
-    sni: Option<String>,
-    in_session: bool,
-    listener_port: Option<u16>,
+    pub(crate) tool: Option<&'static str>,
+    pub(crate) http2: Option<Http2Choice>,
+    pub(crate) sni: Option<String>,
+    pub(crate) in_session: bool,
+    pub(crate) listener_port: Option<u16>,
 }
 
 impl SendContext {
@@ -294,13 +307,14 @@ impl Drop for SendContextGuard {
 
 pub fn log_tool_exchange(
     shared: &Shared,
+    ctx: &SendContext,
     host: &str,
     port: u16,
     https: bool,
     request: &[u8],
     up: &Upstream,
 ) {
-    let Some(tool) = TOOL.with(|t| t.get()) else {
+    let Some(tool) = ctx.tool else {
         return;
     };
     let first = request.split(|b| *b == b'\n').next().unwrap_or_default();

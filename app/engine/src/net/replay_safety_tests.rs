@@ -157,7 +157,14 @@ impl Origin {
     }
     fn send(&self, req: &[u8]) -> Result<Vec<u8>, String> {
         if self.tls {
-            send_tls_inner(&self.shared, "localhost", self.port, req, None)
+            send_tls_inner(
+                &self.shared,
+                &SendContext::capture(),
+                "localhost",
+                self.port,
+                req,
+                None,
+            )
         } else {
             send_inner(&self.shared, "localhost", self.port, req, None)
         }

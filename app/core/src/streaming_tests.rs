@@ -427,7 +427,14 @@ fn repeater_shows_a_stream_as_it_arrives() {
         &progress,
     );
     let req = format!("GET /rep HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    crate::net::send_raw_with(&shared, "127.0.0.1", port, req.as_bytes(), Some(&mut sink));
+    crate::net::send_raw_with(
+        &shared,
+        &crate::net::SendContext::capture(),
+        "127.0.0.1",
+        port,
+        req.as_bytes(),
+        Some(&mut sink),
+    );
     releaser.join().unwrap();
     assert!(sink.complete());
     let whole = sink.into_response().unwrap();

@@ -526,7 +526,14 @@ fn control_body() {
     let mut capture = Capture::start();
     let shared = owned_shared();
     let raw = raw_request();
-    let up = send_raw_with(&shared, "127.0.0.1", capture.port, &raw, None);
+    let up = send_raw_with(
+        &shared,
+        &webprobe_core::net::SendContext::capture(),
+        "127.0.0.1",
+        capture.port,
+        &raw,
+        None,
+    );
     assert!(up.error.is_none(), "send error: {:?}", up.error);
     let wire = capture.first_complete(CONNECTION_BUDGET + WAIT_GRACE);
     let head = find_head(&wire).expect("head terminator");
@@ -568,7 +575,14 @@ fn lossy_body() {
     let raw = raw_request();
     let stored: String = String::from_utf8_lossy(&raw).into_owned();
     let sent = stored.as_bytes().to_vec();
-    let up = send_raw_with(&shared, "127.0.0.1", capture.port, &sent, None);
+    let up = send_raw_with(
+        &shared,
+        &webprobe_core::net::SendContext::capture(),
+        "127.0.0.1",
+        capture.port,
+        &sent,
+        None,
+    );
     assert!(up.error.is_none(), "send error: {:?}", up.error);
     let wire = capture.first_complete(CONNECTION_BUDGET + WAIT_GRACE);
     let head = find_head(&wire).expect("head terminator");

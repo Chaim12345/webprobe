@@ -8,7 +8,7 @@ use super::*;
 /// connection is pooled per host when keep-alive is enabled
 /// (ProjectDefaults.json http.http1.enable_keep_alive, default false).
 pub fn send_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstream {
-    send_raw_with(shared, host, port, request, None)
+    send_raw_with(shared, &SendContext::capture(), host, port, request, None)
 }
 
 /// [`send_raw`] with a response sink (streaming responses, R-06); without
@@ -16,6 +16,7 @@ pub fn send_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstr
 /// streaming response is cut after its head.
 pub fn send_raw_with(
     shared: &Shared,
+    ctx: &SendContext,
     host: &str,
     port: u16,
     request: &[u8],
@@ -44,8 +45,8 @@ pub fn send_raw_with(
             error: outcome.diagnostic,
         };
     }
-    let request = jar_request(shared, host, false, request);
-    let request = match session_request(shared, port, false, request) {
+    let request = jar_request(shared, ctx, host, false, request);
+    let request = match session_request(shared, ctx, port, false, request) {
         Ok(request) => request,
         Err(error) => {
             return Upstream {
@@ -54,15 +55,15 @@ pub fn send_raw_with(
             };
         }
     };
-    let mut tool_sink = tool_sink(shared, host, port, false, &request);
+    let mut tool_sink = tool_sink(shared, ctx, host, port, false, &request);
     let up = match (sink, tool_sink.as_mut()) {
         (Some(s), _) => send_from(shared, host, port, &request, Some(s)),
         (None, Some(t)) => send_from(shared, host, port, &request, Some(t)),
         (None, None) => send_from(shared, host, port, &request, None),
     };
-    jar_response(shared, host, &request, &up);
-    session_after(shared, host);
-    log_tool_exchange(shared, host, port, false, &request, &up);
+    jar_response(shared, ctx, host, &request, &up);
+    session_after(shared, ctx, host);
+    log_tool_exchange(shared, ctx, host, port, false, &request, &up);
     up
 }
 

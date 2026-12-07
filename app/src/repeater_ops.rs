@@ -523,9 +523,23 @@ fn send_once(
     let settings = shared.streaming.lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
     let mut up = if service.https {
-        net::send_tls_raw_with(shared, &service.host, service.port, &bytes, Some(&mut sink))
+        net::send_tls_raw_with(
+            shared,
+            &net::SendContext::capture(),
+            &service.host,
+            service.port,
+            &bytes,
+            Some(&mut sink),
+        )
     } else {
-        net::send_raw_with(shared, &service.host, service.port, &bytes, Some(&mut sink))
+        net::send_raw_with(
+            shared,
+            &net::SendContext::capture(),
+            &service.host,
+            service.port,
+            &bytes,
+            Some(&mut sink),
+        )
     };
     if let Some(whole) = sink.into_response() {
         up.resp = Some(whole);
