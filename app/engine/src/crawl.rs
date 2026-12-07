@@ -247,6 +247,29 @@ pub fn crawl_expanding(
 /// fetches them with the first crawl only, and does not queue every sitemap
 /// location again for each later start URL (#763). The locations the first
 /// crawl queued are subject to that crawl's limits.
+/// The origin a start URL crawls, as one key: scheme (default http), host,
+/// and port, with the scheme's default port dropped. The crawler and the
+/// run's "robots.txt and sitemap.xml once per origin" set share this, so a
+/// scheme-less start URL, an explicit default port and a query with no path
+/// all key the way the crawl itself does (#763, #827 review).
+pub fn origin_key(url: &str) -> String {
+    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        (false, url)
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, port) = net::split_h_p(&rest[..end], if https { 443 } else { 80 });
+    let (scheme, default_port) = if https { ("https", 443) } else { ("http", 80) };
+    if port == default_port {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    }
+}
+
 pub fn crawl_expanding_with(
     shared: &Arc<Shared>,
     start_url: &str,
@@ -264,13 +287,7 @@ pub fn crawl_expanding_with(
         None => (rest, "/"),
     };
     let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
-    let scheme = if https { "https" } else { "http" };
-    let default_port = if https { 443 } else { 80 };
-    let origin = if port == default_port {
-        format!("{scheme}://{host}")
-    } else {
-        format!("{scheme}://{host}:{port}")
-    };
+    let origin = origin_key(start_url);
 
     let limits = crate::scan_config::shared_config(shared)
         .lock()
@@ -547,6 +564,86 @@ mod tests {
             "the second crawl left both out"
         );
         assert_eq!(count("/"), 2, "it still fetched its start page");
+    }
+
+    /// #827 review: the extras key is the origin the crawler builds. Two
+    /// scheme-less start URLs name different origins (the second host gets
+    /// its own robots.txt and sitemap.xml), an explicit default port keys
+    /// as the default, and a query with no path keys as the origin.
+    #[test]
+    fn origin_key_is_the_crawlers_origin() {
+        assert_eq!(origin_key("a.test"), "http://a.test");
+        assert_eq!(origin_key("b.test"), "http://b.test");
+        assert_eq!(origin_key("http://h.test"), origin_key("http://h.test:80"));
+        assert_eq!(origin_key("https://h.test"), origin_key("https://h.test:443"));
+        assert_eq!(origin_key("http://h.test:8080"), "http://h.test:8080");
+        assert_eq!(origin_key("http://host?x=1"), "http://host");
+        assert_eq!(origin_key("http://host?x=1"), origin_key("http://host/"));
+    }
+
+    /// #827 review: two scheme-less start URLs on different origins each
+    /// get their robots.txt and sitemap.xml in one run's extras set. Before
+    /// the key was `origin_of`, which is None without a scheme, so the
+    /// second host shared the first host's slot and got nothing.
+    #[test]
+    fn scheme_less_start_urls_each_get_their_extras() {
+        use std::io::{Read, Write};
+        fn serve(
+            listener: std::net::TcpListener,
+            log: Arc<webprobe_support::sync::Mutex<Vec<String>>>,
+        ) {
+            std::thread::spawn(move || {
+                for mut s in listener.incoming().flatten() {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let line = String::from_utf8_lossy(&buf[..n])
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    log.lock().push(path);
+                    let body = "end";
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+                }
+            });
+        }
+        let shared = Shared::new();
+        {
+            let cfg_slot = crate::scan_config::shared_config(&shared);
+            let mut c = cfg_slot.lock();
+            c.crawl = crate::scan_config::CrawlLimits {
+                max_depth: 1,
+                max_locations: 100,
+                robots: true,
+                sitemap: true,
+                ..Default::default()
+            };
+        }
+        let mut logs = Vec::new();
+        let mut urls = Vec::new();
+        for _ in 0..2 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let log = Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+            serve(listener, log.clone());
+            logs.push(log);
+            urls.push(format!("127.0.0.1:{port}"));
+        }
+        // The two lines of crawl_and_audit_collecting.
+        let mut extras_done = std::collections::BTreeSet::new();
+        for url in &urls {
+            let first_of_origin = extras_done.insert(origin_key(url));
+            crawl_expanding_with(&shared, url, first_of_origin);
+        }
+        for log in &logs {
+            let got = log.lock();
+            assert!(
+                got.iter().filter(|p| *p == "/robots.txt").count() == 1
+                    && got.iter().filter(|p| *p == "/sitemap.xml").count() == 1,
+                "each origin got its extras once: {got:?}"
+            );
+        }
     }
 
     /// The crawl follows the configured limits: depth 1 stops after the
