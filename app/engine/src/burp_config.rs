@@ -222,6 +222,60 @@ pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> V
     ])
 }
 
+/// `http.streaming_responses` in Burp's key names (`urls`,
+/// `use_text_event_stream_header`, `store`,
+/// `strip_chunked_encoding_metadata`), added to an exported options tree.
+pub fn add_streaming_options(options: &mut Value, streaming: &webprobe_support::streaming::StreamSettings) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let http = root
+        .entry("http")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let (Some(http), Ok(value)) = (http.as_object_mut(), serde_json::to_value(streaming)) {
+        http.insert("streaming_responses".to_string(), value);
+    }
+}
+
+/// Apply `http.streaming_responses` (top level, or under `project_options`
+/// as the settings' own names put it). Only the keys present change; a key
+/// of the wrong type is reported in `notes` and left alone.
+pub fn apply_streaming_options(
+    json: &Value,
+    streaming: &mut webprobe_support::streaming::StreamSettings,
+    notes: &mut Vec<String>,
+) {
+    let section = json
+        .get("http")
+        .or_else(|| json.get("project_options").and_then(|p| p.get("http")))
+        .and_then(|h| h.get("streaming_responses"))
+        .and_then(Value::as_object);
+    let Some(section) = section else {
+        return;
+    };
+    if let Some(urls) = section.get("urls") {
+        match urls.as_array().map(|a| {
+            a.iter()
+                .map(|u| u.as_str().map(str::to_string))
+                .collect::<Option<Vec<String>>>()
+        }) {
+            Some(Some(list)) => streaming.urls = list,
+            _ => notes.push("streaming_responses.urls is not a list of strings; ignored".to_string()),
+        }
+    }
+    for (key, slot) in [
+        ("use_text_event_stream_header", &mut streaming.event_stream),
+        ("store", &mut streaming.store),
+        ("strip_chunked_encoding_metadata", &mut streaming.strip_chunked),
+    ] {
+        match section.get(key) {
+            None => {}
+            Some(Value::Bool(b)) => *slot = *b,
+            Some(_) => notes.push(format!("streaming_responses.{key} is not true or false; ignored")),
+        }
+    }
+}
+
 /// The sub-trees of `options` named by dotted `paths` (Burp's
 /// `exportProjectOptionsAsJson("proxy.request_listeners")`), nested as in
 /// the source. No paths means everything; a path that names nothing is
