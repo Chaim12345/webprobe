@@ -111,14 +111,16 @@ final class Bridge {
                 .as(MontoyaApi.class);
     }
 
+    /** Extension.setName and the old API's setExtensionName. */
+    static void setName(String n) {
+        name = n;
+        if (Ui.frame != null) Ui.onEdt(() -> Ui.frame.setTitle(Ui.title()));
+        Ui.pushState();
+    }
+
     static Extension extension() {
         return Api.obj()
-                .on("setName", a -> {
-                    name = String.valueOf(a[0]);
-                    if (Ui.frame != null) Ui.onEdt(() -> Ui.frame.setTitle(Ui.title()));
-                    Ui.pushState();
-                    return null;
-                })
+                .on("setName", a -> { setName(String.valueOf(a[0])); return null; })
                 .on("filename", a -> jarPath)
                 .on("isBapp", a -> jarPath.replace('\\', '/').contains("/.BurpSuite/bapps/"))
                 .on("unload", a -> {

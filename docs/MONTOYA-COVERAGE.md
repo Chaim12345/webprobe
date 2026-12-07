@@ -159,6 +159,18 @@ init); Sharpener walks Burp's root tabbed pane and dies with a
 `NullPointerException` when the bridge's frame has none (it needs Burp's
 own Swing tree).
 
+Update (legacy entry shim, slice 1, lane-measured against real BApps, JDK 21):
+dual-entry and legacy-only extensions get `registerExtenderCallbacks` first,
+with real helpers, then `initialize`, matching real Burp 2026.3.3
+(`docs/specs/legacy-shim-probe.md`). Hackvertor now loads (its legacy
+`registerIntruderPayloadProcessor` and `addSuiteTab` are logged as
+unsupported and do not stop it, #656). InQL gets past the legacy entry and
+then stops on `HttpRequest.withDefaultHeaders` (#657); it is not working. The
+shim does not change what the bridge reports as its Burp version; that claim
+belongs to #637. Legacy scan checks and proxy listeners are accepted and logged
+as "not run" until slice 2. Lane run log: `docs/specs/legacy-shim-lane-gate.md`
+(CI does not run those tests).
+
 Montoya-native BApps already on disk load in the same survey: JWT Monitor
 1.1.1 ("JWT Monitor" tab registered) and burp-mcp ("MCP" tab). JWT Editor 2.6.2 fails
 headless by design: its `initialize()` calls `swingUtils().suiteFrame()`,
