@@ -302,13 +302,27 @@ final class Bridge {
         String name;
         /** The concurrent request limit of the resource pool, or -1 for none. */
         int limit = -1;
-        EngOpts copy() { EngOpts o = new EngOpts(); o.name = name; o.limit = limit; return o; }
+        /** Set when the options name a resource pool. */
+        boolean poolGiven;
+        /** The pool's shared permits, or null for a pool without a limit. */
+        java.util.concurrent.Semaphore poolPermits;
+        EngOpts copy() {
+            EngOpts o = new EngOpts();
+            o.name = name;
+            o.limit = limit;
+            o.poolGiven = poolGiven;
+            o.poolPermits = poolPermits;
+            return o;
+        }
     }
 
     /** What a ResourcePool carries: only the concurrent request limit is
-     *  modelled; throttle and retries are accepted and not applied. */
+     *  modelled; throttle and retries are accepted and not applied. The
+     *  permits live here, so every engine built on this pool shares the
+     *  limit (#713 r); null while the pool has no limit. */
     static final class PoolSpec {
         int limit = -1;
+        java.util.concurrent.Semaphore permits;
     }
 
     static Object requestEngineOptions() { return engOptsObj(new EngOpts()); }
@@ -318,13 +332,30 @@ final class Bridge {
         o.onP("withName", (self, px, a) -> { EngOpts n = ((EngOpts) self.state).copy(); n.name = String.valueOf(a[0]); return engOptsObj(n); });
         o.onP("withResourcePool", (self, px, a) -> {
             EngOpts n = ((EngOpts) self.state).copy();
-            if (Api.stateOf(a[0]) instanceof PoolSpec p) n.limit = p.limit;
+            if (Api.stateOf(a[0]) instanceof PoolSpec p) {
+                n.limit = p.limit;
+                n.poolGiven = true;
+                n.poolPermits = p.permits;
+            }
             return engOptsObj(n);
         });
         return o.as(burp.api.montoya.http.execution.RequestEngineOptions.class);
     }
 
     static Object resourcePool() { return poolObj(new PoolSpec()); }
+
+    /** The default resource pool, one per bridge: every engine created
+     *  without a pool shares its capacity, as in Burp (#713 r). Its limit
+     *  is the per-engine worker count. */
+    private static final PoolSpec DEFAULT_POOL = defaultPool();
+
+    private static PoolSpec defaultPool() {
+        PoolSpec p = new PoolSpec();
+        p.permits = new java.util.concurrent.Semaphore(ENGINE_WORKERS);
+        return p;
+    }
+
+    static Object defaultResourcePool() { return poolObj(DEFAULT_POOL); }
 
     static Object poolObj(PoolSpec st) {
         Api.Obj o = Api.obj().state(st);
@@ -334,6 +365,7 @@ final class Bridge {
             // The Montoya javadoc gives the range; 0 would read as "not set".
             if (n.limit < 1 || n.limit > 999)
                 throw new IllegalArgumentException("concurrent request limit must be between 1 and 999: " + n.limit);
+            n.permits = new java.util.concurrent.Semaphore(n.limit);
             return poolObj(n);
         });
         o.onP("withThrottle", (self, px, a) -> {
@@ -358,10 +390,10 @@ final class Bridge {
          *  across all its executions. */
         final java.util.concurrent.Semaphore permits;
         final int workers;
-        EngineState(String name, int workers) {
+        EngineState(String name, int workers, java.util.concurrent.Semaphore permits) {
             this.name = name == null || name.isEmpty() ? "engine" : name;
             this.workers = workers;
-            this.permits = new java.util.concurrent.Semaphore(workers);
+            this.permits = permits;
         }
     }
 
@@ -610,7 +642,13 @@ final class Bridge {
     static Object createRequestEngine(Object options) {
         EngOpts o = Api.stateOf(options) instanceof EngOpts e ? e : new EngOpts();
         int workers = o.limit > 0 ? Math.min(ENGINE_WORKERS, o.limit) : ENGINE_WORKERS;
-        return engineObj(new EngineState(o.name, workers));
+        // No pool named: the default pool, shared. A pool without a limit
+        // caps nothing, so the engine keeps its own worker count of permits,
+        // as before.
+        java.util.concurrent.Semaphore permits = !o.poolGiven
+                ? DEFAULT_POOL.permits
+                : o.poolPermits != null ? o.poolPermits : new java.util.concurrent.Semaphore(workers);
+        return engineObj(new EngineState(o.name, workers, permits));
     }
 
     static Object engineObj(EngineState st) {
