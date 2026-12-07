@@ -109,7 +109,7 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
             &api,
             Kind::PassiveCheck,
             &check.source,
-            Duration::from_secs(15),
+            Duration::from_secs(60),
         ) {
             Ok(program) => program,
             Err(e) => {

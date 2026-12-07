@@ -199,7 +199,7 @@ impl State {
                         &api,
                         script.function.kind(),
                         &script.source,
-                        Duration::from_secs(15),
+                        Duration::from_secs(60),
                         cancelled,
                     )
                     .map_err(|e| e.to_string())?;
@@ -437,7 +437,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                 }
             }
         });
-        if busy { if ui.button("Cancel preview").clicked() { state.cancelled.store(true, std::sync::atomic::Ordering::Relaxed); } ui.horizontal(|ui| { ui.spinner(); ui.label("Compiling/evaluating in a worker. At most 20 recent exchanges, 5 rows / 1 MiB per batch; 15s compile + 10s per batch."); }); }
+        if busy { if ui.button("Cancel preview").clicked() { state.cancelled.store(true, std::sync::atomic::Ordering::Relaxed); } ui.horizontal(|ui| { ui.spinner(); ui.label("Compiling/evaluating in a worker. At most 20 recent exchanges, 5 rows / 1 MiB per batch; 60s compile + 10s per batch."); }); }
         if !state.status.is_empty() { ui.label(&state.status); }
         for error in &state.load_errors { ui.colored_label(crate::theme::c(crate::theme::BAD), error); }
         if let Some(error) = &state.preview.error { ui.colored_label(crate::theme::c(crate::theme::BAD), error); ui.label("The last successful preview is unchanged."); }
