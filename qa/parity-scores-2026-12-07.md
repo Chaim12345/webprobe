@@ -297,10 +297,16 @@ Defects and gaps, ranked:
    `~/.m2/.../montoya-api-2026.4.jar` (no `http.execution`) over Burp's
    bundled 2026.7.3 jar. With `WEBPROBE_BURP_JAR` pinned to 2026.7 the same
    jar loads cleanly (evidence above). CI misses this because it pins the jar.
-2. **Extension Swing suite tabs cannot be opened** (#576): Details lists
-   "JWT Monitor [Open]" with the honest explanation that Swing tabs live in a
-   JVM-owned window, but clicking Open produced no window and no error under
-   the headless sidecar. His HTTP/proxy hooks work; his UI is unreachable.
+2. **Extension suite tabs open in a separate JVM-owned window** (corrected
+   after review; #576 was filed on a mistaken observation and closed): Details
+   lists "JWT Monitor [Open]" with the explanation that Swing tabs live in a
+   window owned by the extension's JVM. Clicking Open does raise that window
+   ("JWT Monitor - WebProbe", verified by window list and a full-display
+   capture, `r19-92-jwt-window.png` — JWT Token field, LOG/HEADER/PAYLOAD/
+   SIGNATURE panes); the first pass missed it because `qa.sh` screenshots
+   capture only WebProbe's own window. The desktop sidecar is headless only
+   when no display exists. The remaining divergence from Burp is placement:
+   Burp embeds the tab in its main frame, WebProbe shows a separate window.
 3. There is no online BApp Store: the tab is a 3-item local catalogue and the
    text says so ("Burp .jar extensions (BApps) load through Installed > Add >
    Java"). Honest divergence from Burp, scored partial for it.
@@ -343,8 +349,9 @@ were not clicked in this pass.
 
 - #575 — Java extensions fail in GUI: jar resolver picks stale .m2 Montoya
   2026.4 over bundled newer Burp jar (sidecar compile fails on http.execution).
-- #576 — Extension Swing suite tabs cannot be opened from GUI (Open is a
-  silent no-op under the headless sidecar).
+- #576 — Extension suite-tab Open (filed on a mistaken observation, corrected
+  and closed: Open raises the JVM-owned "JWT Monitor - WebProbe" window;
+  the divergence is separate-window placement vs Burp's embedded tabs).
 - #577 — Sequencer live capture: no stop button, progress, or token count.
 - #578 — Dashboard: task progress, task log and audit items are global, not
   per-task.
@@ -372,7 +379,7 @@ documentation pages and classes in that jar. Investigation findings
 | Sequencer live capture has no visible Stop/progress (issue #577) | **Confirmed.** Burp's results window has explicit Pause/Resume, **Stop** ("Permanently stop the capture"), Copy tokens, Save tokens and Analyze now buttons, plus request/token/error counts (`ev_d36e1115…`). |
 | Organizer Status menu values New/In progress/Postponed/Done/Ignored | **Matches Burp verbatim** — same five statuses documented in Burp's Organizer annotation page (`ev_50767848…`). |
 | Target scope is a simple pattern list; Burp advanced scope control absent | **Confirmed.** Burp advanced rules carry Protocol (HTTP/HTTPS/any), Host or IP range, Port and File regex fields behind a "Use advanced scope control" checkbox (`ev_cba940b9…`); Burp also has out-of-scope request handling (Drop all / suite vs custom scope, `ev_eadef0ea…`) which WebProbe lacks entirely. |
-| Extension suite tabs: Burp embeds them, WebProbe's Open is a no-op (issue #576) | **Confirmed divergence.** Burp's `UserInterface.registerSuiteTab` implementations (`burp.Zfwa`/`Zgd7`/`Zj30`) delegate `(caption, component)` to a frame collaborator (`burp.Zzem.Zf`), wiring tabs into its own frame (`ev_a3db44c0…`, `ev_6ce79c37…`). |
+| Extension suite tabs: Burp embeds them in its frame; WebProbe's Open raises a separate JVM-owned window (issue #576, corrected and closed as not-a-bug) | **Placement divergence only.** Burp's `UserInterface.registerSuiteTab` implementations (`burp.Zfwa`/`Zgd7`/`Zj30`) delegate `(caption, component)` to a frame collaborator (`burp.Zzem.Zf`), wiring tabs into its own frame (`ev_a3db44c0…`, `ev_6ce79c37…`). WebProbe's Open works the same way from the user's side — it raises the extension JVM's own window (`r19-92-jwt-window.png`) — but as a separate top-level window rather than an embedded tab. |
 | BApp Store is a local 3-item catalogue, not Burp's online store | **Confirmed divergence.** Burp installs "community-created extensions from the BApp Store with a single click" (`ev_17abcd2a…`). |
 | Dashboard progress/log/audit-items are global, not per-task (issue #578) | **Corroborated.** Burp tasks are individually controlled/inspected (per-task play/pause header buttons; capturing toggle distinct from pausing, `ev_c29b6285…`, `ev_47bfc7ef…`). |
 | WebSockets history columns (#/URL/Direction/Edited/Length/Opcode/Time) | **Consistent.** Burp documents the same leading columns (`ev_834a477c…`). |
