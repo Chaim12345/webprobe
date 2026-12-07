@@ -782,7 +782,45 @@ pub fn backup_names(stem: &str, ext: &str) -> Vec<String> {
             out.push(format!("{stem}{x}"));
         }
     }
-    out.push(format!("{stem}{ext}~"));
+    // burp.Zem7 (APU_BackupFilesAppendExtension): the whole file name with
+    // something appended. Zem7.Zm is burp.Zu7n, the archive extensions of
+    // Zebr.ZD and "~"; for a file (not a directory) Zebr.Zg follows. Both
+    // lists were read from the loaded class of build 51467. Zebr.Zg's last
+    // entry, burp.Zg1z "1" with the follow-up "2", is not included: what
+    // Burp does with the follow-up was not traced.
+    const ARCHIVES: [&str; 20] = [
+        ".7z",
+        ".ar",
+        ".bz2",
+        ".cbz",
+        ".exe",
+        ".gz",
+        ".jar",
+        ".lzma",
+        ".tar",
+        ".tar.7z",
+        ".tar.bz2",
+        ".tar.gz",
+        ".tar.lzma",
+        ".tar.xz",
+        ".xz",
+        ".zip",
+        ".rar",
+        ".wim",
+        ".war",
+        ".ear",
+    ];
+    const BACKUPS: [&str; 12] = [
+        ".old", ".bak", ".bac", ".backup", ".1", ".a", "_old", "old", "_bak", "bak", "_backup",
+        "inc",
+    ];
+    for sfx in ARCHIVES.iter().chain(["~"].iter()).chain(BACKUPS.iter()) {
+        out.push(format!("{stem}{ext}{sfx}"));
+    }
+    // Without an extension "_old", "_bak" and "_backup" repeat the names
+    // made before the extension: each name once, first place kept.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|name| seen.insert(name.clone()));
     out
 }
 
@@ -861,9 +899,9 @@ impl RequestCheck for BackupFile {
             if !c.distinguishable() {
                 continue;
             }
-            let mut e = cx.entry.clone();
-            e.path = format!("{dir}{name}");
-            let mut i = mk("info", self.issue(), &e, format!("A backup copy of <b>{}</b> appears to be available at <b>{}</b>: it answered differently from a request for a file that does not exist ({}).", util::html_encode(file), util::html_encode(&format!("{dir}{name}")), util::html_encode(&control_name)))
+            // Reported on the file that was audited, as Burp does (build
+            // 52685 against a file with a .bak copy); the detail names the copy.
+            let mut i = mk("info", self.issue(), &cx.entry, format!("A backup copy of <b>{}</b> appears to be available at <b>{}</b>: it answered differently from a request for a file that does not exist ({}).", util::html_encode(file), util::html_encode(&format!("{dir}{name}")), util::html_encode(&control_name)))
                 .with_evidence(vec![ScanEvidence::new(&req, Some(&resp)), ScanEvidence::new(&control, Some(&cresp))]);
             i.confidence = "Certain".into();
             cx.report(vec![i]);
