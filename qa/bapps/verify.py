@@ -483,7 +483,10 @@ def main():
         sys.exit(f"unknown BApp(s): {unknown}; known: {sorted(BAPPS)}")
     os.makedirs(RESULTS, exist_ok=True)
     start_dbus()
-    subprocess.run(["pkill", "-f", "planted_server.py"], check=False)
+    # Kill only THIS clone's leftover plants (absolute path match): the QA
+    # box is single-lane, but a pkill on the bare script name could still
+    # hit another lane's plant if that ever changes.
+    subprocess.run(["pkill", "-f", os.path.abspath(PLANT)], check=False)
     time.sleep(1)
     plant = subprocess.Popen(["python3", PLANT, PLANT_LOG],
                              stdout=open(os.path.join(RESULTS, "plant.out"), "w"),
