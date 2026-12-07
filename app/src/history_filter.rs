@@ -359,7 +359,8 @@ impl HistoryFilter {
                 .size()
                 .x
         });
-        let clear_width = if self.text.is_empty() { 0.0 } else { 26.0 };
+        // The themed clear button's hitbox is wider than its 22 pt target.
+        let clear_width = if self.text.is_empty() { 0.0 } else { 24.0 };
         let available_width = ui.available_width();
         let settings_label = format!("\u{25BD}  Filter settings: {}", self.summary());
         let min_search_width = 60.0;
@@ -398,7 +399,11 @@ impl HistoryFilter {
             ui.horizontal(|ui| {
                 ui.set_height(24.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let clear_button_width = if self.text.is_empty() { 0.0 } else { 26.0 };
+                let clear_button_width = if self.text.is_empty() {
+                    0.0
+                } else {
+                    clear_width + 4.0
+                };
                 let search_width = (ui.available_width() - clear_button_width).max(60.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.text)
@@ -407,7 +412,7 @@ impl HistoryFilter {
                 );
                 if !self.text.is_empty() {
                     let clear = ui
-                        .add_sized(egui::vec2(22.0, 20.0), egui::Button::new("×"))
+                        .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("×"))
                         .on_hover_text("Clear search");
                     if clear.clicked() {
                         self.text.clear();
@@ -443,7 +448,7 @@ impl HistoryFilter {
                 );
                 if !self.text.is_empty() {
                     let clear = ui
-                        .add_sized(egui::vec2(22.0, 20.0), egui::Button::new("×"))
+                        .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("×"))
                         .on_hover_text("Clear search");
                     if clear.clicked() {
                         self.text.clear();
@@ -1022,6 +1027,51 @@ mod tests {
             long_count.1 > long_count.0 + 4.0,
             "a long count should move below the controls when measured widths do not fit: {long_count:?}"
         );
+    }
+
+    #[test]
+    fn filter_clear_button_stays_inside_compact_and_wide_toolbars() {
+        for width in [180.0, 800.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 240.0));
+            let shared = net::Shared::in_memory();
+            let mut filter = HistoryFilter {
+                text: "admin".into(),
+                ..Default::default()
+            };
+            let mut clear_button_bounds = None;
+
+            for _ in 0..2 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            filter.ui(ui, &shared, 3, 17);
+                        });
+                    },
+                );
+                if let Some(update) = &out.platform_output.accesskit_update {
+                    for (_, node) in &update.nodes {
+                        if node.role() == egui::accesskit::Role::Button
+                            && node.label().is_some_and(|label| label == "×")
+                        {
+                            clear_button_bounds = node.bounds();
+                        }
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+
+            let bounds = clear_button_bounds.expect("clear-search button should be accessible");
+            assert!(
+                bounds.x1 <= f64::from(screen.right()) - 7.5,
+                "clear-search control should fit the {width}px toolbar: {bounds:?}"
+            );
+        }
     }
 
     #[test]

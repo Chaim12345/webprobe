@@ -31,6 +31,16 @@ where
     webprobe_core::util::try_spawn_named("browser-launch", work)
 }
 
+/// Finish any in-flight startup before the caller closes registered browsers.
+pub(crate) fn wait_for_pending_launch(shared: &Shared) {
+    while !webprobe_core::util::wait_for_workers(
+        |name| name == "browser-launch",
+        std::time::Duration::from_secs(10),
+    ) {
+        shared.log("Browser launch is still active; shutdown is waiting before browser cleanup");
+    }
+}
+
 /// Start the synchronous browser probe off the UI thread and report its result
 /// through the process-wide toast queue.
 pub(crate) fn launch_preconfigured_browser(shared: &Arc<Shared>) {
@@ -101,6 +111,40 @@ mod tests {
             caller
         );
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_waits_for_the_browser_worker() {
+        let shared = Arc::new(Shared::in_memory());
+        let (started_send, started_receive) = std::sync::mpsc::channel();
+        let (release_send, release_receive) = std::sync::mpsc::channel();
+        let (finished_send, finished_receive) = std::sync::mpsc::channel();
+        let worker = spawn_browser_worker(move || {
+            started_send.send(()).unwrap();
+            release_receive.recv().unwrap();
+        })
+        .unwrap();
+        started_receive
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+
+        let waiting_shared = Arc::clone(&shared);
+        let waiter = std::thread::spawn(move || {
+            wait_for_pending_launch(&waiting_shared);
+            finished_send.send(()).unwrap();
+        });
+        assert!(
+            finished_receive
+                .recv_timeout(std::time::Duration::from_millis(30))
+                .is_err(),
+            "shutdown must not finish while browser startup is still active"
+        );
+        release_send.send(()).unwrap();
+        finished_receive
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        worker.join().unwrap();
+        waiter.join().unwrap();
     }
 
     #[test]
