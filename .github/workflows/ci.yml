@@ -45,6 +45,9 @@ jobs:
       - name: Test change classifier
         working-directory: ${{ github.workspace }}
         run: python3 scripts/test-ci-change-scope.py
+      - name: Test UAR mcp.py request fields
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/test-uar-mcp.py
       - name: Classify changed paths (uncertainty runs full CI)
         id: scope
         working-directory: ${{ github.workspace }}
