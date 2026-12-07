@@ -11,6 +11,27 @@ use crate::project;
 use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
+/// #690: the desktop add-certificate flow's keychain option. Moves the
+/// rule's private key into the active key store, marks the rule with the
+/// reference (saved projects carry the reference, not the key) and drops
+/// the key's file path. The in-memory copy stays for the run. Compiled
+/// for feature builds and tests: the checkbox that calls it is a
+/// `keychain`-feature UI element.
+#[cfg(any(feature = "keychain", test))]
+pub(crate) fn move_rule_key_to_key_store(
+    shared: &net::Shared,
+    rule: &mut net::ClientCertRule,
+) -> Result<(), String> {
+    if rule.key_pem.is_empty() {
+        return Err("the entry has no private key to store".to_string());
+    }
+    let reference = webprobe_core::keystore::client_cert_key_reference(&rule.host_pattern);
+    shared.key_store.lock().set(&reference, &rule.key_pem)?;
+    rule.key_keychain = reference;
+    rule.key_path.clear();
+    Ok(())
+}
+
 /// A stored history row back as a live entry (derived columns filled in).
 pub(crate) fn attack_name(a: crate::intruder::AttackType) -> &'static str {
     match a {
