@@ -78,12 +78,15 @@ import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -228,6 +231,7 @@ public class MontoyaBridge {
      *  Burp does) every class of the jar that implements BurpExtension. */
     static List<BurpExtension> discover(String jar) throws Exception {
         List<File> jars = new ArrayList<>();
+        List<File> nestedTmps = new ArrayList<>();
         List<java.net.URL> urls = new ArrayList<>();
         File outer = new File(jar);
         jars.add(outer);
@@ -247,7 +251,7 @@ public class MontoyaBridge {
                     JarEntry je = en.nextElement();
                     if (!je.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) continue;
                     File tmp = File.createTempFile("bapp-inner-", ".jar");
-                    tmp.deleteOnExit();
+                    nestedTmps.add(tmp);
                     try (var in = jf.getInputStream(je); var out2 = new java.io.FileOutputStream(tmp)) {
                         in.transferTo(out2);
                     }
@@ -256,9 +260,15 @@ public class MontoyaBridge {
                 }
             }
             if (jars.size() > 1) {
-                cl = new URLClassLoader(urls.toArray(new java.net.URL[0]), MontoyaBridge.class.getClassLoader());
+                URLClassLoader nested = new URLClassLoader(urls.toArray(new java.net.URL[0]), MontoyaBridge.class.getClassLoader());
+                // The outer-only loader found nothing and no instances from
+                // it are kept, so close it instead of leaking it (issue
+                // #583). The nested loader stays open: the returned
+                // extensions' classes were defined by it.
+                cl.close();
+                cl = nested;
                 for (BurpExtension e : ServiceLoader.load(BurpExtension.class, cl)) out.add(e);
-                if (!out.isEmpty()) return out;
+                if (!out.isEmpty()) return finishDiscovery(out, nestedTmps);
             }
         }
         byte[] marker = "burp/api/montoya/BurpExtension".getBytes(StandardCharsets.ISO_8859_1);
@@ -277,6 +287,50 @@ public class MontoyaBridge {
                     }
                 }
             }
+        }
+        return finishDiscovery(out, nestedTmps);
+    }
+
+    /** Release what discovery no longer needs (issue #583). Nested temp jars
+     *  that contributed a loaded extension class must stay for the life of
+     *  the extension's classloader (classes still load lazily from them), so
+     *  those are deleted by a shutdown hook; jars that contributed nothing
+     *  are deleted now instead of lingering until JVM exit. */
+    static List<BurpExtension> finishDiscovery(List<BurpExtension> out, List<File> nestedTmps) {
+        if (nestedTmps.isEmpty()) return out;
+        Set<URL> used = new HashSet<>();
+        for (BurpExtension e : out) {
+            var cs = e.getClass().getProtectionDomain().getCodeSource();
+            if (cs != null && cs.getLocation() != null) used.add(cs.getLocation());
+        }
+        List<File> keep = new ArrayList<>();
+        for (File tmp : nestedTmps) {
+            boolean contributed;
+            try {
+                contributed = used.contains(tmp.toURI().toURL());
+            } catch (Exception e) {
+                contributed = true;
+            }
+            if (contributed) {
+                keep.add(tmp);
+            } else {
+                try {
+                    Files.deleteIfExists(tmp.toPath());
+                } catch (Exception ignored) {
+                    keep.add(tmp);
+                }
+            }
+        }
+        if (!keep.isEmpty()) {
+            List<File> doomed = List.copyOf(keep);
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                for (File f : doomed) {
+                    try {
+                        Files.deleteIfExists(f.toPath());
+                    } catch (Exception ignored) {
+                    }
+                }
+            }));
         }
         return out;
     }
