@@ -71,6 +71,14 @@ A build with `--features mcp` (opt-in; the default build has no socket) listens 
 `EGUI_MCP_SOCKET` gives each instance its own socket. Build it with
 `cargo build --features mcp`.
 
+The same `mcp` feature also enables eframe's `inspection` protocol for
+[rerun's egui_mcp](https://github.com/rerun-io/egui_crates/tree/main/crates/egui_mcp)
+(`ui_attach`, `ui_widget_tree`, `ui_click` — in-process, no AT-SPI).
+Launch such a build with `EGUI_INSPECTION=1` and it listens on
+`127.0.0.1:5719`; drive it with the `egui-mcp` binary (0.4.0), e.g.
+`ui_click` by widget id from a filtered `ui_widget_tree` (secondary
+button included). Both stacks can coexist; see #695 for the evaluation.
+
 ## Tests and CI
 
 ```

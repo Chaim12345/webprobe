@@ -6,7 +6,9 @@
 //! and heuristic only where two points share bytes. A point whose span
 //! cannot be located is dropped when ranges are given and kept when none
 //! are. A range set that matches no point attacks nothing; there is no
-//! fall-back to a full scan.
+//! fall-back to a full scan. The ranges are byte offsets into the request the
+//! extension gave and the scan reads it as lossy text, so `text_ranges` maps
+//! them across invalid UTF-8 first (#724).
 
 use crate::audit_plan::{Mode, Span, plan_of, update};
 use crate::net::{HistEntry, Shared};
@@ -47,7 +49,7 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
     let config = crate::scan_config::shared_config(shared).lock().clone();
     let all = audit_points(&req, &config);
     let points = match &plan.ranges {
-        Some(ranges) => restrict(&req, all, ranges),
+        Some(ranges) => restrict(&req, all, &text_ranges(&entry.req_raw, ranges)),
         None => all,
     };
     let n = points.len();
@@ -74,6 +76,7 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
 /// restricted to its ranges. Other scans pass through unchanged.
 pub fn restrict_running(
     shared: &Shared,
+    raw: &[u8],
     req: &str,
     points: Vec<InsertionPoint>,
 ) -> Vec<InsertionPoint> {
@@ -85,9 +88,44 @@ pub fn restrict_running(
         Some(crate::audit_plan::AuditPlan {
             ranges: Some(ranges),
             ..
-        }) if id != 0 => restrict(req, points, &ranges),
+        }) if id != 0 => restrict(req, points, &text_ranges(raw, &ranges)),
         _ => points,
     }
+}
+
+/// The extension's ranges are byte offsets into the request it gave. The
+/// scan works on `String::from_utf8_lossy` of those bytes, where every
+/// invalid sequence is one three-byte U+FFFD, so offsets after it move. Map each
+/// range into the text: a start inside an invalid run goes to the start of
+/// its replacement and an end inside one to the end of it, so the range
+/// still covers what it covered. Offsets past the end clamp to the end.
+pub fn text_ranges(raw: &[u8], ranges: &[Span]) -> Vec<Span> {
+    ranges
+        .iter()
+        .map(|&(a, b)| (text_offset(raw, a, false), text_offset(raw, b, true)))
+        .collect()
+}
+
+fn text_offset(raw: &[u8], off: usize, is_end: bool) -> usize {
+    let (mut raw_pos, mut text_pos) = (0usize, 0usize);
+    for chunk in raw.utf8_chunks() {
+        let valid = chunk.valid().len();
+        if off <= raw_pos + valid {
+            return text_pos + (off - raw_pos);
+        }
+        raw_pos += valid;
+        text_pos += valid;
+        let invalid = chunk.invalid().len();
+        if invalid > 0 {
+            if off < raw_pos + invalid {
+                // Inside the sequence: a start before its replacement, an end after it.
+                return text_pos + if is_end { 3 } else { 0 };
+            }
+            raw_pos += invalid;
+            text_pos += 3;
+        }
+    }
+    text_pos
 }
 
 /// The points whose span overlaps a range. A point with no locatable span
@@ -289,6 +327,51 @@ mod tests {
     }
 
     #[test]
+    fn ranges_move_with_the_text_when_the_request_has_invalid_utf8() {
+        // 0xFF is one invalid byte, one three-byte U+FFFD in the text.
+        let mut raw = b"GET /s?x=".to_vec();
+        raw.extend_from_slice(&[0xFF, 0xFF]);
+        raw.extend_from_slice(b"&a=111&b=222 HTTP/1.1\r\nHost: h\r\n\r\n");
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        assert_eq!(
+            text.len(),
+            raw.len() + 4,
+            "two invalid bytes, two extra bytes each"
+        );
+        let at = |hay: &[u8], needle: &[u8]| {
+            hay.windows(needle.len()).position(|w| w == needle).unwrap()
+        };
+        // The extension's range covers "a=111" in the bytes it sent.
+        let a0 = at(&raw, b"a=111");
+        let mapped = text_ranges(&raw, &[(a0, a0 + 5)]);
+        assert_eq!(&text[mapped[0].0..mapped[0].1], "a=111");
+        // Without the mapping the same numbers land 4 bytes early.
+        assert_ne!(&text[a0..a0 + 5], "a=111");
+        // A range inside the invalid run covers its replacement; one past the
+        // end clamps.
+        let run = at(&raw, &[0xFF]);
+        let inside = text_ranges(&raw, &[(run, run + 1)]);
+        assert_eq!(&text[inside[0].0..inside[0].1], "\u{FFFD}");
+        assert_eq!(text_ranges(&raw, &[(0, raw.len() + 50)])[0].1, text.len());
+        // A range that starts on the first byte after the invalid bytes starts
+        // at the boundary after their replacements, not inside them.
+        let run_end = at(&raw, b"&a=111");
+        let after = text_ranges(&raw, &[(run_end + 1, run_end + 6)]);
+        assert_eq!(&text[after[0].0..after[0].1], "a=111");
+        let bare = text_ranges(&raw, &[(run_end, run_end + 6)]);
+        assert_eq!(&text[bare[0].0..bare[0].1], "&a=111");
+        // The points the range keeps are the same as for a clean request.
+        let points = crate::scan::insertion_points(&text);
+        let kept = restrict(&text, points, &mapped);
+        let names: Vec<_> = kept
+            .iter()
+            .filter(|p| matches!(p.kind, IpKind::Query))
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, ["a"]);
+    }
+
+    #[test]
     fn a_range_keeps_only_the_points_it_covers() {
         let req = "GET /s?a=111&b=222 HTTP/1.1\r\nHost: h\r\n\r\n";
         let a = span_named(req, "a").unwrap();
@@ -484,7 +567,7 @@ mod tests {
         let all = crate::scan::insertion_points(&req);
         for (id, want) in [(a, "a"), (b, "b")] {
             shared.scan.running_task.store(id, Ordering::SeqCst);
-            let kept = restrict_running(&shared, &req, all.clone());
+            let kept = restrict_running(&shared, &e.req_raw, &req, all.clone());
             let names: Vec<_> = kept
                 .iter()
                 .filter(|p| matches!(p.kind, IpKind::Query))
