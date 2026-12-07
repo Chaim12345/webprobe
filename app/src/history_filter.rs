@@ -234,6 +234,53 @@ impl HistoryFilter {
             || self.in_scope_only
     }
 
+    /// The visible row count next to the filter controls, so the user can see
+    /// how much of the capture is on screen without hovering (#700).
+    pub fn count_label(shown: usize, total: usize) -> String {
+        format!("{shown} of {total}")
+    }
+
+    /// What an empty history table should say, and whether it gets a
+    /// "restore visible history" action (#700). An empty capture and a
+    /// capture hidden by the filter are different problems with different
+    /// remedies, so the table body must not call both "no matching entries".
+    pub fn empty_hint(total: usize, shown: usize) -> Option<(String, Option<&'static str>)> {
+        if total == 0 {
+            Some((
+                "No traffic captured yet. Requests sent through the proxy \
+                 listener will appear here."
+                    .to_string(),
+                None,
+            ))
+        } else if shown == 0 {
+            let noun = if total == 1 { "item" } else { "items" };
+            Some((
+                format!(
+                    "{total} {noun} captured, but all are hidden by the \
+                     current filter or search."
+                ),
+                Some("Show all items"),
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Restore full visibility: the settings popup's "Show all" button and
+    /// the empty-table action (#700) share this. The popup's open state is
+    /// kept so resetting from inside it does not close it.
+    pub fn show_all(&mut self) {
+        let open = self.open;
+        *self = Self {
+            enabled: true,
+            show_css: true,
+            show_images: true,
+            hide_specific: false,
+            open,
+            ..Default::default()
+        };
+    }
+
     /// The Content-Type of the recorded response, reduced to `type/subtype`
     /// (so "json" matches `application/json; charset=utf-8`).
     pub fn mime_of(entry: &HistEntry) -> String {
@@ -299,8 +346,11 @@ impl HistoryFilter {
         }
         ui.horizontal(|ui| {
             ui.set_height(24.0);
-            let right_w = 400.0;
-            let w = (ui.available_width() - right_w).max(200.0);
+            // Search box, switch and the visible row count (#700) live on
+            // the right; the settings strip gets what is left, down to a
+            // floor that keeps the controls from colliding when narrow.
+            let right_w = 490.0;
+            let w = (ui.available_width() - right_w).max(160.0);
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::click());
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Filter settings")
@@ -336,6 +386,15 @@ impl HistoryFilter {
             ui.add(toggle(&mut self.enabled));
             ui.label(
                 RichText::new("Filter on")
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+            ui.add_space(10.0);
+            // Always visible, not only in the strip's hover tooltip (#700):
+            // this updates as traffic arrives and as filters change because
+            // the bar is redrawn every frame from the current counts.
+            ui.label(
+                RichText::new(Self::count_label(shown, total))
                     .size(12.5)
                     .color(theme::ink_dim()),
             );
@@ -430,15 +489,7 @@ impl HistoryFilter {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button("Show all").clicked() {
-                let open = self.open;
-                *self = Self {
-                    enabled: true,
-                    show_css: true,
-                    show_images: true,
-                    hide_specific: false,
-                    open,
-                    ..Default::default()
-                };
+                self.show_all();
             }
             if ui.button("Hide all").clicked() {
                 self.show_html = false;
@@ -760,6 +811,57 @@ mod tests {
         };
         assert!(off.matches(&js, &sh));
         assert_eq!(off.summary(), "Showing all items");
+    }
+
+    #[test]
+    fn count_label_is_shown_of_total() {
+        assert_eq!(HistoryFilter::count_label(3, 10), "3 of 10");
+        assert_eq!(HistoryFilter::count_label(0, 0), "0 of 0");
+    }
+
+    #[test]
+    fn empty_hint_distinguishes_an_empty_capture_from_all_hidden() {
+        // Nothing captured: say so, and offer no filter action.
+        let (message, action) = HistoryFilter::empty_hint(0, 0).expect("empty capture");
+        assert!(message.starts_with("No traffic captured"), "{message}");
+        assert_eq!(action, None);
+
+        // Captured but filtered away: name the count and offer the reset.
+        let (message, action) = HistoryFilter::empty_hint(7, 0).expect("all hidden");
+        assert!(message.contains("7 items captured"), "{message}");
+        assert_eq!(action, Some("Show all items"));
+
+        // Singular stays singular.
+        let (message, _) = HistoryFilter::empty_hint(1, 0).expect("all hidden");
+        assert!(message.contains("1 item captured"), "{message}");
+
+        // Rows on screen: no empty state at all.
+        assert!(HistoryFilter::empty_hint(7, 3).is_none());
+        assert!(HistoryFilter::empty_hint(7, 7).is_none());
+    }
+
+    #[test]
+    fn show_all_restores_visibility_and_keeps_the_popup_state() {
+        let mut f = HistoryFilter {
+            text: "users".into(),
+            method: "POST".into(),
+            status: "200".into(),
+            mime: "json".into(),
+            in_scope_only: true,
+            enabled: false,
+            show_css: false,
+            show_images: false,
+            hide_specific: true,
+            open: true,
+            ..Default::default()
+        };
+        f.show_all();
+        assert!(f.text.is_empty() && f.method.is_empty());
+        assert!(f.status.is_empty() && f.mime.is_empty());
+        assert!(!f.in_scope_only);
+        assert!(f.enabled && f.show_css && f.show_images);
+        assert!(!f.hide_specific);
+        assert!(f.open, "resetting from the popup must not close it");
     }
 
     #[test]
