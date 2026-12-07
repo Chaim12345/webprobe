@@ -1139,6 +1139,12 @@ pub fn dispatch(
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
                 *shared.scope.lock() = scope;
                 shared.wake();
+                // The scope was replaced: tell the enabled extensions' scope
+                // change handlers, as the UI and the tools do (#772). The
+                // scope lock is released above. This runs on the bridge
+                // call's own thread and each handler is a queued message to
+                // its extension, so the call never waits for the importer.
+                crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
             shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}){applied}", if http.http2_enabled { "on" } else { "off" }));
@@ -2055,6 +2061,82 @@ mod tests {
         assert!(
             matches!(&error, CallError::Failed(m) if m.starts_with("project options are not valid JSON")),
             "{error:?}"
+        );
+    }
+
+    /// #772: an extension's project options import that replaces the scope
+    /// tells the enabled extensions' scope change handlers, after the new
+    /// scope is installed, and does not deadlock when the importer is itself
+    /// an enabled extension. An import without a scope tells nobody.
+    #[test]
+    fn project_options_import_reports_the_scope_change() {
+        use std::sync::atomic::AtomicUsize;
+        struct Watcher {
+            shared: std::sync::Weak<Shared>,
+            heard: std::sync::Arc<AtomicUsize>,
+            saw_import: std::sync::Arc<AtomicUsize>,
+        }
+        impl webprobe_support::ext::ProxyHooks for Watcher {
+            fn extension_name(&self) -> &str {
+                "Param"
+            }
+            fn scope_changed(&self) {
+                self.heard.fetch_add(1, Ordering::SeqCst);
+                // What a handler does first: ask whether a URL is in scope.
+                let sees = self
+                    .shared
+                    .upgrade()
+                    .is_some_and(|shared| crate::net::in_scope(&shared, "https://imported.test/a"));
+                if sees {
+                    self.saw_import.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+        let shared = crate::net::Shared::new();
+        let heard = std::sync::Arc::new(AtomicUsize::new(0));
+        let saw_import = std::sync::Arc::new(AtomicUsize::new(0));
+        crate::ext_host::with_host(&shared, |h| {
+            h.extensions
+                .push(crate::ext_host::LoadedExtension::new(Watcher {
+                    shared: std::sync::Arc::downgrade(&shared),
+                    heard: heard.clone(),
+                    saw_import: saw_import.clone(),
+                }));
+        });
+        // The importer is the enabled extension "Param"; run the call on a
+        // thread so a deadlock fails the test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = shared.clone();
+        std::thread::spawn(move || {
+            let import = |json: &str| {
+                dispatch(
+                    &worker,
+                    "Param",
+                    "suite.import-project-options",
+                    &json!({"json": json}),
+                )
+            };
+            let _ = tx.send((
+                import(r#"{"http":{"http2":{"enable_http2":true}}}"#),
+                import(
+                    r#"{"target":{"scope":{"advanced_mode":false,"include":[{"enabled":true,"prefix":"https://imported.test/"}],"exclude":[]}}}"#,
+                ),
+            ));
+        });
+        let (no_scope, with_scope) = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the import returns while the importer is an enabled extension");
+        no_scope.unwrap();
+        with_scope.unwrap();
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            1,
+            "only the scope import is reported"
+        );
+        assert_eq!(
+            saw_import.load(Ordering::SeqCst),
+            1,
+            "the handler sees the imported scope"
         );
     }
 
