@@ -10,6 +10,11 @@ public class ScopeChangeExtension implements BurpExtension {
     @Override
     public void initialize(MontoyaApi api) {
         api.extension().setName("Scope change regression");
+        // Registered first: its failure must not keep the next handler from
+        // hearing the change.
+        api.scope().registerScopeChangeHandler(change -> {
+            throw new IllegalStateException("handler failure on purpose");
+        });
         api.scope().registerScopeChangeHandler(change -> {
             heard++;
             api.logging().logToError("scope change heard: " + heard);
