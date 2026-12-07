@@ -719,10 +719,12 @@ impl PointCheck for XPathInjection {
 /// HTTP PUT method is enabled, burp.Zu8k (APH_HttpPutEnabled, per host):
 /// PUT a file with a marker; a non-2xx answer ends the check; then GET it
 /// and report when the marker comes back (Zu8k.java:42-88; Zxhh builds the
-/// issue). Burp's path and marker constants are stripped (not
-/// established): WebProbe PUTs a random .txt name in the request's
-/// directory with a random marker. Severity / confidence from the KB
-/// typical values (not established from Zxhh).
+/// issue). The file is `/<10 random a-z0-9>.txt` at the site root and the
+/// marker 10 random characters, both made once per process (Zu8k's static
+/// fields ZN and Zt, read from the loaded class of build 51467). With
+/// "WebProbe extra checks" on, the audited request's directory is tried
+/// too, which is not Burp's behaviour. Severity
+/// / confidence from the KB typical values (not established from Zxhh).
 pub struct HttpPutEnabled;
 
 impl RequestCheck for HttpPutEnabled {
@@ -747,34 +749,51 @@ impl RequestCheck for HttpPutEnabled {
         {
             return;
         }
-        let dir = {
+        static FILE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+        let (name, marker) = FILE
+            .get_or_init(|| {
+                (
+                    format!("{}.txt", active_checks::rnd_id(10)),
+                    active_checks::rnd_id(10),
+                )
+            })
+            .clone();
+        // Burp's place is the site root. With "WebProbe extra checks" on,
+        // the directory of the audited request is tried after it: a server
+        // may accept PUT in an upload directory only.
+        let mut dirs = vec!["/".to_string()];
+        if cx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
             let p = cx.entry.path.split('?').next().unwrap_or("/");
-            p[..p.rfind('/').map(|i| i + 1).unwrap_or(1).min(p.len())].to_string()
-        };
-        let path = format!(
-            "{}{}.txt",
-            if dir.is_empty() { "/" } else { &dir },
-            rnd_letters(10)
-        );
-        let marker = rnd_letters(16);
-        let put = host_request(
-            cx,
-            "PUT",
-            &path,
-            &[("Content-Type", "text/plain")],
-            marker.as_bytes(),
-        );
-        let Some(r1) = burp_send(cx, &put) else {
-            return;
-        };
-        if !(200..300).contains(&status_body(&r1).0) {
-            return;
+            let dir = &p[..p.rfind('/').map(|i| i + 1).unwrap_or(1).min(p.len())];
+            if !dir.is_empty() && dir != "/" {
+                dirs.push(dir.to_string());
+            }
         }
-        let get = host_request(cx, "GET", &path, &[], b"");
-        let Some(r2) = burp_send(cx, &get) else {
-            return;
-        };
-        if find_sub(status_body(&r2).1, marker.as_bytes()) {
+        for dir in dirs {
+            if cx.stopped() {
+                return;
+            }
+            let path = format!("{dir}{name}");
+            let put = host_request(
+                cx,
+                "PUT",
+                &path,
+                &[("Content-Type", "text/plain")],
+                marker.as_bytes(),
+            );
+            let Some(r1) = burp_send(cx, &put) else {
+                return;
+            };
+            if !(200..300).contains(&status_body(&r1).0) {
+                continue;
+            }
+            let get = host_request(cx, "GET", &path, &[], b"");
+            let Some(r2) = burp_send(cx, &get) else {
+                return;
+            };
+            if !find_sub(status_body(&r2).1, marker.as_bytes()) {
+                continue;
+            }
             let mut e = cx.entry.clone();
             e.path = path.clone();
             let i = mk(
@@ -792,6 +811,7 @@ impl RequestCheck for HttpPutEnabled {
             ]);
             i.confidence = "Certain".into();
             cx.report(vec![i]);
+            return;
         }
     }
 }

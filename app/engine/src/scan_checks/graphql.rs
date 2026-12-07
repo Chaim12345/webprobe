@@ -696,10 +696,17 @@ impl RequestCheck for HeaderDependent {
             let existing = util::get_header(&cx.parts.headers, "User-Agent");
             ("User-Agent", ua_variant(existing.as_deref()).to_string())
         } else {
-            // burp.Zxlg's static replacement is stripped from the readable
-            // source; its fragments are "http://" and ".com/". Any foreign
-            // origin serves the differential.
-            ("Referer", "http://www.google.com/".to_string())
+            // burp.Zxlg's static replacement (field Zx, read from the
+            // loaded class of build 51467): "http://", ten random a-z0-9
+            // characters and ".com/", made once per process. No real site
+            // is named in a request the scanner sends.
+            static FOREIGN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            (
+                "Referer",
+                FOREIGN
+                    .get_or_init(|| format!("http://{}.com/", active_checks::rnd_id(10)))
+                    .clone(),
+            )
         };
         let base = cx.req.as_bytes().to_vec();
         let changed = webprobe_support::util::replace_or_add_header(&base, header, &swapped);
