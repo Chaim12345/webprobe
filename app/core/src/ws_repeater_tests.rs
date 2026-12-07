@@ -812,6 +812,7 @@ fn from_history_attaches_to_a_live_connection_without_deadlocking() {
             tls: false,
             handshake: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
             inject: tx,
+            ext_inject: mpsc::channel().0,
         },
     );
     let (done_tx, done_rx) = mpsc::channel();
