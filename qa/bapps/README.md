@@ -36,3 +36,22 @@ Verdicts:
   plant traffic alone: WebProbe's own scanner sends the same payload
   shapes, so attribution needs a control run without the jar (#706).
   INCONCLUSIVE exits 1, same as FAIL.
+
+Known limits and CI posture:
+
+- Swing window detection matches on the window TITLE only (xdotool
+  `search --name`). A future tightening should also match the owning PID
+  (the sidecar JVM) and `WM_CLASS`, so a same-named window from another
+  source can never satisfy a rendering check. Until then the QA display
+  is single-lane, which keeps a title collision unlikely.
+- `verify.py` exits 1 while ANY BApp fails, including ones whose D1 bug
+  is still open upstream (smuggler #622, paramminer #623,
+  wsturbointruder #626, stepper #653 HARNESS gap). Do NOT gate CI on a
+  zero exit code until every tracked BApp passes; use the per-BApp rows
+  in `REPORT.md` instead.
+- Turbo Intruder's window shows a trailing "User Python error ... line
+  8, in queueRequests" after "done": the jar's default script
+  (examples/default.py) queues xrange(10,20) - the 10 requests the
+  criterion counts - then reaches `open('/usr/share/dict/words')`,
+  which does not exist on the QA box. Expected environment artifact,
+  not a bridge bug.
