@@ -349,6 +349,17 @@ use crate::net::is_private_key_begin;
 /// block stay. A project saved without the opt-in holds this (issue #571),
 /// so a certificate file that also carries the key does not leak it.
 pub fn strip_private_keys(pem: &str) -> String {
+    // #698 k: a pasted certificate can carry literal "\n" sequences instead
+    // of real line breaks. Strip on real lines either way, and hand the
+    // text back in the shape it arrived in.
+    let escaped = pem.contains("\\n") && !pem.contains('\n');
+    let text;
+    let pem = if escaped {
+        text = pem.replace("\\n", "\n");
+        &text
+    } else {
+        pem
+    };
     let mut out = String::with_capacity(pem.len());
     let mut skipping = false;
     for line in pem.lines() {
@@ -366,7 +377,7 @@ pub fn strip_private_keys(pem: &str) -> String {
         out.push_str(line);
         out.push('\n');
     }
-    out
+    if escaped { out.replace('\n', "\\n") } else { out }
 }
 
 /// Largest key or certificate file read when a project opens.
@@ -2791,6 +2802,22 @@ mod tests {
         assert!(!has_private_key(
             "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
         ));
+    }
+
+    /// #698 k: a certificate pasted as one line with escaped "\n"
+    /// sequences still loses its key block; the output keeps the escaped
+    /// form so it can go back where it came from.
+    #[test]
+    fn strip_private_keys_handles_escaped_newlines() {
+        let pem = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n-----BEGIN PRIVATE KEY-----\\nBBBB\\n-----END PRIVATE KEY-----\\n";
+        let out = strip_private_keys(pem);
+        assert!(!out.contains("BBBB"), "{out}");
+        assert!(!out.contains("PRIVATE KEY"), "{out}");
+        assert!(out.contains("AAAA"), "{out}");
+        assert!(out.contains("-----BEGIN CERTIFICATE-----"), "{out}");
+        // The certificate survives in the same escaped shape it arrived in.
+        assert!(out.contains("\\n"), "{out}");
+        assert!(!out.contains('\n'), "{out}");
     }
 
     /// Advanced scope rules and the mode survive a save and a load, reach
