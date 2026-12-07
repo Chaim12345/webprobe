@@ -1,0 +1,38 @@
+# Legacy shim lane gate (jar-dependent tests and real-BApp runs)
+
+CI does NOT run anything in this file: it needs the user-supplied Burp jar
+(see #636, #659). This is the lane's local run log. No Burp or BApp jar is
+committed; this file holds logs and results only. Raw probe log:
+`legacy-shim-probe-real-burp-2026.3.3-47134.log.txt` (probe source and
+reasoning in `legacy-shim-probe.md`).
+
+Box: JDK 21.0.13 Temurin; Montoya API 2026.7 jar (the CI pin) first on the
+classpath, user-supplied Burp Community 2026.3.3 build 47134 supplying the
+legacy burp.* interfaces (`WEBPROBE_BURP_LEGACY_JAR`).
+
+## Jar-dependent tests
+
+Command, from `app/`:
+`WEBPROBE_REQUIRE_JAVA=1 WEBPROBE_BURP_LEGACY_JAR=<burp jar> cargo test -p webprobe-engine --lib ext_host::tests::legacy_ --locked`
+
+```
+running 2 tests
+test ext_host::tests::legacy_entry_failure_does_not_stop_initialize ... ok
+test ext_host::tests::legacy_dual_entry_runs_callbacks_then_initialize ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 828 filtered out; finished in 3.50s
+```
+
+These two prove the real names and the real callbacks and helpers object.
+The jar-free stand-in tests (`stage7_*`, in EXPECTED_TESTS) prove order and
+entry isolation in CI; they cannot prove the real interface names.
+
+## Real BApps, lane-reported (harness drives the bridge over its JSON-lines protocol)
+
+| BApp | Result |
+| --- | --- |
+| Turbo Intruder 2.0.1 | loads; "Send to turbo intruder" menu builds; a 5-request script returned 5 rows (all 200, completed) |
+| HTTP Request Smuggler | loads; no NPE; one init; 1 HTTP handler |
+| Hackvertor | loads; legacy registerIntruderPayloadProcessor and addSuiteTab logged unsupported (#656) |
+| Param Miner 1.59 | loads; Guess headers / query params / cookies / body params menu items appear; its legacy proxy listener is not run (#658) |
+| Backslash Powered Scanner 1.30 | loads; its scan check is registered but not run (slice 2, #625) |
+| InQL | gets past the legacy entry, then stops on HttpRequest.withDefaultHeaders (#657); not a pass |
