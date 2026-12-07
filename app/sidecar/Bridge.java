@@ -41,6 +41,16 @@ final class Bridge {
 
     /** The annotations of the exchange the current thread is handling. */
     private static final ThreadLocal<Annotations> CURRENT = new ThreadLocal<>();
+    /** Completion handlers run off the engine worker pools: a handler may
+     *  queue and wait on a follow-on run of the same engine, and with one
+     *  bounded worker pool per engine (#713 j) an inline handler can starve
+     *  every worker. Daemon threads; the pool only grows while handlers
+     *  themselves wait. */
+    private static final java.util.concurrent.ExecutorService HANDLERS = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "webprobe-handlers");
+        t.setDaemon(true);
+        return t;
+    });
 
     static Annotations currentAnnotations() {
         Annotations a = CURRENT.get();
@@ -358,16 +368,30 @@ final class Bridge {
          *  across all its executions. */
         final java.util.concurrent.Semaphore permits;
         final int workers;
+        // One bounded worker pool per engine: overlapping runs reuse these
+        // threads instead of each starting their own (#713 j).
+        final java.util.concurrent.ExecutorService pool;
         EngineState(String name, int workers) {
             this.name = name == null || name.isEmpty() ? "engine" : name;
             this.workers = workers;
             this.permits = new java.util.concurrent.Semaphore(workers);
+            String prefix = this.name;
+            // At least ENGINE_WORKERS threads even when the wire limit is
+            // smaller, so a queued run can still sweep itself at its
+            // deadline while every permit is held by a send on the wire.
+            this.pool = java.util.concurrent.Executors.newFixedThreadPool(Math.max(workers, ENGINE_WORKERS), new java.util.concurrent.ThreadFactory() {
+                private final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "webprobe-" + prefix + "-worker-" + n.incrementAndGet());
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
         }
     }
 
     /** Executions still running, so unloading can stop them. */
     static final List<Run> RUNS = new ArrayList<>();
-    static final java.util.concurrent.atomic.AtomicInteger ENGINE_IDS = new java.util.concurrent.atomic.AtomicInteger();
 
     /**
      * One sendAll: a queue of requests worked by daemon threads named per
@@ -507,7 +531,9 @@ final class Bridge {
                 return;
             }
             Object r = resultObj(this);
-            for (burp.api.montoya.http.execution.CompletionHandler h : hs) runHandler(h, r);
+            HANDLERS.execute(() -> {
+                for (burp.api.montoya.http.execution.CompletionHandler h : hs) runHandler(h, r);
+            });
         }
 
         static void runHandler(burp.api.montoya.http.execution.CompletionHandler h, Object r) {
@@ -630,13 +656,7 @@ final class Bridge {
             return run;
         }
         synchronized (RUNS) { RUNS.add(run); }
-        int threads = Math.min(st.workers, todo.size());
-        int id = ENGINE_IDS.incrementAndGet();
-        for (int k = 0; k < threads; k++) {
-            Thread t = new Thread(() -> work(run), "webprobe-" + st.name + "-" + id + "-worker-" + (k + 1));
-            t.setDaemon(true);
-            t.start();
-        }
+        for (int k = 0; k < Math.min(st.workers, todo.size()); k++) st.pool.execute(() -> work(run));
         return run;
     }
 

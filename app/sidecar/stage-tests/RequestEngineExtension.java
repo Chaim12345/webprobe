@@ -340,6 +340,26 @@ public class RequestEngineExtension implements BurpExtension {
                     + " dropped=" + (count(ended, RequestStatus.DROPPED) > 0));
         });
 
+        // 14. One bounded worker pool per engine (#713 j): two overlapping
+        //     runs of 4 requests each reuse 4 worker threads, not 8.
+        RequestExecutionEngine jp = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("poolj"));
+        for (int i = 0; i < 4; i++) jp.queue(reqGate(svc, "j1_" + i));
+        jp.sendAll();
+        for (int i = 0; i < 4; i++) jp.queue(reqGate(svc, "j2_" + i));
+        jp.sendAll();
+        check(until(() -> hits("j1_0") + hits("j1_1") + hits("j1_2") + hits("j1_3") == 4), "poolj: first run on the wire");
+        Thread.sleep(300);
+        long jThreads = Thread.getAllStackTraces().keySet().stream()
+                .map(Thread::getName).filter(n -> n.startsWith("webprobe-poolj-worker-")).count();
+        check(jThreads == 4, "one pool per engine, saw " + jThreads + " poolj worker threads");
+        for (int i = 0; i < 4; i++) { release("j1_" + i); release("j2_" + i); }
+        check(until(() -> {
+            int n = 0;
+            for (int i = 0; i < 4; i++) n += hits("j1_" + i) + hits("j2_" + i);
+            return n == 8;
+        }), "poolj: all eight sent");
+
         api.logging().logToOutput("request engine regression passed");
     }
 }
