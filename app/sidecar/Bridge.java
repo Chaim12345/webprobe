@@ -51,6 +51,11 @@ final class Bridge {
         t.setDaemon(true);
         return t;
     });
+    /** Set on a HANDLERS thread while a completion handler runs: inside
+     *  onComplete, awaitCompletion waits only for the run to finish, never
+     *  for the handler batch the caller itself belongs to - it would wait
+     *  on itself forever. As in Burp, that call returns at once there. */
+    private static final ThreadLocal<Boolean> IN_HANDLER = ThreadLocal.withInitial(() -> false);
     /** Deadline sweeps, on one daemon thread: a run must end at its
      *  deadline even when every worker of its engine is busy on another
      *  run's send (#713 j review). */
@@ -565,9 +570,11 @@ final class Bridge {
             }
             Object r = resultObj(this);
             HANDLERS.execute(() -> {
+                IN_HANDLER.set(true);
                 try {
                     for (burp.api.montoya.http.execution.CompletionHandler h : hs) runHandler(h, r);
                 } finally {
+                    IN_HANDLER.set(false);
                     handlerSettled();
                 }
             });
@@ -654,8 +661,9 @@ final class Bridge {
 
         Object await() {
             boolean interrupted = false;
+            boolean fromHandler = IN_HANDLER.get();
             synchronized (this) {
-                while (!finished || pendingHandlers > 0) {
+                while (!finished || (!fromHandler && pendingHandlers > 0)) {
                     try { wait(); } catch (InterruptedException e) { interrupted = true; }
                 }
             }

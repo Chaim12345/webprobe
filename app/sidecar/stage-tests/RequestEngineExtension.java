@@ -401,6 +401,20 @@ public class RequestEngineExtension implements BurpExtension {
         hx.lifetime().awaitCompletion();
         check(settled.get() == 1, "awaitCompletion returned before the handler ran");
 
+        // 19. A completion handler that calls awaitCompletion on its own
+        //     run returns instead of waiting on itself (#713 j review).
+        RequestExecutionEngine js = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("selfj"));
+        js.queue(req(svc, 10, "js0"));
+        RequestExecution sx = js.sendAll();
+        AtomicInteger selfReturned = new AtomicInteger();
+        sx.lifetime().onComplete(r -> {
+            sx.lifetime().awaitCompletion();
+            selfReturned.incrementAndGet();
+        });
+        sx.lifetime().awaitCompletion();
+        check(until(() -> selfReturned.get() == 1), "a handler's own awaitCompletion returns at once");
+
         api.logging().logToOutput("request engine regression passed");
     }
 }
