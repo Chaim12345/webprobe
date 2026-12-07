@@ -2,6 +2,7 @@
 
 use crate::net::{self, HistEntry, Shared};
 pub use insertion::{InsertionPoint, IpKind, audit_points, inject, inject_payload};
+pub mod audit_ranges;
 pub use insertion::{NameSite, SYNTH_REFERER, insertion_points};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
