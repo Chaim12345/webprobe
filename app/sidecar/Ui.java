@@ -7,6 +7,7 @@
 // runs the item's action here. Without a display (headless) nothing is
 // shown, registration still succeeds, and WebProbe says why.
 
+import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.core.HighlightColor;
 import burp.api.montoya.core.Range;
 import burp.api.montoya.core.ToolSource;
@@ -379,13 +380,15 @@ final class Ui {
     static String menu(int id, Map<String, Object> m) {
         ITEMS.clear();
         edited = new byte[2][];
-        ContextMenuEvent ev = event(m);
+        boolean ws = Wire.str(m, "invocation", "").startsWith(WS_HISTORY);
+        ContextMenuEvent ev = ws ? null : event(m);
+        burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent wsEv = ws ? wsEvent(m) : null;
         List<String[]> out = new ArrayList<>();
         for (ContextMenuItemsProvider p : MENUS) {
             List<Component> items;
             try {
                 List<List<Component>> got = new ArrayList<>();
-                onEdt(() -> got.add(p.provideMenuItems(ev)));
+                onEdt(() -> got.add(ws ? p.provideMenuItems(wsEv) : p.provideMenuItems(ev)));
                 items = got.get(0);
             } catch (Throwable t) {
                 Logs.error("[bridge] context menu provider failed: " + Logs.trace(t));
@@ -398,6 +401,40 @@ final class Ui {
             s.append(i > 0 ? "," : "").append("{\"id\":").append(Wire.Json.esc(out.get(i)[0])).append(",\"label\":").append(Wire.Json.esc(out.get(i)[1])).append('}');
         }
         return s.append("]}").toString();
+    }
+
+    /** Invocation prefix WebProbe sends for a WebSockets history row:
+     *  "WEBSOCKET_HISTORY:client" or ":server" (the message's direction).
+     *  The message's request is the upgrade request, its response the
+     *  message payload. */
+    static final String WS_HISTORY = "WEBSOCKET_HISTORY";
+
+    @SuppressWarnings("unchecked")
+    static burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent wsEvent(Map<String, Object> m) {
+        List<burp.api.montoya.ui.contextmenu.WebSocketMessage> selected = new ArrayList<>();
+        boolean toServer = Wire.str(m, "invocation", "").endsWith(":client");
+        var direction = toServer ? burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER : burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
+        if (m.get("messages") instanceof List<?> l) {
+            for (Object o : l) {
+                Map<String, Object> mm = (Map<String, Object>) o;
+                HttpRequest upgrade = pair(mm).request();
+                ByteArray payload = Messages.bytes(Wire.unb64(Wire.str(mm, "response", "")));
+                selected.add(Api.obj()
+                        .on("annotations", a -> Messages.annotations("", HighlightColor.NONE))
+                        .on("direction", a -> direction)
+                        .on("payload", a -> payload)
+                        .on("upgradeRequest", a -> upgrade)
+                        .as(burp.api.montoya.ui.contextmenu.WebSocketMessage.class));
+            }
+        }
+        ToolSource tool = Messages.tool(Wire.str(m, "tool", "Proxy"));
+        return Api.obj()
+                .on("messageEditorWebSocket", a -> Optional.empty())
+                .on("selectedWebSocketMessages", a -> selected)
+                .on("toolType", a -> tool.toolType())
+                .on("isFromTool", a -> tool.isFromTool((burp.api.montoya.core.ToolType[]) Messages.many(a).toArray(new burp.api.montoya.core.ToolType[0])))
+                .on("inputEvent", a -> { throw Api.unsupported("WebSocketContextMenuEvent", "inputEvent"); })
+                .as(burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent.class);
     }
 
     private static void flatten(Component c, String prefix, List<String[]> out) {

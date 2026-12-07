@@ -1092,6 +1092,17 @@ pub fn dispatch(
             );
             Ok(Value::Null)
         }
+        // The primary proxy listener's port while the proxy runs, else null.
+        // websockets().createWebSocket connects through it, so the socket
+        // is listed in WebSockets history and its messages reach the
+        // handlers, match and replace and the intercept like any other.
+        "ws.proxy-port" => {
+            if shared.listen.running.load(Ordering::SeqCst) {
+                Ok(json!(shared.listen.proxy_port.load(Ordering::SeqCst)))
+            } else {
+                Ok(Value::Null)
+            }
+        }
         // Close both sides with a normal-closure frame each.
         "ws.close" => {
             let socket = args["socket"].as_u64().ok_or(CallError::NoSocket)?;
