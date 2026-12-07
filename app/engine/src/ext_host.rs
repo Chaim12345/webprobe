@@ -2008,6 +2008,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// M4 (#612): ai().isEnabled() is false and ai().prompt().execute(..)
+    /// throws PromptException for every overload.
+    #[test]
+    fn montoya_ai_prompt_is_refused_gracefully() {
+        let Some(dir) = stage_extension("AiUnavailableExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("ai extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("ai unavailable regression passed")),
+            "ai checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// #627: burpSuite().version() is Burp-shaped (year.month.patch, nonzero
     /// build number) with an honest product name.
     #[test]
@@ -2032,6 +2060,35 @@ mod tests {
             log.iter()
                 .any(|line| line.contains("version regression passed")),
             "version checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// M4 (#612): project().name() and id() follow the project file the app
+    /// reports as open.
+    #[test]
+    fn montoya_project_info_follows_the_open_project() {
+        let Some(dir) = stage_extension("ProjectInfoExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        crate::ext_calls::set_open_project(&shared, "/home/u/work/acme-audit.json");
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("project info extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("project info regression passed")),
+            "project info checks did not finish: {log:#?}"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
