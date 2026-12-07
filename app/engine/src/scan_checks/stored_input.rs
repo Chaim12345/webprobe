@@ -713,6 +713,12 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
             }
         }
     };
+    // Nothing to put back (no injection exchange was kept), or no page to
+    // look at: the pages are asked once, as before, and nothing is re-sent.
+    if storing.is_empty() || pages == 0 {
+        sweep_once(shared, collect_gen);
+        return;
+    }
     if storing.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
         for item in storing {
             if shared.scan.stop.load(Ordering::SeqCst) {
