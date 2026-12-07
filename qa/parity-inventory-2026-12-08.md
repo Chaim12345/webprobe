@@ -24,17 +24,23 @@ on the current head, with the tracking issue where one exists.
 | 6 | Collaborator | Loopback HTTP and DNS listeners, payload, interaction row (#674) | No (remote registration blocked on both sides) | Public/private interactsh registration unverified (#610); private server CA via `WEBPROBE_EXTRA_CA` merged (#815) | Private server path needs a configured server |
 | 7 | Sequencer | Manual load (20 tokens), live capture (11,530 tokens), Stop and live counts (#587, #596) | Yes: capture and entropy (#738) | Burp's statistical suite is deeper (bit-level analysis, more tests). Pause/Resume, Copy and Save tokens, Analyze now: not checked on the current head | Controls row on the capture window |
 | 8 | Decoder | Smart decode, Decode-as, Encode-as Base64, SHA-256 known answer (#674) | Yes: Base64 and SHA-256 (#738) | None recorded | Hash list vs Burp's list (count differs in the notes: about 100 here) |
-| 9 | Comparer | Paste, file Load, Words, Bytes, Characters, HTML export (#674) | Yes: Words (#738) | Characters mode exists in WebProbe; the live Burp run (#605 comment) found no Characters mode. Needs a decision: keep as an extra | Bytes view |
+| 9 | Comparer | Paste, file Load, Words, Bytes, Characters, HTML export (#674) | Yes: Words (#738) | None to fix. Characters mode is an extra (see Extras) | Bytes view |
 | 10 | Organizer | Collections, rename, Move, Share JSON export, Delete, Highlight, Status menu (#674, #817) | Yes: add and list (#738) | Different model: Burp keeps Organizer separate from the site map (#738 note). Copy to collection not clicked separately | Copy to collection |
 | 11 | Extensions | Installed > Add (Java and process), Details/Output/Errors, six subtabs, Bambda compile-and-preview, BCheck load (#674, #687, #701) | Partly: Burp docs (#738 scoped it out) | Suite tabs open in a separate extension-owned window, not embedded. BApp Store is a 3-item local catalogue, not an online store. Both recorded as honest divergences | Open-tab window, Bambda cold compile (#687) |
 | 12 | Discover | Setup checklist live values, Send sample traffic (#674) | No (docs only) | Cards are mostly external-document links; Copy/Export CA certificate not clicked | CA copy and export actions |
+
+## Extras (WebProbe has it, the live Burp run did not)
+
+- Comparer Characters mode. The live Burp run (#605 comment) found no
+  Characters mode; WebProbe has Words, Bytes and Characters. Kept as an extra,
+  not treated as a divergence to remove.
 
 ## What the table shows
 
 - The "never driven" list in #605 is closed on the WebProbe side. What is left
   is divergence, not unverified surface.
-- Four divergences are choices, not bugs: Proxy settings window, separate
-  extension window, local BApp catalogue, Comparer Characters mode.
+- Three divergences are choices, not bugs: Proxy settings window, separate
+  extension window, local BApp catalogue.
 - Dashboard configuration text is the one Dashboard divergence still open on
   this head.
 - Target out-of-scope request handling is not tracked by an issue I could find.
