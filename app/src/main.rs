@@ -412,6 +412,8 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         theme::apply_current(ctx);
+        // Montoya project(): the extension bridge learns which file is open.
+        webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         // Autosave once a minute when the project changed.
         tick_minute_autosave(self);
         project_io::drain_save_results(self);
