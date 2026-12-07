@@ -33,7 +33,7 @@ only: no Burp instance was used, so #613's Burp-side re-run is still open.
 | Comparer Bytes / Characters / Paste / Load | **Driven.** Paste from clipboard; file Load (single shared item list shown in both panels, matching Burp's model); Words (3 diffs), Bytes hex (9 diffs) and Character (9 diffs) windows; HTML export written. | `19`–`23`, `29`, `22b` |
 | Organizer collections / Move / Copy / Highlight / Delete / Export | New collection + rename **driven**; Move to collection **driven** end to end; Share = JSON export to clipboard **verified** (request+response in clipboard); Delete item **driven**. Copy to collection is in the same submenu but was not clicked separately. **Highlight does not exist** in the item context menu (Move/Copy only) — gap vs Burp. | `12`–`16`, `31`/`31b`, `32` |
 | Bambda compile-and-preview | **Driven.** New filter (template code), trust checkbox gate, Compile and preview: first attempt hit the 15 s "Bambda deadline exceeded" on this cold host; retry succeeded — 6 recent exchanges evaluated, all `false` (correct: filter is status ≥ 400, history is all 200). Preview only, per UI text. | `38` |
-| BCheck loading | **Driven.** Shipped fixture `app/engine/tests/fixtures/bchecks/passive.bcheck` loads and is listed by name. A hand-written fixture with wrong cookbook syntax was rejected with the parse error in the Event log. Loaded-check execution inside an audit was not separately verified. | `39` |
+| BCheck loading | **Driven.** Shipped fixture `app/engine/tests/fixtures/bchecks/passive.bcheck` loads and is listed by name. A hand-written fixture with wrong cookbook syntax was rejected with the parse error in the Event log. Audit execution verified in follow-up (#684): the loaded passive Akia check initially **never fired** live or on-demand — `add_passive_issues` dropped it because its display name is not a KB name; fixed by keying the gate on the BCheck `type_id` (PR #701), after which proxying an AKIA-bearing response raises "Response-level (passive) check" in Target Issues. | `39`, `48` |
 
 ## Defects / divergences observed while driving
 
@@ -59,8 +59,7 @@ not-a-bug.)
 - Intruder payload types beyond the seven in the dropdown's default list
   (Numbers, Dates, Character blocks, Bit flipper, Username generator, ECB
   shuffler, Copy-other-payload, Collaborator, Extension-generated).
-- Sequencer live capture, Collaborator polling, and audit execution of a
-  loaded BCheck.
+- Sequencer live capture and Collaborator polling.
 - Dashboard, Discover, Logger and Proxy settings were already scored in
   `qa/parity-scores-2026-12-07.md`; Logger/Proxy history were exercised
   incidentally by the flows above.
