@@ -2776,10 +2776,13 @@ mod tests {
             (keys.len() == 1).then_some(keys)
         });
         let logged = |want: &str| sc.errors().iter().any(|l| l.contains(want));
-        // The first call starts and then sleeps for two seconds.
+        // The first call starts and then waits for the hotkey (a latch in the
+        // extension, no sleep).
         sc.scope_changed();
         eventually(|| logged("scope start 1").then_some(()));
-        // While it sleeps: a burst of changes, and a hotkey on the UI lane.
+        // While it waits: a burst of changes, then the hotkey on the UI lane.
+        // The sidecar reads its input in order, so the nine are queued or
+        // coalesced before the hotkey message is handled.
         for _ in 0..9 {
             sc.scope_changed();
         }
@@ -2793,20 +2796,23 @@ mod tests {
             }],
             editor: None,
         };
-        let started = std::time::Instant::now();
         assert!(sc.invoke_hotkey(&keys[0].id, &row).ok, "{:#?}", sc.errors());
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(1500),
-            "the hotkey waited for the scope handler: {:?}",
-            started.elapsed()
-        );
-        eventually(|| logged("hotkey ran").then_some(()));
-        assert!(
-            !logged("scope end 1"),
-            "the hotkey ran while the handler slept"
-        );
-        // The nine changes made one more call; nothing else follows.
+        // The nine changes made one more call.
         eventually(|| logged("scope end 2").then_some(()));
+        let lines = sc.errors();
+        let at = |want: &str| lines.iter().position(|l| l.contains(want));
+        assert!(
+            !lines.iter().any(|l| l.contains("scope gate timed out")),
+            "the hotkey waited for the scope handler: {lines:#?}"
+        );
+        let find = |want: &str| at(want).unwrap_or_else(|| panic!("no {want:?} in {lines:#?}"));
+        let (hotkey, end1, start2) = (find("hotkey ran"), find("scope end 1"), find("scope start 2"));
+        assert!(
+            hotkey < end1 && end1 < start2,
+            "order: hotkey ran while the first call was in its call, then the next call: {lines:#?}"
+        );
+        // Nothing follows the second call. This waits a fixed time for an
+        // absence, so it can miss a bug but cannot fail a correct run.
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(!logged("scope start 3"), "{:#?}", sc.errors());
         sc.unload();
