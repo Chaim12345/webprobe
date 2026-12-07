@@ -31,7 +31,13 @@ All screenshots show WebProbe's own UI; none carry Burp Suite content.
 - `stepper-stepper-menu.png` - Stepper flyout item present (send-to reached);
   the sequence run itself is not automated yet (harness gap, tracked
   separately).
-- `reshaper-loaded.png` - Reshaper PASS: full Swing UI rendered.
+- `reshaper-loaded.png` - CORRECTION (2026-12-07, #666): the Reshaper row
+  in this run's REPORT.md was a VACUOUS PASS. The driver declared "full
+  Swing UI rendered" from a screenshot that shows no Reshaper window (the
+  MCP screenshot captures only the egui app window, never Swing windows),
+  and "no errors at load" is not a UI signal. Re-check at the current tip:
+  Reshaper loads (sidecar line present) but renders no window and no
+  Extensions-tab UI. Treat this row as: loads, UI not exercised/failing.
 - `eventlog-check.png` - the positive load proof the harness reads: Event log
   line "Sidecar JVM loaded Montoya extension" (last checked: Reshaper).
 - `sharpener-eventlog.png` - #627 signature: "Sidecar JVM failed to load
