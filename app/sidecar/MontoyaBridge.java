@@ -210,7 +210,7 @@ public class MontoyaBridge {
     /** One thread per lane; only the main loop touches this map. */
     static final Map<String, ExecutorService> LANES = new java.util.HashMap<>();
 
-    /** The lane a message runs on (WebProbe's ext_host Lane mirrors it), or
+    /** The lane a message runs on (WebProbe's ext_host Lane mirrors it for the messages that WebProbe waits on; "scope-change" is a fire-and-forget message with no Lane there), or
      *  null for a message the bridge does not handle. */
     static String lane(String type) {
         switch (type) {
