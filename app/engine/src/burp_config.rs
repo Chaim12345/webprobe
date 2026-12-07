@@ -445,9 +445,31 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
         );
         return None;
     }
-    let scope = ScopeRules::with_advanced(simple, advanced, advanced_mode);
+    let mut scope = ScopeRules::with_advanced(simple.clone(), advanced.clone(), advanced_mode);
     if !scope.has_includes() {
-        notes.push("target.scope has no enabled include rule: WebProbe then treats every URL that is not excluded as in scope (Burp treats none as in scope)".to_string());
+        // Burp puts nothing in scope without an enabled include. WebProbe's
+        // own scope reads "no includes" as everything, so the file's scope
+        // gets an include that matches nothing (#751 J2).
+        const NOTHING: &str = "[^\\s\\S]";
+        if advanced_mode {
+            advanced.push(AdvancedScopeRule {
+                enabled: true,
+                include: true,
+                protocol: ScopeProtocol::Any,
+                host: NOTHING.to_string(),
+                port: String::new(),
+                file: String::new(),
+            });
+        } else {
+            simple.push(ScopeRule {
+                enabled: true,
+                include: true,
+                pattern: NOTHING.to_string(),
+                is_regex: true,
+            });
+        }
+        scope = ScopeRules::with_advanced(simple, advanced, advanced_mode);
+        notes.push("target.scope has no enabled include rule: nothing is in scope, as in Burp".to_string());
     }
     Some(scope)
 }
@@ -1004,6 +1026,17 @@ mod tests {
             notes.iter().any(|n| n.contains("no enabled include rule")),
             "{notes:?}"
         );
+        // J2: nothing is in scope, in both modes and with only excludes.
+        for section in [
+            json!({"advanced_mode": true, "include": [], "exclude": []}),
+            json!({"advanced_mode": false, "include": [], "exclude": []}),
+            json!({"advanced_mode": false, "exclude": [{"enabled": true, "prefix": "https://x.test/"}]}),
+            json!({"advanced_mode": true, "include": [{"enabled": false, "host": "^a$"}]}),
+        ] {
+            let got = scope_from_options(&json!({"target": {"scope": section}}), &mut Vec::new())
+                .unwrap();
+            assert!(!got.in_scope("https://a/") && !got.in_scope("http://other.test/"), "{section}");
+        }
     }
 
     /// Issue #506: Burp's `project_options.ssl.client_certificates` is
