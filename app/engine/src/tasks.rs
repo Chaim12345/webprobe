@@ -258,6 +258,13 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
                 .iter_mut()
                 .find(|t| t.state == TaskState::Queued)
                 .map(|t| {
+                    // The base before the id: once the id points at this
+                    // task, a status read must not subtract the previous
+                    // task's base (#735 G1).
+                    shared.scan.task_errors_base.store(
+                        shared.scan.probe_errors.load(Ordering::SeqCst),
+                        Ordering::SeqCst,
+                    );
                     shared.scan.running_task.store(t.id, Ordering::SeqCst);
                     shared.scan.stop.store(false, Ordering::SeqCst);
                     shared.scan.paused.store(false, Ordering::SeqCst);
@@ -295,13 +302,9 @@ fn wait_idle(shared: &Shared) {
 
 fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     let issues_before = shared.issues.lock().len();
-    // Tasks run one at a time, so the failed sends counted from here to the
-    // task's end are its own (#661).
-    let errors_before = shared.scan.probe_errors.load(Ordering::SeqCst);
-    shared
-        .scan
-        .task_errors_base
-        .store(errors_before, Ordering::SeqCst);
+    // Tasks run one at a time, so the failed sends counted from the claim
+    // (`claim_next` stored the base) to the task's end are its own (#661).
+    let errors_before = shared.scan.task_errors_base.load(Ordering::SeqCst);
     let errors = || {
         shared
             .scan
@@ -563,6 +566,25 @@ mod tests {
         assert_eq!(claimed, id);
         assert_eq!(state_of(&shared, id), Some(TaskState::Running));
         assert_eq!(shared.scan.running_task.load(Ordering::SeqCst), id);
+    }
+
+    /// Claiming a task stores its error base before the scan state points at
+    /// it, so a status read right after the claim does not report the
+    /// previous task's failures (#735 G1).
+    #[test]
+    fn a_claimed_task_starts_with_no_errors_from_the_previous_one() {
+        let shared = Shared::new();
+        // The previous task left 9 failed sends and 2 as its base.
+        shared.scan.probe_errors.store(9, Ordering::SeqCst);
+        shared.scan.task_errors_base.store(2, Ordering::SeqCst);
+        let id = parked(&shared, TaskState::Queued);
+        claim_next(&shared).unwrap();
+        let tasks = shared.tasks.lock();
+        let task = tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(errors_of(&shared, task), 0);
+        // And a failure after the claim is this task's.
+        shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(errors_of(&shared, task), 1);
     }
 
     #[test]
