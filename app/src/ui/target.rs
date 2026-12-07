@@ -1173,7 +1173,7 @@ pub(crate) fn start_url_scan(app: &mut App, urls: Vec<String>, config: &[String]
         crate::tasks::TaskKind::CrawlAudit { urls, audit_only },
     );
     let label = if config.is_empty() {
-        "Default".to_string()
+        "Current scan settings".to_string()
     } else {
         config.join(", ")
     };
