@@ -853,6 +853,12 @@ final class Engine {
         return "<![CDATA[" + (s == null ? "" : s.replace("]]>", "]]]]><![CDATA[>")) + "]]>";
     }
 
+    /** The exchanges an issue carries; none for an issue built without any. */
+    private static List<HttpRequestResponse> exchanges(AuditIssue i) {
+        List<HttpRequestResponse> l = i.requestResponses();
+        return l == null ? List.of() : l;
+    }
+
     private static String label(Object level) {
         String name = String.valueOf(level).toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
         return name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
@@ -863,7 +869,10 @@ final class Engine {
      *  path, severity, confidence, issueDetail, remediationDetail) so tools
      *  that read one read the other; HTML is one section per issue. The
      *  sidecar writes it itself, so it works wherever extensions run.
-     *  Requests and responses are not included. */
+     *  Each issue's requests and responses are included: XML as
+     *  requestresponse elements (base64, as in Burp's DTD, which
+     *  app/report/src/report.rs carries), HTML as escaped request and
+     *  response blocks. */
     static void report(List<AuditIssue> issues, String format, java.nio.file.Path path) {
         if (issues == null || path == null) throw new IllegalArgumentException("generateReport needs issues and a path");
         StringBuilder b = new StringBuilder();
@@ -888,6 +897,14 @@ final class Engine {
                  .append("    <confidence>").append(xmlText(label(i.confidence()))).append("</confidence>\r\n");
                 if (i.detail() != null && !i.detail().isEmpty()) b.append("    <issueDetail>").append(cdata(i.detail())).append("</issueDetail>\r\n");
                 if (i.remediation() != null && !i.remediation().isEmpty()) b.append("    <remediationDetail>").append(cdata(i.remediation())).append("</remediationDetail>\r\n");
+                for (HttpRequestResponse rr : exchanges(i)) {
+                    b.append("    <requestresponse>\r\n");
+                    if (rr.request() != null) b.append("      <request method=\"").append(xmlText(String.valueOf(rr.request().method()))).append("\" base64=\"true\">")
+                            .append(cdata(java.util.Base64.getEncoder().encodeToString(rr.request().toByteArray().getBytes()))).append("</request>\r\n");
+                    if (rr.response() != null) b.append("      <response base64=\"true\">")
+                            .append(cdata(java.util.Base64.getEncoder().encodeToString(rr.response().toByteArray().getBytes()))).append("</response>\r\n");
+                    b.append("      <responseRedirected>false</responseRedirected>\r\n    </requestresponse>\r\n");
+                }
                 b.append("  </issue>\r\n");
             } else {
                 // Detail and remediation are the HTML an issue carries, as in Burp's report.
@@ -898,6 +915,10 @@ final class Engine {
                  .append("<tr><td>Path</td><td>").append(xmlText(pathPart)).append("</td></tr></table>\n");
                 if (i.detail() != null && !i.detail().isEmpty()) b.append("<h3>Issue detail</h3>\n<div>").append(i.detail()).append("</div>\n");
                 if (i.remediation() != null && !i.remediation().isEmpty()) b.append("<h3>Remediation detail</h3>\n<div>").append(i.remediation()).append("</div>\n");
+                for (HttpRequestResponse rr : exchanges(i)) {
+                    if (rr.request() != null) b.append("<h3>Request</h3>\n<pre>").append(xmlText(rr.request().toString())).append("</pre>\n");
+                    if (rr.response() != null) b.append("<h3>Response</h3>\n<pre>").append(xmlText(rr.response().toString())).append("</pre>\n");
+                }
             }
         }
         b.append(xml ? "</issues>\r\n" : "</body></html>\n");

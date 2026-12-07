@@ -110,6 +110,15 @@ final class Factory {
                     return want.equals(id) || want.startsWith(id + ".");
                 }).as(burp.api.montoya.collaborator.InteractionFilter.class);
             }
+            // AI value objects (PromptOptions, Message): accepted so an
+            // extension can build a prompt; ai().prompt() then refuses it.
+            case "promptOptions": {
+                Object[] self = new Object[1];
+                self[0] = Api.obj().on("withTemperature", x -> self[0]).text("PromptOptions").as(burp.api.montoya.ai.chat.PromptOptions.class);
+                return self[0];
+            }
+            case "systemMessage": case "userMessage": case "assistantMessage":
+                return Api.obj().text(n + ": " + a[0]).as(burp.api.montoya.ai.chat.Message.class);
             // AuditConfiguration.auditConfiguration(builtIn): accepted, not
             // applied (WebProbe audits with its own scan settings).
             case "auditConfiguration": {
