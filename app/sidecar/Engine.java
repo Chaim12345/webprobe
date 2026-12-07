@@ -394,8 +394,8 @@ final class Engine {
                 .as(burp.api.montoya.scope.Scope.class);
     }
 
-    /** Scope change handlers hear changes made through the API (changes in
-     *  WebProbe's own Target scope editor are not reported yet). */
+    /** Scope change handlers hear changes made through the API and, as a
+     *  "scope-change" message from WebProbe, changes made in its own UI. */
     static void scopeChanged() {
         Object ev = Api.obj().as(burp.api.montoya.scope.ScopeChange.class);
         for (Object h : SCOPE_HANDLERS) ((burp.api.montoya.scope.ScopeChangeHandler) h).scopeChanged((burp.api.montoya.scope.ScopeChange) ev);

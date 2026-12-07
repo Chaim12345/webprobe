@@ -172,6 +172,10 @@ pub trait ProxyHooks: Send + Sync {
     fn invoke_hotkey(&self, _id: &str, _ctx: &MenuContext) -> MenuOutcome {
         MenuOutcome::default()
     }
+    /// The Target scope changed through WebProbe's own UI: tell the
+    /// extension's scope change handlers (Montoya `registerScopeChangeHandler`).
+    /// Changes the extension made itself are reported by its own API call.
+    fn scope_changed(&self) {}
     /// Hand a message to the extension's own editors (shown in its window).
     fn open_in_editors(&self, _msg: &MenuMessage, _tool: &str) -> Vec<EditorTab> {
         Vec::new()
