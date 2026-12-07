@@ -555,7 +555,10 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
 /// (length, chunked or until the connection closes); bytes go on unchanged.
 /// Only a small read buffer is held. Reads wait at most the sink's idle
 /// limit (else the connection's normal read timeout) between bytes: a slow
-/// event stream lives on, a dead one ends. Returns the head.
+/// event stream lives on, a dead one ends. When the send has a response
+/// timeout and the sink has no idle limit, a wait that runs out is an error;
+/// with an idle limit the sink's limit applies and its end is not an error
+/// (#732 F3). Returns the head.
 fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
     stream: &mut R,
     buffer: &mut Vec<u8>,
@@ -630,9 +633,13 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
             Ok(0) => break left.is_none() && dechunk.is_none(),
             Ok(n) => pending.extend_from_slice(&chunk[..n]),
             // A send with its own response timeout reports a wait that ran
-            // out as an error, also while streaming (#717).
+            // out as an error, also while streaming (#717). A sink with an
+            // idle limit of its own replaced the socket's timeout above, so
+            // its idle end is the end of a stream that went quiet, as for
+            // any sink: not an error (#732 F3).
             Err(e)
                 if stream.send_timeout_ms().is_some()
+                    && sink.idle_timeout_ms().is_none()
                     && matches!(
                         e.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
@@ -940,6 +947,83 @@ mod tests {
         )
         .unwrap();
         (resp, reusable, buffer)
+    }
+
+    /// A reader that delivers its bytes and then times out, as a socket
+    /// does when the peer goes quiet, and says whether the send carries its
+    /// own response timeout.
+    struct GoesQuiet {
+        bytes: std::io::Cursor<Vec<u8>>,
+        send_timeout: Option<u64>,
+    }
+    impl std::io::Read for GoesQuiet {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.bytes.read(buf)? {
+                0 => Err(std::io::ErrorKind::TimedOut.into()),
+                n => Ok(n),
+            }
+        }
+    }
+    impl webprobe_support::io_traits::ResponseRead for GoesQuiet {
+        fn set_read_timeout_ms(&self, _ms: u64) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn send_timeout_ms(&self) -> Option<u64> {
+            self.send_timeout
+        }
+    }
+    #[derive(Default)]
+    struct QuietSink {
+        idle: Option<u64>,
+        ended: Vec<bool>,
+    }
+    impl webprobe_support::streaming::ResponseSink for QuietSink {
+        fn head(&mut self, _head: &[u8]) -> webprobe_support::streaming::BodyMode {
+            webprobe_support::streaming::BodyMode::Stream
+        }
+        fn wire(&mut self, _bytes: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn payload(&mut self, _bytes: &[u8]) {}
+        fn end(&mut self, complete: bool) {
+            self.ended.push(complete);
+        }
+        fn idle_timeout_ms(&self) -> Option<u64> {
+            self.idle
+        }
+    }
+
+    /// #732 F3: a streamed body that goes quiet is an error when the send has
+    /// a response timeout and the sink has no idle limit, and the end of the
+    /// stream (incomplete, not an error) when the sink has its own idle limit.
+    #[test]
+    fn streamed_body_going_quiet_follows_the_sinks_idle_limit() {
+        let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial".to_vec();
+        let read = |send_timeout: Option<u64>, idle: Option<u64>| {
+            let mut reader = GoesQuiet {
+                bytes: std::io::Cursor::new(wire.clone()),
+                send_timeout,
+            };
+            let mut sink = QuietSink {
+                idle,
+                ended: Vec::new(),
+            };
+            let mut buffer = Vec::new();
+            let out = read_message(&mut reader, &mut buffer, "GET", Some(&mut sink));
+            (out.map(|(_, reusable)| reusable), sink.ended)
+        };
+        // The send's timeout, no idle limit on the sink: an error.
+        let (out, ended) = read(Some(50), None);
+        assert_eq!(out.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(ended, vec![false]);
+        // The sink's idle limit applies: the stream ends incomplete.
+        let (out, ended) = read(Some(50), Some(200));
+        assert!(!out.unwrap());
+        assert_eq!(ended, vec![false]);
+        // No send timeout: unchanged, the stream ends incomplete.
+        let (out, ended) = read(None, Some(200));
+        assert!(!out.unwrap());
+        assert_eq!(ended, vec![false]);
     }
 
     /// Review findings 1, 5, 6, 7: hostile chunk sizes, interim responses,

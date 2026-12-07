@@ -2451,7 +2451,10 @@ mod response_timeout_tests {
         // be an error in under 1.3 s: the request reached the server, the
         // wait lasted about the timeout and the error is the read's.
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(err.starts_with("read:"), "a read timeout, got: {err}");
+        assert!(
+            err.starts_with(crate::net::READ_ERROR_PREFIX),
+            "a read timeout, got: {err}"
+        );
         assert!(
             waited >= std::time::Duration::from_millis(250),
             "waited for the timeout: {waited:?}"
@@ -2533,7 +2536,10 @@ mod response_timeout_tests {
             .expect_err("a body cut off by the timeout is not a response")
             .to_string();
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(err.starts_with("read:"), "a read timeout, got: {err}");
+        assert!(
+            err.starts_with(crate::net::READ_ERROR_PREFIX),
+            "a read timeout, got: {err}"
+        );
         assert!(
             waited >= std::time::Duration::from_millis(250),
             "waited for the timeout: {waited:?}"

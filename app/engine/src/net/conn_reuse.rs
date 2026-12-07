@@ -172,6 +172,10 @@ pub fn response_headers_allow_reuse(resp: &[u8]) -> bool {
         .unwrap_or(true)
 }
 
+/// How the error of a failed response read starts. Tests that expect a read
+/// timeout match on this, not on a copy of the text (#732 F5).
+pub const READ_ERROR_PREFIX: &str = "read: ";
+
 /// A connection for one exchange of a send. When the send carries its own
 /// response timeout (`SendContext::response_timeout_ms`, a zero is ignored)
 /// every read waits at most that long: it bounds each wait for response
@@ -711,7 +715,7 @@ pub fn exchange<S: Read + Write + ResponseRead>(
         .unwrap_or_default();
     let mut buffer = Vec::new();
     let (resp, reusable) = webprobe_codec::codec::read_message(stream, &mut buffer, &method, sink)
-        .map_err(|e| format!("read: {e}"))?;
+        .map_err(|e| format!("{READ_ERROR_PREFIX}{e}"))?;
     let reusable = reusable && buffer.is_empty();
     LAST_EXCHANGE_REUSABLE.with(|c| c.set(reusable));
     Ok((resp, reusable))
