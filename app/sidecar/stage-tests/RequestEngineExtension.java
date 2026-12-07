@@ -340,8 +340,13 @@ public class RequestEngineExtension implements BurpExtension {
                     + " dropped=" + (count(ended, RequestStatus.DROPPED) > 0));
         });
 
-        // 14. One bounded worker pool per engine (#713 j): two overlapping
-        //     runs of 4 requests each reuse 4 worker threads, not 8.
+        // (numbered 16-18 so #858's 14/15 and the other request-engine PRs
+        //  merge without renumbering)
+
+        // 16. One bounded worker pool per engine (#713 j): two overlapping
+        //     runs of 4 gated requests reuse 4 worker threads, not 8, and
+        //     when the last run ends the pool shuts down and its threads
+        //     exit instead of idling for the JVM's life.
         RequestExecutionEngine jp = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("poolj"));
         for (int i = 0; i < 4; i++) jp.queue(reqGate(svc, "j1_" + i));
@@ -359,6 +364,42 @@ public class RequestEngineExtension implements BurpExtension {
             for (int i = 0; i < 4; i++) n += hits("j1_" + i) + hits("j2_" + i);
             return n == 8;
         }), "poolj: all eight sent");
+        check(until(() -> Thread.getAllStackTraces().keySet().stream()
+                        .map(Thread::getName).noneMatch(n -> n.startsWith("webprobe-poolj-worker-"))),
+                "poolj: the worker pool shuts down when the last run ends");
+
+        // 17. A run ends at its deadline even when no worker is free
+        //     (#713 j review): run 1 occupies all 4 workers on gated sends,
+        //     so run 2's task never starts; the deadline sweeper ends it.
+        RequestExecutionEngine jd = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("sweepj"));
+        for (int i = 0; i < 4; i++) jd.queue(reqGate(svc, "jd" + i));
+        jd.sendAll();
+        check(until(() -> hits("jd0") + hits("jd1") + hits("jd2") + hits("jd3") == 4), "sweepj: run 1 holds every worker");
+        jd.queue(req(svc, 10, "jd_late"), "LATE");
+        RequestExecution swept = jd.sendAll(Duration.ofMillis(300));
+        Thread.sleep(1200);
+        check(swept.lifetime().finished(), "sweepj: run 2 ended at its deadline with no worker free");
+        RequestExecutionResult lateRes = swept.lifetime().awaitCompletion();
+        check(count(lateRes, RequestStatus.TIMED_OUT) == 1, "sweepj: run 2's request timed out: " + lateRes.results().get(0).status());
+        for (int i = 0; i < 4; i++) release("jd" + i);
+
+        // 18. awaitCompletion returns only after the completion handlers
+        //     have run (#713 j review): the handler sleeps before counting,
+        //     so an early return is caught.
+        RequestExecutionEngine jh = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("handj"));
+        jh.queue(reqGate(svc, "jh0"));
+        RequestExecution hx = jh.sendAll();
+        AtomicInteger settled = new AtomicInteger();
+        hx.lifetime().onComplete(r -> {
+            try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            settled.incrementAndGet();
+        });
+        check(until(() -> hits("jh0") == 1), "handj: send on the wire");
+        release("jh0");
+        hx.lifetime().awaitCompletion();
+        check(settled.get() == 1, "awaitCompletion returned before the handler ran");
 
         api.logging().logToOutput("request engine regression passed");
     }
