@@ -1285,7 +1285,9 @@ fn first_seen_items(
     items
         .into_iter()
         .filter(|e| {
-            seen.insert(crate::crawl::location_id(&e.method, e.https, &e.host, e.port, &e.path))
+            seen.insert(crate::crawl::location_id(
+                &e.method, e.https, &e.host, e.port, &e.path,
+            ))
         })
         .collect()
 }
@@ -1495,18 +1497,27 @@ mod g11_tests {
         };
         // An earlier crawl: "/" fetched and expanded, "/deep" fetched at the
         // depth limit (an item, links not followed).
-        first_seen_items(&mut audited, vec![item("A.test", "/"), item("A.test", "/deep")]);
+        first_seen_items(
+            &mut audited,
+            vec![item("A.test", "/"), item("A.test", "/deep")],
+        );
         expanded.insert(crate::crawl::location_id("GET", false, "A.test", 80, "/"));
         let covered = |audit_only: bool, url: &str| {
             seed_location(url)
                 .is_some_and(|key| seed_is_covered(audit_only, &key, &audited, &expanded))
         };
-        assert!(covered(false, "http://a.test/"), "expanded, host case ignored");
+        assert!(
+            covered(false, "http://a.test/"),
+            "expanded, host case ignored"
+        );
         assert!(
             !covered(false, "http://a.test/deep"),
             "reached at the depth limit: crawl from it"
         );
-        assert!(covered(true, "http://a.test/deep"), "audit-only: already audited");
+        assert!(
+            covered(true, "http://a.test/deep"),
+            "audit-only: already audited"
+        );
         assert!(!covered(true, "http://a.test/other"));
         assert!(!covered(false, "http://a.test/unseen"));
     }
