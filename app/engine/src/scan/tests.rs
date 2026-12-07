@@ -4224,7 +4224,7 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
 #[test]
 fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
     let (port, _) = guestbook(false);
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     run_task(
         &shared,
         vec![
