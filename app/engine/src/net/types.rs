@@ -119,12 +119,15 @@ pub(crate) fn schedule_host_dns(shared: &Shared, host: &str) {
     let timeout = job_timeout();
     let host = host.to_string();
     let slot_key = key.clone();
+    // Keyed like dns_inflight; ptr::from_ref(shared) as usize is ABA-exposed
+    // if a new Shared reuses a dropped one's address.
+    let result_key = key.clone();
     let spawned = webprobe_support::util::try_spawn_named("hist-dns", move || {
         let _slot = DnsSlot(slot_key);
         let started = std::time::Instant::now();
         let ip = blocking_lookup(&host, mode);
         if started.elapsed() <= timeout {
-            dns_results().lock().insert(host, ip);
+            dns_results().lock().insert(result_key, ip);
         }
     });
     if spawned.is_err() {
@@ -174,16 +177,16 @@ fn remember_and_backfill(shared: &Shared, host: &str, ip: &str) {
     );
 }
 
-/// Finished lookups waiting for the next reader of the cache. The
-/// background thread holds no handle to the `Shared` — the caller only
-/// lends it `&Shared` — so it parks the answer here and the next `host_ip`
-/// call delivers it into the cache and the empty history rows. A DNS
-/// answer for a host name is a global fact, so a result picked up by a
-/// different `Shared` than the one that asked is still the same answer.
-fn dns_results() -> &'static webprobe_support::sync::Mutex<std::collections::HashMap<String, String>>
-{
+/// Finished lookups waiting for the next reader of the cache, keyed by
+/// (Shared identity, host) like `dns_inflight`. The background thread
+/// holds no handle to the `Shared` — the caller only lends it `&Shared`
+/// — so it parks the answer under the caller's key, and the next
+/// `drain_dns` call by that same `Shared` delivers it into the cache
+/// and the empty history rows.
+fn dns_results()
+-> &'static webprobe_support::sync::Mutex<std::collections::HashMap<(usize, String), String>> {
     static RESULTS: std::sync::OnceLock<
-        webprobe_support::sync::Mutex<std::collections::HashMap<String, String>>,
+        webprobe_support::sync::Mutex<std::collections::HashMap<(usize, String), String>>,
     > = std::sync::OnceLock::new();
     RESULTS.get_or_init(|| webprobe_support::sync::Mutex::new(std::collections::HashMap::new()))
 }
@@ -191,7 +194,12 @@ fn dns_results() -> &'static webprobe_support::sync::Mutex<std::collections::Has
 fn drain_dns(shared: &Shared) {
     // One lock acquisition: an answer inserted while the drain runs stays
     // in the mailbox for the next drain instead of being cleared unseen.
-    let results = std::mem::take(&mut *dns_results().lock());
+    let me = std::ptr::from_ref(shared) as usize;
+    let results: Vec<(String, String)> = dns_results()
+        .lock()
+        .extract_if(|key, _| key.0 == me)
+        .map(|((_, host), ip)| (host, ip))
+        .collect();
     #[cfg(test)]
     drain_dns_hook();
     for (host, ip) in results {
@@ -923,19 +931,20 @@ mod resolve_ip_tests {
     fn drain_dns_delivers_answers_inserted_during_the_drain() {
         let _serial = serial();
         let shared = crate::net::Shared::new();
+        let me = std::ptr::from_ref(&*shared) as usize;
         // Clean slate: answers parked by earlier tests must not leak into
         // the assertions below.
         super::drain_dns(&shared);
         super::dns_results()
             .lock()
-            .insert("a.example".to_string(), "192.0.2.1".to_string());
+            .insert((me, "a.example".to_string()), "192.0.2.1".to_string());
         let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
         let (inserted_tx, inserted_rx) = std::sync::mpsc::channel::<()>();
         let inserter = std::thread::spawn(move || {
             entered_rx.recv().unwrap();
             super::dns_results()
                 .lock()
-                .insert("b.example".to_string(), "192.0.2.2".to_string());
+                .insert((me, "b.example".to_string()), "192.0.2.2".to_string());
             inserted_tx.send(()).unwrap();
         });
         let inserted_rx = Mutex::new(inserted_rx);
@@ -956,6 +965,42 @@ mod resolve_ip_tests {
             shared.ip_cache.lock().get("b.example").map(String::as_str),
             Some("192.0.2.2"),
             "an answer inserted while the drain was in progress was dropped"
+        );
+    }
+
+    /// Answers parked by one `Shared` are drained only by that `Shared`:
+    /// a drain keyed to another identity leaves them in the mailbox.
+    #[test]
+    fn drain_dns_only_drains_answers_keyed_to_the_caller() {
+        let _serial = serial();
+        let shared = crate::net::Shared::new();
+        let other = crate::net::Shared::new();
+        let theirs = std::ptr::from_ref(&*other) as usize;
+        super::drain_dns(&shared);
+        super::dns_results().lock().insert(
+            (theirs, "parked.example".to_string()),
+            "192.0.2.9".to_string(),
+        );
+        super::drain_dns(&shared);
+        assert!(
+            shared.ip_cache.lock().get("parked.example").is_none(),
+            "an answer keyed to another Shared was delivered"
+        );
+        assert!(
+            super::dns_results()
+                .lock()
+                .contains_key(&(theirs, "parked.example".to_string())),
+            "an answer keyed to another Shared was dropped"
+        );
+        super::drain_dns(&other);
+        assert_eq!(
+            other
+                .ip_cache
+                .lock()
+                .get("parked.example")
+                .map(String::as_str),
+            Some("192.0.2.9"),
+            "an answer was not delivered to its own Shared"
         );
     }
 }
