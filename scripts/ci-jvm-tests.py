@@ -19,6 +19,10 @@ EXPECTED_TESTS = {
     "ext_host::tests::stage5_proxy_hook_does_not_wait_for_a_scan_check",
 }
 
+# The committed demo-ext.jar sidecar check (issue #602). It does not match
+# the stage filter, so it runs as its own invocation with its own summary.
+DEMO_TEST = "ext_host::tests::java_sidecar_runs_a_real_montoya_extension"
+
 
 def validate_log(text):
     if re.search(r"\bskipping\s*:", text, re.IGNORECASE):
@@ -35,6 +39,23 @@ def validate_log(text):
     passed, failed, ignored = map(int, results[0])
     if passed < 5 or failed or ignored:
         raise ValueError(f"expected at least 5 passing stage contracts, got {results[0]}")
+
+
+def validate_demo_log(text):
+    """The demo-ext invocation must run exactly the one test, for real."""
+    if re.search(r"\bskipping\s*:", text, re.IGNORECASE):
+        raise ValueError("the demo-ext sidecar test skipped its prerequisites")
+    executed = set(re.findall(r"^test (\S+) \.\.\.", text, re.MULTILINE))
+    if DEMO_TEST not in executed:
+        raise ValueError(f"demo-ext sidecar test absent from output: {sorted(executed)}")
+    results = re.findall(
+        r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;", text
+    )
+    if len(results) != 1:
+        raise ValueError("expected exactly one demo-ext test result")
+    passed, failed, ignored = map(int, results[0])
+    if (passed, failed, ignored) != (1, 0, 0):
+        raise ValueError(f"expected the demo-ext test to pass alone, got {results[0]}")
 
 
 def main():
@@ -57,6 +78,17 @@ def main():
     if result.returncode:
         return result.returncode
     validate_log(result.stdout)
+    # Issue #602: the committed demo-ext.jar contract, separately invoked so
+    # its single-test summary validates independently of the stage run.
+    result = subprocess.run(
+        ["cargo", "test", "-p", "webprobe-engine", "--locked", "--lib",
+         DEMO_TEST, "--", "--nocapture"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    print(result.stdout, end="", flush=True)
+    if result.returncode:
+        return result.returncode
+    validate_demo_log(result.stdout)
     return 0
 
 

@@ -66,5 +66,46 @@ class JvmGateTests(unittest.TestCase):
             module.validate_log(NAMES + "test result: ok. 5 passed; 0 failed; 0 ignored;\n" * 2)
 
 
+DEMO_NAME = f"test {module.DEMO_TEST} ... ok\n"
+DEMO_OK = DEMO_NAME + "test result: ok. 1 passed; 0 failed; 0 ignored;"
+
+
+class DemoGateTests(unittest.TestCase):
+    def test_demo_ok(self):
+        module.validate_demo_log(DEMO_OK)
+
+    def test_demo_skip_rejected(self):
+        with self.assertRaises(ValueError):
+            module.validate_demo_log(
+                DEMO_NAME
+                + "skipping: sidecar prerequisites missing\n"
+                + "test result: ok. 1 passed; 0 failed; 0 ignored;"
+            )
+
+    def test_demo_absent(self):
+        with self.assertRaises(ValueError):
+            module.validate_demo_log("test result: ok. 1 passed; 0 failed; 0 ignored;")
+
+    def test_demo_failure(self):
+        with self.assertRaises(ValueError):
+            module.validate_demo_log(
+                DEMO_NAME + "test result: FAILED. 0 passed; 1 failed; 0 ignored;"
+            )
+
+    def test_demo_ignored(self):
+        with self.assertRaises(ValueError):
+            module.validate_demo_log(
+                DEMO_NAME + "test result: ok. 0 passed; 0 failed; 1 ignored;"
+            )
+
+    def test_demo_extra_passing_test(self):
+        with self.assertRaises(ValueError):
+            module.validate_demo_log(
+                DEMO_NAME
+                + "test ext_host::tests::stage1_extension_loads_logs_and_unloads ... ok\n"
+                + "test result: ok. 2 passed; 0 failed; 0 ignored;"
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
