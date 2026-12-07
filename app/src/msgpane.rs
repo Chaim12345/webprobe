@@ -913,7 +913,7 @@ pub fn message_pane_ex(
                         };
                         match texture {
                             Some(tex) => {
-                                let [w, h] = tex.size();
+                                let [w, h] = tex.resolution();
                                 ui.label(
                                     RichText::new(format!(
                                         "{kind} image, {w} x {h} pixels, {} bytes",
