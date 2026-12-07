@@ -333,8 +333,14 @@ mod tests {
         raw.extend_from_slice(&[0xFF, 0xFF]);
         raw.extend_from_slice(b"&a=111&b=222 HTTP/1.1\r\nHost: h\r\n\r\n");
         let text = String::from_utf8_lossy(&raw).into_owned();
-        assert_eq!(text.len(), raw.len() + 4, "two invalid bytes, two extra bytes each");
-        let at = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle).unwrap();
+        assert_eq!(
+            text.len(),
+            raw.len() + 4,
+            "two invalid bytes, two extra bytes each"
+        );
+        let at = |hay: &[u8], needle: &[u8]| {
+            hay.windows(needle.len()).position(|w| w == needle).unwrap()
+        };
         // The extension's range covers "a=111" in the bytes it sent.
         let a0 = at(&raw, b"a=111");
         let mapped = text_ranges(&raw, &[(a0, a0 + 5)]);
