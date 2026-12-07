@@ -175,6 +175,8 @@ pub trait ProxyHooks: Send + Sync {
     /// The Target scope changed through WebProbe's own UI: tell the
     /// extension's scope change handlers (Montoya `registerScopeChangeHandler`).
     /// Changes the extension made itself are reported by its own API call.
+    /// A scope replaced by an extension's project options import is reported
+    /// here too, to every enabled extension including the importer (#772).
     fn scope_changed(&self) {}
     /// Hand a message to the extension's own editors (shown in its window).
     fn open_in_editors(&self, _msg: &MenuMessage, _tool: &str) -> Vec<EditorTab> {
