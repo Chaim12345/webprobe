@@ -484,7 +484,8 @@ enum SendError {
 fn timeout_notice(opts: &SendOpts, up: &crate::net::Upstream) -> Option<&'static str> {
     const NOT_APPLIED: &str = "Extension sendRequest: responseTimeout is not applied to HTTP/2 sends (the connection's own read deadlines govern)";
     const MAYBE: &str = "Extension sendRequest: the send failed after offering HTTP/2; if HTTP/2 was agreed, responseTimeout was not applied to it";
-    opts.timeout_ms?;
+    // Zero is no timeout, as in the sender.
+    opts.timeout_ms.filter(|ms| *ms > 0)?;
     if up.protocol.starts_with("HTTP/2") {
         return Some(NOT_APPLIED);
     }
@@ -2353,6 +2354,7 @@ mod response_timeout_tests {
         };
         let timed = Some(300);
         assert!(timeout_notice(&with(None, Some(mode(Some(true), true))), &failed).is_none());
+        assert!(timeout_notice(&with(Some(0), Some(mode(Some(true), true))), &failed).is_none());
         assert!(timeout_notice(&with(timed, None), &answered("HTTP/1.1")).is_none());
         assert!(
             timeout_notice(&with(timed, None), &answered("HTTP/2"))
