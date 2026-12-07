@@ -1272,7 +1272,10 @@ mod tests {
         );
         let notes = scope_export_notes(&own);
         assert_eq!(notes.len(), 2, "{notes:?}");
-        assert!(notes.iter().all(|n| n.contains("the include rule")), "{notes:?}");
+        assert!(
+            notes.iter().all(|n| n.contains("the include rule")),
+            "{notes:?}"
+        );
     }
 
     /// #768: a literal exclude that is a URL start is exported as a prefix,
