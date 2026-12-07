@@ -69,6 +69,19 @@ final class Legacy {
 
     // ------------------------------------------------------------ lookup
 
+    /** The old entry interface the shim looks for in the extension's own
+     *  classloader, and the method it calls. Production uses these exact
+     *  names (a test asserts them). The only override is the sidecar JVM
+     *  system property below, set by the sidecar launcher's tests so a
+     *  stand-in with a neutral shape can prove entry order without a Burp
+     *  jar. An extension running in this JVM could set that property itself;
+     *  the effect is only which interface name is looked up in that
+     *  extension's own loader, so the risk is low. No env var, file or wire
+     *  message can change it. */
+    static final String ENTRY_INTERFACE_DEFAULT = "burp.IBurpExtender";
+    static final String ENTRY_METHOD = "registerExtenderCallbacks";
+    static final String ENTRY_INTERFACE = System.getProperty("webprobe.legacy.entry", ENTRY_INTERFACE_DEFAULT);
+
     static Class<?> cls(String name) {
         ClassLoader l = loader;
         if (l == null) return null;
@@ -77,7 +90,7 @@ final class Legacy {
 
     /** True when `ext` implements the old entry interface. */
     static boolean isLegacy(Object ext) {
-        Class<?> c = cls("burp.IBurpExtender");
+        Class<?> c = cls(ENTRY_INTERFACE);
         return c != null && c.isInstance(ext);
     }
 
@@ -85,7 +98,7 @@ final class Legacy {
      *  among the Montoya extensions (Burp loads the class named
      *  burp.BurpExtender). */
     static Object findLegacyOnly(List<Object> known) throws Exception {
-        Class<?> entry = cls("burp.IBurpExtender");
+        Class<?> entry = cls(ENTRY_INTERFACE);
         Class<?> c = cls("burp.BurpExtender");
         if (entry == null || c == null || !entry.isAssignableFrom(c)) return null;
         for (Object k : known) if (k.getClass() == c) return null;
@@ -110,10 +123,18 @@ final class Legacy {
 
     /** registerExtenderCallbacks(callbacks), failures unwrapped. */
     static void enter(Object ext) throws Throwable {
-        Class<?> cb = cls("burp.IBurpExtenderCallbacks");
-        Method m = cls("burp.IBurpExtender").getMethod("registerExtenderCallbacks", cb);
+        Method m = null;
+        for (Method c : cls(ENTRY_INTERFACE).getMethods()) {
+            if (c.getName().equals(ENTRY_METHOD) && c.getParameterCount() == 1) m = c;
+        }
+        if (m == null) throw new IllegalStateException(ENTRY_INTERFACE + " has no one-argument " + ENTRY_METHOD);
+        // The real callbacks object only goes to the real interface's
+        // parameter type; a stand-in entry gets null.
+        Class<?> real = cls("burp.IBurpExtenderCallbacks");
+        Object arg = real != null && m.getParameterTypes()[0] == real ? callbacks() : null;
+        m.setAccessible(true); // a stand-in interface need not be public
         try {
-            m.invoke(ext, callbacks());
+            m.invoke(ext, arg);
         } catch (InvocationTargetException e) {
             throw e.getCause();
         }

@@ -19,6 +19,9 @@ final class Logs {
     // would otherwise feed our own sink back into itself without end.
     private static final PrintStream SINK = System.err;
 
+    /** Forces class initialization so SINK holds the real stderr. */
+    static void captureSink() {}
+
     static synchronized void output(String s) {
         for (String line : String.valueOf(s).split("\n", -1)) SINK.println("[out] " + line);
     }

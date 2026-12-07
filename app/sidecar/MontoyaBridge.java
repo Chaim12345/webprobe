@@ -96,6 +96,10 @@ import java.util.jar.JarFile;
 public class MontoyaBridge {
 
     public static void main(String[] args) throws Exception {
+        // First, before any extension code runs (ServiceLoader constructs
+        // extensions before the first log call): Logs captures the real
+        // stderr in its class initializer.
+        Logs.captureSink();
         Wire.start();
         String jar = null;
         for (int i = 0; i < args.length; i++) {

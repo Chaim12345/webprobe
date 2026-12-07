@@ -441,6 +441,13 @@ impl JavaSidecar {
         }
         let cp = std::env::join_paths([api_jar.as_path(), classes.as_path()])
             .map_err(|e| SidecarError::ClassPath(e.to_string()))?;
+        #[cfg(test)]
+        if ext_jar.contains("wp-stage-StandIn") {
+            // Test-only JVM property: which stand-in interface the shim
+            // looks for (see Legacy.ENTRY_INTERFACE). Not reachable in
+            // production builds.
+            cmd.arg("-Dwebprobe.legacy.entry=StandInLegacyEntry");
+        }
         cmd.arg("-cp").arg(cp).arg("MontoyaBridge");
         if opts.startup {
             cmd.arg("--startup");
@@ -1809,37 +1816,81 @@ mod tests {
     /// it has them. None when only a bare montoya-api.jar exists. Nothing of
     /// Burp is committed or cached by this repo.
     fn legacy_burp_jar() -> Option<std::path::PathBuf> {
-        let has_legacy = |p: &std::path::Path| {
-            let needle = b"burp/IBurpExtender.class";
-            std::fs::read(p)
-                .map(|b| b.windows(needle.len()).any(|w| w == needle))
-                .unwrap_or(false)
-        };
         std::env::var_os("WEBPROBE_BURP_LEGACY_JAR")
             .map(std::path::PathBuf::from)
             .into_iter()
             .chain(webprobe_support::paths::montoya_jar().ok())
-            .find(|p| has_legacy(p))
+            .find(|p| {
+                jar_listing(p)
+                    .iter()
+                    .any(|e| e == "burp/IBurpExtender.class")
+            })
+    }
+
+    /// Entry names of a jar, from the JDK's own `jar tf` (the JDK is a
+    /// prerequisite of these tests anyway). Empty when it cannot be listed.
+    fn jar_listing(jar: &std::path::Path) -> Vec<String> {
+        let Some(tool) = jdk_tool("jar") else {
+            return Vec::new();
+        };
+        Command::new(tool)
+            .arg("tf")
+            .arg(jar)
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn jdk_tool(name: &str) -> Option<std::path::PathBuf> {
+        let java = webprobe_support::paths::java().ok()?;
+        [
+            java.with_file_name(name),
+            std::fs::canonicalize(&java).ok()?.with_file_name(name),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+    }
+
+    /// Removes a temporary extension directory (and the legacy interface
+    /// classes bundled into it) when dropped, so a panic cannot leave vendor
+    /// classes behind.
+    struct TempDir(std::path::PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     /// Compile `name` against the Montoya API jar and the legacy jar, then
     /// bundle only the legacy `burp/I*.class` interfaces into the temporary
     /// extension directory, the way a BApp bundles its own copy. The
     /// directory is removed by the test.
-    fn legacy_stage_extension(name: &str, legacy: &std::path::Path) -> Option<std::path::PathBuf> {
+    fn legacy_stage_extension(name: &str, legacy: &std::path::Path) -> Option<TempDir> {
         let api = webprobe_support::paths::montoya_jar().ok()?;
         let cp = std::env::join_paths([api.as_path(), legacy]).ok()?;
-        let dir = stage_extension_with(name, cp.into())?;
-        let ok = Command::new("unzip")
-            .args(["-q", "-o"])
+        let dir = TempDir(stage_extension_with(name, cp.into())?);
+        let wanted: Vec<String> = jar_listing(legacy)
+            .into_iter()
+            .filter(|e| e.starts_with("burp/I") && e.ends_with(".class") && !e[5..].contains('/'))
+            .collect();
+        let ok = Command::new(jdk_tool("jar")?)
+            .current_dir(&dir.0)
+            .arg("xf")
             .arg(legacy)
-            .arg("burp/I*.class")
-            .arg("-d")
-            .arg(&dir)
+            .args(&wanted)
             .status()
             .ok()?
             .success();
-        assert!(ok, "could not bundle the legacy interfaces from {legacy:?}");
+        assert!(
+            ok && !wanted.is_empty(),
+            "could not bundle the legacy interfaces from {legacy:?}"
+        );
         Some(dir)
     }
 
@@ -1881,6 +1932,105 @@ mod tests {
         Some(dir)
     }
 
+    /// Jar-free: the shim finds a stand-in entry interface (neutral shape, no
+    /// Burp API) and runs it before `initialize`, once, on one instance.
+    #[test]
+    fn stage7_legacy_entry_runs_before_initialize_with_a_stand_in() {
+        let Some(dir) = stage_extension("StandInDualEntryExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required stage test cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("stand-in extension loads");
+        sc.unload();
+        let log = sc.errors();
+        let pos = |want: &str| {
+            log.iter()
+                .position(|l| l == want)
+                .unwrap_or_else(|| panic!("missing {want:?} in {log:#?}"))
+        };
+        let legacy = pos("stand-in legacy entry ran, token=null");
+        let montoya = pos("[out] stand-in initialize after legacy=true instances=1");
+        assert!(legacy < montoya, "legacy entry must run first: {log:#?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Jar-free: a failing legacy entry does not stop `initialize`.
+    #[test]
+    fn stage7_failing_legacy_entry_does_not_stop_initialize_with_a_stand_in() {
+        let Some(dir) = stage_extension("StandInLegacyFailsExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required stage test cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("extension still loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l == "[out] stand-in initialize ran after a failed legacy entry"),
+            "{log:#?}"
+        );
+        assert!(
+            log.iter()
+                .any(|l| l.contains("registerExtenderCallbacks() failed")),
+            "the failed entry is reported: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The production names stay exactly what real Burp calls (measured in
+    /// docs/specs/legacy-shim-probe.md); only the test-only property can
+    /// point the shim elsewhere.
+    #[test]
+    fn stage7_shim_entry_names_are_the_real_burp_names() {
+        let (_, src) = webprobe_support::paths::MONTOYA_BRIDGE_SOURCES
+            .iter()
+            .find(|(n, _)| *n == "Legacy.java")
+            .expect("Legacy.java is embedded");
+        assert!(src.contains(r#"ENTRY_INTERFACE_DEFAULT = "burp.IBurpExtender";"#));
+        assert!(src.contains(r#"ENTRY_METHOD = "registerExtenderCallbacks";"#));
+        assert!(
+            src.contains(r#"System.getProperty("webprobe.legacy.entry", ENTRY_INTERFACE_DEFAULT)"#)
+        );
+    }
+
+    /// An extension that points System.err/System.out at the API's own
+    /// logging streams must not make the bridge's log sink recurse (found
+    /// with InQL). Needs no Burp jar, so CI runs it.
+    #[test]
+    fn stage6_redirected_system_streams_do_not_loop() {
+        let Some(dir) = stage_extension("StderrRedirectExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required stage test cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("redirecting extension loads");
+        sc.unload();
+        let log = sc.errors();
+        for want in [
+            "[error] sink survived a swapped System.err",
+            "[error] redirected stderr line",
+            "[out] redirected stdout line",
+            "[out] redirect survived",
+        ] {
+            assert!(
+                log.iter().filter(|l| *l == want).count() == 1,
+                "{want:?} not logged exactly once in {log:#?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Legacy shim, slice 1: a dual-entry class gets registerExtenderCallbacks
     /// first (real helpers, printOutput, listener registration) and then
     /// initialize, as measured on real Burp 2026.3.3
@@ -1897,8 +2047,8 @@ mod tests {
         };
         let dir = legacy_stage_extension("DualEntryExtension", &legacy)
             .expect("dual-entry extension compiles");
-        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("dual-entry extension loads");
-        let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("dual-entry extension loads");
+        let dir_name = dir.0.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(sc.extension_name(), format!("Dual Entry ({dir_name})"));
         sc.unload();
         let log = sc.errors();
@@ -1913,7 +2063,6 @@ mod tests {
         pos("[out] legacy helpers: a+b%26c aGk= hi");
         pos("[error] legacy stderr line");
         pos("[out] legacy unloaded");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A failing legacy entry must not stop the Montoya entry.
@@ -1927,8 +2076,8 @@ mod tests {
         };
         let dir = legacy_stage_extension("DualEntryLegacyThrowsExtension", &legacy)
             .expect("extension compiles");
-        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("extension still loads");
-        let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("extension still loads");
+        let dir_name = dir.0.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(sc.extension_name(), format!("Legacy Throws ({dir_name})"));
         sc.unload();
         let log = sc.errors();
@@ -1937,7 +2086,6 @@ mod tests {
                 .any(|l| l == "[out] montoya entry ran after a failed legacy entry"),
             "{log:#?}"
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// R-20: the public Montoya keyword analyzer, exercised by a real JVM
