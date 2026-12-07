@@ -679,7 +679,9 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
         ),
     );
     if s != before {
-        *app.shared.streaming.lock() = s;
+        // Only what was edited here: the page works on a copy, and the
+        // settings may have changed since it was taken.
+        app.shared.streaming.lock().apply_edit(&before, &s);
     }
 }
 
