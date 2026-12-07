@@ -11,7 +11,7 @@ so WebProbe does not ship it.
 
 | `MontoyaApi` accessor | State | Missing |
 |---|---|---|
-| ai | partial | `isEnabled` returns false. `prompt().execute(..)` throws `PromptException("AI is not available in WebProbe")` for every overload; it will stay that way (not planned: WebProbe has no Burp AI service). `PromptOptions` and `Message` can be built |
+| ai | partial | `isEnabled` returns false. `prompt().execute(..)` throws `PromptException("AI is not available in WebProbe")` for every overload (not planned: WebProbe has no Burp AI service). `PromptOptions` and `Message` can be built |
 | bambda | unsupported | |
 | burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener, the HTTP/2 switch and HTTP/1 keep-alive (other paths come back empty); `importProjectOptionsFromJson` applies the HTTP/2 switch and HTTP/1 keep-alive only, read at the top level or under `project_options`: a proxy listener change (an extension would rebind the proxy) and every other setting are reported in the event log and left alone, and text that is not JSON throws; import of user options is bridged with extension-boundary hardening (REST API keys redacted on export, only the API port accepted on import from an extension), and `shutdown` is unsupported; setting the task engine state is recorded only |
 | collaborator | full | custom-data payloads |
