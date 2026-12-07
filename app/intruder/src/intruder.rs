@@ -2120,6 +2120,16 @@ impl RecursiveWalk {
                 AttackType::BatteringRam => 0,
                 _ => self.rec,
             };
+            // A list beside the recursive set has run out: the attack is
+            // over, and the processor is not shown a payload that would
+            // never be sent (#708 item 3).
+            if !matches!(self.kind, AttackType::Sniper | AttackType::BatteringRam)
+                && self.specs.iter().take(n).any(
+                    |spec| matches!(spec, SetSpec::List(list) if list.get(self.step).is_none()),
+                )
+            {
+                return Ok(None);
+            }
             let sent = process(&payload, base_position)?;
             let mut values: Vec<Option<&str>> = vec![None; n];
             match self.kind {
@@ -3596,6 +3606,43 @@ mod tests {
         assert_eq!(err.to_string(), "boom");
         // The caller keeps the walk it had: the first payload is still next.
         assert_eq!(walk.next_attack(&template).unwrap().request, "t=i0");
+    }
+
+    /// #708 item 3: when a list beside the recursive set has run out, the
+    /// processor is not called for a payload that will not be sent.
+    #[test]
+    fn a_pitchfork_processor_never_sees_a_payload_that_is_not_sent() {
+        let template = Template::parse("a=§1§&t=§2§").unwrap();
+        let sources = [
+            PayloadSource::SimpleList {
+                items: vec!["only".into()],
+            },
+            PayloadSource::RecursiveGrep {
+                initial: "i0".into(),
+                extract_index: 0,
+                stop_on_duplicate: false,
+            },
+        ];
+        let specs = resolve_specs(&template, AttackType::Pitchfork, &sources).unwrap();
+        let mut walk = RecursiveWalk::new(AttackType::Pitchfork, &specs).unwrap();
+        let mut seen: Vec<String> = Vec::new();
+        let mut record = |p: &str, _: usize| {
+            seen.push(p.to_string());
+            Ok(p.to_string())
+        };
+        let first = walk
+            .next_attack_with(&template, &mut record)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.request, "a=only&t=i0");
+        // The response gave a next value, but the list has no second item.
+        walk.feed(&[Some("i1".into())]);
+        assert!(
+            walk.next_attack_with(&template, &mut record)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(seen, vec!["i0".to_string()], "i1 was never processed");
     }
 
     #[test]
