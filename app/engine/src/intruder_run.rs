@@ -2445,11 +2445,18 @@ mod tests {
         assert_eq!(numbers, (0..=60).collect::<Vec<_>>(), "no row lost");
     }
 
-    /// A recursive-grep payload processor that fails ends the attack before
-    /// attack request is sent, says so in the event log, and the status line
-    /// reports it instead of "Finished".
-    #[test]
-    fn a_pause_during_the_processor_call_holds_that_request() {
+    /// An attack with a recursive-grep processor that blocks inside its call
+    /// until the test releases it, against a closed port (a request that is
+    /// sent still counts as a row). Returns the run, the flag set once the
+    /// processor is in its call, the release gate, and a flag set when the
+    /// processor has returned. No sleep decides the order: the test pauses or
+    /// stops while the call is provably open.
+    fn run_with_gated_processor() -> (
+        Arc<RunState>,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+    ) {
         let port = {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
@@ -2470,10 +2477,16 @@ mod tests {
         settings.grep_extract.enabled = true;
         settings.grep_extract.items = vec![Default::default()];
         let in_call = Arc::new(AtomicBool::new(false));
-        let seen = in_call.clone();
+        let release = Arc::new(AtomicBool::new(false));
+        let returned = Arc::new(AtomicBool::new(false));
+        let (seen, gate, done) = (in_call.clone(), release.clone(), returned.clone());
         let processor: RecursiveProcessor = Arc::new(move |p, _| {
             seen.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(300));
+            let until = Instant::now() + Duration::from_secs(10);
+            while !gate.load(Ordering::SeqCst) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            done.store(true, Ordering::SeqCst);
             Ok(p.to_string())
         });
         let run = start_with_processor(
@@ -2489,15 +2502,35 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(5);
         while !in_call.load(Ordering::SeqCst) {
             assert!(Instant::now() < until, "the processor was called");
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(2));
         }
+        (run, in_call, release, returned)
+    }
+
+    /// Pause pressed while the processor call is open holds that request,
+    /// and Resume sends it.
+    #[test]
+    fn a_pause_during_the_processor_call_holds_that_request() {
+        let (run, _in_call, release, returned) = run_with_gated_processor();
         run.paused.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(900));
-        assert_eq!(
-            run.progress().0,
-            1,
-            "only the baseline row: the processed request waits for Resume"
-        );
+        release.store(true, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !returned.load(Ordering::SeqCst) {
+            assert!(Instant::now() < until, "the processor returned");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The request is held, not sent: the wait for Resume polls every
+        // 30 ms, so a request that was not held would be a row well inside
+        // this window. A held one stays out of it.
+        let window = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < window {
+            assert_eq!(
+                run.progress().0,
+                1,
+                "only the baseline row: the processed request waits for Resume"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         run.paused.store(false, Ordering::SeqCst);
         let until = Instant::now() + Duration::from_secs(5);
         while run.progress().0 < 2 {
@@ -2510,6 +2543,30 @@ mod tests {
         run.stop.store(true, Ordering::SeqCst);
     }
 
+    /// Stop pressed while the processor call is open ends the attack without
+    /// sending that request (a Stop is not held like a Pause: it ends the
+    /// wait).
+    #[test]
+    fn a_stop_during_the_processor_call_ends_the_attack_without_that_request() {
+        let (run, _in_call, release, returned) = run_with_gated_processor();
+        run.stop.store(true, Ordering::SeqCst);
+        release.store(true, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(5);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the attack ended after Stop");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(returned.load(Ordering::SeqCst), "the call was open at Stop");
+        assert_eq!(
+            run.progress().0,
+            1,
+            "only the baseline row: the processed request was not sent"
+        );
+    }
+
+    /// A recursive-grep payload processor that fails ends the attack before
+    /// attack request is sent, says so in the event log, and the status line
+    /// reports it instead of "Finished".
     #[test]
     fn recursive_processor_failure_stops_the_attack_and_status_says_so() {
         // A port that refuses connections: bound, then closed again.
