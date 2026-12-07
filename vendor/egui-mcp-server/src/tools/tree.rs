@@ -10,7 +10,7 @@ use crate::atspi_client::AtspiClient;
 pub async fn get_ui_tree(app_name: &str) -> ToolResult {
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -46,7 +46,7 @@ pub async fn get_ui_tree(app_name: &str) -> ToolResult {
 pub async fn find_by_label(app_name: &str, pattern: &str, exact: bool) -> ToolResult {
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -80,7 +80,7 @@ pub async fn find_by_label(app_name: &str, pattern: &str, exact: bool) -> ToolRe
 pub async fn find_by_role(app_name: &str, role: &str) -> ToolResult {
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -119,7 +119,7 @@ pub async fn get_element(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };

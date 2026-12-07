@@ -172,9 +172,26 @@ pub fn response_headers_allow_reuse(resp: &[u8]) -> bool {
         .unwrap_or(true)
 }
 
+/// Make the send's own response timeout (`SendContext::response_timeout_ms`)
+/// the socket's read timeout for this exchange. It bounds each wait for
+/// response data, not the whole response. A zero is ignored.
+fn apply_response_timeout(stream: &UpstreamConn, ctx: &SendContext) {
+    if let Some(ms) = ctx.response_timeout_ms.filter(|ms| *ms > 0) {
+        let _ = stream.set_read_timeout_ms(ms);
+    }
+}
+
+/// Put the pool's normal read timeout back before a connection that served a
+/// send with its own response timeout goes into the pool.
+fn restore_read_timeout(stream: &UpstreamConn, ctx: &SendContext) {
+    if ctx.response_timeout_ms.is_some_and(|ms| ms > 0) {
+        let _ = stream.set_read_timeout_ms(READ_TIMEOUT_MS);
+    }
+}
+
 pub fn send_inner(
     shared: &Shared,
-    _ctx: &SendContext,
+    ctx: &SendContext,
     host: &str,
     port: u16,
     req: &[u8],
@@ -184,9 +201,9 @@ pub fn send_inner(
     scanner_send_admission(shared)?;
     #[cfg(test)]
     if let Some(permit) = scanner_io::permit(shared) {
-        scanner_io::supported(shared, _ctx, host, sink.is_some())
+        scanner_io::supported(shared, ctx, host, sink.is_some())
             .inspect_err(|_| permit.mark_incomplete())?;
-        let outcome = scanner_io::exchange(shared, _ctx, &permit, host, port, req);
+        let outcome = scanner_io::exchange(shared, ctx, &permit, host, port, req);
         return if outcome.status == scanner_io::ExchangeStatus::Complete {
             Ok((outcome.response, "HTTP/1.1"))
         } else {
@@ -252,8 +269,10 @@ pub fn send_inner(
     // Retire on error and let the caller decide whether another send is safe.
     #[cfg(test)]
     scanner_send_admission(shared)?;
+    apply_response_timeout(&stream, ctx);
     let (resp, reusable) = exchange(&mut stream, &routed, sink)?;
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
+        restore_read_timeout(&stream, ctx);
         shared.egress.pool.lock().put(key, stream);
         if reused {
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
@@ -551,8 +570,10 @@ pub fn send_tls_inner(
     // after a write/read error, even when the socket came from the pool.
     #[cfg(test)]
     scanner_send_admission(shared)?;
+    apply_response_timeout(&stream, ctx);
     let (result, reusable) = exchange(&mut stream, &req, sink)?;
     if keep_alive && reusable && !custom_sni && response_headers_allow_reuse(&result) {
+        restore_read_timeout(&stream, ctx);
         shared.egress.tls_pool.lock().put(key, stream);
         if reused {
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);

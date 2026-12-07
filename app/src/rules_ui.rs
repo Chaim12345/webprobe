@@ -50,12 +50,14 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                 let mut edit: Option<RuleEdit> = None;
 
                 for (index, rule) in rules.iter_mut().enumerate() {
-                    grid_ui.push_id(("mr_rule", index), |row_ui| {
+                    // Include `request_side`: both sections render index 0, and
+                    // identical salts collide ("Second use of widget ID").
+                    grid_ui.push_id(("mr_rule", request_side, index), |row_ui| {
                         row_ui
                             .checkbox(&mut rule.enabled, "")
                             .on_hover_text("Enable or disable this rule");
 
-                        egui::ComboBox::from_id_salt(("mr_scope", index))
+                        egui::ComboBox::from_id_salt(("mr_scope", request_side, index))
                             .width(145.0)
                             .selected_text(rule.scope.label())
                             .show_ui(row_ui, |combo_ui| {

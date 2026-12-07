@@ -247,6 +247,11 @@ pub struct SendContext {
     pub(crate) sni: Option<String>,
     pub(crate) in_session: bool,
     pub(crate) listener_port: Option<u16>,
+    /// A longest wait for response data on an HTTP/1 connection for this one
+    /// send, in milliseconds (an extension's `withResponseTimeout`). It is
+    /// set on an explicit context only: it is not a thread-local and
+    /// [`SendContext::capture`] never carries one. HTTP/2 sends ignore it.
+    pub(crate) response_timeout_ms: Option<u64>,
 }
 
 impl SendContext {
@@ -258,6 +263,7 @@ impl SendContext {
             sni: super::sni::sni_override(),
             in_session: IN_SESSION.with(|s| s.get()),
             listener_port: LISTENER_PORT.with(|p| p.get()),
+            response_timeout_ms: None,
         }
     }
 

@@ -6,6 +6,7 @@
 //! script's own issue name at the top of the detail.
 use crate::bambda::{CheckIssue, Error, Kind, MAX_TABLE_ROWS, Program};
 use crate::net::HistEntry;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use webprobe_support::issues::{ScanEvidence, ScanIssue};
 
@@ -104,14 +105,22 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
     };
     let mut raised = 0;
     for check in checks {
-        let program = match Program::compile(
+        // A scan stopped while a (slow) compile runs publishes nothing
+        // further: the compile is cancellable via the scan's stop flag,
+        // and results are discarded if the stop landed meanwhile.
+        if shared.scan.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let program = match Program::compile_cancellable(
             &java,
             &api,
             Kind::PassiveCheck,
             &check.source,
-            Duration::from_secs(15),
+            Duration::from_secs(60),
+            shared.scan.stop.clone(),
         ) {
             Ok(program) => program,
+            Err(Error::Cancelled) => break,
             Err(e) => {
                 shared.log(&format!(
                     "Bambda scan check \"{}\" did not compile: {e}",
@@ -122,6 +131,9 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
         };
         match run_passive(&program, entries, Duration::from_secs(10)) {
             Ok(report) => {
+                if shared.scan.stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 if report.row_errors > 0 {
                     shared.log(&format!(
                         "Bambda scan check \"{}\": {} exchange(s) threw or returned no AuditResult",

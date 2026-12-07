@@ -477,8 +477,9 @@ enum SendError {
 }
 
 /// Send one extension request honoring the send options passed with it
-/// (`ext_host::SendOpts`): HTTP mode and SNI as scopes, redirects followed
-/// per mode (max 10 hops).
+/// (`ext_host::SendOpts`): HTTP mode and SNI as scopes, the response timeout
+/// on an explicit send context (HTTP/1 only), redirects followed per mode
+/// (max 10 hops).
 fn send_with_opts(
     shared: &Shared,
     svc: &webprobe_support::ext::HttpService,
@@ -488,18 +489,23 @@ fn send_with_opts(
     let opts = opts.cloned().unwrap_or_default();
     let _h2 = opts.mode.map(crate::net::http2_scope);
     let _sni = crate::net::sni_scope_opt(opts.sni.clone());
-    if opts.timeout_ms.is_some() {
-        shared.log("Extension sendRequest: responseTimeout is not applied by this sender (its own read deadlines govern)");
-    }
+    // The timeout travels on an explicit context, not a thread scope.
+    let ctx = crate::net::SendContext {
+        response_timeout_ms: opts.timeout_ms,
+        ..crate::net::SendContext::capture()
+    };
     let mut svc_cur = svc.clone();
     let mut body = req.to_vec();
     let mut hops = 0;
     loop {
         let up = if svc_cur.secure {
-            crate::net::send_tls_raw(shared, &svc_cur.host, svc_cur.port, &body)
+            crate::net::send_tls_raw_with(shared, &ctx, &svc_cur.host, svc_cur.port, &body, None)
         } else {
-            crate::net::send_raw(shared, &svc_cur.host, svc_cur.port, &body)
+            crate::net::send_raw_with(shared, &ctx, &svc_cur.host, svc_cur.port, &body, None)
         };
+        if opts.timeout_ms.is_some() && up.protocol.starts_with("HTTP/2") {
+            shared.log("Extension sendRequest: responseTimeout is not applied to HTTP/2 sends (the connection's own read deadlines govern)");
+        }
         let resp = up.resp.ok_or_else(|| {
             SendError::NoResponse(up.error.unwrap_or_else(|| "no response".to_string()))
         })?;
@@ -2218,5 +2224,58 @@ mod extension_crawl_tests {
             0,
             "the second seed was requested after delete"
         );
+    }
+}
+
+#[cfg(test)]
+mod response_timeout_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// A server that answers after `delay_ms` on every connection.
+    fn slow_lab(delay_ms: u64) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf);
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                });
+            }
+        });
+        port
+    }
+
+    fn opts(timeout_ms: Option<u64>) -> SendOpts {
+        SendOpts {
+            timeout_ms,
+            ..SendOpts::default()
+        }
+    }
+
+    /// `RequestOptions.withResponseTimeout` ends the wait for a slow
+    /// response; without it the same response arrives.
+    #[test]
+    fn response_timeout_ends_the_wait_for_a_slow_http1_response() {
+        let port = slow_lab(1500);
+        let shared = Shared::in_memory();
+        let svc = webprobe_support::ext::HttpService::new("127.0.0.1", port, false);
+        let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let started = std::time::Instant::now();
+        let slow = send_with_opts(&shared, &svc, req.as_bytes(), Some(&opts(Some(300))));
+        assert!(slow.is_err(), "the 300 ms timeout must end the wait");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1300),
+            "returned at the timeout, not at the response: {:?}",
+            started.elapsed()
+        );
+        let full = send_with_opts(&shared, &svc, req.as_bytes(), Some(&opts(None))).unwrap();
+        assert!(String::from_utf8_lossy(&full).ends_with("ok"));
     }
 }

@@ -263,8 +263,9 @@ pub type HostCall =
 /// parsed from the bridge's `send` message in `serve_send` and passed
 /// explicitly to the [`HostSend`] sender for that one send, so no
 /// thread-local carries them to the sender's own thread. The response
-/// timeout is carried for logging only: the sender's own read deadlines
-/// govern (see `send_with_opts` in ext_calls).
+/// timeout bounds each wait for response data on an HTTP/1 send; HTTP/2
+/// sends ignore it and say so in the event log (see `send_with_opts` in
+/// ext_calls).
 #[derive(Clone, Debug, Default)]
 pub struct SendOpts {
     pub mode: Option<crate::net::Http2Choice>,

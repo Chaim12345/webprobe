@@ -57,8 +57,18 @@ pub fn passive_check_filtered(
         };
         v.extend(x.scan_passive(&msg));
     }
-    // BCheck `given response` definitions (R-14).
-    v.extend(super::bcheck_checks::bcheck_passive_issues(shared, e));
+    // BCheck `given response` definitions (R-14). The configured issue
+    // selection applies to them like any other passive finding, keyed by
+    // their stored type_id: filter_allows keys on the display name,
+    // which is not a KB name and would resolve to type 0.
+    let mut bchecks = super::bcheck_checks::bcheck_passive_issues(shared, e);
+    if let Some(f) = issues {
+        bchecks.retain(|i| match &f.selected {
+            Some(sel) => sel.get(&(i.type_id as u32)).copied().unwrap_or(false),
+            None => f.types_on & webprobe_support::scan_filter::CAT_PASSIVE != 0,
+        });
+    }
+    v.extend(bchecks);
     v
 }
 

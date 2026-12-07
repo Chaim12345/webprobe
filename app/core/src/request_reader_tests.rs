@@ -215,17 +215,69 @@ fn client(port: u16) -> TcpStream {
     c
 }
 
-/// Read one request (head only) from an upstream-side socket.
-fn read_head(s: &mut TcpStream) -> Vec<u8> {
+/// How a head read ended: complete head, peer closed/reset, or the
+/// silence deadline expired with the connection still open.
+enum HeadEnd {
+    Complete,
+    Closed,
+    Silent,
+}
+
+/// Read one head (up to `\r\n\r\n`) with a 10 s silence deadline that
+/// refreshes on every byte, so a slow-but-progressing sender is not cut
+/// off. Reads run on short socket-timeout slices (the caller's timeout
+/// is restored afterwards) so the deadline is checked promptly no
+/// matter what timeout the socket carries.
+fn read_head_inner(s: &mut TcpStream) -> (Vec<u8>, HeadEnd) {
+    let saved = s.read_timeout().ok().flatten();
+    let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
     let mut out = Vec::new();
     let mut b = [0u8; 1];
-    while !out.ends_with(b"\r\n\r\n") {
-        if s.read(&mut b).unwrap() == 0 {
-            break;
+    let mut deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let end = loop {
+        if out.ends_with(b"\r\n\r\n") {
+            break HeadEnd::Complete;
         }
-        out.push(b[0]);
+        match s.read(&mut b) {
+            Ok(0) => break HeadEnd::Closed,
+            Ok(_) => {
+                out.push(b[0]);
+                deadline = std::time::Instant::now() + Duration::from_secs(10);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    break HeadEnd::Silent;
+                }
+            }
+            Err(_) => break HeadEnd::Closed,
+        }
+    };
+    let _ = s.set_read_timeout(saved);
+    (out, end)
+}
+
+/// Lenient head read for upstream-side sockets: a silent peer (10 s)
+/// ends the read with whatever arrived.
+fn read_head(s: &mut TcpStream) -> Vec<u8> {
+    read_head_inner(s).0
+}
+
+/// Client-side head read: a peer that stays silent with the connection
+/// still open is a test failure, not an EOF — returning empty there
+/// would let "no more response" assertions pass on a stall.
+fn read_head_strict(s: &mut TcpStream) -> Vec<u8> {
+    let (out, end) = read_head_inner(s);
+    match end {
+        HeadEnd::Silent => {
+            panic!("timed out waiting for a response head; connection still open")
+        }
+        HeadEnd::Complete | HeadEnd::Closed => out,
     }
-    out
 }
 
 #[test]
@@ -469,7 +521,7 @@ fn until_eof_reply(path: &str) -> Vec<u8> {
 
 /// Read one response by its Content-Length. None at EOF.
 fn read_response(c: &mut TcpStream) -> Option<String> {
-    let head = read_head(c);
+    let head = read_head_strict(c);
     if head.is_empty() {
         return None;
     }
@@ -547,9 +599,19 @@ fn nothing_is_served_after_a_response_with_connection_close() {
 #[test]
 fn serving_does_not_depend_on_how_the_requests_were_segmented() {
     for step in STEPS {
-        let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(1500));
+        // Stop-flagged upstream with a generous window: byte-at-a-time
+        // sends (plus load starvation) can outlast a short fixed window,
+        // after which the proxy's upstream connect is refused and the
+        // client writes reset. The case stops the upstream as soon as it
+        // is served, so the long window costs no idle time.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (up_port, up) =
+            spawn_upstream_until(keep_alive_reply, Duration::from_secs(5), Arc::clone(&stop));
         let (port, pt) = spawn_proxy(Shared::new());
         let mut c = client(port);
+        // Full-suite CI load can starve this loop for seconds; the 5 s
+        // default turns that into a spurious WouldBlock on read.
+        c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         let mut wire = get(up_port, "/a");
         wire.extend_from_slice(&get(up_port, "/b"));
         for piece in wire.chunks(step) {
@@ -579,6 +641,7 @@ fn serving_does_not_depend_on_how_the_requests_were_segmented() {
         );
         drop(c);
         pt.join().unwrap();
+        stop.store(true, Ordering::Relaxed);
         assert_eq!(up.join().unwrap(), ["/a", "/b", "/c"], "step {step}");
     }
 }
@@ -689,7 +752,10 @@ fn a_refused_upgrade_never_gets_the_early_frame() {
     .into_bytes();
     wire.extend_from_slice(&ws_frame(0x81, b"early frame", true));
     c.write_all(&wire).unwrap();
-    let _ = read_response(&mut c);
+    // The refusal must be answered promptly (strict head read: a stall
+    // panics instead of passing as a silent None).
+    let resp = read_response(&mut c);
+    assert!(resp.is_some(), "proxy must answer the refused upgrade");
     drop(c);
     pt.join().unwrap();
     let rest = up.join().unwrap();
@@ -1090,25 +1156,62 @@ fn decrypted_h1_refuses_bare_lf_heads_like_cleartext() {
         .unwrap();
         let (port, pt) = spawn_proxy(Arc::clone(&shared));
         let mut c = client(port);
+        // Full-suite CI load can starve the handshake/response reads for
+        // seconds; the 5 s default turns that into a spurious timeout.
+        c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         c.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n")
             .unwrap();
-        let head = read_head(&mut c);
+        let head = read_head_strict(&mut c);
         assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
         while tls.is_handshaking() {
             tls.complete_io(&mut c).expect("handshake");
         }
         let wire = b"POST /x HTTP/1.1\nHost: localhost\n\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nabcde";
         {
-            let mut s = rustls::Stream::new(&mut tls, &mut c);
-            for piece in wire.chunks(step) {
-                s.write_all(piece).unwrap();
+            {
+                let mut s = rustls::Stream::new(&mut tls, &mut c);
+                for piece in wire.chunks(step) {
+                    // The proxy refuses the bare-LF head and closes as soon as
+                    // it has the full head; fragments still in flight then
+                    // report EPIPE/ECONNRESET. Only those two are tolerated
+                    // (same early-close race as
+                    // mixed_line_endings_get_400_and_close_*); the assertions
+                    // below still require the 400 and the close.
+                    if let Err(e) = s.write_all(piece) {
+                        assert!(
+                            matches!(
+                                e.kind(),
+                                std::io::ErrorKind::BrokenPipe
+                                    | std::io::ErrorKind::ConnectionReset
+                            ),
+                            "step {step}: unexpected write error: {e}"
+                        );
+                        break;
+                    }
+                }
             }
+            // Read TLS records straight off the socket and process them
+            // on the connection: Stream::read would first retry the
+            // output whose write failed above and error out before the
+            // 400 record is decoded.
             let mut got = Vec::new();
             let mut buf = [0u8; 512];
             while !String::from_utf8_lossy(&got).contains("framing.") {
-                match s.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                match tls.read_tls(&mut c) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if tls.process_new_packets().is_err() {
+                            break;
+                        }
+                        loop {
+                            match tls.reader().read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => got.extend_from_slice(&buf[..n]),
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
             let text = String::from_utf8_lossy(&got).to_string();

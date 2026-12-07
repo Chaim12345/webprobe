@@ -426,6 +426,10 @@ struct BambdaPrint {
 /// Per-batch deadline: the same bound the desktop tables use.
 const BAMBDA_BATCH: Duration = Duration::from_secs(10);
 
+/// Compile deadline: a cold JVM + javac start can exceed the batch bound
+/// (same 60 s budget as the desktop preview/tables/scan checks).
+const BAMBDA_COMPILE: Duration = Duration::from_secs(60);
+
 /// S-03: run a passive-check Bambda over `rows` and report what it raises
 /// as "Bambda generated issue". A failed run is reported and skipped; it
 /// never stops the proxy or the scan.
@@ -486,7 +490,7 @@ impl BambdaPrint {
                 return None;
             }
         };
-        match Program::compile(&java, &api, kind, &source, BAMBDA_BATCH) {
+        match Program::compile(&java, &api, kind, &source, BAMBDA_COMPILE) {
             Ok(program) => Some((program, name)),
             Err(e) => {
                 eprintln!("bambda: {path}: {e}");
