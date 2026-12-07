@@ -911,6 +911,10 @@ impl RunState {
             ),
             (true, false, Some(t)) => format!("Attack running: {done} of {t}"),
             (true, false, None) => format!("Attack running: {done} requests (recursive grep)"),
+            (false, _, _) if self.error.lock().is_some() => format!(
+                "Stopped: payload processor failed: {}",
+                self.error.lock().clone().unwrap_or_default()
+            ),
             (false, _, _) if self.stop.load(Ordering::SeqCst) => {
                 format!("Stopped: {done} requests")
             }
@@ -1596,7 +1600,7 @@ impl Dispatch<'_> {
                         // The attack ends here: the payload was not sent, and
                         // nothing after it is.
                         self.shared.log(&format!(
-                            "Intruder attack stopped: the payload processor failed on request {}: {why}",
+                            "Intruder attack stopped: the payload processor failed on request {}: {why}; no further request was sent",
                             made.load(Ordering::SeqCst) + 1
                         ));
                         *self.state.error.lock() = Some(why.to_string());
@@ -2434,5 +2438,57 @@ mod tests {
         let mut numbers: Vec<usize> = rows.iter().map(|r| r.number).collect();
         numbers.sort_unstable();
         assert_eq!(numbers, (0..=60).collect::<Vec<_>>(), "no row lost");
+    }
+
+    /// A recursive-grep payload processor that fails ends the attack before
+    /// any request is sent, says so in the event log, and the status line
+    /// reports it instead of "Finished".
+    #[test]
+    fn recursive_processor_failure_stops_the_attack_and_status_says_so() {
+        let template = "GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n";
+        let parsed = Template::parse(template).unwrap();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::RecursiveGrep {
+                initial: "i0".into(),
+                extract_index: 0,
+                stop_on_duplicate: true,
+            }],
+        )
+        .unwrap();
+        let mut settings = AttackSettings::default();
+        settings.grep_extract.enabled = true;
+        settings.grep_extract.items = vec![Default::default()];
+        let shared = net::Shared::new();
+        let processor: RecursiveProcessor =
+            Arc::new(|_, _| Err(intruder::PayloadProcessError("extension said no".into())));
+        let run = start_with_processor(
+            shared.clone(),
+            template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), 9, false),
+            settings,
+            Some(processor),
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the attack ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(run.progress().0, 0, "no request was sent");
+        assert!(run.snapshot_rows().is_empty());
+        assert_eq!(
+            run.status_text(),
+            "Stopped: payload processor failed: extension said no"
+        );
+        assert!(
+            shared.events.lock().iter().any(|l| l.contains(
+                "Intruder attack stopped: the payload processor failed on request 1: extension said no; no further request was sent"
+            )),
+            "the event log says why and that nothing more was sent"
+        );
     }
 }
