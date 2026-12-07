@@ -67,6 +67,7 @@ mod node_id_tests {
 }
 
 /// AT-SPI client for communicating with accessible applications
+#[derive(Clone)]
 pub struct AtspiClient {
     connection: AccessibilityConnection,
 }
@@ -86,18 +87,42 @@ impl AtspiClient {
     /// new accessibility-bus connection per call. Those connections were
     /// never released (one long-lived server accumulated 255 bus
     /// connections / 520 FDs), which eventually stalled `get_ui_tree`
-    /// for every client. Reuse one connection for the life of the
-    /// process instead.
-    pub async fn shared() -> Result<&'static AtspiClient, BoxError> {
-        static CLIENT: tokio::sync::OnceCell<Result<AtspiClient, String>> =
-            tokio::sync::OnceCell::const_new();
-        match CLIENT
-            .get_or_init(|| async { AtspiClient::new().await.map_err(|e| e.to_string()) })
-            .await
-        {
-            Ok(client) => Ok(client),
-            Err(msg) => Err(msg.clone().into()),
+    /// for every client. Reuse one connection instead, with recovery:
+    /// connect failures are not cached (the next call retries), and a
+    /// cached client whose connection has died is evicted and replaced
+    /// (bounded liveness probe on each `shared()` call).
+    pub async fn shared() -> Result<AtspiClient, BoxError> {
+        static CLIENT: tokio::sync::Mutex<Option<AtspiClient>> =
+            tokio::sync::Mutex::const_new(None);
+        let mut slot = CLIENT.lock().await;
+        if let Some(client) = slot.as_ref() {
+            if client.alive().await {
+                return Ok(client.clone());
+            }
+            *slot = None;
         }
+        let client = AtspiClient::new().await?;
+        *slot = Some(client.clone());
+        Ok(client)
+    }
+
+    /// Cheap liveness probe: the registry root answers its name.
+    async fn alive(&self) -> bool {
+        let probe = async {
+            let proxy: AccessibleProxy<'_> = AccessibleProxy::builder(self.connection.connection())
+                .destination("org.a11y.atspi.Registry")
+                .ok()?
+                .path("/org/a11y/atspi/accessible/root")
+                .ok()?
+                .build()
+                .await
+                .ok()?;
+            proxy.name().await.ok()
+        };
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), probe).await,
+            Ok(Some(_))
+        )
     }
 
     /// Get the UI tree for a specific application by name
