@@ -2008,6 +2008,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #627: burpSuite().version() is Burp-shaped (year.month.patch, nonzero
+    /// build number) with an honest product name.
+    #[test]
+    fn montoya_version_is_burp_shaped() {
+        let Some(dir) = stage_extension("VersionExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("version extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("version regression passed")),
+            "version checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-20: burpSuite().exportUserOptionsAsJson / importUserOptionsFromJson
     /// answer from the engine's modelled REST API settings, invalid JSON is
     /// refused, and shutdown() stays unsupported.
