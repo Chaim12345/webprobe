@@ -622,16 +622,12 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
+                    // The live crawl card adds "Live crawl view" (UI-DB-03);
+                    // another task falls back to Summary.
+                    app.dash.sub = crate::dash_view::task_sub(app.dash.task, app.dash.sub);
                     if let Some(v) = crate::msgpane::underline_tabs(
                         ui,
-                        &[
-                            "Summary",
-                            "Audit items",
-                            "Issues",
-                            "Event log",
-                            "Logger",
-                            "Audit log",
-                        ],
+                        &crate::dash_view::task_tabs(app.dash.task),
                         app.dash.sub,
                         13.0,
                     ) {
@@ -770,6 +766,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 }
                             });
                     }
+                    crate::dash_view::LIVE_CRAWL_TAB => live_crawl_view(app, ui),
                     _ => logger_view(app, ui),
                 }
             });
@@ -818,6 +815,73 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
             app.dash.new_scan_open = false;
         }
     }
+}
+
+/// Dashboard > live crawl task > "Live crawl view" (UI-DB-03): the
+/// locations the live passive crawl found in proxied responses, and which
+/// of them have been requested since.
+fn live_crawl_view(app: &mut App, ui: &mut Ui) {
+    let links = app.shared.crawl.links.lock().clone();
+    let requested: std::collections::HashSet<(String, String)> =
+        app.shared.history.with_rows(|h| {
+            h.iter()
+                .map(|e| (history_host(e), e.path.clone()))
+                .filter(|key| links.contains(key))
+                .collect()
+        });
+    let rows = crate::dash_view::live_crawl_rows(&links, &requested);
+    let capturing = app.shared.crawl.capture.load(Ordering::SeqCst);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new(format!(
+                "{} location(s) found by the live crawl, {} requested since. Capturing is {}.",
+                rows.len(),
+                rows.iter().filter(|r| r.requested).count(),
+                if capturing { "on" } else { "off" }
+            ))
+            .size(12.5)
+            .color(theme::ink_dim()),
+        );
+    });
+    ui.add_space(6.0);
+    let cols = [
+        table::Column::new("Host", 260.0),
+        table::Column::new("URL", 460.0),
+        table::Column::new("Requested", 90.0),
+    ];
+    let mut st = table::TableState::default();
+    let h = ui.available_height();
+    table::table_body(
+        ui,
+        "dash_live_crawl",
+        &cols,
+        &rows,
+        &mut st,
+        19.0,
+        h,
+        &mut |r, ui| {
+            table::cells(
+                ui,
+                &cols,
+                &table::TableState::default(),
+                19.0,
+                &[
+                    (0, r.origin.clone(), None),
+                    (1, r.path.clone(), None),
+                    (
+                        2,
+                        if r.requested {
+                            theme::icon::CHECK.to_string()
+                        } else {
+                            String::new()
+                        },
+                        None,
+                    ),
+                ],
+            );
+        },
+    );
 }
 
 /// Dashboard > Summary: "Most serious vulnerabilities found" plus the Task
