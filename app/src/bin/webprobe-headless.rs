@@ -225,7 +225,7 @@ fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConf
         return;
     }
     let refs: Vec<&scan_library::LibraryConfig> = configs.iter().collect();
-    for line in scan_library::not_applied(&refs) {
+    for line in scan_library::not_applied_options_import(&refs) {
         eprintln!("not applied by WebProbe: {line}");
     }
     let slot = scan_config::shared_config(shared);

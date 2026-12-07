@@ -743,6 +743,18 @@ pub fn apply(
 /// keys outside [`APPLIED`], values WebProbe has no engine for, detection
 /// method choices, and selected issue types no WebProbe check reports.
 pub fn not_applied(configs: &[&LibraryConfig]) -> Vec<String> {
+    not_applied_impl(configs, false)
+}
+
+/// [`not_applied`] for an options import, where `scope_from_options`
+/// applies `target.scope` itself and writes its own precise note when a
+/// rule cannot be read, so the generic line is wrong for these keys
+/// (#855). Library scan configs never apply it, so they keep the line.
+pub fn not_applied_options_import(configs: &[&LibraryConfig]) -> Vec<String> {
+    not_applied_impl(configs, true)
+}
+
+fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |s: String| {
         if !out.contains(&s) {
@@ -751,13 +763,17 @@ pub fn not_applied(configs: &[&LibraryConfig]) -> Vec<String> {
     };
     for c in configs {
         for p in c.setting_paths() {
+            let stripped = p.strip_prefix("project_options.").unwrap_or(&p);
             // The HTTP options are applied by `burp_config`, at the top
-            // level or under `project_options`.
-            let http = matches!(
-                p.strip_prefix("project_options.").unwrap_or(&p),
+            // level or under `project_options`. On an options import so is
+            // target.scope: `scope_from_options` applies it and writes its
+            // own precise note when a rule cannot be read (#855).
+            let applied_elsewhere = matches!(
+                stripped,
                 "http.http2.enable_http2" | "http.http1.enable_keep_alive"
-            );
-            if !http && !APPLIED.contains(&p.as_str()) {
+            ) || scope_applied
+                && (stripped == "target.scope" || stripped.starts_with("target.scope."));
+            if !applied_elsewhere && !APPLIED.contains(&p.as_str()) {
                 add(format!("{p} (not applied by WebProbe)"));
             }
         }
@@ -1149,6 +1165,24 @@ mod tests {
             IssueFilter::from_tree(&combine(None, &[])),
             None,
             "defaults allow everything"
+        );
+    }
+
+    /// #855: an options import that applied target.scope must not also
+    /// list its keys as not applied; a library scan config never applies
+    /// them, so there the line stays.
+    #[test]
+    fn applied_scope_keys_are_not_listed_as_not_applied() {
+        let scoped = cfg(
+            "scoped",
+            r#"{"project_options":{"target":{"scope":{"advanced_mode":true,"include":[{"enabled":true,"protocol":"http","host":"^example\\.com$","port":"^80$","file":"^/.*"}],"exclude":[]}}}}"#,
+        );
+        let na = not_applied_options_import(&[&scoped]);
+        assert!(!na.iter().any(|l| l.contains("target.scope")), "{na:?}");
+        let na = not_applied(&[&scoped]);
+        assert!(
+            na.iter().any(|l| l.contains("target.scope.include")),
+            "library configs keep the truthful line: {na:?}"
         );
     }
 
