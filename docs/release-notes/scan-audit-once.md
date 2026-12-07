@@ -20,4 +20,4 @@ A start URL is not fetched when an earlier start URL of the same run already did
 
 The skip does not look at cookies or POST bodies, as the audit-once key does not (see above). A second start URL meant for another session is skipped when it is a page the first start URL's crawl expanded. Run those start URLs as separate scans. The browser crawl of a skipped start URL does not run either, so client-side routes that only that page would have shown are not looked for from it.
 
-A page counts as expanded once its links are queued. If a time limit or a request limit then ends the crawl before those links are fetched, a later start URL on one of them is still skipped, and that page is not crawled in this run.
+A page counts as expanded once its links are queued. If a time limit or a request limit then ends the crawl before those links are fetched, a later start URL on the expanded page is still skipped, and the queued pages that were not fetched are not crawled from it in this run. A later start URL on one of those queued pages is not skipped, since that page was never expanded.
