@@ -984,8 +984,20 @@ enum Source {
         template: Template,
         walk: Mutex<RecursiveWalk>,
         made: AtomicUsize,
+        processor: Option<RecursiveProcessor>,
     },
 }
+
+/// An extension payload processor for the recursive-grep set: gets the
+/// payload the walk made and the position whose base value belongs to it,
+/// and returns the payload to send. An `Err` ends the attack.
+pub type RecursiveProcessor =
+    Arc<dyn Fn(&str, usize) -> Result<String, intruder::PayloadProcessError> + Send + Sync>;
+
+/// How long one recursive-grep probe waits for its payload processor. The
+/// extension bridge has its own, longer-lived timeout; this one ends the
+/// attack so the walk never hangs on a stuck extension.
+pub const RECURSIVE_PROCESSOR_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Cap on a recursive-grep attack (it has no natural end without a stop rule).
 pub const RECURSIVE_LIMIT: usize = intruder::REQUEST_LIMIT;
@@ -1033,6 +1045,39 @@ pub fn start(
     target: (String, u16, bool),
     settings: AttackSettings,
 ) -> Result<Arc<RunState>, String> {
+    start_with_processor(shared, template_text, kind, specs, target, settings, None)
+        .map_err(|e| e.0)
+}
+
+/// Why an attack did not start (its text, as [`start`] reports it).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct StartError(pub String);
+
+impl From<String> for StartError {
+    fn from(s: String) -> Self {
+        Self(s)
+    }
+}
+
+impl From<&str> for StartError {
+    fn from(s: &str) -> Self {
+        Self(s.to_string())
+    }
+}
+
+/// [`start`] with the payload processor chosen for a recursive-grep set,
+/// called once per probe (see [`RecursiveProcessor`]). Without a recursive
+/// set the processor is not used.
+pub fn start_with_processor(
+    shared: Arc<net::Shared>,
+    template_text: &str,
+    kind: AttackType,
+    specs: Vec<SetSpec>,
+    target: (String, u16, bool),
+    settings: AttackSettings,
+    processor: Option<RecursiveProcessor>,
+) -> Result<Arc<RunState>, StartError> {
     let template = Template::parse(template_text)?;
     let positions = template.positions();
     if positions == 0 {
@@ -1040,7 +1085,7 @@ pub fn start(
     }
     let sets = kind.sets_needed(positions);
     if specs.len() < sets {
-        return Err(format!("{} needs {sets} payload set(s)", kind.label()));
+        return Err(format!("{} needs {sets} payload set(s)", kind.label()).into());
     }
     let state_template = template.clone();
     let (source, total, workers) = match RecursiveWalk::new(kind, &specs[..sets]) {
@@ -1055,6 +1100,7 @@ pub fn start(
                     template,
                     walk: Mutex::new(walk),
                     made: AtomicUsize::new(0),
+                    processor,
                 },
                 None,
                 1,
@@ -1309,7 +1355,11 @@ impl Dispatch<'_> {
                     template,
                     walk,
                     made,
-                } => self.recursive(template, walk, made).await,
+                    processor,
+                } => {
+                    self.recursive(template, walk, made, processor.as_ref())
+                        .await
+                }
             }
             return;
         }
@@ -1371,7 +1421,11 @@ impl Dispatch<'_> {
                 template,
                 walk,
                 made,
-            } => self.recursive(template, walk, made).await,
+                processor,
+            } => {
+                self.recursive(template, walk, made, processor.as_ref())
+                    .await
+            }
         }
     }
 
@@ -1477,6 +1531,38 @@ impl Dispatch<'_> {
         while probes.join_next().await.is_some() {}
     }
 
+    /// The walk's next attack with the payload run through the extension
+    /// processor, off the runtime thread and under
+    /// [`RECURSIVE_PROCESSOR_TIMEOUT`]. The walk only moves on when the
+    /// processor answered; a failure or a timeout leaves it where it was.
+    async fn processed_attack(
+        &self,
+        template: &Template,
+        walk: &Mutex<RecursiveWalk>,
+        process: &RecursiveProcessor,
+    ) -> Result<Option<Attack>, intruder::PayloadProcessError> {
+        let mut probe = walk.lock().clone();
+        let (template, process) = (template.clone(), process.clone());
+        let job = tokio::task::spawn_blocking(move || {
+            let made = probe.next_attack_with(&template, &mut |p, at| process(p, at));
+            (probe, made)
+        });
+        match tokio::time::timeout(RECURSIVE_PROCESSOR_TIMEOUT, job).await {
+            Ok(Ok((probe, made))) => {
+                let attack = made?;
+                *walk.lock() = probe;
+                Ok(attack)
+            }
+            Ok(Err(_)) => Err(intruder::PayloadProcessError(
+                "the payload processor call panicked".to_string(),
+            )),
+            Err(_) => Err(intruder::PayloadProcessError(format!(
+                "the payload processor did not answer within {} s",
+                RECURSIVE_PROCESSOR_TIMEOUT.as_secs()
+            ))),
+        }
+    }
+
     /// Recursive grep runs one request at a time: the walk needs a
     /// response's extracts before it makes the next attack, so the probe
     /// is awaited inline (still inside the probe pool, still off the
@@ -1486,6 +1572,7 @@ impl Dispatch<'_> {
         template: &Template,
         walk: &Mutex<RecursiveWalk>,
         made: &AtomicUsize,
+        processor: Option<&RecursiveProcessor>,
     ) {
         loop {
             if self.paused_out().await {
@@ -1494,8 +1581,23 @@ impl Dispatch<'_> {
             if made.load(Ordering::SeqCst) >= RECURSIVE_LIMIT {
                 return;
             }
-            // A short critical section, never held across an `.await`.
-            let attack = walk.lock().next_attack(template);
+            let attack = match processor {
+                // A short critical section, never held across an `.await`.
+                None => walk.lock().next_attack(template),
+                Some(process) => match self.processed_attack(template, walk, process).await {
+                    Ok(attack) => attack,
+                    Err(why) => {
+                        // The attack ends here: the payload was not sent, and
+                        // nothing after it is.
+                        self.shared.log(&format!(
+                            "Intruder attack stopped: the payload processor failed on request {}: {why}",
+                            made.load(Ordering::SeqCst) + 1
+                        ));
+                        *self.state.error.lock() = Some(why.to_string());
+                        return;
+                    }
+                },
+            };
             let Some(attack) = attack else {
                 return;
             };
