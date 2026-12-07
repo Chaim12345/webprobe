@@ -241,12 +241,6 @@ pub fn crawl_expanding(
     crawl_expanding_with(shared, start_url, true)
 }
 
-/// [`crawl_expanding`] with the robots.txt and sitemap.xml requests under the
-/// caller's control. With `extras` false neither is fetched and their
-/// locations are not queued: a run with several start URLs on one origin
-/// fetches them with the first crawl only, and does not queue every sitemap
-/// location again for each later start URL (#763). The locations the first
-/// crawl queued are subject to that crawl's limits.
 /// The origin a start URL crawls, as one key: scheme (default http), host,
 /// and port, with the scheme's default port dropped. The crawler and the
 /// run's "robots.txt and sitemap.xml once per origin" set share this, so a
@@ -270,6 +264,12 @@ pub fn origin_key(url: &str) -> String {
     }
 }
 
+/// [`crawl_expanding`] with the robots.txt and sitemap.xml requests under the
+/// caller's control. With `extras` false neither is fetched and their
+/// locations are not queued: a run with several start URLs on one origin
+/// fetches them with the first crawl only, and does not queue every sitemap
+/// location again for each later start URL (#763). The locations the first
+/// crawl queued are subject to that crawl's limits.
 pub fn crawl_expanding_with(
     shared: &Arc<Shared>,
     start_url: &str,
@@ -282,9 +282,22 @@ pub fn crawl_expanding_with(
     } else {
         (false, start_url)
     };
-    let (authority, start_path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
+    // The authority ends at the first /, ? or #, the same split origin_key
+    // uses: a start URL with a query but no path still requests the right
+    // host, with the query kept on the start path (#827 review).
+    let (authority, start_path) = match rest.find(['/', '?', '#']) {
+        Some(i) => {
+            let tail = rest[i..].split('#').next().unwrap_or(rest[i..]);
+            let path = if tail.starts_with('?') {
+                format!("/{tail}")
+            } else if tail.is_empty() {
+                "/".to_string()
+            } else {
+                tail.to_string()
+            };
+            (&rest[..i], path)
+        }
+        None => (rest, "/".to_string()),
     };
     let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
     let origin = origin_key(start_url);
@@ -304,7 +317,7 @@ pub fn crawl_expanding_with(
             queue.push_back((p, d));
         }
     };
-    push(start_path.to_string(), 0, &mut seen, &mut queue);
+    push(start_path, 0, &mut seen, &mut queue);
     let mut out = Vec::new();
     let mut expanded: BTreeSet<String> = BTreeSet::new();
     // request_robots_txt / request_sitemap
@@ -575,10 +588,45 @@ mod tests {
         assert_eq!(origin_key("a.test"), "http://a.test");
         assert_eq!(origin_key("b.test"), "http://b.test");
         assert_eq!(origin_key("http://h.test"), origin_key("http://h.test:80"));
-        assert_eq!(origin_key("https://h.test"), origin_key("https://h.test:443"));
+        assert_eq!(
+            origin_key("https://h.test"),
+            origin_key("https://h.test:443")
+        );
         assert_eq!(origin_key("http://h.test:8080"), "http://h.test:8080");
         assert_eq!(origin_key("http://host?x=1"), "http://host");
         assert_eq!(origin_key("http://host?x=1"), origin_key("http://host/"));
+    }
+
+    /// #827 review: a start URL with a query and no path requests the
+    /// origin's host, with the query kept on the start path.
+    #[test]
+    fn crawl_with_a_query_and_no_path_requests_the_right_host() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let got = Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+        let log = got.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                log.lock().push(line);
+                let body = "end";
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let shared = Shared::new();
+        crawl_expanding_with(&shared, &format!("http://127.0.0.1:{port}?x=1"), false);
+        assert!(
+            got.lock().iter().any(|l| l == "GET /?x=1 HTTP/1.1"),
+            "the start path keeps its query: {:?}",
+            got.lock()
+        );
     }
 
     /// #827 review: two scheme-less start URLs on different origins each
