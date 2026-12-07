@@ -1732,8 +1732,15 @@ pub enum SetSpec {
     /// Sniper with a base-value generator: one list per position, generated
     /// from that position's base value (Burp re-runs the generator).
     PerPosition(Vec<Vec<String>>),
-    /// Copy other payload: the value of position `.0` (0-based).
-    Copy(usize),
+    /// Copy other payload: the value of position `src` (0-based). `processed`
+    /// is set when a payload processor runs on the copy: entry `k` is the
+    /// processed form of entry `k` of the source list, so the copy keeps its
+    /// own value while the source keeps its own. `None` copies the source
+    /// value as it is placed.
+    Copy {
+        src: usize,
+        processed: Option<Vec<String>>,
+    },
     /// Recursive grep: driven by responses (see `RecursiveWalk`).
     Recursive {
         initial: String,
@@ -1803,7 +1810,10 @@ pub fn resolve_specs(
     for (i, source) in used.iter().enumerate() {
         source.validate(kind, i, used)?;
         out.push(match source {
-            PayloadSource::CopyOtherPayload { from_position } => SetSpec::Copy(from_position - 1),
+            PayloadSource::CopyOtherPayload { from_position } => SetSpec::Copy {
+                src: from_position - 1,
+                processed: None,
+            },
             PayloadSource::RecursiveGrep {
                 initial,
                 extract_index,
@@ -1853,7 +1863,7 @@ fn spec_len(spec: &SetSpec, position: usize) -> Option<usize> {
     match spec {
         SetSpec::List(l) => Some(l.len()),
         SetSpec::PerPosition(v) => v.get(position).map(Vec::len),
-        SetSpec::Copy(_) | SetSpec::Recursive { .. } => None,
+        SetSpec::Copy { .. } | SetSpec::Recursive { .. } => None,
     }
 }
 
@@ -1889,12 +1899,21 @@ pub fn count_specs(kind: AttackType, positions: usize, specs: &[SetSpec]) -> Opt
 }
 
 /// Fill copy positions from their source position.
-fn apply_copies(values: &mut [Option<&str>], specs: &[SetSpec]) {
+/// `at(src)` is the index of the payload the source position is using in
+/// this request, which picks the processed copy value.
+fn apply_copies<'a>(
+    values: &mut [Option<&'a str>],
+    specs: &'a [SetSpec],
+    at: impl Fn(usize) -> usize,
+) {
     for (i, spec) in specs.iter().enumerate() {
-        if let SetSpec::Copy(src) = spec
+        if let SetSpec::Copy { src, processed } = spec
             && i < values.len()
         {
-            values[i] = values.get(*src).copied().flatten();
+            values[i] = match processed {
+                Some(list) => list.get(at(*src)).map(String::as_str),
+                None => values.get(*src).copied().flatten(),
+            };
         }
     }
 }
@@ -1973,7 +1992,7 @@ pub fn requests_specs(
                         _ => None,
                     })
                     .collect();
-                apply_copies(&mut values, specs);
+                apply_copies(&mut values, specs, |_| i);
                 out.push(attack(template, &values));
             }
         }
@@ -1989,7 +2008,7 @@ pub fn requests_specs(
                         _ => None,
                     })
                     .collect();
-                apply_copies(&mut values, specs);
+                apply_copies(&mut values, specs, |j| index[j]);
                 out.push(attack(template, &values));
                 // Position 1 fastest (Burp's cluster bomb order).
                 for j in 0..n {
@@ -2089,7 +2108,7 @@ impl RecursiveWalk {
                             _ => None,
                         };
                     }
-                    apply_copies(&mut values, &self.specs);
+                    apply_copies(&mut values, &self.specs, |_| self.step);
                 }
             }
             let out = attack(template, &values);
@@ -3355,6 +3374,45 @@ mod tests {
                 "Collaborator payloads",
             ]
         );
+    }
+
+    #[test]
+    fn processed_copy_keeps_its_own_value_and_the_source_keeps_its_own() {
+        let template = Template::parse("a=§1§&b=§2§").unwrap();
+        let sources = [
+            PayloadSource::SimpleList {
+                items: set(&["x", "y"]),
+            },
+            PayloadSource::CopyOtherPayload { from_position: 1 },
+        ];
+        let mut specs = resolve_specs(&template, AttackType::Pitchfork, &sources).unwrap();
+        // No processor: the map is empty and the copy is the source value.
+        let plain = requests_specs(&template, AttackType::Pitchfork, &specs, 100).unwrap();
+        assert_eq!(reqs(&plain), ["a=x&b=x", "a=y&b=y"]);
+        specs[1] = SetSpec::Copy {
+            src: 0,
+            processed: Some(vec!["X!".into(), "Y!".into()]),
+        };
+        let r = requests_specs(&template, AttackType::Pitchfork, &specs, 100).unwrap();
+        assert_eq!(reqs(&r), ["a=x&b=X!", "a=y&b=Y!"]);
+
+        let template = Template::parse("§a§§b§§c§").unwrap();
+        let sources = [
+            PayloadSource::SimpleList {
+                items: set(&["x", "y"]),
+            },
+            PayloadSource::CopyOtherPayload { from_position: 1 },
+            PayloadSource::SimpleList {
+                items: set(&["1", "2"]),
+            },
+        ];
+        let mut specs = resolve_specs(&template, AttackType::ClusterBomb, &sources).unwrap();
+        specs[1] = SetSpec::Copy {
+            src: 0,
+            processed: Some(vec!["X".into(), "Y".into()]),
+        };
+        let r = requests_specs(&template, AttackType::ClusterBomb, &specs, 100).unwrap();
+        assert_eq!(reqs(&r), ["xX1", "yY1", "xX2", "yY2"]);
     }
 
     #[test]
