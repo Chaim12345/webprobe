@@ -290,8 +290,10 @@ pub fn apply_streaming_options(
 /// `advanced_mode` and the `include` and `exclude` lists of the list that
 /// decides. An advanced rule is `enabled`, `protocol` (any, http, https),
 /// `host`, `port`, `file` (burp.Zef5); a simple rule is `enabled`, `prefix`,
-/// `include_subdomains` (burp.Zsk). A simple WebProbe rule that is a regex
-/// has no form in Burp's simple list and is left out.
+/// `include_subdomains` (burp.Zsk). A simple WebProbe rule is written only
+/// when it means the same there ([`burp_prefix_of`]): a literal that is a
+/// URL start, or a rule that was read from such a file. A literal that
+/// matches anywhere in the URL, or a hand-written regex, is left out.
 pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
     let Some(root) = options.as_object_mut() else {
         return;
@@ -314,11 +316,14 @@ pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
             .push(rule);
         }
     } else {
-        for r in scope.rules().iter().filter(|r| !r.is_regex) {
+        for r in scope.rules() {
+            let Some((prefix, subdomains)) = burp_prefix_of(r) else {
+                continue;
+            };
             let rule = obj(vec![
                 ("enabled", Value::Bool(r.enabled)),
-                ("include_subdomains", Value::Bool(false)),
-                ("prefix", Value::String(r.pattern.clone())),
+                ("include_subdomains", Value::Bool(subdomains)),
+                ("prefix", Value::String(prefix)),
             ]);
             if r.include {
                 &mut include
@@ -352,7 +357,17 @@ pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
 pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate::net::ScopeRules> {
     use crate::net::{AdvancedScopeRule, ScopeProtocol, ScopeRule, ScopeRules};
     let scope = json.pointer("/target/scope")?.as_object()?;
-    let advanced_mode = get_bool(scope, "advanced_mode").unwrap_or(false);
+    // A mode that cannot be read would pick the wrong list: take nothing.
+    let advanced_mode = match scope.get("advanced_mode") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            notes.push(
+                "target.scope.advanced_mode is not true or false; the scope is ignored".to_string(),
+            );
+            return None;
+        }
+    };
     let (mut simple, mut advanced) = (Vec::new(), Vec::new());
     for (list, include) in [("include", true), ("exclude", false)] {
         let Some(entries) = scope.get(list) else {
@@ -371,6 +386,17 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
             };
             let enabled = get_bool(entry, "enabled").unwrap_or(true);
             if advanced_mode {
+                // An expression that is there but is not text must not read
+                // as empty, which matches anything: the rule is left out.
+                if ["protocol", "host", "port", "file"]
+                    .iter()
+                    .any(|k| entry.get(*k).is_some_and(|v| !v.is_string()))
+                {
+                    notes.push(format!(
+                        "target.scope.{list}[{i}] has a field that is not text; ignored"
+                    ));
+                    continue;
+                }
                 let text = |key: &str| get_str(entry, key).unwrap_or_default();
                 let protocol = ScopeProtocol::from_key(
                     &get_str(entry, "protocol").unwrap_or_else(|| "any".into()),
@@ -395,23 +421,72 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
                 continue;
             };
             let subdomains = get_bool(entry, "include_subdomains").unwrap_or(false);
-            let pattern = match prefix.split_once("://") {
-                Some((scheme, rest)) if subdomains => format!(
-                    "^{}://([^/@]+\\.)?{}",
-                    regex::escape(scheme),
-                    regex::escape(rest)
-                ),
-                _ => format!("^{}", regex::escape(&prefix)),
-            };
             simple.push(ScopeRule {
                 enabled,
                 include,
-                pattern,
+                pattern: prefix_pattern(&prefix, subdomains),
                 is_regex: true,
             });
         }
     }
-    Some(ScopeRules::with_advanced(simple, advanced, advanced_mode))
+    let scope = ScopeRules::with_advanced(simple, advanced, advanced_mode);
+    if !scope.has_includes() {
+        notes.push("target.scope has no enabled include rule: WebProbe then treats every URL that is not excluded as in scope (Burp treats none as in scope)".to_string());
+    }
+    Some(scope)
+}
+
+/// The regex a Burp simple-scope `prefix` becomes: the URL must start with
+/// it. A prefix that ends in the host (no path) must end at a host boundary,
+/// so `http://corp.test` does not admit `http://corp.test.evil.example`.
+/// With `subdomains`, host labels may come before the host, and only host
+/// labels: nothing from a query string or a path can stand in for them.
+fn prefix_pattern(prefix: &str, subdomains: bool) -> String {
+    let boundary = |rest: &str| {
+        if rest.contains('/') { "" } else { "([/:?#]|$)" }
+    };
+    match prefix.split_once("://") {
+        Some((scheme, rest)) if subdomains => format!(
+            "^{}://([A-Za-z0-9_-]+\\.)*{}{}",
+            regex::escape(scheme),
+            regex::escape(rest),
+            boundary(rest)
+        ),
+        Some((_, rest)) => format!("^{}{}", regex::escape(prefix), boundary(rest)),
+        None => format!("^{}", regex::escape(prefix)),
+    }
+}
+
+/// The Burp prefix a simple rule stands for, with its `include_subdomains`:
+/// a literal rule that is a URL start, or a regex this module made from a
+/// prefix ([`prefix_pattern`], recognised by making it again). Any other
+/// rule has no form in Burp's simple list.
+fn burp_prefix_of(rule: &crate::net::ScopeRule) -> Option<(String, bool)> {
+    let is_url_start = |s: &str| s.starts_with("http://") || s.starts_with("https://");
+    if !rule.is_regex {
+        return is_url_start(&rule.pattern).then(|| (rule.pattern.clone(), false));
+    }
+    // Undo regex::escape: a backslash before a character that is not a
+    // letter or digit.
+    let unescape = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (c, chars.peek()) {
+                ('\\', Some(n)) if !n.is_alphanumeric() => {}
+                _ => out.push(c),
+            }
+        }
+        out
+    };
+    let body = rule.pattern.strip_prefix('^')?;
+    let body = body.strip_suffix("([/:?#]|$)").unwrap_or(body);
+    let (candidate, subdomains) = match body.split_once("://([A-Za-z0-9_-]+\\.)*") {
+        Some((scheme, rest)) => (format!("{}://{}", unescape(scheme), unescape(rest)), true),
+        None => (unescape(body), false),
+    };
+    (is_url_start(&candidate) && prefix_pattern(&candidate, subdomains) == rule.pattern)
+        .then_some((candidate, subdomains))
 }
 
 /// The sub-trees of `options` named by dotted `paths` (Burp's
@@ -821,6 +896,67 @@ mod tests {
             "the exclude is disabled"
         );
         assert_eq!(notes.len(), 1, "{notes:?}");
+        // Subdomains are host labels only, and a host-only prefix ends at a
+        // host boundary.
+        for outside in [
+            "http://evil.test/?a=.corp.test/",
+            "http://evil.test/.corp.test/",
+            "http://a@b.corp.test.evil.test/",
+        ] {
+            assert!(!scope.in_scope(outside), "{outside}");
+        }
+        let host_only = json!({"target": {"scope": {"include": [
+            {"enabled": true, "prefix": "http://corp.test", "include_subdomains": true}]}}});
+        let h = scope_from_options(&host_only, &mut Vec::new()).unwrap();
+        assert!(h.in_scope("http://corp.test") && h.in_scope("http://a.corp.test:8080/x"));
+        assert!(!h.in_scope("http://corp.test.evil.example/"));
+        // What was read is written back as the same prefixes, and reads back the same.
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        let inc = &out["target"]["scope"]["include"];
+        assert_eq!(inc[0]["prefix"], "https://shop.test/app");
+        assert_eq!(inc[1]["prefix"], "http://corp.test/");
+        assert_eq!(inc[1]["include_subdomains"], true);
+        assert_eq!(
+            out["target"]["scope"]["exclude"][0]["prefix"],
+            "https://shop.test/app/admin"
+        );
+        let back = scope_from_options(&out, &mut Vec::new()).unwrap();
+        assert!(back.rules() == scope.rules());
+        // A literal that matches anywhere and a hand-written regex have no Burp form.
+        let own = crate::net::ScopeRules::new(vec![
+            crate::net::ScopeRule::include("shop.test", false),
+            crate::net::ScopeRule::include("^https://x\\.test/(a|b)", true),
+            crate::net::ScopeRule::include("https://y.test/", false),
+        ]);
+        let mut out = json!({});
+        add_scope_options(&mut out, &own);
+        assert_eq!(
+            out["target"]["scope"]["include"],
+            json!([{"enabled": true, "include_subdomains": false, "prefix": "https://y.test/"}])
+        );
+    }
+
+    /// Input that cannot be read must not widen the scope.
+    #[test]
+    fn malformed_target_scope_is_refused_not_widened() {
+        let mut notes = Vec::new();
+        let bad_mode = json!({"target": {"scope": {"advanced_mode": "yes", "include": []}}});
+        assert!(scope_from_options(&bad_mode, &mut notes).is_none());
+        let bad_field = json!({"target": {"scope": {"advanced_mode": true, "include": [
+            {"enabled": true, "protocol": "https", "host": 7, "port": "", "file": ""},
+            {"enabled": true, "protocol": "https", "host": "^ok\\.test$"}]}}});
+        let scope = scope_from_options(&bad_field, &mut notes).unwrap();
+        assert_eq!(scope.advanced_rules().len(), 1);
+        assert!(scope.in_scope("https://ok.test/") && !scope.in_scope("https://other.test/"));
+        let empty =
+            json!({"target": {"scope": {"advanced_mode": true, "include": [], "exclude": []}}});
+        let mut notes = Vec::new();
+        scope_from_options(&empty, &mut notes).unwrap();
+        assert!(
+            notes.iter().any(|n| n.contains("no enabled include rule")),
+            "{notes:?}"
+        );
     }
 
     /// Issue #506: Burp's `project_options.ssl.client_certificates` is
