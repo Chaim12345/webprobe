@@ -1719,6 +1719,71 @@ mod tests {
         );
     }
 
+    /// Issue #583: a BApp-style nested bundle (outer jar wrapping the real
+    /// extension jar) loads through the nested-jar discovery path in
+    /// MontoyaBridge.discover, which previously had no test. The fixture is
+    /// `sidecar/demo-ext/nested-bundle.jar` (inner.jar = DemoExtension at
+    /// --release 21, plus a BappManifest.bmf placeholder).
+    #[test]
+    fn java_sidecar_runs_a_nested_bapp_bundle() {
+        let jar = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../sidecar/demo-ext/nested-bundle.jar"
+        );
+        let required = std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_some();
+        if webprobe_support::paths::montoya_jar().is_err() || !std::path::Path::new(jar).exists() {
+            assert!(
+                !required,
+                "required nested-bundle sidecar test cannot run: Burp jar or fixture missing"
+            );
+            eprintln!("skipping: sidecar prerequisites missing (Burp jar or nested-bundle.jar)");
+            return;
+        }
+        let sidecar = match JavaSidecar::spawn(jar) {
+            Ok(s) => s,
+            Err(e) if matches!(e, SidecarError::Launch(_)) => {
+                assert!(
+                    !required,
+                    "required nested-bundle sidecar test cannot run: no java toolchain ({e})"
+                );
+                eprintln!("skipping: no java toolchain ({e})");
+                return;
+            }
+            Err(e) => panic!("sidecar spawn failed: {e}"),
+        };
+        assert_eq!(
+            sidecar.extension_name(),
+            "Montoya bridge (nested-bundle.jar)"
+        );
+        let host = ExtensionHost {
+            not_loaded: Vec::new(),
+            saved_data: Default::default(),
+            extensions: vec![LoadedExtension {
+                enabled: true,
+                hooks: Arc::new(sidecar),
+                source: None,
+            }],
+        };
+        // The wrapped demo extension drops "/admin-drop" paths and stamps
+        // every other request, exactly as when loaded top-level.
+        let mut req = b"GET /admin-drop/panel HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
+        assert!(!host.run_request_hooks(
+            &crate::ext_host::HttpService::new("qa.test", 80, false),
+            "GET",
+            "/admin-drop/panel",
+            &mut req
+        ));
+        let mut req = b"GET http://qa.test/normal HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
+        assert!(host.run_request_hooks(
+            &crate::ext_host::HttpService::new("qa.test", 80, false),
+            "GET",
+            "/normal",
+            &mut req
+        ));
+        let text = String::from_utf8_lossy(&req);
+        assert!(text.contains("\r\nX-Montoya-Demo: 1\r\n"), "{text}");
+    }
+
     /// Compile one of `sidecar/stage-tests` into a fresh class directory
     /// with its BurpExtension service entry; None (test skipped) without a
     /// JDK or a Montoya API jar.
