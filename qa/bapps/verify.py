@@ -115,6 +115,14 @@ class Harness(Exception):
     pass
 
 
+class Inconclusive(Exception):
+    """The harness gathered evidence but cannot honestly call PASS: for
+    scan-type BApps, plant traffic alone does not attribute probes or
+    findings to the extension (WebProbe's own scanner sends the same
+    payload shapes). A control run without the jar is owed (#706)."""
+    pass
+
+
 def mcp(*args, timeout=90):
     """One mcp.py call. A subprocess or tool failure raises Harness: an
     ignored failure would read as 'element not found' downstream and turn
@@ -285,7 +293,11 @@ def drive_backslash(name):
     errs = [e for e in extensions_pane_errors() if UNSUPPORTED in e]
     if errs:
         raise Harness(f"unsupported calls logged: {errs[0][:120]}")
-    return f"{len(hits)} probe request(s) with payload shapes on /reflect"
+    raise Inconclusive(
+        f"{len(hits)} probe request(s) with payload shapes on /reflect, "
+        "but attribution is unproven: WebProbe's own scanner sends the "
+        "same payload shapes and reports reflected XSS on the loopback "
+        "plant. Control run without backslash.jar owed (#706, #625)")
 
 
 def drive_smuggler(name):
@@ -295,8 +307,9 @@ def drive_smuggler(name):
     seed_traffic(("/",))
     off = plant_offset()
     if not open_history_extensions():
-        raise Harness("no Extensions flyout on the history row "
-                      "(#622: smuggler contributes no usable items)")
+        raise Inconclusive("no Extensions flyout on the history row (#622); "
+                           "scan-type attribution would be unproven anyway - "
+                           "control run without smuggler.jar owed (#706)")
     if find_label("uninitialised") > 0:
         shot(name, "uninitialised-items")
         sh("xdotool", "key", "Escape", timeout=10)
@@ -625,6 +638,12 @@ def run_bapp(name):
         detail = DRIVERS[name](name)
         shot(name, "final")
         return True, detail, tag
+    except Inconclusive as e:
+        try:
+            shot(name, "inconclusive")
+        except Exception:
+            pass
+        return None, str(e), tag
     except Harness as e:
         shot(name, "fail")
         return False, str(e), tag
@@ -709,7 +728,8 @@ def main():
             print(f"[{n}] running...", flush=True)
             ok, detail, tag = run_bapp(n)
             rows.append((n, ok, detail))
-            print(f"[{n}] {'PASS' if ok else 'FAIL'}: {detail}", flush=True)
+            verdict = "PASS" if ok is True else "INCONCLUSIVE" if ok is None else "FAIL"
+            print(f"[{n}] {verdict}: {detail}", flush=True)
     finally:
         plant.terminate()
     report = os.path.join(RESULTS, "REPORT.md")
@@ -719,7 +739,8 @@ def main():
                  f"plant http:{PLANT_HTTP} ws:{PLANT_WS}\n\n")
         fh.write("| BApp | jar | exercised | result |\n|---|---|---|---|\n")
         for n, ok, detail in rows:
-            fh.write(f"| {n} | {BAPPS[n][0]} | {'PASS' if ok else 'FAIL'} "
+            verdict = "PASS" if ok is True else "INCONCLUSIVE" if ok is None else "FAIL"
+            fh.write(f"| {n} | {BAPPS[n][0]} | {verdict} "
                      f"| {detail} |\n")
     print(f"report: {report}")
     return 0 if all(ok for _, ok, _ in rows) else 1

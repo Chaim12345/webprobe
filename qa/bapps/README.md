@@ -28,3 +28,11 @@ Harness properties that keep a PASS honest (see #666):
   overrides); the plant log from a previous run is deleted at startup.
 - The harness reaps its D-Bus session daemon and stale AT-SPI buses so
   repeated runs do not leak them.
+
+Verdicts:
+
+- INCONCLUSIVE means the harness gathered evidence but cannot honestly
+  call PASS. Scan-type BApps (Backslash, Smuggler) never emit PASS on
+  plant traffic alone: WebProbe's own scanner sends the same payload
+  shapes, so attribution needs a control run without the jar (#706).
+  INCONCLUSIVE exits 1, same as FAIL.
