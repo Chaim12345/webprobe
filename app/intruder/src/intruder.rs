@@ -2024,6 +2024,11 @@ pub fn requests_specs(
     Ok(out)
 }
 
+/// A payload processor failed on a recursive-grep payload (its text).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct PayloadProcessError(pub String);
+
 /// Recursive grep (burp.Zccc / burp.Zwi0): the attack is walked one request
 /// at a time, each payload of the recursive set being the Grep - Extract
 /// value of the previous response. Sniper walks each position in turn
@@ -2073,9 +2078,23 @@ impl RecursiveWalk {
 
     /// The next request, or `None` when the attack is over.
     pub fn next_attack(&mut self, template: &Template) -> Option<Attack> {
+        self.next_attack_with(template, &mut |p, _| Ok(p.to_string()))
+            .unwrap_or(None)
+    }
+
+    /// [`RecursiveWalk::next_attack`] with a payload processor: `process`
+    /// gets the payload the walk made and the position whose base value
+    /// belongs to it, and returns the payload to send. An `Err` ends the
+    /// attack for the caller to report; the walk is then not advanced. The
+    /// walk keeps the unprocessed payload for its stop-on-duplicate check.
+    pub fn next_attack_with(
+        &mut self,
+        template: &Template,
+        process: &mut dyn FnMut(&str, usize) -> Result<String, PayloadProcessError>,
+    ) -> Result<Option<Attack>, PayloadProcessError> {
         let n = template.positions();
         if n == 0 {
-            return None;
+            return Ok(None);
         }
         loop {
             let current = self.next.clone();
@@ -2091,20 +2110,31 @@ impl RecursiveWalk {
                     self.previous = None;
                     continue;
                 }
-                return None;
+                return Ok(None);
             }
-            let payload = current?;
+            let Some(payload) = current else {
+                return Ok(None);
+            };
+            let base_position = match self.kind {
+                AttackType::Sniper => self.position,
+                AttackType::BatteringRam => 0,
+                _ => self.rec,
+            };
+            let sent = process(&payload, base_position)?;
             let mut values: Vec<Option<&str>> = vec![None; n];
             match self.kind {
-                AttackType::Sniper => values[self.position] = Some(payload.as_str()),
+                AttackType::Sniper => values[self.position] = Some(sent.as_str()),
                 AttackType::BatteringRam => {
-                    values.iter_mut().for_each(|v| *v = Some(payload.as_str()))
+                    values.iter_mut().for_each(|v| *v = Some(sent.as_str()))
                 }
                 _ => {
                     for (j, spec) in self.specs.iter().enumerate().take(n) {
                         values[j] = match spec {
-                            SetSpec::List(l) => Some(l.get(self.step)?.as_str()),
-                            SetSpec::Recursive { .. } if j == self.rec => Some(payload.as_str()),
+                            SetSpec::List(l) => Some(match l.get(self.step) {
+                                Some(v) => v.as_str(),
+                                None => return Ok(None),
+                            }),
+                            SetSpec::Recursive { .. } if j == self.rec => Some(sent.as_str()),
                             _ => None,
                         };
                     }
@@ -2115,7 +2145,7 @@ impl RecursiveWalk {
             self.previous = Some(payload.clone());
             self.next = None;
             self.step += 1;
-            return Some(out);
+            return Ok(Some(out));
         }
     }
 
@@ -3501,6 +3531,71 @@ mod tests {
         assert_eq!(count_specs(AttackType::Sniper, 2, &specs), Some(2));
         let r = requests_specs(&template, AttackType::Sniper, &specs, 100).unwrap();
         assert_eq!(reqs(&r), ["x=@&y=b", "x=A&y=c"]);
+    }
+
+    #[test]
+    fn recursive_walk_processor_changes_the_sent_payload_not_the_walk_state() {
+        let template = Template::parse("t=§a§&u=§b§").unwrap();
+        let sources = [PayloadSource::RecursiveGrep {
+            initial: "i0".into(),
+            extract_index: 0,
+            stop_on_duplicate: true,
+        }];
+        let specs = resolve_specs(&template, AttackType::Sniper, &sources).unwrap();
+        let mut walk = RecursiveWalk::new(AttackType::Sniper, &specs).unwrap();
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        let mut upper = |p: &str, at: usize| {
+            seen.push((p.to_string(), at));
+            Ok(p.to_uppercase())
+        };
+        let first = walk
+            .next_attack_with(&template, &mut upper)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.payloads, vec![Some("I0".to_string()), None]);
+        walk.feed(&[Some("t1".into())]);
+        let second = walk
+            .next_attack_with(&template, &mut upper)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            second.payloads,
+            vec![Some("T1".to_string()), None],
+            "the processed payload is sent"
+        );
+        // The duplicate check compares the raw extracted value, so a
+        // processor that changes the payload does not hide a repeat.
+        walk.feed(&[Some("t1".into())]);
+        let third = walk
+            .next_attack_with(&template, &mut upper)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            third.payloads,
+            vec![None, Some("I0".to_string())],
+            "sniper moves to position 2"
+        );
+        assert_eq!(seen[0], ("i0".to_string(), 0));
+        assert_eq!(seen[1], ("t1".to_string(), 0));
+        assert_eq!(seen[2], ("i0".to_string(), 1));
+    }
+
+    #[test]
+    fn recursive_walk_processor_error_ends_the_attack_without_advancing() {
+        let template = Template::parse("t=§a§").unwrap();
+        let sources = [PayloadSource::RecursiveGrep {
+            initial: "i0".into(),
+            extract_index: 0,
+            stop_on_duplicate: true,
+        }];
+        let specs = resolve_specs(&template, AttackType::Sniper, &sources).unwrap();
+        let mut walk = RecursiveWalk::new(AttackType::Sniper, &specs).unwrap();
+        let mut fail = |_: &str, _: usize| Err(PayloadProcessError("boom".into()));
+        let mut probe = walk.clone();
+        let err = probe.next_attack_with(&template, &mut fail).unwrap_err();
+        assert_eq!(err.to_string(), "boom");
+        // The caller keeps the walk it had: the first payload is still next.
+        assert_eq!(walk.next_attack(&template).unwrap().request, "t=i0");
     }
 
     #[test]
