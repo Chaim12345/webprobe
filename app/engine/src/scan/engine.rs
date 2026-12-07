@@ -875,9 +875,11 @@ pub fn g11_hpp_match(c: &G11Context) -> bool {
     // Attribute hits only count on URL-bearing attributes: a parameter
     // pair in a URL is what client-side navigation reads.
     match c {
-        G11Context::Attr { attr, .. } => {
-            matches!(attr.as_str(), "href" | "src" | "action" | "formaction")
-        }
+        // A form's target is form action hijacking's position, not this
+        // family's: Burp 52685 reports a value stored into `<form action>`
+        // as form action hijacking only, and whichever family hits first
+        // here keeps the others from being reported.
+        G11Context::Attr { attr, .. } => matches!(attr.as_str(), "href" | "src"),
         G11Context::JsText | G11Context::Head => true,
         _ => false,
     }
@@ -925,7 +927,41 @@ pub fn g11_link_stored_hit(resp: &[u8], probe: &str) -> Option<String> {
     let target = crate::crawl::link_targets(resp)
         .into_iter()
         .find(|t| t.contains(probe))?;
+    // A form's target and a script or frame source are other families'
+    // positions (burp.Zi9s: map ZK is form action, map Zn the script-like
+    // resources; link manipulation is map ZV, which has neither). When the
+    // probe came back only there, it is not link manipulation, and saying
+    // so here would keep the right family from being reported.
+    let contexts = g11_contexts(resp, probe);
+    if !contexts.is_empty()
+        && contexts
+            .iter()
+            .all(|c| g11_form_action_match(c) || g11_script_resource_match(c))
+    {
+        return None;
+    }
     Some(format!("the link/redirect target {target:?}"))
+}
+
+/// burp.Zi9s map Zn (read from the loaded class of build 51467): positions
+/// that load script or a framed document. Not link manipulation.
+pub fn g11_script_resource_match(c: &G11Context) -> bool {
+    let G11Context::Attr { tag, attr, attrs } = c else {
+        return false;
+    };
+    match (tag.as_str(), attr.as_str()) {
+        ("iframe" | "embed" | "frame", "src") => true,
+        ("script", "src" | "href" | "xlink:href") => true,
+        ("applet", "code" | "codebase" | "archive" | "object") => true,
+        ("object", "code" | "data" | "codebase") => true,
+        ("link", "href") => attrs.iter().any(|(k, v)| {
+            k == "rel"
+                && v.to_ascii_lowercase()
+                    .split_whitespace()
+                    .any(|t| t == "import")
+        }),
+        _ => false,
+    }
 }
 
 /// The stored CSS/HPP/form-action hit: the probe's reflection context in
@@ -1284,6 +1320,26 @@ mod g11_tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    /// A stored URL that comes back only as a form target or a script
+    /// source belongs to those families, not to link manipulation
+    /// (burp.Zi9s maps ZK and Zn against ZV).
+    #[test]
+    fn stored_link_hit_leaves_form_targets_and_script_sources_to_their_families() {
+        let p = "https://abcdefgh.example/ijklmn";
+        let form = resp(&format!("<form action=\"{p}\" method=\"POST\"></form>"));
+        assert!(g11_link_stored_hit(&form, p).is_none());
+        assert!(g11_stored_context_hit(&form, p, g11_form_action_match).is_some());
+        let script = resp(&format!(
+            "<script src=\"{p}\"></script><iframe src=\"{p}\"></iframe>"
+        ));
+        assert!(g11_link_stored_hit(&script, p).is_none());
+        // A link is link manipulation, also beside a form with the same value.
+        let link = resp(&format!(
+            "<a href=\"{p}\">x</a><form action=\"{p}\"></form>"
+        ));
+        assert!(g11_link_stored_hit(&link, p).is_some());
     }
 
     #[test]
