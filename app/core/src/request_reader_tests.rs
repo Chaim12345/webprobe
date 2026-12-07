@@ -1168,26 +1168,28 @@ fn decrypted_h1_refuses_bare_lf_heads_like_cleartext() {
         }
         let wire = b"POST /x HTTP/1.1\nHost: localhost\n\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nabcde";
         {
-            let mut s = rustls::Stream::new(&mut tls, &mut c);
-            for piece in wire.chunks(step) {
-                // The proxy refuses the bare-LF head and closes as soon as
-                // it has the full head; fragments still in flight then
-                // report EPIPE/ECONNRESET. Only those two are tolerated
-                // (same early-close race as
-                // mixed_line_endings_get_400_and_close_*); the assertions
-                // below still require the 400 and the close.
-                if let Err(e) = s.write_all(piece) {
-                    assert!(
-                        matches!(
-                            e.kind(),
-                            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
-                        ),
-                        "step {step}: unexpected write error: {e}"
-                    );
-                    break;
+            {
+                let mut s = rustls::Stream::new(&mut tls, &mut c);
+                for piece in wire.chunks(step) {
+                    // The proxy refuses the bare-LF head and closes as soon as
+                    // it has the full head; fragments still in flight then
+                    // report EPIPE/ECONNRESET. Only those two are tolerated
+                    // (same early-close race as
+                    // mixed_line_endings_get_400_and_close_*); the assertions
+                    // below still require the 400 and the close.
+                    if let Err(e) = s.write_all(piece) {
+                        assert!(
+                            matches!(
+                                e.kind(),
+                                std::io::ErrorKind::BrokenPipe
+                                    | std::io::ErrorKind::ConnectionReset
+                            ),
+                            "step {step}: unexpected write error: {e}"
+                        );
+                        break;
+                    }
                 }
             }
-            drop(s);
             // Read TLS records straight off the socket and process them
             // on the connection: Stream::read would first retry the
             // output whose write failed above and error out before the
