@@ -2689,7 +2689,9 @@ mod tests {
         assert!(!out.contains("PRIVATE KEY") && !out.contains("BBBB") && !out.contains("DDDD"));
         assert_eq!(out.matches("BEGIN CERTIFICATE").count(), 2);
         assert!(out.contains("AAAA") && out.contains("CCCC"));
-        assert!(!has_private_key("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"));
+        assert!(!has_private_key(
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+        ));
     }
 
     #[test]
