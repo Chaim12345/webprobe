@@ -304,7 +304,14 @@ pub fn send_inner(
     if h2c && !reused && config.kind == webprobe_upstream::upstream::UpstreamKind::None {
         #[cfg(test)]
         scanner_send_admission(shared)?;
-        match try_h2c_upgrade(&mut stream, &routed) {
+        // Through SendConn, so a declined upgrade whose answer has no
+        // length keeps the send's timeout too (#732 F1).
+        let upgrade = {
+            let mut conn = SendConn::for_send(&mut stream, ctx)
+                .map_err(|e| format!("response timeout not applied: {e}"))?;
+            try_h2c_upgrade(&mut conn, &routed)
+        };
+        match upgrade {
             Ok(Some((resp, _upgraded))) => {
                 // A real upgrade leaves the socket speaking HTTP/2, so it must
                 // never enter the HTTP/1.x pool. A declined upgrade is not
