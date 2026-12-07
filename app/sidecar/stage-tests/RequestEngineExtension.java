@@ -2,7 +2,8 @@
 // caller. Result completion order, the worker cap (default 4, lower with a resource
 // pool limit), live stats, pause/resume/cancel, the sendAll(Duration)
 // deadline and onComplete, against a loopback server this extension serves
-// itself (path /s/<ms>/<tag> answers after <ms>).
+// itself (path /s/<ms>/<tag> answers after <ms>; /g/<tag> answers when the
+// test releases that tag's gate, so orderings do not depend on sleep timing).
 // A purpose-built test extension, not evidence of unmodified BApp parity.
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
@@ -26,12 +27,37 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class RequestEngineExtension implements BurpExtension {
     private static final AtomicInteger CURRENT = new AtomicInteger();
     private static final AtomicInteger MAX = new AtomicInteger();
     private static final Map<String, AtomicInteger> HITS = new ConcurrentHashMap<>();
+    private static final Map<String, CountDownLatch> GATES = new ConcurrentHashMap<>();
+
+    private static CountDownLatch gate(String tag) {
+        return GATES.computeIfAbsent(tag, k -> new CountDownLatch(1));
+    }
+
+    private static void release(String tag) {
+        gate(tag).countDown();
+    }
+
+    private static int hits(String tag) {
+        AtomicInteger n = HITS.get(tag);
+        return n == null ? 0 : n.get();
+    }
+
+    private static boolean until(java.util.function.BooleanSupplier cond) throws InterruptedException {
+        long end = System.nanoTime() + 10_000_000_000L;
+        while (System.nanoTime() < end) {
+            if (cond.getAsBoolean()) return true;
+            Thread.sleep(10);
+        }
+        return cond.getAsBoolean();
+    }
 
     private static void check(boolean ok, String message) {
         if (!ok) throw new AssertionError(message);
@@ -61,14 +87,16 @@ public class RequestEngineExtension implements BurpExtension {
             }
             String line = head.toString().split("\r\n")[0];
             String path = line.contains(" ") ? line.split(" ")[1] : "/";
-            String[] parts = path.split("/"); // "", "s", ms, tag
-            long ms = parts.length > 2 ? Long.parseLong(parts[2]) : 0;
-            String tag = parts.length > 3 ? parts[3] : "";
+            String[] parts = path.split("/"); // "", "s", ms, tag  or  "", "g", tag
+            boolean gated = parts.length > 2 && parts[1].equals("g");
+            long ms = !gated && parts.length > 2 ? Long.parseLong(parts[2]) : 0;
+            String tag = gated ? parts[2] : parts.length > 3 ? parts[3] : "";
             HITS.computeIfAbsent(tag, k -> new AtomicInteger()).incrementAndGet();
             int now = CURRENT.incrementAndGet();
             MAX.accumulateAndGet(now, Math::max);
             try {
-                Thread.sleep(ms);
+                if (gated) gate(tag).await(30, TimeUnit.SECONDS);
+                else Thread.sleep(ms);
             } finally {
                 CURRENT.decrementAndGet();
             }
@@ -84,6 +112,10 @@ public class RequestEngineExtension implements BurpExtension {
 
     private static HttpRequest req(HttpService svc, long ms, String tag) {
         return HttpRequest.httpRequest(svc, "GET /s/" + ms + "/" + tag + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    }
+
+    private static HttpRequest reqGate(HttpService svc, String tag) {
+        return HttpRequest.httpRequest(svc, "GET /g/" + tag + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     }
 
     private static int count(RequestExecutionResult r, RequestStatus status) {
@@ -105,20 +137,33 @@ public class RequestEngineExtension implements BurpExtension {
         st.start();
         HttpService svc = HttpService.httpService("127.0.0.1", server.getLocalPort(), false);
 
-        // 1. sendAll returns at once; results are in completion order (the later
-        //    requests answer first, so it differs from the queue order); the default pool is 4 workers.
+        // 1. sendAll returns at once while the sends are held on gates, so
+        //    "not finished" cannot race the answers. Results are in completion
+        //    order: the test releases L3, L2, L1, L0 one at a time and waits
+        //    for each to be recorded, then releases the rest. The default
+        //    pool is 4 workers.
         RequestExecutionEngine engine = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("order"));
-        for (int i = 0; i < 10; i++) engine.queue(req(svc, (10 - i) * 40L, "a" + i), "L" + i);
+        for (int i = 0; i < 10; i++) engine.queue(reqGate(svc, "a" + i), "L" + i);
         long t0 = System.nanoTime();
         RequestExecution exec = engine.sendAll();
         check(System.nanoTime() - t0 < 200_000_000L, "sendAll must not wait for the sends");
         check(!exec.lifetime().finished(), "not finished right after sendAll");
         check(exec.stats().requested() == 10, "requested");
+        check(until(() -> hits("a0") + hits("a1") + hits("a2") + hits("a3") == 4), "first four sends reached the server");
+        check(exec.stats().inFlight() == 4 && exec.stats().pending() == 6, "four on the wire, six waiting: "
+                + exec.stats().inFlight() + " / " + exec.stats().pending());
+        int[] firstFour = { 3, 2, 1, 0 };
+        for (int k = 0; k < 4; k++) {
+            release("a" + firstFour[k]);
+            final int want = k + 1;
+            check(until(() -> exec.stats().completed() >= want), "completion " + want + " recorded");
+        }
+        for (int i = 4; i < 10; i++) release("a" + i);
         RequestExecutionResult res = exec.lifetime().awaitCompletion();
         check(exec.lifetime().finished(), "finished after await");
         check(res.results().size() == 10 && res.stats().completed() == 10 && res.stats().failed() == 0
                 && res.stats().inFlight() == 0 && res.stats().pending() == 0, "final stats");
-        java.util.List<String> order = new java.util.ArrayList<>();
+        List<String> order = new ArrayList<>();
         for (RequestResult r : res.results()) {
             String label = r.label();
             order.add(label);
@@ -126,11 +171,10 @@ public class RequestEngineExtension implements BurpExtension {
             check(r.requestResponse().response().bodyToString().contains("/a" + label.substring(1)),
                     "response belongs to its request " + label);
         }
+        check(order.subList(0, 4).equals(List.of("L3", "L2", "L1", "L0")), "completion order, not queue order: " + order);
         for (int i = 0; i < 10; i++) check(order.contains("L" + i), "every label appears once: " + order);
-        // L0 to L3 start together and answer after 400, 360, 320 and 280 ms.
-        check(order.indexOf("L3") < order.indexOf("L0"), "completion order, not queue order: " + order);
         check(!res.cancelled(), "not cancelled");
-        check(MAX.get() <= 4 && MAX.get() >= 2, "default pool is 4 workers, saw " + MAX.get());
+        check(MAX.get() == 4, "default pool is 4 workers, saw " + MAX.get());
         exec.lifetime().cancel();
         check(!exec.lifetime().awaitCompletion().cancelled(), "cancel after finish changes nothing");
 
@@ -211,6 +255,23 @@ public class RequestEngineExtension implements BurpExtension {
         Thread.sleep(200);
         check(first.get() == 1 && second.get() == 1 && late.get() == 1,
                 "onComplete once each: " + first.get() + "/" + second.get() + "/" + late.get());
+
+        // 8b. With a pool limit of 1, a completion handler that waits for a
+        //     second run of the same engine does not deadlock: the worker has
+        //     released its permit before the handler runs.
+        RequestExecutionEngine he = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("handler").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(1)));
+        he.queue(reqGate(svc, "h0"), "H0");
+        RequestExecution h1 = he.sendAll();
+        AtomicInteger followed = new AtomicInteger();
+        h1.lifetime().onComplete(r -> {
+            he.queue(req(svc, 10, "h1"), "H1");
+            RequestExecutionResult inner = he.sendAll().lifetime().awaitCompletion();
+            if (inner.results().size() == 1 && inner.results().get(0).status() == RequestStatus.RESPONDED) followed.incrementAndGet();
+        });
+        check(until(() -> hits("h0") == 1), "handler test send reached the server");
+        release("h0");
+        check(until(() -> followed.get() == 1), "a handler can wait on a follow-on run with a pool limit of 1");
 
         // 8. An empty queue finishes at once.
         RequestExecution empty = api.http().createRequestEngine().sendAll();

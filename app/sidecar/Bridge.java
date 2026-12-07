@@ -434,23 +434,27 @@ final class Bridge {
             return runnable;
         }
 
-        /** Take the next request to send, or -1 (paused again, cancelled, swept). */
-        int take() {
-            List<burp.api.montoya.http.execution.CompletionHandler> fire;
+        /** Take the next request to send, or -1 (paused again, cancelled, swept).
+         *  Completion handlers that became due go into {@code fire}; the caller
+         *  runs them after it has released its worker permit, so a handler
+         *  that waits on another run of the same engine cannot hold the
+         *  permit it needs. */
+        int take(java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fire) {
             int i = -1;
             synchronized (this) {
                 sweepLocked();
-                fire = completeLocked();
+                fire.set(completeLocked());
                 if (!paused && next < total) {
                     inFlight++;
                     i = next++;
                 }
             }
-            fireHandlers(fire);
             return i;
         }
 
-        void finish(int i, HttpRequestResponse rr, boolean responded) {
+        /** Record a result. Due completion handlers go into {@code fire}, as in take(). */
+        void finish(int i, HttpRequestResponse rr, boolean responded,
+                java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fireOut) {
             List<burp.api.montoya.http.execution.CompletionHandler> fire = null;
             synchronized (this) {
                 results.add(requestResult(labels.get(i), responded
@@ -462,7 +466,7 @@ final class Bridge {
                 sweepLocked();
                 fire = completeLocked();
             }
-            fireHandlers(fire);
+            fireOut.set(fire);
         }
 
         /** If everything has a result, mark finished and return the handlers to run. */
@@ -520,11 +524,13 @@ final class Bridge {
         }
 
         Object await() {
+            boolean interrupted = false;
             synchronized (this) {
                 while (!finished) {
-                    try { wait(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                    try { wait(); } catch (InterruptedException e) { interrupted = true; }
                 }
             }
+            if (interrupted) Thread.currentThread().interrupt();
             return resultObj(this);
         }
 
@@ -597,31 +603,37 @@ final class Bridge {
     private static void work(Run run) {
         try {
             while (run.awaitRunnable()) {
+                java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fire =
+                        new java.util.concurrent.atomic.AtomicReference<>();
                 run.engine.permits.acquire();
-                int i = -1;
                 try {
-                    i = run.take();
-                    if (i < 0) continue;
-                    // The 120 s wait for the answer starts here, when this
-                    // send goes on the wire, not when it was queued.
-                    HttpRequestResponse rr;
-                    try {
-                        rr = sendWith(run.reqs.get(i), new ReqOpts());
-                    } catch (Throwable t) {
-                        Logs.error("request engine send failed: " + Logs.trace(t));
-                        rr = Messages.requestResponse(run.reqs.get(i), null, Messages.annotations("", HighlightColor.NONE));
-                    }
-                    run.finish(i, rr, rr.response() != null);
-                    i = -1;
+                    workOne(run, fire);
                 } finally {
                     run.engine.permits.release();
                 }
+                run.fireHandlers(fire.get());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Throwable t) {
             Logs.error("request engine worker failed: " + Logs.trace(t));
         }
+    }
+
+    private static void workOne(Run run,
+            java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fire) {
+        int i = run.take(fire);
+        if (i < 0) return;
+        // The 120 s wait for the answer starts here, when this
+        // send goes on the wire, not when it was queued.
+        HttpRequestResponse rr;
+        try {
+            rr = sendWith(run.reqs.get(i), new ReqOpts());
+        } catch (Throwable t) {
+            Logs.error("request engine send failed: " + Logs.trace(t));
+            rr = Messages.requestResponse(run.reqs.get(i), null, Messages.annotations("", HighlightColor.NONE));
+        }
+        run.finish(i, rr, rr.response() != null, fire);
     }
 
     /** Called when the extension is unloading: stop every running execution. */
