@@ -2662,7 +2662,7 @@ mod tests {
     /// Row 20: a scope change made in WebProbe's own UI reaches the
     /// extension's scope change handler, once per change.
     #[test]
-    fn scope_change_handler_hears_ui_changes() {
+    fn montoya_scope_change_handler_hears_ui_changes() {
         let Some(dir) = stage_extension("ScopeChangeExtension") else {
             assert!(
                 std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
