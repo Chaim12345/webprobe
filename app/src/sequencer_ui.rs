@@ -680,19 +680,22 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
             if n >= limit {
                 break format!("live capture stopped: token limit reached ({n} tokens)");
             }
-            counts.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let up = if https {
                 net::send_tls_raw(&shared, &h, p, &req)
             } else {
                 net::send_raw(&shared, &h, p, &req)
             };
+            if let Some(err) = &up.error {
+                counts.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                break format!("live capture stopped: request failed ({err})");
+            }
+            // Requests count successful sends; a failed send is an error,
+            // not another request (#593).
+            counts.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(t) = up.resp.and_then(|r| extract_token(&r, mode, &selector)) {
                 buf.lock().push(t);
                 n += 1;
                 misses = 0;
-            } else if let Some(err) = &up.error {
-                counts.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                break format!("live capture stopped: request failed ({err})");
             } else {
                 // A token location that never matches must not hammer the
                 // target: give up after 20 consecutive misses.
@@ -710,6 +713,68 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
 
 #[cfg(test)]
 mod seq_tests {
+    use super::*;
+
+    /// #593: "requests" counts successful sends only; a send that fails at
+    /// the transport level is an error, not another request.
+    #[test]
+    fn live_capture_counts_requests_on_success_only() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        // Three good token responses, then the listener goes away so the
+        // fourth send is refused: 4 sends, 3 successes, 1 error.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let body = "token=abc123";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            for _ in 0..3 {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                            .ok();
+                        let mut buf = [0u8; 8192];
+                        let _ = s.read(&mut buf);
+                        let _ = s.write_all(resp.as_bytes());
+                        let _ = s.shutdown(std::net::Shutdown::Write);
+                    }
+                    Err(_) => break,
+                }
+            }
+            // The listener drops here: the next connect is refused.
+        });
+
+        let mut app = App::new(net::Shared::in_memory());
+        app.sequencer.loc = 2;
+        app.sequencer.custom = "token=([a-z0-9]+)".into();
+        let entry = net::HistEntry {
+            host: "127.0.0.1".into(),
+            port,
+            https: false,
+            req_raw: format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        start_live_capture(&mut app, entry);
+        let counts = app.sequencer.live_counts.clone().unwrap();
+        let outcome = app.sequencer.live_outcome.clone().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while outcome.lock().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(outcome.lock().is_some(), "capture thread did not finish");
+        assert_eq!(counts.1.load(Ordering::SeqCst), 1, "errors");
+        assert_eq!(
+            counts.0.load(Ordering::SeqCst),
+            3,
+            "requests must count successful sends, not attempts"
+        );
+    }
+
     #[test]
     fn regex_token_uses_the_first_capture_group() {
         let r = b"HTTP/1.1 200 OK\r\n\r\n{\"answer\":\"16\"}";
