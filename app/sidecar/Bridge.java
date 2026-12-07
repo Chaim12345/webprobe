@@ -86,8 +86,16 @@ final class Bridge {
                 .on("comparer", a -> Engine.comparer())
                 .on("decoder", a -> Engine.decoder())
                 .on("websockets", a -> Engine.websockets())
-                // WebProbe has no Burp AI: extensions see it switched off.
-                .on("ai", a -> Api.obj().on("isEnabled", x -> false).as(burp.api.montoya.ai.Ai.class))
+                // WebProbe has no Burp AI: extensions see it switched off. An
+                // extension that calls prompt() anyway gets the PromptException
+                // its signature declares, not an UnsupportedOperationException.
+                .on("ai", a -> Api.obj()
+                        .on("isEnabled", x -> false)
+                        .on("prompt", x -> Api.obj()
+                                .on("execute", y -> { throw new burp.api.montoya.ai.chat.PromptException("AI is not available in WebProbe"); })
+                                .text("WebProbe Prompt (AI unavailable)")
+                                .as(burp.api.montoya.ai.chat.Prompt.class))
+                        .as(burp.api.montoya.ai.Ai.class))
                 .on("scanner", a -> { Api.Obj o = Api.obj(); Engine.scannerApi(o); return o.as(burp.api.montoya.scanner.Scanner.class); })
                 .on("utilities", a -> Utils.utilities())
                 // WebProbe does not tell the sidecar which project is open:
