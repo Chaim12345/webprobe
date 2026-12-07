@@ -1005,7 +1005,8 @@ pub fn dispatch(
                 ..Default::default()
             };
             let http = crate::scan_config::http_options(shared);
-            let all = crate::burp_config::export_project_options(&listener, &http);
+            let mut all = crate::burp_config::export_project_options(&listener, &http);
+            crate::burp_config::add_streaming_options(&mut all, &shared.streaming.lock());
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
@@ -1013,8 +1014,8 @@ pub fn dispatch(
             let chosen = crate::burp_config::select_paths(&all, &paths);
             Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
         }
-        // The extension imports project options JSON. The HTTP/2 switch is
-        // applied; a proxy listener change, which would rebind the proxy
+        // The extension imports project options JSON. The HTTP/2 switch,
+        // HTTP/1 keep-alive and the streaming-response settings are applied; a proxy listener change, which would rebind the proxy
         // for an extension, and every setting WebProbe does not model are
         // reported in the event log and left alone.
         "suite.import-project-options" => {
@@ -1035,6 +1036,10 @@ pub fn dispatch(
                 notes.push("proxy listener settings are not changed by an extension".to_string());
             }
             crate::scan_config::apply_http_options(shared, &http);
+            {
+                let mut streaming = shared.streaming.lock();
+                crate::burp_config::apply_streaming_options(&tree, &mut streaming, &mut notes);
+            }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
             shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
@@ -1795,6 +1800,72 @@ mod tests {
         let part: Value = serde_json::from_str(part.as_str().unwrap()).unwrap();
         assert!(part.get("http").is_none());
         assert_eq!(part["proxy"]["request_listeners"][0]["listener_port"], 8089);
+    }
+
+    /// Row 6/7: `http.streaming_responses` is exported in Burp's key names,
+    /// filtered by path, and an import changes only the keys it names.
+    #[test]
+    fn project_options_carry_the_streaming_response_settings() {
+        let shared = crate::net::Shared::new();
+        let part = dispatch(
+            &shared,
+            "x",
+            "suite.project-options",
+            &json!({"paths": ["http.streaming_responses"]}),
+        )
+        .unwrap();
+        let part: Value = serde_json::from_str(part.as_str().unwrap()).unwrap();
+        assert!(part["http"].get("http2").is_none());
+        assert_eq!(
+            part["http"]["streaming_responses"],
+            json!({"urls": [], "use_text_event_stream_header": true, "store": true, "strip_chunked_encoding_metadata": true})
+        );
+        let import = |json: &str| {
+            dispatch(
+                &shared,
+                "Ext",
+                "suite.import-project-options",
+                &json!({"json": json}),
+            )
+        };
+        import(
+            r#"{"http":{"streaming_responses":{"urls":["https://a.test/live"],"store":false}}}"#,
+        )
+        .unwrap();
+        {
+            let s = shared.streaming.lock();
+            assert_eq!(s.urls, vec!["https://a.test/live".to_string()]);
+            assert!(!s.store);
+            assert!(
+                s.event_stream && s.strip_chunked,
+                "keys not named stay as they were"
+            );
+        }
+        // Under project_options, as the settings' own names put it.
+        import(r#"{"project_options":{"http":{"streaming_responses":{"use_text_event_stream_header":false}}}}"#)
+            .unwrap();
+        assert!(!shared.streaming.lock().event_stream);
+        // A wrong type is left alone and reported.
+        import(r#"{"http":{"streaming_responses":{"store":"yes","urls":[1]}}}"#).unwrap();
+        assert!(!shared.streaming.lock().store);
+        assert_eq!(shared.streaming.lock().urls.len(), 1);
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("streaming_responses.store is not true or false")
+                && log.contains("streaming_responses.urls is not a list of strings"),
+            "{log}"
+        );
+        // The export reads back what was imported.
+        let again = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
+        let again: Value = serde_json::from_str(again.as_str().unwrap()).unwrap();
+        assert_eq!(
+            again["http"]["streaming_responses"]["urls"],
+            json!(["https://a.test/live"])
+        );
+        assert_eq!(
+            again["http"]["streaming_responses"]["use_text_event_stream_header"],
+            json!(false)
+        );
     }
 
     /// R-20: an extension's project options import applies the HTTP/2
