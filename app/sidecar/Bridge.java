@@ -58,6 +58,7 @@ final class Bridge {
         for (ExtensionUnloadingHandler h : UNLOADING) {
             try { h.extensionUnloaded(); } catch (Throwable t) { Logs.error("unloading handler failed: " + Logs.trace(t)); }
         }
+        try { stopEngines(); } catch (Throwable t) { Logs.error("stopping request engines failed: " + Logs.trace(t)); }
     }
 
     // ------------------------------------------------------------ accessors
@@ -296,7 +297,15 @@ final class Bridge {
 
     static final class EngOpts {
         String name;
-        EngOpts copy() { EngOpts o = new EngOpts(); o.name = name; return o; }
+        /** The concurrent request limit of the resource pool, or -1 for none. */
+        int limit = -1;
+        EngOpts copy() { EngOpts o = new EngOpts(); o.name = name; o.limit = limit; return o; }
+    }
+
+    /** What a ResourcePool carries: only the concurrent request limit is
+     *  modelled; throttle and retries are accepted and not applied. */
+    static final class PoolSpec {
+        int limit = -1;
     }
 
     static Object requestEngineOptions() { return engOptsObj(new EngOpts()); }
@@ -304,35 +313,246 @@ final class Bridge {
     static Object engOptsObj(EngOpts st) {
         Api.Obj o = Api.obj().state(st);
         o.onP("withName", (self, px, a) -> { EngOpts n = ((EngOpts) self.state).copy(); n.name = String.valueOf(a[0]); return engOptsObj(n); });
-        // Resource pools are not modelled (sends run on WebProbe's own pools).
-        o.onP("withResourcePool", (self, px, a) -> engOptsObj(((EngOpts) self.state).copy()));
+        o.onP("withResourcePool", (self, px, a) -> {
+            EngOpts n = ((EngOpts) self.state).copy();
+            if (Api.stateOf(a[0]) instanceof PoolSpec p) n.limit = p.limit;
+            return engOptsObj(n);
+        });
         return o.as(burp.api.montoya.http.execution.RequestEngineOptions.class);
     }
+
+    static Object resourcePool() { return poolObj(new PoolSpec()); }
+
+    static Object poolObj(PoolSpec st) {
+        Api.Obj o = Api.obj().state(st);
+        o.onP("withConcurrentRequestLimit", (self, px, a) -> {
+            PoolSpec n = new PoolSpec();
+            n.limit = ((Number) a[0]).intValue();
+            return poolObj(n);
+        });
+        o.onP("withThrottle", (self, px, a) -> {
+            Logs.error("ResourcePool.withThrottle is accepted and not applied by WebProbe");
+            return poolObj(((PoolSpec) self.state));
+        });
+        o.onP("withMaxRetries", (self, px, a) -> {
+            Logs.error("ResourcePool.withMaxRetries is accepted and not applied by WebProbe");
+            return poolObj(((PoolSpec) self.state));
+        });
+        return o.as(burp.api.montoya.http.execution.ResourcePool.class);
+    }
+
+    /** Workers per engine when the options set no lower resource pool limit. */
+    static final int ENGINE_WORKERS = 4;
 
     static final class EngineState {
         final List<HttpRequest> queued = new ArrayList<>();
         final List<String> labels = new ArrayList<>();
+        final String name;
+        /** At most this many of the engine's sends are on the wire at once,
+         *  across all its executions. */
+        final java.util.concurrent.Semaphore permits;
+        final int workers;
+        EngineState(String name, int workers) {
+            this.name = name == null || name.isEmpty() ? "engine" : name;
+            this.workers = workers;
+            this.permits = new java.util.concurrent.Semaphore(workers);
+        }
     }
 
-    static final class ExecState {
-        int requested, completed, failed;
-        long startedNanos;
-        boolean finished;
-        final List<Object> results = new ArrayList<>();
+    /** Executions still running, so unloading can stop them. */
+    static final List<Run> RUNS = new ArrayList<>();
+    static final java.util.concurrent.atomic.AtomicInteger ENGINE_IDS = new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * One sendAll: a queue of requests worked by daemon threads named per
+     * engine. All counters and flags live under one lock, so stats() is a
+     * consistent snapshot.
+     *
+     * Deadline: sendAll(Duration) counts from the moment sendAll is called
+     * and keeps running while the execution is paused. A send already on the
+     * wire when it passes finishes; every request not yet started becomes
+     * TIMED_OUT. Cancel works the same way, with DROPPED.
+     */
+    static final class Run {
+        final EngineState engine;
+        final List<HttpRequest> reqs;
+        final List<String> labels;
+        /** Indexed by queue position, so results() is in queue order whatever
+         *  order the workers finish in. */
+        final Object[] results;
+        final long startNanos = System.nanoTime();
+        final long deadlineNanos; // Long.MAX_VALUE for none
+        int next, inFlight, completed, failed, done;
+        boolean paused, cancelled, finished, stopped;
+        long endNanos;
+        List<burp.api.montoya.http.execution.CompletionHandler> handlers = new ArrayList<>();
+        Object result;
+
+        Run(EngineState engine, List<HttpRequest> reqs, List<String> labels, java.time.Duration deadline) {
+            this.engine = engine;
+            this.reqs = reqs;
+            this.labels = labels;
+            this.results = new Object[reqs.size()];
+            this.deadlineNanos = deadline == null ? Long.MAX_VALUE : startNanos + deadline.toNanos();
+        }
+
+        /** Give every request not started a final status. Caller holds the lock. */
+        private void sweepLocked() {
+            burp.api.montoya.http.execution.RequestStatus status;
+            if (cancelled || stopped) status = burp.api.montoya.http.execution.RequestStatus.DROPPED;
+            else if (deadlineNanos != Long.MAX_VALUE && System.nanoTime() - deadlineNanos > 0)
+                status = burp.api.montoya.http.execution.RequestStatus.TIMED_OUT;
+            else return;
+            while (next < results.length) {
+                int i = next++;
+                results[i] = requestResult(labels.get(i), status,
+                        Messages.requestResponse(reqs.get(i), null, Messages.annotations("", HighlightColor.NONE)));
+                failed++;
+                done++;
+            }
+        }
+
+        /** Wait until a request may start (not paused). False when nothing is left. */
+        boolean awaitRunnable() throws InterruptedException {
+            List<burp.api.montoya.http.execution.CompletionHandler> fire;
+            boolean runnable;
+            synchronized (this) {
+                while (true) {
+                    sweepLocked();
+                    fire = completeLocked();
+                    if (fire != null || next >= results.length) { runnable = false; break; }
+                    if (!paused) { runnable = true; break; }
+                    // Paused: wake at the deadline so unstarted requests still time out.
+                    long ms = deadlineNanos == Long.MAX_VALUE ? 0
+                            : Math.max(1, (deadlineNanos - System.nanoTime()) / 1_000_000 + 1);
+                    wait(ms);
+                }
+            }
+            fireHandlers(fire);
+            return runnable;
+        }
+
+        /** Take the next request to send, or -1 (paused again, cancelled, swept). */
+        int take() {
+            List<burp.api.montoya.http.execution.CompletionHandler> fire;
+            int i = -1;
+            synchronized (this) {
+                sweepLocked();
+                fire = completeLocked();
+                if (!paused && next < results.length) {
+                    inFlight++;
+                    i = next++;
+                }
+            }
+            fireHandlers(fire);
+            return i;
+        }
+
+        void finish(int i, HttpRequestResponse rr, boolean responded) {
+            List<burp.api.montoya.http.execution.CompletionHandler> fire = null;
+            synchronized (this) {
+                results[i] = requestResult(labels.get(i), responded
+                        ? burp.api.montoya.http.execution.RequestStatus.RESPONDED
+                        : burp.api.montoya.http.execution.RequestStatus.CONNECTION_FAILED, rr);
+                inFlight--;
+                done++;
+                if (responded) completed++; else failed++;
+                sweepLocked();
+                fire = completeLocked();
+            }
+            fireHandlers(fire);
+        }
+
+        /** If everything has a result, mark finished and return the handlers to run. */
+        private List<burp.api.montoya.http.execution.CompletionHandler> completeLocked() {
+            if (finished || done < results.length) return null;
+            finished = true;
+            endNanos = System.nanoTime();
+            synchronized (RUNS) { RUNS.remove(this); }
+            List<burp.api.montoya.http.execution.CompletionHandler> h = handlers;
+            handlers = null;
+            notifyAll();
+            return h;
+        }
+
+        void fireHandlers(List<burp.api.montoya.http.execution.CompletionHandler> hs) {
+            if (hs == null) return;
+            Object r = resultObj(this);
+            for (burp.api.montoya.http.execution.CompletionHandler h : hs) runHandler(h, r);
+        }
+
+        static void runHandler(burp.api.montoya.http.execution.CompletionHandler h, Object r) {
+            try { h.onComplete((burp.api.montoya.http.execution.RequestExecutionResult) r); }
+            catch (Throwable t) { Logs.error("request execution completion handler failed: " + Logs.trace(t)); }
+        }
+
+        void pause() { synchronized (this) { if (!finished) paused = true; } }
+
+        void resume() { synchronized (this) { paused = false; notifyAll(); } }
+
+        void cancel() {
+            List<burp.api.montoya.http.execution.CompletionHandler> fire;
+            synchronized (this) {
+                if (finished) return;
+                cancelled = true;
+                paused = false;
+                sweepLocked();
+                fire = completeLocked();
+                notifyAll();
+            }
+            fireHandlers(fire);
+        }
+
+        /** Unloading: no new send starts. A send already on the wire is not
+         *  interrupted (the JVM is about to exit); its worker records the
+         *  result and ends without calling the bridge again. */
+        void stop() {
+            synchronized (this) { stopped = true; notifyAll(); }
+        }
+
+        void onComplete(burp.api.montoya.http.execution.CompletionHandler h) {
+            synchronized (this) {
+                if (!finished) { handlers.add(h); return; }
+            }
+            runHandler(h, resultObj(this));
+        }
+
+        Object await() {
+            synchronized (this) {
+                while (!finished) {
+                    try { wait(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                }
+            }
+            return resultObj(this);
+        }
+
+        synchronized boolean isFinished() { return finished; }
+
+        synchronized int[] counts() { return new int[] { results.length, completed, failed, inFlight, results.length - next }; }
+
+        synchronized java.time.Duration elapsed() {
+            return java.time.Duration.ofNanos(Math.max(0, (finished ? endNanos : System.nanoTime()) - startNanos));
+        }
+
+        synchronized boolean wasCancelled() { return cancelled; }
+
+        synchronized List<Object> orderedResults() { return new ArrayList<>(java.util.Arrays.asList(results)); }
     }
 
     static Object createRequestEngine(Object options) {
-        // RequestEngineOptions (name/resource pool) are accepted and not
-        // modelled: sends run synchronously with default request options.
-        return engineObj(new EngineState());
+        EngOpts o = Api.stateOf(options) instanceof EngOpts e ? e : new EngOpts();
+        int workers = o.limit > 0 ? Math.min(ENGINE_WORKERS, o.limit) : ENGINE_WORKERS;
+        return engineObj(new EngineState(o.name, workers));
     }
 
     static Object engineObj(EngineState st) {
         Api.Obj o = Api.obj().state(st);
         o.onP("queue", (self, px, a) -> {
             EngineState s = (EngineState) self.state;
-            s.queued.add((HttpRequest) a[0]);
-            s.labels.add(a.length > 1 ? String.valueOf(a[1]) : "");
+            synchronized (s.queued) {
+                s.queued.add((HttpRequest) a[0]);
+                s.labels.add(a.length > 1 ? String.valueOf(a[1]) : "");
+            }
             return null;
         });
         o.onP("sendAll", 0, (self, px, a) -> executionObj(sendAll(((EngineState) self.state), null)));
@@ -343,9 +563,9 @@ final class Bridge {
         return o.as(burp.api.montoya.http.execution.RequestExecutionEngine.class);
     }
 
-    static ExecState sendAll(EngineState st, java.time.Duration deadline) {
-        ExecState ex = new ExecState();
-        ex.startedNanos = System.nanoTime();
+    /** Start the queue on worker threads and return at once; the caller
+     *  watches the execution (stats, lifetime). */
+    static Run sendAll(EngineState st, java.time.Duration deadline) {
         List<HttpRequest> todo;
         List<String> labels;
         synchronized (st.queued) {
@@ -354,26 +574,62 @@ final class Bridge {
             st.queued.clear();
             st.labels.clear();
         }
-        ex.requested = todo.size();
-        long end = deadline == null ? Long.MAX_VALUE : System.nanoTime() + deadline.toNanos();
-        for (int i = 0; i < todo.size(); i++) {
-            HttpRequest req = todo.get(i);
-            String label = labels.get(i);
-            if (System.nanoTime() > end) {
-                ex.failed++;
-                ex.results.add(requestResult(label, burp.api.montoya.http.execution.RequestStatus.TIMED_OUT,
-                        Messages.requestResponse(req, null, Messages.annotations("", HighlightColor.NONE))));
-                continue;
-            }
-            HttpRequestResponse rr = sendWith(req, new ReqOpts());
-            boolean responded = rr.response() != null;
-            if (responded) ex.completed++; else ex.failed++;
-            ex.results.add(requestResult(label,
-                    responded ? burp.api.montoya.http.execution.RequestStatus.RESPONDED
-                              : burp.api.montoya.http.execution.RequestStatus.CONNECTION_FAILED, rr));
+        Run run = new Run(st, todo, labels, deadline);
+        if (todo.isEmpty()) {
+            List<burp.api.montoya.http.execution.CompletionHandler> none;
+            synchronized (run) { none = run.completeLocked(); }
+            run.fireHandlers(none);
+            return run;
         }
-        ex.finished = true;
-        return ex;
+        synchronized (RUNS) { RUNS.add(run); }
+        int threads = Math.min(st.workers, todo.size());
+        int id = ENGINE_IDS.incrementAndGet();
+        for (int k = 0; k < threads; k++) {
+            Thread t = new Thread(() -> work(run), "webprobe-" + st.name + "-" + id + "-worker-" + (k + 1));
+            t.setDaemon(true);
+            t.start();
+        }
+        return run;
+    }
+
+    private static void work(Run run) {
+        try {
+            while (run.awaitRunnable()) {
+                run.engine.permits.acquire();
+                int i = -1;
+                try {
+                    i = run.take();
+                    if (i < 0) continue;
+                    // The 120 s wait for the answer starts here, when this
+                    // send goes on the wire, not when it was queued.
+                    HttpRequestResponse rr;
+                    try {
+                        rr = sendWith(run.reqs.get(i), new ReqOpts());
+                    } catch (Throwable t) {
+                        Logs.error("request engine send failed: " + Logs.trace(t));
+                        rr = Messages.requestResponse(run.reqs.get(i), null, Messages.annotations("", HighlightColor.NONE));
+                    }
+                    run.finish(i, rr, rr.response() != null);
+                    i = -1;
+                } finally {
+                    run.engine.permits.release();
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            Logs.error("request engine worker failed: " + Logs.trace(t));
+        }
+    }
+
+    /** Called when the extension is unloading: stop every running execution. */
+    static void stopEngines() {
+        List<Run> runs;
+        synchronized (RUNS) { runs = new ArrayList<>(RUNS); }
+        for (Run r : runs) {
+            r.stop();
+            r.cancel();
+        }
     }
 
     static Object requestResult(String label, burp.api.montoya.http.execution.RequestStatus status, HttpRequestResponse rr) {
@@ -384,31 +640,37 @@ final class Bridge {
                 .as(burp.api.montoya.http.execution.RequestResult.class);
     }
 
-    static Object executionObj(ExecState ex) {
-        Object stats = Api.obj()
-                .on("requested", a -> ex.requested)
-                .on("completed", a -> ex.completed)
-                .on("failed", a -> ex.failed)
-                .on("inFlight", a -> 0)
-                .on("pending", a -> 0)
-                .on("elapsed", a -> java.time.Duration.ofNanos(Math.max(0, System.nanoTime() - ex.startedNanos)))
+    static Object statsObj(Run run) {
+        return Api.obj()
+                .on("requested", a -> run.counts()[0])
+                .on("completed", a -> run.counts()[1])
+                .on("failed", a -> run.counts()[2])
+                .on("inFlight", a -> run.counts()[3])
+                .on("pending", a -> run.counts()[4])
+                .on("elapsed", a -> run.elapsed())
                 .as(burp.api.montoya.http.execution.ExecutionStats.class);
-        Object result = Api.obj()
-                .on("results", a -> List.copyOf(ex.results))
-                .on("stats", a -> stats)
-                .on("cancelled", a -> false)
+    }
+
+    static Object resultObj(Run run) {
+        return Api.obj()
+                .on("results", a -> run.orderedResults())
+                .on("stats", a -> statsObj(run))
+                .on("cancelled", a -> run.wasCancelled())
                 .as(burp.api.montoya.http.execution.RequestExecutionResult.class);
+    }
+
+    static Object executionObj(Run run) {
         Object lifetime = Api.obj()
-                .on("pause", a -> null)
-                .on("resume", a -> null)
-                .on("cancel", a -> null)
-                .on("finished", a -> ex.finished)
-                .on("awaitCompletion", a -> result)
-                .on("onComplete", a -> { throw Api.unsupported("RequestExecutionLifetime", "onComplete"); })
+                .on("pause", a -> { run.pause(); return null; })
+                .on("resume", a -> { run.resume(); return null; })
+                .on("cancel", a -> { run.cancel(); return null; })
+                .on("finished", a -> run.isFinished())
+                .on("awaitCompletion", a -> run.await())
+                .on("onComplete", a -> { run.onComplete((burp.api.montoya.http.execution.CompletionHandler) a[0]); return null; })
                 .as(burp.api.montoya.http.execution.RequestExecutionLifetime.class);
         return Api.obj()
                 .on("queue", a -> { throw Api.unsupported("RequestExecution", "queue"); })
-                .on("stats", a -> stats)
+                .on("stats", a -> statsObj(run))
                 .on("lifetime", a -> lifetime)
                 .as(burp.api.montoya.http.execution.RequestExecution.class);
     }
