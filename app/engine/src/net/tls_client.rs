@@ -107,6 +107,20 @@ impl ClientCertRule {
         }
     }
 
+    /// #698 c: true when this rule's private key has no file to come back
+    /// from: it came from a PKCS#12 archive (its password is never saved)
+    /// or it names no file at all (a legacy or pasted entry). Restore
+    /// defaults keeps these rules; anything else reloads from its file.
+    pub fn key_has_no_way_back(&self) -> bool {
+        if self.keyless() {
+            return false;
+        }
+        if pkcs12_file(&self.cert_path) {
+            return true;
+        }
+        self.key_path.is_empty() && self.cert_path.is_empty()
+    }
+
     /// Merge `--config-file` certificate rules in front of a project's
     /// (#698 l). A project entry with the same host pattern and certificate
     /// as a config-file rule is dropped: the config file is the explicit
@@ -398,6 +412,29 @@ impl EffectiveTlsPolicy {
 #[cfg(test)]
 mod tests {
     use super::{ClientCertError, ClientCertRule};
+
+    /// #698 c: only keys with no file to come back from are kept across a
+    /// settings reset.
+    #[test]
+    fn key_has_no_way_back_only_for_unrecoverable_keys() {
+        let rule = |key: &str, cert_path: &str, key_path: &str| ClientCertRule {
+            host_pattern: "h.test".into(),
+            cert_pem: "CERT".into(),
+            key_pem: key.into(),
+            cert_path: cert_path.into(),
+            key_path: key_path.into(),
+        };
+        // Keyless entries are not kept: nothing to lose.
+        assert!(!rule("", "", "").key_has_no_way_back());
+        // Legacy / pasted: no file at all.
+        assert!(rule("KEY", "", "").key_has_no_way_back());
+        // PKCS#12: the password is never saved, so the archive is no way back.
+        assert!(rule("KEY", "/c/client.p12", "").key_has_no_way_back());
+        assert!(rule("KEY", "/c/client.pfx", "").key_has_no_way_back());
+        // PEM files: the key comes back from its file.
+        assert!(!rule("KEY", "/c/cert.pem", "/c/key.pem").key_has_no_way_back());
+        assert!(!rule("KEY", "/c/cert.pem", "").key_has_no_way_back());
+    }
 
     /// #698 l: a project entry with the same host and certificate as a
     /// --config-file rule is dropped for the config-file rule, and the drop

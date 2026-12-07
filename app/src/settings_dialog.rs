@@ -182,16 +182,27 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                     .on_hover_text("Put the settings on this page back to their defaults")
                     .clicked()
                 {
+                    // #698 c: never drop an unrecoverable key silently.
+                    let kept = crate::project_io::keep_unrecoverable_client_keys(app);
                     match snapshot(app).and_then(|current| {
                         install(
                             app,
                             &crate::project::with_section_defaults(&current, section),
                         )
                     }) {
-                        Ok(()) => crate::feedback::toast(
-                            crate::feedback::Level::Success,
-                            "Settings on this page restored to their defaults",
-                        ),
+                        Ok(()) => {
+                            let n = crate::project_io::restore_kept_client_keys(app, kept);
+                            if n > 0 {
+                                crate::feedback::toast(
+                                    crate::feedback::Level::Warn,
+                                    format!("Restore defaults kept {n} client certificate private key(s): they have no file to come back from."),
+                                );
+                            }
+                            crate::feedback::toast(
+                                crate::feedback::Level::Success,
+                                "Settings on this page restored to their defaults",
+                            )
+                        }
                         Err(e) => crate::feedback::toast(
                             crate::feedback::Level::Error,
                             format!("Could not restore defaults: {e}"),
@@ -389,10 +400,22 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
     }
     ui.separator();
     if ui.button("Restore defaults").clicked() {
+        let kept = crate::project_io::keep_unrecoverable_client_keys(app);
         match snapshot(app)
             .and_then(|current| install(app, &crate::project::with_default_settings(&current)))
         {
-            Ok(()) => toast(Level::Success, "Settings restored to their defaults"),
+            Ok(()) => {
+                let n = crate::project_io::restore_kept_client_keys(app, kept);
+                if n > 0 {
+                    toast(
+                        Level::Warn,
+                        format!(
+                            "Restore defaults kept {n} client certificate private key(s): they have no file to come back from."
+                        ),
+                    );
+                }
+                toast(Level::Success, "Settings restored to their defaults")
+            }
             Err(e) => toast(Level::Error, format!("Could not restore defaults: {e}")),
         }
         ui.close();

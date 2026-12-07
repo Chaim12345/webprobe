@@ -948,6 +948,32 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
 /// The first matching rule wins. Rules already present (a project saved
 /// while they were prepended, or this function running again) are kept
 /// once, in the config-file order.
+/// #698 c: the in-memory client-certificate keys a settings reset would
+/// lose for good (a PKCS#12 archive whose password is never saved, or an
+/// entry that names no file). Take them before the reset, give them back
+/// after with [`restore_kept_client_keys`].
+pub(crate) fn keep_unrecoverable_client_keys(app: &App) -> Vec<net::ClientCertRule> {
+    app.shared
+        .egress
+        .client_certs
+        .lock()
+        .iter()
+        .filter(|r| net::ClientCertRule::key_has_no_way_back(r))
+        .cloned()
+        .collect()
+}
+
+/// Put back what [`keep_unrecoverable_client_keys`] took; returns how many
+/// rules were kept.
+pub(crate) fn restore_kept_client_keys(app: &App, kept: Vec<net::ClientCertRule>) -> usize {
+    let mut rules = app.shared.egress.client_certs.lock();
+    let n = kept.len();
+    for rule in kept {
+        net::ClientCertRule::add_to(&mut rules, rule);
+    }
+    n
+}
+
 pub(crate) fn install_config_client_certs(app: &App) {
     let config = &app.proj.config_client_certs;
     if config.is_empty() {

@@ -1994,6 +1994,44 @@ mod save_restore_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #698 c: Restore defaults keeps the in-memory client-certificate keys
+    /// that have no file to come back from (PKCS#12 archives, legacy
+    /// file-less entries); keys that reload from a file are not kept.
+    #[test]
+    fn restore_defaults_keeps_unrecoverable_client_keys() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let rule = |host: &str, cert_path: &str, key_path: &str| net::ClientCertRule {
+            host_pattern: host.into(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
+            cert_path: cert_path.into(),
+            key_path: key_path.into(),
+        };
+        {
+            let mut rules = app.shared.egress.client_certs.lock();
+            rules.push(rule("p12.test", "/c/client.p12", ""));
+            rules.push(rule("file.test", "/c/cert.pem", "/c/key.pem"));
+        }
+        let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
+        assert_eq!(kept.len(), 1);
+        // A Network-page reset clears the certificate list...
+        let current = crate::project_io::project_snapshot(&mut app);
+        let reset = crate::project::with_section_defaults(
+            &current,
+            crate::project::SettingsSection::Network,
+        );
+        crate::project_io::apply_project(&mut app, &reset, false);
+        assert!(app.shared.egress.client_certs.lock().is_empty());
+        // ...and the kept key comes back with its material.
+        let n = crate::project_io::restore_kept_client_keys(&app, kept);
+        assert_eq!(n, 1);
+        let rules = app.shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].host_pattern, "p12.test");
+        assert!(!rules[0].key_pem.is_empty());
+    }
+
     /// Issue #519: `--config-file` client certificates stay in front of the
     /// project's when a project is restored or applied, and a second pass
     /// does not stack another copy. Covers `restore_project` (startup, the
