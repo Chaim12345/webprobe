@@ -10,6 +10,11 @@ readme = "README.md"
 keywords = ["egui", "icons", "phosphor", "font"]
 categories = ["gui"]
 
+# Vendored crate, not a workspace member: intentionally does not inherit
+# workspace lints (inheritance would fail — there is no workspace root
+# above this manifest).
+[lints]
+
 [lib]
 name = "egui_phosphor"
 
