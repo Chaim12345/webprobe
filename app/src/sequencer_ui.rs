@@ -110,6 +110,14 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
             app.sequencer.status = format!("analyzed {after} sample(s)");
         }
     }
+    // Drain the capture thread's outcome (auto-stop reason / final
+    // count) so the status line never keeps claiming "running" after
+    // the thread has exited (#577).
+    if let Some(outcome) = &app.sequencer.live_outcome
+        && let Some(msg) = outcome.lock().take()
+    {
+        app.sequencer.status = msg;
+    }
     let live_running = app
         .sequencer
         .live_stop
@@ -417,7 +425,31 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                     }
                     ui.end_row();
                 });
-            if !app.sequencer.status.is_empty() {
+            if live_running {
+                // Burp's capture results show requests/tokens/errors
+                // live; keep repainting while the capture runs so the
+                // counts stay fresh without further input (#577).
+                ui.ctx().request_repaint();
+                let (reqs, errs) = app
+                    .sequencer
+                    .live_counts
+                    .as_ref()
+                    .map(|c| {
+                        (
+                            c.0.load(std::sync::atomic::Ordering::SeqCst),
+                            c.1.load(std::sync::atomic::Ordering::SeqCst),
+                        )
+                    })
+                    .unwrap_or_default();
+                ui.add_space(6.0);
+                hint(
+                    ui,
+                    &format!(
+                        "live capture running: {reqs} requests, {} tokens, {errs} errors",
+                        app.sequencer.samples.len()
+                    ),
+                );
+            } else if !app.sequencer.status.is_empty() {
                 ui.add_space(6.0);
                 hint(ui, &app.sequencer.status);
             }
@@ -623,8 +655,15 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
     let https = e.https;
     let buf = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let counts = std::sync::Arc::new((
+        std::sync::atomic::AtomicUsize::new(0),
+        std::sync::atomic::AtomicUsize::new(0),
+    ));
+    let outcome = std::sync::Arc::new(crate::sync::Mutex::new(None));
     app.sequencer.live_buf = Some(buf.clone());
     app.sequencer.live_stop = Some(stop.clone());
+    app.sequencer.live_counts = Some(counts.clone());
+    app.sequencer.live_outcome = Some(outcome.clone());
     app.sequencer.samples.clear();
     app.sequencer.status = "live capture running".into();
     let shared = app.shared.clone();
@@ -634,7 +673,14 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
         let _tool = net::tool_scope("Sequencer");
         let mut n = 0;
         let mut misses = 0;
-        while !stop.load(std::sync::atomic::Ordering::SeqCst) && n < limit {
+        let outcome_msg = loop {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break format!("live capture stopped ({n} tokens)");
+            }
+            if n >= limit {
+                break format!("live capture stopped: token limit reached ({n} tokens)");
+            }
+            counts.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let up = if https {
                 net::send_tls_raw(&shared, &h, p, &req)
             } else {
@@ -644,16 +690,20 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
                 buf.lock().push(t);
                 n += 1;
                 misses = 0;
+            } else if let Some(err) = &up.error {
+                counts.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                break format!("live capture stopped: request failed ({err})");
             } else {
                 // A token location that never matches must not hammer the
                 // target: give up after 20 consecutive misses.
                 misses += 1;
-                if up.error.is_some() || misses >= 20 {
+                if misses >= 20 {
                     shared.log("Sequencer live capture stopped: token not found in the responses");
-                    break;
+                    break "live capture stopped: token not found in the responses".to_string();
                 }
             }
-        }
+        };
+        *outcome.lock() = Some(outcome_msg);
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
     });
 }
