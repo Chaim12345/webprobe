@@ -323,7 +323,23 @@ public class RequestEngineExtension implements BurpExtension {
         RequestExecution empty = api.http().createRequestEngine().sendAll();
         check(empty.lifetime().finished() && empty.lifetime().awaitCompletion().results().isEmpty(), "empty queue");
 
-        server.close();
+        // 13. Unload: a paused run is ended before the unloading handlers
+        //     run, so a handler that waits for it returns; its completion
+        //     handler is not called into the unloading extension.
+        RequestExecutionEngine ue = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("unload").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(1)));
+        for (int i = 0; i < 30; i++) ue.queue(req(svc, 10, "u" + i), "U" + i);
+        RequestExecution uexec = ue.sendAll();
+        uexec.lifetime().pause();
+        Thread.sleep(300);
+        check(!uexec.lifetime().finished(), "the paused run is still open before unload");
+        uexec.lifetime().onComplete(r -> api.logging().logToOutput("completion handler ran during unload"));
+        api.extension().registerUnloadingHandler(() -> {
+            RequestExecutionResult ended = uexec.lifetime().awaitCompletion();
+            api.logging().logToOutput("unloading handler saw the run end: cancelled=" + ended.cancelled()
+                    + " dropped=" + (count(ended, RequestStatus.DROPPED) > 0));
+        });
+
         api.logging().logToOutput("request engine regression passed");
     }
 }
