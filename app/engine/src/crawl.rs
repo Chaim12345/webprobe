@@ -212,8 +212,32 @@ pub fn crawl_single(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
     )]
 }
 
+/// The text a run files a location under: the method, the origin (host in
+/// lower case, as a host name is not case sensitive) and the crawl's
+/// [`location_key`] of the path. One definition for the audit-once set, the
+/// start URL check and the pages a crawl expanded (#763, #786).
+pub fn location_id(method: &str, https: bool, host: &str, port: u16, path: &str) -> String {
+    format!(
+        "{method} {}://{}:{port}{}",
+        if https { "https" } else { "http" },
+        host.to_ascii_lowercase(),
+        location_key(path)
+    )
+}
+
 /// Crawl from `start_url`; every fetched item is returned in discovery order.
 pub fn crawl(shared: &Arc<Shared>, start_url: &str) -> Vec<HistEntry> {
+    crawl_expanding(shared, start_url).0
+}
+
+/// [`crawl`], and the [`location_id`] of each page it fetched and then took
+/// the links of. A page fetched at the depth limit, or after a limit ended
+/// the crawl, is an item but is not in that set: its links were never
+/// followed (#786).
+pub fn crawl_expanding(
+    shared: &Arc<Shared>,
+    start_url: &str,
+) -> (Vec<HistEntry>, BTreeSet<String>) {
     let (https, rest) = if let Some(r) = start_url.strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = start_url.strip_prefix("http://") {
@@ -251,6 +275,7 @@ pub fn crawl(shared: &Arc<Shared>, start_url: &str) -> Vec<HistEntry> {
     };
     push(start_path.to_string(), 0, &mut seen, &mut queue);
     let mut out = Vec::new();
+    let mut expanded: BTreeSet<String> = BTreeSet::new();
     // request_robots_txt / request_sitemap
     let extras: Vec<&str> = [
         ("/robots.txt", limits.robots),
@@ -321,6 +346,7 @@ pub fn crawl(shared: &Arc<Shared>, start_url: &str) -> Vec<HistEntry> {
         if depth < limits.max_depth
             && let Some(resp) = &e.resp_raw
         {
+            expanded.insert(location_id("GET", https, &host, port, &path));
             for link in crawl_links(&origin, &path, resp) {
                 push(link, depth + 1, &mut seen, &mut queue);
             }
@@ -328,7 +354,7 @@ pub fn crawl(shared: &Arc<Shared>, start_url: &str) -> Vec<HistEntry> {
         out.push(e);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    out
+    (out, expanded)
 }
 
 #[cfg(test)]
@@ -408,6 +434,55 @@ mod tests {
             "http://127.0.0.1:18782/a",
             "http://127.0.0.1:18782"
         ));
+    }
+
+    /// #786: the pages a crawl took the links of are reported apart from the
+    /// pages it fetched: at depth 1 the start page is expanded and the page
+    /// it links to is fetched but not expanded.
+    #[test]
+    fn crawl_reports_which_pages_it_expanded() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = match path.as_str() {
+                    "/" => "<a href=\"/a\">a</a>",
+                    "/a" => "<a href=\"/b\">b</a>",
+                    _ => "end",
+                };
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let shared = Shared::new();
+        {
+            let cfg_slot = crate::scan_config::shared_config(&shared);
+            let mut c = cfg_slot.lock();
+            c.crawl = crate::scan_config::CrawlLimits {
+                max_depth: 1,
+                max_locations: 100,
+                robots: false,
+                sitemap: false,
+                ..Default::default()
+            };
+        }
+        let (items, expanded) = crawl_expanding(&shared, &format!("http://127.0.0.1:{port}/"));
+        let paths: Vec<&str> = items.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["/", "/a"]);
+        let id = |path: &str| location_id("GET", false, "127.0.0.1", port, path);
+        assert!(expanded.contains(&id("/")));
+        assert!(
+            !expanded.contains(&id("/a")),
+            "/a was fetched at the depth limit, its links were not followed: {expanded:?}"
+        );
     }
 
     /// The crawl follows the configured limits: depth 1 stops after the
