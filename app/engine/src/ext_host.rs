@@ -3306,8 +3306,16 @@ mod tests {
             assert_eq!(
                 specs,
                 vec![
-                    SetSpec::List(vec!["one-1-2".to_string(), "one-2-2".into(), "one-3-2".into()]),
-                    SetSpec::List(vec!["two-1-2".to_string(), "two-2-2".into(), "two-3-2".into()]),
+                    SetSpec::List(vec![
+                        "one-1-2".to_string(),
+                        "one-2-2".into(),
+                        "one-3-2".into()
+                    ]),
+                    SetSpec::List(vec![
+                        "two-1-2".to_string(),
+                        "two-2-2".into(),
+                        "two-3-2".into()
+                    ]),
                 ],
                 "set i is asked with position i's base"
             );
