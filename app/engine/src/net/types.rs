@@ -936,39 +936,56 @@ mod resolve_ip_tests {
     /// lost. The old clone-then-clear drain wiped anything inserted between
     /// its two lock acquisitions. `mem::take` makes loss impossible at any
     /// interleaving, so this stress must pass deterministically.
+    ///
+    /// Four producers and three rounds keep the pre-fix failure window
+    /// (between the old clone and clear) under near-constant contention:
+    /// measured 2026-12-07, the single-producer version failed on the old
+    /// code in 1 of 3 runs; this version is expected to fail there on
+    /// essentially every run.
     #[test]
     fn drain_dns_loses_nothing_while_delivering() {
         let _serial = serial();
-        super::dns_results().lock().clear();
-        let shared = crate::net::Shared::in_memory();
-        const N: usize = 2000;
-        let done = Arc::new(AtomicBool::new(false));
-        let producer_done = Arc::clone(&done);
-        let producer = std::thread::spawn(move || {
-            for i in 0..N {
-                super::dns_results()
-                    .lock()
-                    .insert(format!("drain-race-{i}.example"), "203.0.113.7".to_string());
+        const PRODUCERS: usize = 4;
+        const PER_PRODUCER: usize = 1000;
+        for round in 0..3 {
+            super::dns_results().lock().clear();
+            let shared = crate::net::Shared::in_memory();
+            let remaining = Arc::new(AtomicUsize::new(PRODUCERS));
+            let mut producers = Vec::new();
+            for p in 0..PRODUCERS {
+                let remaining = Arc::clone(&remaining);
+                producers.push(std::thread::spawn(move || {
+                    for i in 0..PER_PRODUCER {
+                        super::dns_results().lock().insert(
+                            format!("drain-race-{round}-{p}-{i}.example"),
+                            "203.0.113.7".to_string(),
+                        );
+                    }
+                    remaining.fetch_sub(1, Ordering::SeqCst);
+                }));
             }
-            producer_done.store(true, Ordering::SeqCst);
-        });
-        while !done.load(Ordering::SeqCst) {
+            while remaining.load(Ordering::SeqCst) > 0 {
+                super::drain_dns(&shared);
+            }
+            for producer in producers {
+                producer.join().expect("producer panicked");
+            }
             super::drain_dns(&shared);
-        }
-        producer.join().expect("producer panicked");
-        super::drain_dns(&shared);
-        let cache = shared.ip_cache.lock();
-        for i in 0..N {
-            let host = format!("drain-race-{i}.example");
-            assert_eq!(
-                cache.get(&host).cloned(),
-                Some("203.0.113.7".to_string()),
-                "lost delivery for {host}"
+            let cache = shared.ip_cache.lock();
+            for p in 0..PRODUCERS {
+                for i in 0..PER_PRODUCER {
+                    let host = format!("drain-race-{round}-{p}-{i}.example");
+                    assert_eq!(
+                        cache.get(&host).cloned(),
+                        Some("203.0.113.7".to_string()),
+                        "lost delivery for {host}"
+                    );
+                }
+            }
+            assert!(
+                super::dns_results().lock().is_empty(),
+                "mailbox not empty after final drain"
             );
         }
-        assert!(
-            super::dns_results().lock().is_empty(),
-            "mailbox not empty after final drain"
-        );
     }
 }
