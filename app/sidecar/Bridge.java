@@ -538,10 +538,12 @@ final class Bridge {
         void stop() {
             List<burp.api.montoya.http.execution.CompletionHandler> fire;
             synchronized (this) {
+                // A run that finished by itself is left alone: its completion
+                // handlers may still be on their way, and they run.
+                if (finished) return;
                 // One critical section: a reader never sees stopped without
                 // cancelled (#713 s).
                 stopped = true;
-                if (finished) { notifyAll(); return; }
                 cancelled = true;
                 paused = false;
                 sweepLocked();
