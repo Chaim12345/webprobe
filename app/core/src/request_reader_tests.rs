@@ -215,21 +215,31 @@ fn client(port: u16) -> TcpStream {
     c
 }
 
-/// Read one request (head only) from an upstream-side socket.
-///
-/// A read timeout is not fatal: under full-suite load the peer can take
-/// longer than one socket-timeout interval to send the next byte. Retry
-/// timeouts until 10 s of silence (the deadline refreshes on every byte
-/// read, so a slow-but-progressing sender is not cut off), then return
-/// what arrived. Other errors also return what arrived; the callers'
-/// assertions report the mismatch.
-fn read_head(s: &mut TcpStream) -> Vec<u8> {
+/// How a head read ended: complete head, peer closed/reset, or the
+/// silence deadline expired with the connection still open.
+enum HeadEnd {
+    Complete,
+    Closed,
+    Silent,
+}
+
+/// Read one head (up to `\r\n\r\n`) with a 10 s silence deadline that
+/// refreshes on every byte, so a slow-but-progressing sender is not cut
+/// off. Reads run on short socket-timeout slices (the caller's timeout
+/// is restored afterwards) so the deadline is checked promptly no
+/// matter what timeout the socket carries.
+fn read_head_inner(s: &mut TcpStream) -> (Vec<u8>, HeadEnd) {
+    let saved = s.read_timeout().ok().flatten();
+    let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
     let mut out = Vec::new();
     let mut b = [0u8; 1];
     let mut deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !out.ends_with(b"\r\n\r\n") {
+    let end = loop {
+        if out.ends_with(b"\r\n\r\n") {
+            break HeadEnd::Complete;
+        }
         match s.read(&mut b) {
-            Ok(0) => break,
+            Ok(0) => break HeadEnd::Closed,
             Ok(_) => {
                 out.push(b[0]);
                 deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -241,13 +251,33 @@ fn read_head(s: &mut TcpStream) -> Vec<u8> {
                 ) =>
             {
                 if std::time::Instant::now() >= deadline {
-                    break;
+                    break HeadEnd::Silent;
                 }
             }
-            Err(_) => break,
+            Err(_) => break HeadEnd::Closed,
         }
+    };
+    let _ = s.set_read_timeout(saved);
+    (out, end)
+}
+
+/// Lenient head read for upstream-side sockets: a silent peer (10 s)
+/// ends the read with whatever arrived.
+fn read_head(s: &mut TcpStream) -> Vec<u8> {
+    read_head_inner(s).0
+}
+
+/// Client-side head read: a peer that stays silent with the connection
+/// still open is a test failure, not an EOF — returning empty there
+/// would let "no more response" assertions pass on a stall.
+fn read_head_strict(s: &mut TcpStream) -> Vec<u8> {
+    let (out, end) = read_head_inner(s);
+    match end {
+        HeadEnd::Silent => {
+            panic!("timed out waiting for a response head; connection still open")
+        }
+        HeadEnd::Complete | HeadEnd::Closed => out,
     }
-    out
 }
 
 #[test]
@@ -491,7 +521,7 @@ fn until_eof_reply(path: &str) -> Vec<u8> {
 
 /// Read one response by its Content-Length. None at EOF.
 fn read_response(c: &mut TcpStream) -> Option<String> {
-    let head = read_head(c);
+    let head = read_head_strict(c);
     if head.is_empty() {
         return None;
     }
@@ -722,7 +752,10 @@ fn a_refused_upgrade_never_gets_the_early_frame() {
     .into_bytes();
     wire.extend_from_slice(&ws_frame(0x81, b"early frame", true));
     c.write_all(&wire).unwrap();
-    let _ = read_response(&mut c);
+    // The refusal must be answered promptly (strict head read: a stall
+    // panics instead of passing as a silent None).
+    let resp = read_response(&mut c);
+    assert!(resp.is_some(), "proxy must answer the refused upgrade");
     drop(c);
     pt.join().unwrap();
     let rest = up.join().unwrap();
@@ -1128,7 +1161,7 @@ fn decrypted_h1_refuses_bare_lf_heads_like_cleartext() {
         c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         c.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n")
             .unwrap();
-        let head = read_head(&mut c);
+        let head = read_head_strict(&mut c);
         assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
         while tls.is_handshaking() {
             tls.complete_io(&mut c).expect("handshake");
