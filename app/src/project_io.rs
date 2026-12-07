@@ -931,10 +931,10 @@ pub(crate) fn install_config_client_certs(app: &App) {
     if config.is_empty() {
         return;
     }
+    // The key is not compared: a project no longer saves it (#571), so the
+    // project's copy of a config-file rule has none until its file is read.
     let same = |have: &net::ClientCertRule, want: &net::ClientCertRule| {
-        have.host_pattern == want.host_pattern
-            && have.cert_pem == want.cert_pem
-            && have.key_pem == want.key_pem
+        have.host_pattern == want.host_pattern && have.cert_pem == want.cert_pem
     };
     let mut certs = app.shared.egress.client_certs.lock();
     let mut merged = config.clone();
