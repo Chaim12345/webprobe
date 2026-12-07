@@ -660,46 +660,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         // audit (and direct scan) audited rows, a queued
                         // task its own items or seed URLs.
                         let card = app.dash.task;
-                        let (task_ids, task_urls): (
-                            Option<std::collections::HashSet<u64>>,
-                            Vec<String>,
-                        ) = if card >= 1000 {
-                            let id = (card - 1000) as u64;
-                            app.shared
-                                .tasks
-                                .lock()
-                                .iter()
-                                .find(|t| t.id == id)
-                                .map(|t| match &t.kind {
-                                    crate::tasks::TaskKind::Audit(items) => {
-                                        (Some(items.iter().map(|e| e.id).collect()), Vec::new())
-                                    }
-                                    crate::tasks::TaskKind::Single { entry, .. } => {
-                                        (Some([entry.id].into_iter().collect()), Vec::new())
-                                    }
-                                    crate::tasks::TaskKind::CrawlAudit { urls, .. } => {
-                                        (None, urls.clone())
-                                    }
-                                })
-                                .unwrap_or_default()
-                        } else {
-                            (None, Vec::new())
-                        };
+                        let task_rows = task_rows(&app.shared.tasks.lock(), card);
                         let rows: Vec<net::HistEntry> = app.shared.history.with_rows(|h| {
                             h.iter()
                                 .rev()
-                                .filter(|e| match card {
-                                    0 => true,
-                                    1 | 2 => e.audited,
-                                    _ if task_ids.is_some() => {
-                                        task_ids.as_ref().is_some_and(|ids| ids.contains(&e.id))
-                                    }
-                                    _ if !task_urls.is_empty() => {
-                                        let key = format!("{}{}", history_host(e), e.path);
-                                        task_urls.iter().any(|u| seed_matches(&key, u))
-                                    }
-                                    _ => e.audited,
-                                })
+                                .filter(|e| card_row_matches(card, &task_rows, e))
                                 .take(2000)
                                 .cloned()
                                 .collect()
@@ -1040,6 +1005,52 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
 
 /// Dashboard > New scan: fetch each URL once and run the active audit on it,
 /// one after the other (Burp: "Audit" scan type over the listed URLs).
+/// What a task card (id >= 1000) shows, read from the task list.
+#[derive(Debug, PartialEq)]
+enum TaskRows {
+    /// Not a task card (0, 1 and 2 are the live cards).
+    NotATask,
+    /// The selected task is no longer in the list: no rows at all.
+    Missing,
+    /// An Audit or Single task: exactly its own items.
+    Ids(std::collections::HashSet<u64>),
+    /// A crawl-audit task: rows under its seed URLs.
+    Urls(Vec<String>),
+}
+
+fn task_rows(tasks: &[crate::tasks::ScanTask], card: usize) -> TaskRows {
+    if card < 1000 {
+        return TaskRows::NotATask;
+    }
+    let id = (card - 1000) as u64;
+    match tasks.iter().find(|t| t.id == id).map(|t| &t.kind) {
+        None => TaskRows::Missing,
+        Some(crate::tasks::TaskKind::Audit(items)) => {
+            TaskRows::Ids(items.iter().map(|e| e.id).collect())
+        }
+        Some(crate::tasks::TaskKind::Single { entry, .. }) => {
+            TaskRows::Ids([entry.id].into_iter().collect())
+        }
+        Some(crate::tasks::TaskKind::CrawlAudit { urls, .. }) => TaskRows::Urls(urls.clone()),
+    }
+}
+
+/// Whether history row `e` belongs on card `card`. A removed task (its card
+/// still selected) has no rows: it must not fall back to the live audit set.
+fn card_row_matches(card: usize, rows: &TaskRows, e: &net::HistEntry) -> bool {
+    match (card, rows) {
+        (0, _) => true,
+        (1 | 2, _) => e.audited,
+        (_, TaskRows::Missing) => false,
+        (_, TaskRows::Ids(ids)) => ids.contains(&e.id),
+        (_, TaskRows::Urls(urls)) if !urls.is_empty() => {
+            let key = format!("{}{}", history_host(e), e.path);
+            urls.iter().any(|u| seed_matches(&key, u))
+        }
+        _ => e.audited,
+    }
+}
+
 /// Whether `key` (a history row's `scheme://host[:port]` plus path) lies
 /// under the crawl seed `seed`: equal, or the next character starts a new
 /// path part (`/`), the query (`?`) or the fragment (`#`). A bare prefix
@@ -1628,5 +1639,66 @@ mod crawl_seed_match_tests {
             !seed_matches("http://host/app", seed),
             "another port is another origin"
         );
+    }
+}
+
+#[cfg(test)]
+mod dashboard_missing_task_tests {
+    use super::*;
+
+    fn task(id: u64, kind: crate::tasks::TaskKind) -> crate::tasks::ScanTask {
+        crate::tasks::ScanTask {
+            id,
+            name: "t".into(),
+            kind,
+            state: crate::tasks::TaskState::Queued,
+            done: 0,
+            total: None,
+            issues_found: 0,
+            created: 0,
+            finished: None,
+        }
+    }
+
+    fn audited_row(id: u64) -> net::HistEntry {
+        net::HistEntry {
+            id,
+            audited: true,
+            host: "host".into(),
+            path: "/x".into(),
+            ..Default::default()
+        }
+    }
+
+    /// #591: select a task, delete it: the card has no rows, not the
+    /// live-audit set.
+    #[test]
+    fn a_removed_task_shows_no_rows() {
+        let card = 1007; // task id 7
+        let row = audited_row(1);
+        let with_task = vec![task(7, crate::tasks::TaskKind::Audit(vec![audited_row(1)]))];
+        let rows = task_rows(&with_task, card);
+        assert!(card_row_matches(card, &rows, &row), "its own item shows");
+        // The task is deleted; the selection still names it.
+        let rows = task_rows(&[], card);
+        assert_eq!(rows, TaskRows::Missing);
+        assert!(
+            !card_row_matches(card, &rows, &row),
+            "an audited row must not appear for a missing task"
+        );
+    }
+
+    /// The live cards keep their meaning.
+    #[test]
+    fn live_cards_are_unchanged() {
+        let audited = audited_row(1);
+        let plain = net::HistEntry {
+            audited: false,
+            ..audited_row(2)
+        };
+        assert_eq!(task_rows(&[], 1), TaskRows::NotATask);
+        assert!(card_row_matches(0, &TaskRows::NotATask, &plain));
+        assert!(card_row_matches(1, &TaskRows::NotATask, &audited));
+        assert!(!card_row_matches(2, &TaskRows::NotATask, &plain));
     }
 }
