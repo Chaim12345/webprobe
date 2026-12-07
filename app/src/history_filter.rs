@@ -355,7 +355,7 @@ impl HistoryFilter {
     }
 
     fn settings_ui(&mut self, ui: &mut Ui, shared: &std::sync::Arc<net::Shared>) {
-        let scope_rules = shared.scope.lock().iter().filter(|r| r.enabled).count();
+        let scope_rules = shared.scope.lock().enabled_count();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new("Filter by request type").strong());
@@ -491,16 +491,12 @@ impl CompiledHistoryFilter<'_> {
                 return false;
             }
         }
-        if f.in_scope_only {
-            let url = format!(
-                "{}://{}{}",
-                if entry.https { "https" } else { "http" },
-                entry.host,
-                entry.path
-            );
-            if !self.scope.in_scope(&url) {
-                return false;
-            }
+        if f.in_scope_only
+            && !self
+                .scope
+                .in_scope_exchange(entry.https, &entry.host, entry.port, &entry.path)
+        {
+            return false;
         }
         let needle = f.text.trim();
         if needle.is_empty() {

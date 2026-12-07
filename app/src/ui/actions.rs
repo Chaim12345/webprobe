@@ -462,11 +462,7 @@ pub(crate) fn log_row_entry(
 pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
     match cmd {
         "scope" => {
-            let rule = format!("{}://{}", if e.https { "https" } else { "http" }, e.host);
-            app.shared
-                .scope
-                .lock()
-                .push(net::ScopeRule::include(rule, false));
+            app.shared.scope.lock().add_origin(e.https, &e.host, e.port);
             webprobe_core::ext_host::scope_changed(&app.shared);
             app.shared.log(&format!("Added {} to target scope", e.host));
         }

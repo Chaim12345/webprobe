@@ -377,10 +377,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
     ui.label(egui::RichText::new(&location).strong().size(12.5));
     ui.separator();
     if ui.button("Add to scope").clicked() {
-        app.shared
-            .scope
-            .lock()
-            .push(crate::net::ScopeRule::include(location.clone(), false));
+        app.shared.scope.lock().add_url(&location, true);
         webprobe_core::ext_host::scope_changed(&app.shared);
         crate::feedback::toast(
             crate::feedback::Level::Success,
@@ -389,12 +386,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         ui.close();
     }
     if ui.button("Remove from scope").clicked() {
-        app.shared.scope.lock().push(crate::net::ScopeRule {
-            enabled: true,
-            include: false,
-            pattern: location.clone(),
-            is_regex: false,
-        });
+        app.shared.scope.lock().add_url(&location, false);
         webprobe_core::ext_host::scope_changed(&app.shared);
         crate::feedback::toast(
             crate::feedback::Level::Success,
