@@ -22,20 +22,33 @@ def main():
     os.remove(xwd_path)
     be = struct.unpack(">25I", d[:100])
     hsize, w, h, bpl = be[0], be[4], be[5], be[12]
+    byte_order = "little" if be[7] == 0 else "big"  # X LSBFirst/MSBFirst
+    ncolors = be[19]
+    masks = be[14], be[15], be[16]  # red, green, blue
     if w == 0 or h == 0 or bpl % w:
         sys.exit(f"unexpected xwd geometry w={w} h={h} bpl={bpl}")
     step = bpl // w
-    if step not in (3, 4):
-        sys.exit(f"unsupported bytes-per-pixel {step}")
-    px = d[hsize:]
+    # Pixel data starts after the header AND the colormap (ncolors
+    # entries, 12 bytes each); starting at hsize shifts every row.
+    px = d[hsize + ncolors * 12:]
+    if len(px) < h * bpl:
+        sys.exit(f"short pixel data: {len(px)} < {h * bpl}")
+
+    def channel(v, mask):
+        if mask == 0:
+            return 0
+        shift = (mask & -mask).bit_length() - 1
+        c = (v & mask) >> shift
+        return c * 255 // (mask >> shift)
+
     rows = []
     for y in range(h):
         row = bytearray()
         base = y * bpl
         for x in range(w):
             v = int.from_bytes(px[base + x * step:base + (x + 1) * step],
-                               "big")
-            row += bytes(((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF))
+                               byte_order)
+            row += bytes(tuple(channel(v, m) for m in masks))
         rows.append(b"\x00" + bytes(row))
     raw = b"".join(rows)
 
