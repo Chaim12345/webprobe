@@ -286,6 +286,134 @@ pub fn apply_streaming_options(
     }
 }
 
+/// `target.scope` in Burp's key names, added to an exported options tree:
+/// `advanced_mode` and the `include` and `exclude` lists of the list that
+/// decides. An advanced rule is `enabled`, `protocol` (any, http, https),
+/// `host`, `port`, `file` (burp.Zef5); a simple rule is `enabled`, `prefix`,
+/// `include_subdomains` (burp.Zsk). A simple WebProbe rule that is a regex
+/// has no form in Burp's simple list and is left out.
+pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let (mut include, mut exclude) = (Vec::new(), Vec::new());
+    if scope.advanced_mode() {
+        for r in scope.advanced_rules() {
+            let rule = obj(vec![
+                ("enabled", Value::Bool(r.enabled)),
+                ("file", Value::String(r.file.clone())),
+                ("host", Value::String(r.host.clone())),
+                ("port", Value::String(r.port.clone())),
+                ("protocol", Value::String(r.protocol.key().to_string())),
+            ]);
+            if r.include {
+                &mut include
+            } else {
+                &mut exclude
+            }
+            .push(rule);
+        }
+    } else {
+        for r in scope.rules().iter().filter(|r| !r.is_regex) {
+            let rule = obj(vec![
+                ("enabled", Value::Bool(r.enabled)),
+                ("include_subdomains", Value::Bool(false)),
+                ("prefix", Value::String(r.pattern.clone())),
+            ]);
+            if r.include {
+                &mut include
+            } else {
+                &mut exclude
+            }
+            .push(rule);
+        }
+    }
+    let target = root
+        .entry("target")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(target) = target.as_object_mut() {
+        target.insert(
+            "scope".to_string(),
+            obj(vec![
+                ("advanced_mode", Value::Bool(scope.advanced_mode())),
+                ("exclude", Value::Array(exclude)),
+                ("include", Value::Array(include)),
+            ]),
+        );
+    }
+}
+
+/// The scope a Burp options file gives in `target.scope`, or None when it
+/// has no such section. With `advanced_mode` the rules are advanced rules;
+/// without it each `prefix` becomes a simple rule that must match from the
+/// start of the URL, and `include_subdomains` also admits the host's
+/// subdomains. A rule that cannot be read is reported in `notes` and left
+/// out; one with an unknown protocol is kept switched off.
+pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate::net::ScopeRules> {
+    use crate::net::{AdvancedScopeRule, ScopeProtocol, ScopeRule, ScopeRules};
+    let scope = json.pointer("/target/scope")?.as_object()?;
+    let advanced_mode = get_bool(scope, "advanced_mode").unwrap_or(false);
+    let (mut simple, mut advanced) = (Vec::new(), Vec::new());
+    for (list, include) in [("include", true), ("exclude", false)] {
+        let Some(entries) = scope.get(list) else {
+            continue;
+        };
+        let Some(entries) = entries.as_array() else {
+            notes.push(format!("target.scope.{list} is not a list; ignored"));
+            continue;
+        };
+        for (i, entry) in entries.iter().enumerate() {
+            let Some(entry) = entry.as_object() else {
+                notes.push(format!(
+                    "target.scope.{list}[{i}] is not an object; ignored"
+                ));
+                continue;
+            };
+            let enabled = get_bool(entry, "enabled").unwrap_or(true);
+            if advanced_mode {
+                let text = |key: &str| get_str(entry, key).unwrap_or_default();
+                let protocol = ScopeProtocol::from_key(
+                    &get_str(entry, "protocol").unwrap_or_else(|| "any".into()),
+                );
+                if protocol.is_none() {
+                    notes.push(format!(
+                        "target.scope.{list}[{i}] has an unknown protocol; the rule is switched off"
+                    ));
+                }
+                advanced.push(AdvancedScopeRule {
+                    enabled: enabled && protocol.is_some(),
+                    include,
+                    protocol: protocol.unwrap_or_default(),
+                    host: text("host"),
+                    port: text("port"),
+                    file: text("file"),
+                });
+                continue;
+            }
+            let Some(prefix) = get_str(entry, "prefix").filter(|p| !p.trim().is_empty()) else {
+                notes.push(format!("target.scope.{list}[{i}] has no prefix; ignored"));
+                continue;
+            };
+            let subdomains = get_bool(entry, "include_subdomains").unwrap_or(false);
+            let pattern = match prefix.split_once("://") {
+                Some((scheme, rest)) if subdomains => format!(
+                    "^{}://([^/@]+\\.)?{}",
+                    regex::escape(scheme),
+                    regex::escape(rest)
+                ),
+                _ => format!("^{}", regex::escape(&prefix)),
+            };
+            simple.push(ScopeRule {
+                enabled,
+                include,
+                pattern,
+                is_regex: true,
+            });
+        }
+    }
+    Some(ScopeRules::with_advanced(simple, advanced, advanced_mode))
+}
+
 /// The sub-trees of `options` named by dotted `paths` (Burp's
 /// `exportProjectOptionsAsJson("proxy.request_listeners")`), nested as in
 /// the source. No paths means everything; a path that names nothing is
@@ -343,7 +471,7 @@ pub fn apply_project_options(
     for section in root.keys() {
         if !matches!(
             section.as_str(),
-            "proxy" | "scanner" | "crawler" | "http" | "project_options"
+            "proxy" | "scanner" | "crawler" | "http" | "project_options" | "target"
         ) {
             notes.push(format!("unsupported section `{section}` ignored"));
         }
@@ -626,6 +754,7 @@ mod tests {
     #[test]
     fn import_ignores_unknown_and_scan_config_sections() {
         let json = json!({
+            "sequencer": {"live_capture": {}},
             "target": {"scope": {"include": []}},
             "scanner": {"issues_reported": {"SQL injection": false}},
             "crawler": {"crawl_limits": {"maximum_unique_locations": 5}},
@@ -637,7 +766,61 @@ mod tests {
         apply_project_options(&json, &mut listener, &mut http, &mut notes);
         assert_eq!(listener.port, 9090);
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("target"));
+        assert!(notes[0].contains("sequencer"));
+    }
+
+    /// `target.scope` in Burp's key names: advanced rules as they are, and
+    /// a simple prefix as a rule that matches from the start of the URL.
+    #[test]
+    fn scope_is_read_from_and_written_to_target_scope() {
+        let mut notes = Vec::new();
+        assert!(scope_from_options(&json!({"proxy": {}}), &mut notes).is_none());
+        let advanced = json!({"target": {"scope": {
+            "advanced_mode": true,
+            "include": [{"enabled": true, "protocol": "https", "host": "^a\\.test$", "port": "^8443$", "file": "^/app.*"}],
+            "exclude": [{"enabled": true, "protocol": "any", "host": "", "port": "", "file": "logout"},
+                        {"enabled": true, "protocol": "gopher", "host": "x"}, 7],
+        }}});
+        let scope = scope_from_options(&advanced, &mut notes).unwrap();
+        assert!(scope.advanced_mode());
+        assert!(scope.in_scope("https://a.test:8443/app/x"));
+        assert!(!scope.in_scope("https://a.test:8443/app/logout"));
+        assert!(!scope.in_scope("https://a.test/app/x"));
+        assert_eq!(scope.advanced_rules().len(), 3);
+        assert!(
+            !scope.advanced_rules()[2].enabled,
+            "unknown protocol: switched off"
+        );
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        // What is written reads back as the same rules.
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        let back = scope_from_options(&out, &mut Vec::new()).unwrap();
+        assert_eq!(back.advanced_rules(), scope.advanced_rules());
+        assert_eq!(out["target"]["scope"]["include"][0]["protocol"], "https");
+
+        let simple = json!({"target": {"scope": {
+            "advanced_mode": false,
+            "include": [{"enabled": true, "prefix": "https://shop.test/app", "include_subdomains": false},
+                        {"enabled": true, "prefix": "http://corp.test/", "include_subdomains": true},
+                        {"enabled": true}],
+            "exclude": [{"enabled": false, "prefix": "https://shop.test/app/admin"}],
+        }}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&simple, &mut notes).unwrap();
+        assert!(!scope.advanced_mode());
+        assert!(scope.in_scope("https://shop.test/app/cart"));
+        assert!(
+            !scope.in_scope("https://evil.test/?u=https://shop.test/app"),
+            "a prefix, not a substring"
+        );
+        assert!(scope.in_scope("http://intra.corp.test/x") && scope.in_scope("http://corp.test/x"));
+        assert!(!scope.in_scope("http://notcorp.test/x"));
+        assert!(
+            scope.in_scope("https://shop.test/app/admin"),
+            "the exclude is disabled"
+        );
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     /// Issue #506: Burp's `project_options.ssl.client_certificates` is
