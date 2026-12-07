@@ -1870,6 +1870,7 @@ mod save_restore_tests {
             key_pem: key_pem.clone(),
             cert_path: "/somewhere/client.pem".into(),
             key_path: key_path.clone(),
+            key_from_project_path: false,
         }];
 
         // Default: no key in the saved text, the paths are there.
@@ -1922,6 +1923,127 @@ mod save_restore_tests {
         let mut loaded = crate::App::new(net::Shared::in_memory());
         apply_project(&mut loaded, &old, true);
         assert_eq!(loaded.shared.egress.client_certs.lock()[0].key_pem, key_pem);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #698 b: opening someone else's project and saving it again must not
+    /// copy a local key file into the saved project. A key re-read from a
+    /// path the project named is never re-embedded, opt-in or not; the
+    /// saved entry keeps the path, so the key loads again on the machine
+    /// that has the file. A key the project itself carried round-trips.
+    #[test]
+    fn a_project_named_key_file_is_not_reembedded_on_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-698b-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let key_file = dir.join("client.key");
+        std::fs::write(&key_file, &key_pem).unwrap();
+        let key_path = key_file.to_str().unwrap().to_string();
+
+        // The incoming project: one entry naming the local key file, one
+        // carrying its own key, opt-in on.
+        let mut data = project_snapshot(&mut app);
+        data.proxy.embed_client_keys = true;
+        data.proxy.client_certificates = vec![
+            project::ProjectClientCertificate {
+                host: "named.test".into(),
+                certificate_pem: cert_pem.clone(),
+                key_pem: String::new(),
+                cert_path: String::new(),
+                key_path: key_path.clone(),
+            },
+            project::ProjectClientCertificate {
+                host: "own.test".into(),
+                certificate_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                cert_path: String::new(),
+                key_path: String::new(),
+            },
+        ];
+        let mut opened = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut opened, &data, true);
+        assert_eq!(
+            opened.shared.egress.client_certs.lock()[0].key_pem,
+            key_pem,
+            "the named file is read on open"
+        );
+
+        // Saving the opened project embeds nothing the file named.
+        let saved = project_snapshot(&mut opened);
+        assert!(saved.proxy.embed_client_keys);
+        let named = &saved.proxy.client_certificates[0];
+        assert!(
+            named.key_pem.is_empty(),
+            "a project-named key file was embedded"
+        );
+        assert!(!project::has_private_key(&named.certificate_pem));
+        assert_eq!(named.key_path, key_path);
+        let own = &saved.proxy.client_certificates[1];
+        assert_eq!(
+            own.key_pem, key_pem,
+            "the project's own key must round-trip"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #698 j: saving a project whose written snapshot holds client
+    /// certificate keys raises the cleartext-keys warning (#698 f: from
+    /// the snapshot, not the toggle), and the saved file round trips
+    /// through disk - opening it brings the keys back.
+    #[test]
+    fn the_keys_save_warning_fires_and_the_saved_file_round_trips() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-698j-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("saved.burp");
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "mtls.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                ..Default::default()
+            });
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(true, Ordering::SeqCst);
+        app.proj.path = path.to_str().unwrap().to_string();
+        let _ = webprobe_core::notice::take_queued();
+        save_project(&mut app, true).unwrap();
+        let notices = webprobe_core::notice::take_queued();
+        assert!(
+            notices
+                .iter()
+                .any(|(level, text)| *level == webprobe_core::notice::Level::Warn
+                    && text.contains("private keys as cleartext")),
+            "save warning not raised: {notices:?}"
+        );
+        // The file on disk holds the key, and opening it brings it back.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("PRIVATE KEY"), "key not in the saved file");
+        let loaded = project::load(&path).unwrap();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &loaded, true);
+        assert_eq!(fresh.shared.egress.client_certs.lock()[0].key_pem, key_pem);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1992,6 +2114,45 @@ mod save_restore_tests {
         assert_eq!(notes.len(), 1);
         assert!(notes[0].contains("cleartext"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #698 c: Restore defaults keeps the in-memory client-certificate keys
+    /// that have no file to come back from (PKCS#12 archives, legacy
+    /// file-less entries); keys that reload from a file are not kept.
+    #[test]
+    fn restore_defaults_keeps_unrecoverable_client_keys() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let rule = |host: &str, cert_path: &str, key_path: &str| net::ClientCertRule {
+            host_pattern: host.into(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
+            cert_path: cert_path.into(),
+            key_path: key_path.into(),
+            key_from_project_path: false,
+        };
+        {
+            let mut rules = app.shared.egress.client_certs.lock();
+            rules.push(rule("p12.test", "/c/client.p12", ""));
+            rules.push(rule("file.test", "/c/cert.pem", "/c/key.pem"));
+        }
+        let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
+        assert_eq!(kept.len(), 1);
+        // A Network-page reset clears the certificate list...
+        let current = crate::project_io::project_snapshot(&mut app);
+        let reset = crate::project::with_section_defaults(
+            &current,
+            crate::project::SettingsSection::Network,
+        );
+        crate::project_io::apply_project(&mut app, &reset, false);
+        assert!(app.shared.egress.client_certs.lock().is_empty());
+        // ...and the kept key comes back with its material.
+        let n = crate::project_io::restore_kept_client_keys(&app, kept);
+        assert_eq!(n, 1);
+        let rules = app.shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].host_pattern, "p12.test");
+        assert!(!rules[0].key_pem.is_empty());
     }
 
     /// Issue #519: `--config-file` client certificates stay in front of the

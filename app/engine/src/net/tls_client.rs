@@ -16,6 +16,13 @@ pub struct ClientCertRule {
     pub cert_path: String,
     /// The separate key file, when there was one.
     pub key_path: String,
+    /// #698 b: the key material was re-read from a path a project file
+    /// named. A save never re-embeds it, opt-in or not: the path in a
+    /// project file is someone else's choice of a local file, and the
+    /// saved copy is the path either way. Only material a rule was built
+    /// from outside a project file (a file the user picked, `--config-
+    /// file`, a legacy embedded key) may be embedded.
+    pub key_from_project_path: bool,
 }
 
 /// Why a client certificate could not be taken from the files named.
@@ -40,7 +47,30 @@ impl std::fmt::Display for ClientCertError {
 
 /// Whether `pem` holds a private key block (PKCS#8, RSA, EC, encrypted).
 pub fn has_private_key(pem: &str) -> bool {
-    pem.lines().any(is_private_key_begin)
+    private_key_begin_marker(pem).is_some()
+}
+
+/// The byte range of a `-----BEGIN ... PRIVATE KEY-----` marker anywhere
+/// in the text, whatever the line-break shape. #698 k: a pasted
+/// certificate can carry escaped "\n" / "\r\n" sequences mixed with real
+/// line breaks; key material must be found independent of line breaks or
+/// stripping and the save warning fail open.
+pub(crate) fn private_key_begin_marker(text: &str) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(rel) = text[from..].find("-----BEGIN ") {
+        let start = from + rel;
+        let after = start + "-----BEGIN ".len();
+        let end = text[after..].find("-----").map(|e| after + e + 5)?;
+        if text[start..end].ends_with(" PRIVATE KEY-----") {
+            return Some((start, end));
+        }
+        // Not a key marker: keep looking just past this BEGIN prefix, not
+        // past `end` - an unterminated "-----BEGIN X" borrows the next
+        // marker's leading dashes as its closing, and advancing to `end`
+        // would skip a real key marker right behind it.
+        from = after;
+    }
+    None
 }
 
 /// A PEM line that opens a private key block.
@@ -107,6 +137,55 @@ impl ClientCertRule {
         }
     }
 
+    /// #698 c: true when this rule's private key has no file to come back
+    /// from: it came from a PKCS#12 archive (its password is never saved)
+    /// or it names no file at all (a legacy or pasted entry). Restore
+    /// defaults keeps these rules; anything else reloads from its file.
+    pub fn key_has_no_way_back(&self) -> bool {
+        if self.keyless() {
+            return false;
+        }
+        if pkcs12_file(&self.cert_path) {
+            return true;
+        }
+        self.key_path.is_empty() && self.cert_path.is_empty()
+    }
+
+    /// Merge `--config-file` certificate rules in front of a project's
+    /// (#698 l). A project entry with the same host pattern and certificate
+    /// as a config-file rule is dropped: the config file is the explicit
+    /// later source and the first matching rule wins. The key is not
+    /// compared (a project no longer saves keys, so its copy has none until
+    /// its file is read) and the project's key file is not read here.
+    /// Every drop is noted with the host and the certificate path - never
+    /// key material or the key path.
+    pub fn merge_config_rules(
+        config: &[ClientCertRule],
+        project: &[ClientCertRule],
+    ) -> (Vec<ClientCertRule>, Vec<String>) {
+        let same = |have: &ClientCertRule, want: &ClientCertRule| {
+            have.host_pattern == want.host_pattern && have.cert_pem == want.cert_pem
+        };
+        let mut merged = config.to_vec();
+        let mut notes = Vec::new();
+        for have in project {
+            if config.iter().any(|want| same(have, want)) {
+                notes.push(format!(
+                    "Client certificate for {} ({}): the --config-file rule wins over the project entry with the same host and certificate.",
+                    have.host_pattern,
+                    if have.cert_path.is_empty() {
+                        "no certificate file recorded"
+                    } else {
+                        have.cert_path.as_str()
+                    },
+                ));
+            } else {
+                merged.push(have.clone());
+            }
+        }
+        (merged, notes)
+    }
+
     /// A rule from PEM files, or from a `.p12` / `.pfx` archive.
     ///
     /// PEM: both files are read and checked now, so a wrong file is reported
@@ -143,6 +222,7 @@ impl ClientCertRule {
                 key_pem,
                 cert_path: absolute_path(cert_path_trimmed)?,
                 key_path: String::new(),
+                key_from_project_path: false,
             });
         }
         let read = |path: &str| {
@@ -166,6 +246,7 @@ impl ClientCertRule {
             key_pem,
             cert_path: absolute_path(cert_path)?,
             key_path: absolute_path(key_path)?,
+            key_from_project_path: false,
         })
     }
 
@@ -363,6 +444,75 @@ impl EffectiveTlsPolicy {
 #[cfg(test)]
 mod tests {
     use super::{ClientCertError, ClientCertRule};
+
+    /// #698 c: only keys with no file to come back from are kept across a
+    /// settings reset.
+    #[test]
+    fn key_has_no_way_back_only_for_unrecoverable_keys() {
+        let rule = |key: &str, cert_path: &str, key_path: &str| ClientCertRule {
+            host_pattern: "h.test".into(),
+            cert_pem: "CERT".into(),
+            key_pem: key.into(),
+            cert_path: cert_path.into(),
+            key_path: key_path.into(),
+            key_from_project_path: false,
+        };
+        // Keyless entries are not kept: nothing to lose.
+        assert!(!rule("", "", "").key_has_no_way_back());
+        // Legacy / pasted: no file at all.
+        assert!(rule("KEY", "", "").key_has_no_way_back());
+        // PKCS#12: the password is never saved, so the archive is no way back.
+        assert!(rule("KEY", "/c/client.p12", "").key_has_no_way_back());
+        assert!(rule("KEY", "/c/client.pfx", "").key_has_no_way_back());
+        // PEM files: the key comes back from its file.
+        assert!(!rule("KEY", "/c/cert.pem", "/c/key.pem").key_has_no_way_back());
+        assert!(!rule("KEY", "/c/cert.pem", "").key_has_no_way_back());
+    }
+
+    /// #698 l: a project entry with the same host and certificate as a
+    /// --config-file rule is dropped for the config-file rule, and the drop
+    /// is noted with the host and certificate path - never key bytes or the
+    /// key path.
+    #[test]
+    fn a_dropped_project_cert_entry_is_noted_without_key_material() {
+        let rule =
+            |host: &str, cert: &str, key: &str, cert_path: &str, key_path: &str| ClientCertRule {
+                host_pattern: host.into(),
+                cert_pem: cert.into(),
+                key_pem: key.into(),
+                cert_path: cert_path.into(),
+                key_path: key_path.into(),
+                key_from_project_path: false,
+            };
+        let config = vec![rule(
+            "h.test",
+            "CERT",
+            "CONFIGKEY",
+            "/c/cert.pem",
+            "/c/key.pem",
+        )];
+        let project = vec![
+            rule("h.test", "CERT", "PROJECTKEY", "/p/cert.pem", "/p/key.pem"),
+            rule(
+                "other.test",
+                "CERT2",
+                "KEEPKEY",
+                "/p2/cert.pem",
+                "/p2/key.pem",
+            ),
+        ];
+        let (merged, notes) = ClientCertRule::merge_config_rules(&config, &project);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].key_pem, "CONFIGKEY");
+        assert_eq!(merged[1].host_pattern, "other.test");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("h.test"), "{notes:?}");
+        assert!(notes[0].contains("/p/cert.pem"), "{notes:?}");
+        assert!(!notes[0].contains("PROJECTKEY"), "{notes:?}");
+        assert!(!notes[0].contains("CONFIGKEY"), "{notes:?}");
+        assert!(!notes[0].contains("key.pem"), "{notes:?}");
+        assert!(!notes[0].contains("KEEPKEY"), "{notes:?}");
+    }
 
     struct TempDir(std::path::PathBuf);
     impl Drop for TempDir {

@@ -119,6 +119,32 @@ pub const PROJECT_VERSION: u32 = 2;
 /// JSON without a header.
 const MIN_PROJECT_VERSION: u32 = 1;
 
+/// #698 g: the floor this build writes and understands. Fields were added
+/// after version 2 without a format bump (the client-certificate paths,
+/// row highlights), and a build that predates them rewrites such a project
+/// with the fields gone. The floor gives readers something to warn on:
+/// raise it when a build adds fields an older build would silently drop,
+/// and a reader whose own floor is lower says so on load instead of
+/// dropping them quietly. The header version still rejects what it cannot
+/// parse; the floor only warns.
+pub const PROJECT_VERSION_FLOOR: u32 = 1;
+
+fn is_zero_floor(value: &u32) -> bool {
+    *value == 0
+}
+
+/// #698 g: the load warning for a project written by a newer build, or
+/// `None` when there is nothing to say. Re-saving from this build drops
+/// the fields the newer build added, so the warning says exactly that.
+pub fn version_floor_warning(data: &ProjectData) -> Option<String> {
+    (data.version_floor > PROJECT_VERSION_FLOOR).then(|| {
+        format!(
+            "This project was written by a newer WebProbe (project floor {}, this build reads up to {}); saving it from this build drops the newer fields.",
+            data.version_floor, PROJECT_VERSION_FLOOR
+        )
+    })
+}
+
 /// Refuse maliciously large documents before mapping and deserializing them.
 pub const MAX_PROJECT_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -343,29 +369,32 @@ pub struct ClientCertLoad {
 // The test lives with the rule type (net), which also needs it; a call
 // from net into this module would close a module cycle.
 pub use crate::net::has_private_key;
-use crate::net::is_private_key_begin;
 
 /// `pem` without its private key blocks; certificates and every other
 /// block stay. A project saved without the opt-in holds this (issue #571),
 /// so a certificate file that also carries the key does not leak it.
+///
+/// #698 k: stripping works on block markers in the raw text, independent
+/// of line breaks. A pasted certificate can carry escaped "\n" or "\r\n"
+/// sequences, sometimes mixed with real line breaks; reading by lines
+/// fails open on those shapes. A block goes from its "-----BEGIN ...
+/// PRIVATE KEY-----" marker through the matching "-----END ... PRIVATE
+/// KEY-----", or to the end of the text when the END is missing (fail
+/// closed).
 pub fn strip_private_keys(pem: &str) -> String {
     let mut out = String::with_capacity(pem.len());
-    let mut skipping = false;
-    for line in pem.lines() {
-        let t = line.trim();
-        if is_private_key_begin(t) {
-            skipping = true;
-            continue;
-        }
-        if skipping {
-            if t.starts_with("-----END ") && t.ends_with("PRIVATE KEY-----") {
-                skipping = false;
-            }
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
+    let mut rest = pem;
+    while let Some((start, end)) = crate::net::private_key_begin_marker(rest) {
+        out.push_str(&rest[..start]);
+        let label = &rest[start + "-----BEGIN ".len()..end - 5];
+        let end_marker = format!("-----END {label}-----");
+        rest = match rest[end..].find(&end_marker) {
+            Some(rel) => &rest[end + rel + end_marker.len()..],
+            // No END: everything from BEGIN on is key material.
+            None => "",
+        };
     }
+    out.push_str(rest);
     out
 }
 
@@ -411,8 +440,12 @@ pub fn load_client_certificates(
         if (!key_pem.is_empty() || has_private_key(&cert_pem)) && !embed_keys {
             out.legacy_embedded += 1;
         }
+        // #698 b: material re-read from a path the project named is marked,
+        // so a save never re-embeds it.
+        let mut from_path = false;
         if key_pem.is_empty() && !c.key_path.is_empty() {
             key_pem = read_saved_pem(&c.key_path).unwrap_or_default();
+            from_path = !key_pem.is_empty();
         } else if key_pem.is_empty() && !has_private_key(&cert_pem) && !c.cert_path.is_empty() {
             // The key was in the certificate file: that file is the source
             // again, and the rule is what it was before the save.
@@ -420,6 +453,7 @@ pub fn load_client_certificates(
                 && has_private_key(&text)
             {
                 cert_pem = text;
+                from_path = true;
             }
         }
         if webprobe_support::tls::client_identity(&cert_pem, &key_pem).is_err() {
@@ -433,18 +467,28 @@ pub fn load_client_certificates(
             key_pem,
             cert_path: c.cert_path.clone(),
             key_path: c.key_path.clone(),
+            key_from_project_path: from_path,
         });
     }
     out
 }
 
-/// The lines to tell the user after opening `data`; empty when there is
-/// nothing to say.
-pub fn client_certificate_notes(data: &ProjectData) -> Vec<String> {
-    let load = load_client_certificates(
-        &data.proxy.client_certificates,
-        data.proxy.embed_client_keys,
-    );
+/// True when a snapshot written to disk would hold client-certificate
+/// private keys as cleartext: the opt-in is on and at least one entry
+/// carries key material (#698 f). The save warning reads this, not the
+/// live opt-in toggle, so it always describes the file that was written.
+pub fn snapshot_holds_client_keys(data: &ProjectData) -> bool {
+    data.proxy.embed_client_keys
+        && data
+            .proxy
+            .client_certificates
+            .iter()
+            .any(|c| !c.key_pem.is_empty() || has_private_key(&c.certificate_pem))
+}
+
+/// The lines to tell the user after opening `data`, from the one read of
+/// its key files (#698 i); empty when there is nothing to say.
+pub fn notes_for_client_cert_load(load: &ClientCertLoad) -> Vec<String> {
     let mut notes = Vec::new();
     if load.legacy_embedded > 0 {
         notes.push(format!(
@@ -459,6 +503,17 @@ pub fn client_certificate_notes(data: &ProjectData) -> Vec<String> {
         ));
     }
     notes
+}
+
+/// The lines to tell the user after opening `data`; empty when there is
+/// nothing to say. Reads the key files itself: callers that already applied
+/// the project's settings have the one read and should use
+/// [`notes_for_client_cert_load`] instead (#698 i).
+pub fn client_certificate_notes(data: &ProjectData) -> Vec<String> {
+    notes_for_client_cert_load(&load_client_certificates(
+        &data.proxy.client_certificates,
+        data.proxy.embed_client_keys,
+    ))
 }
 
 /// The key never goes into a log or a failed assertion.
@@ -1688,6 +1743,12 @@ impl Default for ProjectComparerView {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectData {
     pub version: u32,
+    /// #698 g: the oldest reader that can rewrite this file without losing
+    /// fields. This build writes [`PROJECT_VERSION_FLOOR`]; a build reading
+    /// a floor newer than its own warns on load that re-saving from there
+    /// drops the newer fields. Absent (0) in files from before the floor.
+    #[serde(default, skip_serializing_if = "is_zero_floor")]
+    pub version_floor: u32,
     /// Unix timestamp in seconds, matching `util::now_secs`.
     #[serde(default)]
     pub saved_at: u64,
@@ -1806,6 +1867,7 @@ impl Default for ProjectData {
             sequencer: ProjectSequencer::default(),
             extension_data: Default::default(),
             version: PROJECT_VERSION,
+            version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 0,
             appearance: Appearance::default(),
             history: Vec::new(),
@@ -2437,9 +2499,11 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
 /// A headless run over an opened project: what `capture_engine` holds
 /// replaces those lists in `base`, and everything else the project had (its
 /// settings, Repeater tabs, Organizer, layout) is kept as it was loaded.
+/// The client-certificate keys follow the desktop's rule (#571, #698 a):
+/// without the opt-in no private key goes into the file.
 pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> ProjectData {
     let now = capture_engine(shared);
-    ProjectData {
+    let mut out = ProjectData {
         history: now.history,
         issues: now.issues,
         crawl_items: now.crawl_items,
@@ -2447,7 +2511,14 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         websockets: now.websockets,
         cookie_jar: now.cookie_jar,
         ..base
+    };
+    if !out.proxy.embed_client_keys {
+        for c in &mut out.proxy.client_certificates {
+            c.certificate_pem = strip_private_keys(&c.certificate_pem);
+            c.key_pem.clear();
+        }
     }
+    out
 }
 
 /// The project settings the engine itself acts on, put into `shared`:
@@ -2455,8 +2526,10 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
 /// macros, upstream proxies, the scanner's configuration, and the proxy's
 /// connection, streaming, TLS pass-through and WebSocket rules. The desktop
 /// app and the headless binary both restore them through here; listeners,
-/// interception and everything a window shows are the caller's.
-pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
+/// interception and everything a window shows are the caller's. Returns the
+/// one read of the project's client-certificate key files (#698 i), for the
+/// open notes of [`notes_for_client_cert_load`].
+pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) -> ClientCertLoad {
     use std::sync::atomic::Ordering;
     let rules_of = |list: &[ProjectRule], kind: &str| {
         std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(
@@ -2557,11 +2630,13 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
         .egress
         .embed_client_keys
         .store(data.proxy.embed_client_keys, Ordering::SeqCst);
-    *shared.egress.client_certs.lock() = load_client_certificates(
+    // #698 i: the one read of the project's key files serves the rules and
+    // the open notes alike, so the two can never disagree.
+    let client_certs = load_client_certificates(
         &data.proxy.client_certificates,
         data.proxy.embed_client_keys,
-    )
-    .rules;
+    );
+    *shared.egress.client_certs.lock() = client_certs.rules.clone();
     shared
         .crawl
         .capture
@@ -2570,6 +2645,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
         .scan_cfg
         .enabled
         .store(data.tasks.live_audit, Ordering::SeqCst);
+    client_certs
 }
 
 /// The lists `capture_engine` saves, put back: proxy history, issues, the
@@ -2793,6 +2869,217 @@ mod tests {
         ));
     }
 
+    /// #698 k: a certificate pasted as one line with escaped "\n"
+    /// sequences still loses its key block; the output keeps the escaped
+    /// form so it can go back where it came from.
+    #[test]
+    fn strip_private_keys_handles_escaped_newlines() {
+        let pem = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n-----BEGIN PRIVATE KEY-----\\nBBBB\\n-----END PRIVATE KEY-----\\n";
+        let out = strip_private_keys(pem);
+        assert!(!out.contains("BBBB"), "{out}");
+        assert!(!out.contains("PRIVATE KEY"), "{out}");
+        assert!(out.contains("AAAA"), "{out}");
+        assert!(out.contains("-----BEGIN CERTIFICATE-----"), "{out}");
+        // The certificate survives in the same escaped shape it arrived in.
+        assert!(out.contains("\\n"), "{out}");
+        assert!(!out.contains('\n'), "{out}");
+    }
+
+    /// #698 k, CTO hold: line-based stripping fails open when a pasted
+    /// certificate mixes escaped "\n" sequences with even one real line
+    /// break, and on escaped "\r\n" (a literal backslash-r keeps the BEGIN
+    /// line from matching). Strip by block markers on the raw text: BEGIN
+    /// through the matching END, or to the end of the text when the END is
+    /// missing (fail closed). has_private_key finds the BEGIN marker
+    /// anywhere, so the save warning cannot stay silent either.
+    #[test]
+    fn strip_private_keys_fails_closed_on_mixed_line_break_shapes() {
+        let cert = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----";
+        let key = "-----BEGIN PRIVATE KEY-----\\nBBBB\\n-----END PRIVATE KEY-----";
+
+        // Escaped sequences plus even one real newline: the escaped check
+        // reads it as not-escaped, and the one long line ends with the
+        // certificate's END, so no line is recognised as a key and the
+        // whole text, key included, would be saved.
+        let mixed = format!("{key}\\n{cert}\n");
+        assert!(has_private_key(&mixed));
+        let out = strip_private_keys(&mixed);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+
+        // Escaped CRLF: a literal backslash-r before the escaped \n.
+        let crlf = "-----BEGIN CERTIFICATE-----\\r\\nAAAA\\r\\n-----END CERTIFICATE-----\\r\\n-----BEGIN PRIVATE KEY-----\\r\\nBBBB\\r\\n-----END PRIVATE KEY-----\\r\\n";
+        assert!(has_private_key(crlf));
+        let out = strip_private_keys(crlf);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+
+        // Real CRLF line endings.
+        let real_crlf = "-----BEGIN CERTIFICATE-----\r\nAAAA\r\n-----END CERTIFICATE-----\r\n-----BEGIN PRIVATE KEY-----\r\nBBBB\r\n-----END PRIVATE KEY-----\r\n";
+        assert!(has_private_key(real_crlf));
+        let out = strip_private_keys(real_crlf);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+
+        // A truncated block with no END: everything from BEGIN is key
+        // material, so it all goes (fail closed).
+        let truncated = format!("{cert}\n-----BEGIN PRIVATE KEY-----\\nBBBB");
+        assert!(has_private_key(&truncated));
+        let out = strip_private_keys(&truncated);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+
+        // Two key blocks in one paste.
+        let two = format!("{key}\n{key}");
+        let out = strip_private_keys(&two);
+        assert!(
+            !out.contains("PRIVATE KEY") && !out.contains("BBBB"),
+            "{out}"
+        );
+
+        // Certificate-only text is unchanged, byte for byte.
+        let only = format!("{cert}\n");
+        assert_eq!(strip_private_keys(&only), only);
+    }
+
+    /// #698 k, CTO re-review: an unterminated "-----BEGIN X" (no closing
+    /// dashes of its own) right before a real key marker must not swallow
+    /// the key marker's leading dashes: the key is still found, stripped
+    /// and warned about.
+    #[test]
+    fn strip_private_keys_finds_a_key_after_an_unterminated_begin() {
+        let pem = "-----BEGIN X-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        assert!(has_private_key(pem));
+        let out = strip_private_keys(pem);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+    }
+
+    /// #698 f: the save warning reads the written snapshot, not the live
+    /// opt-in toggle.
+    #[test]
+    fn snapshot_holds_client_keys_follows_the_written_data() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let mut data = ProjectData::default();
+        data.proxy.client_certificates = vec![ProjectClientCertificate {
+            host: "h.test".into(),
+            certificate_pem: cert_pem,
+            key_pem: key_pem.clone(),
+            ..Default::default()
+        }];
+        // Opt-in off: no keys written, whatever the entries hold.
+        assert!(!snapshot_holds_client_keys(&data));
+        // Opt-in on with key material: keys written.
+        data.proxy.embed_client_keys = true;
+        assert!(snapshot_holds_client_keys(&data));
+        // Opt-in on but the entries carry no key: nothing to warn about.
+        data.proxy.client_certificates[0].key_pem.clear();
+        assert!(!snapshot_holds_client_keys(&data));
+        // A combined certificate-plus-key text counts as key material.
+        data.proxy.client_certificates[0].certificate_pem = format!(
+            "{}{}",
+            data.proxy.client_certificates[0].certificate_pem, key_pem
+        );
+        assert!(snapshot_holds_client_keys(&data));
+    }
+
+    /// #698 i: apply_engine_settings returns the one read of the project's
+    /// key files, and the open notes come from that same read.
+    #[test]
+    fn apply_engine_settings_returns_the_client_cert_load_for_the_notes() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let mut data = ProjectData::default();
+        data.proxy.client_certificates = vec![
+            // A pre-#571 project: a cleartext key, no opt-in.
+            ProjectClientCertificate {
+                host: "legacy.test".into(),
+                certificate_pem: cert_pem,
+                key_pem,
+                ..Default::default()
+            },
+            // A key file that moved.
+            ProjectClientCertificate {
+                host: "moved.test".into(),
+                certificate_pem: shared.mitm.client_certificate("client2").unwrap().0,
+                key_path: "/definitely/not/there/key.pem".into(),
+                ..Default::default()
+            },
+        ];
+        let load = apply_engine_settings(&shared, &data);
+        assert_eq!(load.legacy_embedded, 1);
+        assert_eq!(load.key_missing, vec!["moved.test".to_string()]);
+        assert_eq!(shared.egress.client_certs.lock().len(), 2);
+        let notes = notes_for_client_cert_load(&load);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes, client_certificate_notes(&data));
+    }
+
+    /// #698 b: a key re-read from a path the project file named is marked,
+    /// so a save can refuse to re-embed it. A key that was already in the
+    /// project file (legacy cleartext) is not marked: re-saving it adds
+    /// nothing the file did not hold.
+    #[test]
+    fn keys_read_from_project_named_paths_are_marked() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "wp-698b-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_file = dir.join("client.key");
+        std::fs::write(&key_file, &key_pem).unwrap();
+        let load = load_client_certificates(
+            &[
+                ProjectClientCertificate {
+                    host: "named.test".into(),
+                    certificate_pem: cert_pem.clone(),
+                    key_path: key_file.to_str().unwrap().into(),
+                    ..Default::default()
+                },
+                ProjectClientCertificate {
+                    host: "legacy.test".into(),
+                    certificate_pem: shared.mitm.client_certificate("client2").unwrap().0,
+                    key_pem,
+                    ..Default::default()
+                },
+                ProjectClientCertificate {
+                    host: "missing.test".into(),
+                    certificate_pem: shared.mitm.client_certificate("client3").unwrap().0,
+                    key_path: "/definitely/not/there/key.pem".into(),
+                    ..Default::default()
+                },
+            ],
+            true,
+        );
+        assert!(load.rules[0].key_from_project_path);
+        assert!(!load.rules[1].key_from_project_path);
+        // Nothing was read: no material to mark.
+        assert!(!load.rules[2].key_from_project_path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Advanced scope rules and the mode survive a save and a load, reach
     /// the engine, and a file from before them loads with simple scope.
     #[test]
@@ -2866,6 +3153,7 @@ mod tests {
             .into_iter()
             .collect(),
             version: PROJECT_VERSION,
+            version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 1_760_000_002,
             appearance: Appearance {
                 palette: "light".into(),
@@ -3315,6 +3603,49 @@ mod tests {
         );
         assert_eq!(loaded.version, PROJECT_VERSION);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// #698 g: a project file carries the oldest reader that can rewrite it
+    /// without losing fields (`version_floor`). The floor survives a
+    /// load/save round trip: a build must not silently drop it the way the
+    /// post-v2 path fields were dropped by older builds.
+    #[test]
+    fn version_floor_round_trips_through_the_file() {
+        let path = temporary_project("floor");
+        let body = serde_json::json!({
+            "version": PROJECT_VERSION,
+            "version_floor": PROJECT_VERSION + 1,
+        });
+        std::fs::write(&path, format!("{PROJECT_MAGIC} {PROJECT_VERSION}\n{body}")).unwrap();
+        let loaded = load(&path).unwrap();
+        let out = temporary_project("floor-out");
+        save(&out, &loaded).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            text.contains("\"version_floor\""),
+            "the floor was dropped on rewrite"
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&out);
+    }
+
+    /// #698 g: a build that reads a floor newer than its own warns on load:
+    /// re-saving from here drops the newer fields. A file at or below the
+    /// build's floor, or with none, loads without the warning.
+    #[test]
+    fn a_newer_version_floor_warns_on_load() {
+        let mut data = ProjectData::default();
+        assert_eq!(data.version_floor, PROJECT_VERSION_FLOOR);
+        assert!(version_floor_warning(&data).is_none());
+        data.version_floor = 0;
+        assert!(version_floor_warning(&data).is_none());
+        data.version_floor = PROJECT_VERSION_FLOOR + 1;
+        let warning = version_floor_warning(&data).unwrap();
+        assert!(warning.contains("newer"), "{warning}");
+        assert!(
+            warning.contains(&(PROJECT_VERSION_FLOOR + 1).to_string()),
+            "{warning}"
+        );
     }
 
     /// #802: a project saved before the three protocol flags existed has
@@ -4463,6 +4794,36 @@ mod engine_restore_tests {
         assert_eq!(saved.repeaters.len(), 1);
         assert_eq!(saved.scanner.concurrency, Some(3));
         assert!(!saved.proxy.http1_keep_alive);
+    }
+
+    /// #698 a: a headless save follows the desktop's key rule (#571):
+    /// without the opt-in no private key goes into the file, not even a
+    /// legacy cleartext one; with it the key is kept.
+    #[test]
+    fn capture_engine_over_strips_keys_without_the_opt_in() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let mut base = ProjectData::default();
+        base.proxy.client_certificates = vec![ProjectClientCertificate {
+            host: "h.test".into(),
+            certificate_pem: format!("{cert_pem}{key_pem}"),
+            key_pem: key_pem.clone(),
+            cert_path: "/c/cert.pem".into(),
+            key_path: "/k/key.pem".into(),
+        }];
+        let saved = capture_engine_over(&shared, base.clone());
+        let entry = &saved.proxy.client_certificates[0];
+        assert!(entry.key_pem.is_empty(), "key saved without the opt-in");
+        assert!(!has_private_key(&entry.certificate_pem));
+        assert!(entry.certificate_pem.contains("BEGIN CERTIFICATE"));
+        assert_eq!(entry.cert_path, "/c/cert.pem");
+        assert_eq!(entry.key_path, "/k/key.pem");
+        let mut opted = base.clone();
+        opted.proxy.embed_client_keys = true;
+        let saved = capture_engine_over(&shared, opted);
+        let entry = &saved.proxy.client_certificates[0];
+        assert_eq!(entry.key_pem, key_pem);
+        assert!(has_private_key(&entry.certificate_pem));
     }
 }
 
