@@ -47,7 +47,26 @@ impl std::fmt::Display for ClientCertError {
 
 /// Whether `pem` holds a private key block (PKCS#8, RSA, EC, encrypted).
 pub fn has_private_key(pem: &str) -> bool {
-    pem.lines().any(is_private_key_begin)
+    private_key_begin_marker(pem).is_some()
+}
+
+/// The byte range of a `-----BEGIN ... PRIVATE KEY-----` marker anywhere
+/// in the text, whatever the line-break shape. #698 k: a pasted
+/// certificate can carry escaped "\n" / "\r\n" sequences mixed with real
+/// line breaks; key material must be found independent of line breaks or
+/// stripping and the save warning fail open.
+pub(crate) fn private_key_begin_marker(text: &str) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(rel) = text[from..].find("-----BEGIN ") {
+        let start = from + rel;
+        let after = start + "-----BEGIN ".len();
+        let end = text[after..].find("-----").map(|e| after + e + 5)?;
+        if text[start..end].ends_with(" PRIVATE KEY-----") {
+            return Some((start, end));
+        }
+        from = end;
+    }
+    None
 }
 
 /// A PEM line that opens a private key block.

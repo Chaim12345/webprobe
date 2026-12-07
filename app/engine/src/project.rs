@@ -369,45 +369,33 @@ pub struct ClientCertLoad {
 // The test lives with the rule type (net), which also needs it; a call
 // from net into this module would close a module cycle.
 pub use crate::net::has_private_key;
-use crate::net::is_private_key_begin;
 
 /// `pem` without its private key blocks; certificates and every other
 /// block stay. A project saved without the opt-in holds this (issue #571),
 /// so a certificate file that also carries the key does not leak it.
+///
+/// #698 k: stripping works on block markers in the raw text, independent
+/// of line breaks. A pasted certificate can carry escaped "\n" or "\r\n"
+/// sequences, sometimes mixed with real line breaks; reading by lines
+/// fails open on those shapes. A block goes from its "-----BEGIN ...
+/// PRIVATE KEY-----" marker through the matching "-----END ... PRIVATE
+/// KEY-----", or to the end of the text when the END is missing (fail
+/// closed).
 pub fn strip_private_keys(pem: &str) -> String {
-    // #698 k: a pasted certificate can carry literal "\n" sequences instead
-    // of real line breaks. Strip on real lines either way, and hand the
-    // text back in the shape it arrived in.
-    let escaped = pem.contains("\\n") && !pem.contains('\n');
-    let text;
-    let pem = if escaped {
-        text = pem.replace("\\n", "\n");
-        &text
-    } else {
-        pem
-    };
     let mut out = String::with_capacity(pem.len());
-    let mut skipping = false;
-    for line in pem.lines() {
-        let t = line.trim();
-        if is_private_key_begin(t) {
-            skipping = true;
-            continue;
-        }
-        if skipping {
-            if t.starts_with("-----END ") && t.ends_with("PRIVATE KEY-----") {
-                skipping = false;
-            }
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
+    let mut rest = pem;
+    while let Some((start, end)) = crate::net::private_key_begin_marker(rest) {
+        out.push_str(&rest[..start]);
+        let label = &rest[start + "-----BEGIN ".len()..end - 5];
+        let end_marker = format!("-----END {label}-----");
+        rest = match rest[end..].find(&end_marker) {
+            Some(rel) => &rest[end + rel + end_marker.len()..],
+            // No END: everything from BEGIN on is key material.
+            None => "",
+        };
     }
-    if escaped {
-        out.replace('\n', "\\n")
-    } else {
-        out
-    }
+    out.push_str(rest);
+    out
 }
 
 /// Largest key or certificate file read when a project opens.
@@ -2895,6 +2883,75 @@ mod tests {
         // The certificate survives in the same escaped shape it arrived in.
         assert!(out.contains("\\n"), "{out}");
         assert!(!out.contains('\n'), "{out}");
+    }
+
+    /// #698 k, CTO hold: line-based stripping fails open when a pasted
+    /// certificate mixes escaped "\n" sequences with even one real line
+    /// break, and on escaped "\r\n" (a literal backslash-r keeps the BEGIN
+    /// line from matching). Strip by block markers on the raw text: BEGIN
+    /// through the matching END, or to the end of the text when the END is
+    /// missing (fail closed). has_private_key finds the BEGIN marker
+    /// anywhere, so the save warning cannot stay silent either.
+    #[test]
+    fn strip_private_keys_fails_closed_on_mixed_line_break_shapes() {
+        let cert = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----";
+        let key = "-----BEGIN PRIVATE KEY-----\\nBBBB\\n-----END PRIVATE KEY-----";
+
+        // Escaped sequences plus even one real newline: the escaped check
+        // reads it as not-escaped, and the one long line ends with the
+        // certificate's END, so no line is recognised as a key and the
+        // whole text, key included, would be saved.
+        let mixed = format!("{key}\\n{cert}\n");
+        assert!(has_private_key(&mixed));
+        let out = strip_private_keys(&mixed);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+
+        // Escaped CRLF: a literal backslash-r before the escaped \n.
+        let crlf = "-----BEGIN CERTIFICATE-----\\r\\nAAAA\\r\\n-----END CERTIFICATE-----\\r\\n-----BEGIN PRIVATE KEY-----\\r\\nBBBB\\r\\n-----END PRIVATE KEY-----\\r\\n";
+        assert!(has_private_key(crlf));
+        let out = strip_private_keys(crlf);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+
+        // Real CRLF line endings.
+        let real_crlf = "-----BEGIN CERTIFICATE-----\r\nAAAA\r\n-----END CERTIFICATE-----\r\n-----BEGIN PRIVATE KEY-----\r\nBBBB\r\n-----END PRIVATE KEY-----\r\n";
+        assert!(has_private_key(real_crlf));
+        let out = strip_private_keys(real_crlf);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+
+        // A truncated block with no END: everything from BEGIN is key
+        // material, so it all goes (fail closed).
+        let truncated = format!("{cert}\n-----BEGIN PRIVATE KEY-----\\nBBBB");
+        assert!(has_private_key(&truncated));
+        let out = strip_private_keys(&truncated);
+        assert!(
+            !out.contains("BBBB") && !out.contains("PRIVATE KEY"),
+            "{out}"
+        );
+        assert!(out.contains("AAAA"), "{out}");
+
+        // Two key blocks in one paste.
+        let two = format!("{key}\n{key}");
+        let out = strip_private_keys(&two);
+        assert!(
+            !out.contains("PRIVATE KEY") && !out.contains("BBBB"),
+            "{out}"
+        );
+
+        // Certificate-only text is unchanged, byte for byte.
+        let only = format!("{cert}\n");
+        assert_eq!(strip_private_keys(&only), only);
     }
 
     /// #698 f: the save warning reads the written snapshot, not the live
