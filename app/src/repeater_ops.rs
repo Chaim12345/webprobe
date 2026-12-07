@@ -557,8 +557,29 @@ fn send_once(
     up
 }
 
-/// Send a Repeater request and follow redirections as `mode` allows.
+/// The protocol choice of one hop (burp.Zrp4.Zw): the tab's own choice,
+/// except on a redirection to another service with "Enforce protocol
+/// choice on cross-domain redirections" off, where the protocol is
+/// negotiated with the new server.
+pub fn hop_choice(
+    tab: Option<net::Http2Choice>,
+    cross_domain: bool,
+    enforce: bool,
+) -> Option<net::Http2Choice> {
+    match tab {
+        Some(choice) if cross_domain && !enforce => Some(net::Http2Choice {
+            want_h2: None,
+            force_h2: false,
+            ..choice
+        }),
+        other => other,
+    }
+}
+
+/// Send a Repeater request and follow redirections as `mode` allows, every
+/// hop with the tab's protocol choice.
 /// `cancelled` is polled between hops (Repeater's Cancel).
+#[cfg(test)]
 pub fn send_following(
     shared: &net::Shared,
     req: &str,
@@ -568,10 +589,45 @@ pub fn send_following(
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
 ) -> FollowResult {
+    send_following_with(
+        shared,
+        req,
+        service,
+        mode,
+        process_cookies,
+        true,
+        cancelled,
+        progress,
+    )
+}
+
+/// [`send_following`] with Repeater's "Enforce protocol choice on
+/// cross-domain redirections" setting (see [`hop_choice`]).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the send's settings, as send_following takes them, plus one"
+)]
+pub fn send_following_with(
+    shared: &net::Shared,
+    req: &str,
+    service: &Service,
+    mode: FollowMode,
+    process_cookies: bool,
+    enforce_protocol: bool,
+    cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(&[u8], bool),
+) -> FollowResult {
     let mut request = req.to_string();
     let mut current = service.clone();
     let mut followed = 0;
+    let tab_choice = net::sender_choice();
+    // Whether this hop is a redirection to another service than the one
+    // that answered with it.
+    let mut cross_domain = false;
     loop {
+        let _hop = hop_choice(tab_choice, cross_domain, enforce_protocol)
+            .filter(|c| Some(*c) != tab_choice)
+            .map(net::http2_scope);
         let up = send_once(shared, &current, &mut request, cancelled, progress);
         let Some(resp) = up.resp else {
             return FollowResult {
@@ -596,6 +652,7 @@ pub fn send_following(
             let in_scope = burp_in_scope(shared, &format!("{}{}", next.origin(), path));
             if should_follow(mode, followed, service, &next, in_scope) {
                 followed += 1;
+                cross_domain = next != current;
                 request = next_req;
                 current = next;
                 continue;
@@ -1395,6 +1452,11 @@ pub struct State {
     /// Repeater "Normalize HTTP/1 line endings" (ProjectDefaults.json
     /// repeater.normalize_line_endings, default on in build 52685).
     pub normalize_line_endings: bool,
+    /// Repeater "Enforce protocol choice on cross-domain redirections"
+    /// (repeater.enforce_protocol_in_redirections, default off): a followed
+    /// redirection to another service keeps the tab's HTTP/1 or HTTP/2
+    /// choice instead of negotiating with the new server.
+    pub enforce_protocol_in_redirections: bool,
     /// "URL-encode as you type" in the Repeater request editor.
     pub url_encode_live: bool,
     /// Tab being renamed: (tab id, edit buffer).
@@ -1437,6 +1499,7 @@ impl Default for State {
             h2_alpn_override: false,
             h2_strip_connection: true,
             normalize_line_endings: true,
+            enforce_protocol_in_redirections: false,
             url_encode_live: false,
             renaming: None,
             rename_focus: false,
@@ -4325,6 +4388,14 @@ mod protocol_tests {
         assert_eq!(http2_choice(&h2, false, true).want_h2, Some(true));
         assert_eq!(http2_choice(r, false, true).want_h2, Some(false));
         assert_eq!(http2_choice(r, true, true).want_h2, None);
+        // burp.Zrp4.Zw: a redirection to another service negotiates its
+        // protocol unless the protocol choice is enforced.
+        let tab = Some(http2_choice(&h2, false, true));
+        assert_eq!(hop_choice(tab, false, false), tab, "same service");
+        assert_eq!(hop_choice(tab, true, true), tab, "enforced");
+        let auto = hop_choice(tab, true, false).unwrap();
+        assert_eq!((auto.want_h2, auto.strip_connection), (None, true));
+        assert_eq!(hop_choice(None, true, false), None);
     }
 
     #[test]

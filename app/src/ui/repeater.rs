@@ -582,6 +582,7 @@ pub(crate) fn repeater_send(app: &mut App) {
     let sh = app.shared.clone();
     // E-02: Repeater settings > Follow redirections / Process cookies.
     let (follow, cookies) = (app.rops.follow, app.rops.process_cookies);
+    let enforce_protocol = app.rops.enforce_protocol_in_redirections;
     // HTTP/1 or HTTP/2 as the request says (Burp's protocol control).
     let h2 = crate::repeater_ops::http2_choice(
         &request,
@@ -608,8 +609,15 @@ pub(crate) fn repeater_send(app: &mut App) {
             });
             sh.wake();
         };
-        let fr = crate::repeater_ops::send_following(
-            &sh, &request, &service, follow, cookies, &stale, &progress,
+        let fr = crate::repeater_ops::send_following_with(
+            &sh,
+            &request,
+            &service,
+            follow,
+            cookies,
+            enforce_protocol,
+            &stale,
+            &progress,
         );
         let up = net::Upstream {
             resp: fr.response,
