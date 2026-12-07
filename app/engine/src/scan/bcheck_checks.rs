@@ -969,6 +969,37 @@ mod tests {
     }
 
     #[test]
+    fn burp_passive_example_survives_add_passive_issues_gate() {
+        // Regression: BCheck issues carry the check's own display name,
+        // which is not a KB issue name, so add_passive_issues dropped them
+        // while "WebProbe extra checks" was off (the existing test bypasses
+        // that gate by calling passive_check_for directly).
+        let shared = crate::net::Shared::new();
+        crate::scan_config::shared_config(&shared).lock().bchecks = vec![PASSIVE_BC.to_string()];
+        let mut e = crate::net::HistEntry {
+            host: "lab.local".into(),
+            path: "/".into(),
+            ..Default::default()
+        };
+        e.req_raw = b"GET / HTTP/1.1\r\nHost: lab.local\r\n\r\n".to_vec().into();
+        e.resp_raw = Some(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 25\r\n\r\nkey: AKIAIOSFODNN7EXAMPLE"
+                .to_vec()
+                .into(),
+        );
+        let issues = crate::scan::passive_check_for(&shared, &e);
+        crate::scan::add_passive_issues(&shared, issues);
+        let stored = shared.issues.lock();
+        assert!(
+            stored
+                .iter()
+                .any(|i| i.name == "Response-level (passive) check"),
+            "stored: {:?}",
+            stored.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn burp_insertion_point_example_flags_input_transformation() {
         let port = lab_serve(|_m, path, _raw| {
             if path.contains("{{1337*1337}}") || path.contains("%7B%7B1337*1337%7D%7D") {

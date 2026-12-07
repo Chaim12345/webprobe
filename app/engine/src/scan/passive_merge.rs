@@ -30,9 +30,14 @@ pub fn add_passive_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
     // unless Settings > Scanner > "WebProbe extra checks" is on, so the
     // default issue list is the one Burp would produce.
     if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
-        // Issues extensions report are theirs to name.
+        // Issues extensions report are theirs to name. BCheck issues carry
+        // the check's own display name (not a KB name) under the KB
+        // "BCheck generated issue" type, so key them by type_id.
+        let bcheck_type = webprobe_support::issues::issue_type_id("BCheck generated issue");
         issues.retain(|i| {
-            is_burp_issue(&i.name) || i.detail.contains("<p>Reported by the extension ")
+            is_burp_issue(&i.name)
+                || i.type_id == bcheck_type
+                || i.detail.contains("<p>Reported by the extension ")
         });
     }
     if issues.is_empty() {
