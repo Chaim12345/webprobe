@@ -655,10 +655,57 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         dashboard_summary(app, ui, &own)
                     }
                     1 => {
-                        let rows: Vec<net::HistEntry> = app
-                            .shared
-                            .history
-                            .with_rows(|h| h.iter().rev().take(2000).cloned().collect());
+                        // #578: Audit items are the selected task's items:
+                        // the crawl card captured everything, the live
+                        // audit (and direct scan) audited rows, a queued
+                        // task its own items or seed URLs.
+                        let card = app.dash.task;
+                        let (task_ids, task_urls): (
+                            Option<std::collections::HashSet<u64>>,
+                            Vec<String>,
+                        ) = if card >= 1000 {
+                            let id = (card - 1000) as u64;
+                            app.shared
+                                .tasks
+                                .lock()
+                                .iter()
+                                .find(|t| t.id == id)
+                                .map(|t| match &t.kind {
+                                    crate::tasks::TaskKind::Audit(items) => {
+                                        (Some(items.iter().map(|e| e.id).collect()), Vec::new())
+                                    }
+                                    crate::tasks::TaskKind::Single { entry, .. } => {
+                                        (Some([entry.id].into_iter().collect()), Vec::new())
+                                    }
+                                    crate::tasks::TaskKind::CrawlAudit { urls, .. } => {
+                                        (None, urls.clone())
+                                    }
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            (None, Vec::new())
+                        };
+                        let rows: Vec<net::HistEntry> = app.shared.history.with_rows(|h| {
+                            h.iter()
+                                .rev()
+                                .filter(|e| match card {
+                                    0 => true,
+                                    1 | 2 => e.audited,
+                                    _ if task_ids.is_some() => {
+                                        task_ids.as_ref().is_some_and(|ids| ids.contains(&e.id))
+                                    }
+                                    _ if !task_urls.is_empty() => {
+                                        let key = format!("{}{}", history_host(e), e.path);
+                                        task_urls
+                                            .iter()
+                                            .any(|u| key.starts_with(u.trim_end_matches('/')))
+                                    }
+                                    _ => e.audited,
+                                })
+                                .take(2000)
+                                .cloned()
+                                .collect()
+                        });
                         let cols = [
                             table::Column::new("#", 50.0),
                             table::Column::new("Host", 200.0),
@@ -918,6 +965,54 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                 let (audited, net_errors) = {
                     app.shared.history.with_rows(|h| (h.iter().filter(|e| e.audited).count(), h.iter().filter(|e| e.resp_raw.is_none()).count()))
                 };
+                // #578: progress belongs to the selected card. A queued
+                // scan task carries its own counters; the crawl card
+                // counts captured history; the live audit (and the
+                // direct scan, card 2) keep the shared scan-engine
+                // counters, which are theirs alone either way.
+                let queued = if app.dash.task >= 1000 {
+                    let id = (app.dash.task - 1000) as u64;
+                    app.shared
+                        .tasks
+                        .lock()
+                        .iter()
+                        .find(|t| t.id == id)
+                        .cloned()
+                } else {
+                    None
+                };
+                let (prog_total, prog_completed, prog_pending, prog_in_progress, prog_requests, prog_errors) =
+                    if let Some(t) = &queued {
+                        let total = t.total.unwrap_or(t.done);
+                        (
+                            total,
+                            t.done,
+                            total.saturating_sub(t.done),
+                            usize::from(t.state == crate::tasks::TaskState::Running),
+                            t.done,
+                            "\u{2013}".to_string(),
+                        )
+                    } else if app.dash.task == 0 {
+                        (
+                            total,
+                            audited,
+                            total.saturating_sub(audited),
+                            usize::from(busy),
+                            msgs + done,
+                            net_errors.to_string(),
+                        )
+                    } else if busy {
+                        (
+                            all,
+                            done,
+                            all.saturating_sub(done),
+                            1,
+                            msgs + done,
+                            net_errors.to_string(),
+                        )
+                    } else {
+                        (audited, audited, 0, 0, msgs + done, net_errors.to_string())
+                    };
                 card(ui, "Task progress", theme::icon::CLOCK, &mut |ui| {
                     egui::Grid::new("dash_prog").num_columns(4).spacing([30.0, 8.0]).show(ui, |ui| {
                         let row = |ui: &mut Ui, a: &str, av: String, b: &str, bv: String| {
@@ -927,11 +1022,10 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                             ui.label(RichText::new(bv).size(12.5).color(theme::ink_dim()));
                             ui.end_row();
                         };
-                        let _ = total;
-                        row(ui, "Total audit items:", audited.to_string(), "Requests:", (msgs + done).to_string());
-                        row(ui, "Audit items pending:", if busy { (all.saturating_sub(done)).to_string() } else { "0".into() }, "Network errors:", net_errors.to_string());
-                        row(ui, "Audit items in progress:", if busy { "1".into() } else { "0".into() }, "", String::new());
-                        row(ui, "Audit items completed:", audited.to_string(), "", String::new());
+                        row(ui, "Total audit items:", prog_total.to_string(), "Requests:", prog_requests.to_string());
+                        row(ui, "Audit items pending:", prog_pending.to_string(), "Network errors:", prog_errors.clone());
+                        row(ui, "Audit items in progress:", prog_in_progress.to_string(), "", String::new());
+                        row(ui, "Audit items completed:", prog_completed.to_string(), "", String::new());
                     });
                 });
                 card(ui, "Task log", theme::icon::CLOCK, &mut |ui| {
