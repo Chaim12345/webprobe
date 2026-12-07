@@ -242,6 +242,20 @@ def shot(name, tag):
     mcp("shot", out, timeout=60)
 
 
+XROOT = os.path.join(ROOT, "qa", "bapps", "xroot.py")
+
+
+def xroot_shot(name, tag):
+    """X-root capture into RESULTS. MCP shots capture only the egui
+    window; Swing windows shown by the Montoya bridge are separate X
+    windows and need a root capture (see xroot.py)."""
+    os.makedirs(RESULTS, exist_ok=True)
+    out = os.path.join(RESULTS, f"{name}-{tag}.png")
+    r = sh("python3", XROOT, out, timeout=60)
+    if r.returncode != 0:
+        raise Harness(f"xroot capture failed: {(r.stdout + r.stderr)[-150:]}")
+
+
 def load_check(name):
     """Positive load proof from the Event log: 'Sidecar JVM loaded Montoya
     extension: <name>' present, 'Sidecar JVM failed' absent."""
@@ -293,11 +307,41 @@ def drive_backslash(name):
     errs = [e for e in extensions_pane_errors() if UNSUPPORTED in e]
     if errs:
         raise Harness(f"unsupported calls logged: {errs[0][:120]}")
+    detail = f"{len(hits)} probe request(s) with payload shapes on /reflect"
+    # Criterion 2 evidence (CTO follow-up): the Event log's
+    # scan.issues.reported lines and the All issues view, captured either
+    # way. The no-jar control run shows WebProbe's own scanner produces
+    # identical traffic and findings, so none of this attributes to the
+    # extension (#625, #706) - the verdict stays INCONCLUSIVE.
+    sh("bash", QA_SH, "click", "37", "880")  # Event log
+    time.sleep(1.5)
+    rep = mcp("call", "find_by_label",
+              json.dumps({"pattern": "scan.issues.reported"}), timeout=30)
+    n_reported = 0
+    try:
+        for e in json.loads(rep).get("elements", []):
+            m = re.search(r"issues=(\d+)", e.get("label", ""))
+            if m:
+                n_reported += int(m.group(1))
+    except json.JSONDecodeError:
+        pass
+    sh("bash", QA_SH, "click", "797", "118")  # close Event log
+    time.sleep(1)
+    sh("bash", QA_SH, "click", "110", "881")  # All issues (bottom bar)
+    time.sleep(2)
+    shot(name, "all-issues")
+    mcp("tree", timeout=60)
+    tree_path = os.environ.get("UAR_TREE", "/tmp/uar/tree.json")
+    if os.path.exists(tree_path):
+        with open(os.path.join(RESULTS, f"{name}-all-issues-tree.json"),
+                  "w") as fh:
+            fh.write(open(tree_path, errors="replace").read())
+    detail += (f"; scanner reported {n_reported} issue(s) (Event log "
+               f"scan.issues.reported), All issues view captured")
     raise Inconclusive(
-        f"{len(hits)} probe request(s) with payload shapes on /reflect, "
-        "but attribution is unproven: WebProbe's own scanner sends the "
-        "same payload shapes and reports reflected XSS on the loopback "
-        "plant. Control run without backslash.jar owed (#706, #625)")
+        f"{detail} - but attribution is unproven: the no-jar control "
+        "shows identical traffic and findings from WebProbe's own "
+        "scanner (#706, #625)")
 
 
 def drive_smuggler(name):
@@ -376,6 +420,10 @@ def drive_turbointruder(name):
     click_in_window(wid, None, None)  # Run button: bottom-center
     sent = wait_count_at_least(lambda r: r.get("kind") == "http", 5, 20,
                                "Turbo Intruder requests", after=off)
+    # CTO follow-up: pixel proof the results table fills with responses.
+    sh("xdotool", "windowactivate", wid, timeout=10)
+    time.sleep(0.5)
+    xroot_shot(name, "results-table")
     return f"{sent} requests sent by the script"
 
 
@@ -427,25 +475,50 @@ def drive_stepper(name):
 
 
 def drive_reshaper(name):
-    """#607: loads and renders its full Swing UI. The bridge shows Swing in
-    the extension's own window (docs/MONTOYA-COVERAGE.md), so the rendering
-    proof is a live window titled for the extension - 'no errors at load'
-    alone is not (the pre-#666 driver declared the UI rendered on a
-    screenshot that showed no Reshaper window at all)."""
+    """#607 follow-up: the tab registers at load, but the Swing window
+    renders only after Extensions > Installed > select the extension row
+    > Extension UI > Open (extensions_ui.rs ~L725: show_window()). The
+    driver classifies the failure it sees: no row/Open button means the
+    tab never registered; an Open click with no window means the bridge
+    dropped it. A bare window search at load is a false FAIL - the window
+    does not exist until Open is clicked (verified by hand 2026-12-07)."""
     time.sleep(6)
     shot(name, "loaded")
     errs = extensions_pane_errors()
     if errs:
         raise Harness(f"errors at load: {errs[0][:120]}")
-    r = sh("xdotool", "search", "--name", "[Rr]eshaper", timeout=10)
-    wins = [w for w in r.stdout.split() if w.strip()]
-    if not wins:
-        raise Harness("no Reshaper Swing window rendered (#607)")
-    sh("xdotool", "windowactivate", wins[0], timeout=10)
+    sh("bash", QA_SH, "click", "831", "44")  # Extensions tab
+    time.sleep(2)
+    if find_label("BApp Store") == 0:
+        raise Harness("Extensions page did not open")
+    # The harness loads exactly one jar, so the first Installed row is it.
+    sh("bash", QA_SH, "click", "340", "253")  # Installed row
+    time.sleep(1.5)
+    if find_label("Open", exact=True) == 0:
+        raise Harness("REGISTRATION: no Extension UI section/Open button "
+                      "after selecting the extension row (#607: the tab "
+                      "never registered a show_window hook)")
+    shot(name, "extension-ui")
+    sh("bash", QA_SH, "click", "102", "601")  # Open
+    wid = None
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        r = sh("xdotool", "search", "--onlyvisible", "--name", "[Rr]eshaper", timeout=10)
+        wins = [w for w in r.stdout.split() if w.strip()]
+        if wins:
+            wid = wins[0]
+            break
+        time.sleep(1)
+    if wid is None:
+        raise Harness("BRIDGE: Extension UI tab registered and Open was "
+                      "clicked, but no Reshaper window appeared in 15s "
+                      "(#607: show_window reached no live window)")
+    sh("xdotool", "windowactivate", wid, timeout=10)
     time.sleep(0.5)
-    shot(name, "swing-window")
-    return (f"sidecar-load line in the Event log, Reshaper Swing window "
-            f"rendered (id {wins[0]}), no errors at load")
+    xroot_shot(name, "swing-window")
+    return (f"sidecar-load line in the Event log, Extension UI tab "
+            f"registered, Reshaper Swing window rendered after Open "
+            f"(id {wid}), no errors at load")
 
 
 def drive_sharpener(name):
@@ -553,7 +626,7 @@ def activate_window(name_re, timeout_s=15):
     deadline = time.monotonic() + timeout_s
     ids = []
     while time.monotonic() < deadline:
-        r = sh("xdotool", "search", "--name", name_re, timeout=10)
+        r = sh("xdotool", "search", "--onlyvisible", "--name", name_re, timeout=10)
         ids = [i for i in r.stdout.split() if i.strip()]
         if ids:
             break
