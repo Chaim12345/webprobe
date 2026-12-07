@@ -18,3 +18,11 @@ Two things follow Burp and are worth knowing:
 - The line-break payload's list of separators is a line break, `&#00;`, `&#x0a;` and `&#X0a;`. The first entity is `&#00;`, not `&#10;`: that is what the class holds (`Zx8l.Za`, read from the loaded class of build 51467), and it is ported as it is.
 
 These are Burp's payloads, so they run by default. WebProbe's own payloads above still need "WebProbe extra checks".
+
+## The echo check: what is not confirmed (#757)
+
+Checked against public documents only (the HTML Standard); real Burp was not run for this, so these are recorded as unconfirmed and the code is unchanged:
+
+- `&#00;` in the line-break payload's list is the reference for NUL. HTML parsers read a NUL reference as U+FFFD, not as a line feed, and a line feed is `&#10;` or `&#x0a;`. Whether the original list has the same entry is unconfirmed, so it is kept.
+- A page that shows the payload's line break as `&#10;` is still rejected when it reflects the whole payload, because the word `echo` then stands within ten bytes before the tokens. A page that prints only the tokens followed by `&#10;` is not rejected by the entity list, since `&#10;` is not in it.
+- The ten-byte window for `echo` is taken as it was ported. Its size was not re-checked against public documents or observed behaviour.
