@@ -51,6 +51,22 @@ Click **Use server**. The status line shows `*.oast.example.com`, and new
 payloads are generated under that domain. Scanner out-of-band checks use the
 same session.
 
+### If the certificate chains to a private CA
+
+The server above gets a Let's Encrypt certificate, which validates against
+the WebPKI roots WebProbe ships. If your server instead presents a
+certificate from your own CA, name that CA file before launching WebProbe:
+
+```
+WEBPROBE_EXTRA_CA=/path/to/ca.pem webprobe
+```
+
+The file holds PEM roots, additional to (not replacing) the WebPKI roots,
+and is read once per process. An unreadable or malformed file fails
+registration and polling with an error naming the file — verification is
+never silently weakened or skipped. Check the same chain from the shell
+with `curl --cacert /path/to/ca.pem https://oast.example.com/`.
+
 ## Checking it
 
 ```

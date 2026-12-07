@@ -212,13 +212,17 @@ fn https_request(
     path: &str,
     body: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
-    let mut cfg = (*webprobe_support::tls::verified_client_config()).clone();
+    // Production TLS for our own service: WebPKI roots plus any operator
+    // extra roots (WEBPROBE_EXTRA_CA, for a private-server CA; #610).
+    let mut cfg =
+        (*webprobe_support::tls::verified_service_config().map_err(|e| e.to_string())?).clone();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     https_request_with(host, port, route, Arc::new(cfg), auth, method, path, body)
 }
 
 /// `https_request` with the TLS client config supplied (tests inject a
-/// fixture root; production uses the verified system roots).
+/// fixture root; production uses `verified_service_config`: WebPKI roots
+/// plus any `WEBPROBE_EXTRA_CA` file).
 #[expect(
     clippy::too_many_arguments,
     reason = "one request's worth of parameters"

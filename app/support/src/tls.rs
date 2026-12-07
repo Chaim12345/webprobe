@@ -691,6 +691,72 @@ pub fn verified_client_config() -> Arc<ClientConfig> {
     verified_client_config_with_roots(upstream_roots(None).expect("built-in roots"))
 }
 
+/// Environment variable naming a PEM file of extra roots for verified
+/// service connections: a private Collaborator server whose certificate
+/// chains to a private CA rather than the WebPKI roots (#610). The file is
+/// read once per process; see `app/docs/collaborator-private-server.md`.
+pub const EXTRA_CA_ENV: &str = "WEBPROBE_EXTRA_CA";
+
+/// Why the verified service config could not be built. Typed rather than a
+/// `String` (ADR 0002 phase 6 direction), and never a reason to fall back
+/// to WebPKI-only or unverified TLS.
+#[derive(Clone, Debug)]
+pub enum ServiceConfigError {
+    /// The [`EXTRA_CA_ENV`] file could not be read. The io error is kept
+    /// as its rendered form so the cached result stays `Clone`.
+    ReadExtraCa { path: String, reason: String },
+    /// The extra-roots PEM is malformed or empty (`upstream_roots`).
+    ExtraCa(String),
+}
+
+impl std::fmt::Display for ServiceConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadExtraCa { path, reason } => {
+                write!(f, "read extra CA file {path}: {reason}")
+            }
+            Self::ExtraCa(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceConfigError {}
+
+/// The production verified config for WebProbe's own services: WebPKI roots
+/// plus the operator-configured extra roots from [`EXTRA_CA_ENV`], if set.
+/// Cached, because polls would otherwise rebuild the root store (and reread
+/// the file) on every request. A configured-but-unreadable or malformed CA
+/// file is an error surfaced to the caller — never a fall back to
+/// WebPKI-only, and never to unverified TLS.
+pub fn verified_service_config() -> Result<Arc<ClientConfig>, ServiceConfigError> {
+    static CONFIG: std::sync::OnceLock<Result<Arc<ClientConfig>, ServiceConfigError>> =
+        std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| match std::env::var_os(EXTRA_CA_ENV) {
+            None => verified_service_config_from(None),
+            Some(path) => {
+                let pem = std::fs::read_to_string(&path).map_err(|e| {
+                    ServiceConfigError::ReadExtraCa {
+                        path: path.to_string_lossy().into_owned(),
+                        reason: e.to_string(),
+                    }
+                })?;
+                verified_service_config_from(Some(&pem))
+            }
+        })
+        .clone()
+}
+
+/// The verified service config for a PEM supplied directly (tests, and the
+/// [`EXTRA_CA_ENV`] wrapper above).
+pub fn verified_service_config_from(
+    extra_pem: Option<&str>,
+) -> Result<Arc<ClientConfig>, ServiceConfigError> {
+    upstream_roots(extra_pem)
+        .map(verified_client_config_with_roots)
+        .map_err(ServiceConfigError::ExtraCa)
+}
+
 #[derive(Debug)]
 struct AcceptAnyServerCert(Arc<rustls::crypto::CryptoProvider>);
 
@@ -897,6 +963,36 @@ pub fn describe_certificate(cert_pem: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    /// Drive one in-memory TLS handshake between a server config and a
+    /// client config; true only if both sides complete it.
+    fn handshake(
+        server_config: std::sync::Arc<rustls::ServerConfig>,
+        client_config: std::sync::Arc<rustls::ClientConfig>,
+        name: &'static str,
+    ) -> bool {
+        let mut client =
+            rustls::ClientConnection::new(client_config, name.try_into().unwrap()).unwrap();
+        let mut server = rustls::ServerConnection::new(server_config).unwrap();
+        for _ in 0..10 {
+            let mut out = Vec::new();
+            client.write_tls(&mut out).unwrap();
+            server.read_tls(&mut out.as_slice()).unwrap();
+            if server.process_new_packets().is_err() {
+                return false;
+            }
+            let mut back = Vec::new();
+            server.write_tls(&mut back).unwrap();
+            client.read_tls(&mut back.as_slice()).unwrap();
+            if client.process_new_packets().is_err() {
+                return false;
+            }
+            if !client.is_handshaking() && !server.is_handshaking() {
+                return true;
+            }
+        }
+        false
+    }
+
     #[test]
     fn verified_upstream_rejects_untrusted_and_wrong_hostname() {
         let ca = super::MitmAuthority::in_memory().unwrap();
@@ -904,39 +1000,46 @@ mod tests {
         let custom = super::upstream_roots(Some(ca.ca_pem())).unwrap();
         assert!(super::upstream_roots(Some("not a certificate")).is_err());
         assert!(super::upstream_roots(Some("-----BEGIN CERTIFICATE-----bad")).is_err());
-        let handshake = |config: std::sync::Arc<rustls::ClientConfig>, name: &'static str| {
-            let mut client =
-                rustls::ClientConnection::new(config, name.try_into().unwrap()).unwrap();
-            let mut server = rustls::ServerConnection::new(server.clone()).unwrap();
-            for _ in 0..10 {
-                let mut out = Vec::new();
-                client.write_tls(&mut out).unwrap();
-                server.read_tls(&mut out.as_slice()).unwrap();
-                if server.process_new_packets().is_err() {
-                    return false;
-                }
-                let mut back = Vec::new();
-                server.write_tls(&mut back).unwrap();
-                client.read_tls(&mut back.as_slice()).unwrap();
-                if client.process_new_packets().is_err() {
-                    return false;
-                }
-                if !client.is_handshaking() && !server.is_handshaking() {
-                    return true;
-                }
-            }
-            false
-        };
         assert!(handshake(
+            server.clone(),
             super::verified_client_config_with_roots(custom.clone()),
             "service.test"
         ));
         assert!(!handshake(
+            server.clone(),
             super::verified_client_config_with_roots(custom),
             "wrong.test"
         ));
-        assert!(!handshake(super::verified_client_config(), "service.test"));
-        assert!(handshake(super::upstream_config(), "wrong.test"));
+        assert!(!handshake(
+            server.clone(),
+            super::verified_client_config(),
+            "service.test"
+        ));
+        assert!(handshake(
+            server.clone(),
+            super::upstream_config(),
+            "wrong.test"
+        ));
+    }
+
+    /// #610: the production service config chains to an operator-supplied
+    /// private CA (the `WEBPROBE_EXTRA_CA` path), WebPKI-only mode still
+    /// rejects the fixture server, and a malformed CA is an error.
+    #[test]
+    fn service_config_from_extra_pem_chains_to_the_fixture_ca() {
+        let ca = super::MitmAuthority::in_memory().unwrap();
+        let server = ca.server_config("service.test").unwrap();
+
+        let with_ca = super::verified_service_config_from(Some(ca.ca_pem())).unwrap();
+        assert!(handshake(server.clone(), with_ca, "service.test"));
+
+        let webpki_only = super::verified_service_config_from(None).unwrap();
+        assert!(!handshake(server.clone(), webpki_only, "service.test"));
+
+        assert!(super::verified_service_config_from(Some("not a certificate")).is_err());
+        assert!(
+            super::verified_service_config_from(Some("-----BEGIN CERTIFICATE-----bad")).is_err()
+        );
     }
 
     /// An imported CA (certificate + PKCS#8 key, PEM) is used after the next
