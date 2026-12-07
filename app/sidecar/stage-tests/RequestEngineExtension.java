@@ -149,7 +149,10 @@ public class RequestEngineExtension implements BurpExtension {
         check(System.nanoTime() - t0 < 200_000_000L, "sendAll must not wait for the sends");
         check(!exec.lifetime().finished(), "not finished right after sendAll");
         check(exec.stats().requested() == 10, "requested");
-        check(until(() -> hits("a0") + hits("a1") + hits("a2") + hits("a3") == 4), "first four sends reached the server");
+        // The server counts a hit before it records the number of sends on the
+        // wire, so wait for both before releasing any gate.
+        check(until(() -> hits("a0") + hits("a1") + hits("a2") + hits("a3") == 4 && MAX.get() == 4),
+                "first four sends reached the server, saw " + MAX.get() + " at once");
         check(exec.stats().inFlight() == 4 && exec.stats().pending() == 6, "four on the wire, six waiting: "
                 + exec.stats().inFlight() + " / " + exec.stats().pending());
         int[] firstFour = { 3, 2, 1, 0 };
