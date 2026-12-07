@@ -10,8 +10,9 @@ false-positive counts against the application's published list of flaws, and one
 - The baseline harness exists: `make_manifest.py` (label list to rows), `compare.py` (scoring), run scripts
   for the REST scan and for `webprobe-headless scan`. This plan reuses `compare.py`'s rule: a scanner
   finds a row when it reports an issue of the row's name on the row's path; an issue of that name on a
-  path marked safe is a false positive. Rows are also keyed by method and parameter where those
-  differ (two rows can share a path).
+  path marked safe is a false positive. Rows are keyed by path (query string stripped) and issue
+  name only, exactly as compare.py keys them; two findings that share a path and name but differ in
+  method or parameter are one row.
 - Not tested and not planned here: blind command injection and other Collaborator checks (no
   Collaborator in these runs), and timing-based checks (not planned, by decision).
 
