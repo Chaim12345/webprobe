@@ -216,14 +216,36 @@ fn client(port: u16) -> TcpStream {
 }
 
 /// Read one request (head only) from an upstream-side socket.
+///
+/// A read timeout is not fatal: under full-suite load the peer can take
+/// longer than one socket-timeout interval to send the next byte. Retry
+/// timeouts until 10 s of silence (the deadline refreshes on every byte
+/// read, so a slow-but-progressing sender is not cut off), then return
+/// what arrived. Other errors also return what arrived; the callers'
+/// assertions report the mismatch.
 fn read_head(s: &mut TcpStream) -> Vec<u8> {
     let mut out = Vec::new();
     let mut b = [0u8; 1];
+    let mut deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !out.ends_with(b"\r\n\r\n") {
-        if s.read(&mut b).unwrap() == 0 {
-            break;
+        match s.read(&mut b) {
+            Ok(0) => break,
+            Ok(_) => {
+                out.push(b[0]);
+                deadline = std::time::Instant::now() + Duration::from_secs(10);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            Err(_) => break,
         }
-        out.push(b[0]);
     }
     out
 }
@@ -547,9 +569,19 @@ fn nothing_is_served_after_a_response_with_connection_close() {
 #[test]
 fn serving_does_not_depend_on_how_the_requests_were_segmented() {
     for step in STEPS {
-        let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(1500));
+        // Stop-flagged upstream with a generous window: byte-at-a-time
+        // sends (plus load starvation) can outlast a short fixed window,
+        // after which the proxy's upstream connect is refused and the
+        // client writes reset. The case stops the upstream as soon as it
+        // is served, so the long window costs no idle time.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (up_port, up) =
+            spawn_upstream_until(keep_alive_reply, Duration::from_secs(5), Arc::clone(&stop));
         let (port, pt) = spawn_proxy(Shared::new());
         let mut c = client(port);
+        // Full-suite CI load can starve this loop for seconds; the 5 s
+        // default turns that into a spurious WouldBlock on read.
+        c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         let mut wire = get(up_port, "/a");
         wire.extend_from_slice(&get(up_port, "/b"));
         for piece in wire.chunks(step) {
@@ -579,6 +611,7 @@ fn serving_does_not_depend_on_how_the_requests_were_segmented() {
         );
         drop(c);
         pt.join().unwrap();
+        stop.store(true, Ordering::Relaxed);
         assert_eq!(up.join().unwrap(), ["/a", "/b", "/c"], "step {step}");
     }
 }
@@ -1090,6 +1123,9 @@ fn decrypted_h1_refuses_bare_lf_heads_like_cleartext() {
         .unwrap();
         let (port, pt) = spawn_proxy(Arc::clone(&shared));
         let mut c = client(port);
+        // Full-suite CI load can starve the handshake/response reads for
+        // seconds; the 5 s default turns that into a spurious timeout.
+        c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         c.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n")
             .unwrap();
         let head = read_head(&mut c);
@@ -1101,7 +1137,22 @@ fn decrypted_h1_refuses_bare_lf_heads_like_cleartext() {
         {
             let mut s = rustls::Stream::new(&mut tls, &mut c);
             for piece in wire.chunks(step) {
-                s.write_all(piece).unwrap();
+                // The proxy refuses the bare-LF head and closes as soon as
+                // it has the full head; fragments still in flight then
+                // report EPIPE/ECONNRESET. Only those two are tolerated
+                // (same early-close race as
+                // mixed_line_endings_get_400_and_close_*); the assertions
+                // below still require the 400 and the close.
+                if let Err(e) = s.write_all(piece) {
+                    assert!(
+                        matches!(
+                            e.kind(),
+                            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                        ),
+                        "step {step}: unexpected write error: {e}"
+                    );
+                    break;
+                }
             }
             let mut got = Vec::new();
             let mut buf = [0u8; 512];
