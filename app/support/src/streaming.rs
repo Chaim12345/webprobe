@@ -45,6 +45,31 @@ pub struct StreamSettings {
     pub repeater_idle_ms: u64,
 }
 
+impl StreamSettings {
+    /// Take over what an editor changed: the fields that differ between
+    /// `before` (what the editor started from) and `after` (what it has
+    /// now). A field the editor did not touch keeps the value it has here,
+    /// so a change made meanwhile by someone else (an extension's project
+    /// options import) is not written back over (#705 item 3).
+    pub fn apply_edit(&mut self, before: &Self, after: &Self) {
+        if after.urls != before.urls {
+            self.urls = after.urls.clone();
+        }
+        if after.event_stream != before.event_stream {
+            self.event_stream = after.event_stream;
+        }
+        if after.store != before.store {
+            self.store = after.store;
+        }
+        if after.strip_chunked != before.strip_chunked {
+            self.strip_chunked = after.strip_chunked;
+        }
+        if after.repeater_idle_ms != before.repeater_idle_ms {
+            self.repeater_idle_ms = after.repeater_idle_ms;
+        }
+    }
+}
+
 fn repeater_idle_default() -> u64 {
     REPEATER_IDLE_MS
 }
@@ -495,6 +520,29 @@ impl ResponseSink for LiveSink<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// #705 item 3: an edit writes back only the fields it changed.
+    #[test]
+    fn an_edit_keeps_what_changed_meanwhile() {
+        use super::StreamSettings;
+        let before = StreamSettings::default();
+        // The page's copy: the user switched "store" off.
+        let mut edited = before.clone();
+        edited.store = false;
+        // Meanwhile an import added a URL prefix and changed the timeout.
+        let mut live = before.clone();
+        live.urls = vec!["https://a.test/live".into()];
+        live.repeater_idle_ms = 5_000;
+        live.apply_edit(&before, &edited);
+        assert!(!live.store, "the edit is applied");
+        assert_eq!(live.urls, vec!["https://a.test/live".to_string()]);
+        assert_eq!(live.repeater_idle_ms, 5_000);
+        assert!(live.event_stream && live.strip_chunked);
+        // Nothing edited: nothing written.
+        let snapshot = live.clone();
+        live.apply_edit(&before, &before);
+        assert_eq!(live, snapshot);
+    }
+
     use super::*;
 
     fn head(ct: &str) -> Vec<u8> {
