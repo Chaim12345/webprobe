@@ -107,6 +107,41 @@ impl ClientCertRule {
         }
     }
 
+    /// Merge `--config-file` certificate rules in front of a project's
+    /// (#698 l). A project entry with the same host pattern and certificate
+    /// as a config-file rule is dropped: the config file is the explicit
+    /// later source and the first matching rule wins. The key is not
+    /// compared (a project no longer saves keys, so its copy has none until
+    /// its file is read) and the project's key file is not read here.
+    /// Every drop is noted with the host and the certificate path - never
+    /// key material or the key path.
+    pub fn merge_config_rules(
+        config: &[ClientCertRule],
+        project: &[ClientCertRule],
+    ) -> (Vec<ClientCertRule>, Vec<String>) {
+        let same = |have: &ClientCertRule, want: &ClientCertRule| {
+            have.host_pattern == want.host_pattern && have.cert_pem == want.cert_pem
+        };
+        let mut merged = config.to_vec();
+        let mut notes = Vec::new();
+        for have in project {
+            if config.iter().any(|want| same(have, want)) {
+                notes.push(format!(
+                    "Client certificate for {} ({}): the --config-file rule wins over the project entry with the same host and certificate.",
+                    have.host_pattern,
+                    if have.cert_path.is_empty() {
+                        "no certificate file recorded"
+                    } else {
+                        have.cert_path.as_str()
+                    },
+                ));
+            } else {
+                merged.push(have.clone());
+            }
+        }
+        (merged, notes)
+    }
+
     /// A rule from PEM files, or from a `.p12` / `.pfx` archive.
     ///
     /// PEM: both files are read and checked now, so a wrong file is reported
@@ -363,6 +398,39 @@ impl EffectiveTlsPolicy {
 #[cfg(test)]
 mod tests {
     use super::{ClientCertError, ClientCertRule};
+
+    /// #698 l: a project entry with the same host and certificate as a
+    /// --config-file rule is dropped for the config-file rule, and the drop
+    /// is noted with the host and certificate path - never key bytes or the
+    /// key path.
+    #[test]
+    fn a_dropped_project_cert_entry_is_noted_without_key_material() {
+        let rule = |host: &str, cert: &str, key: &str, cert_path: &str, key_path: &str| {
+            ClientCertRule {
+                host_pattern: host.into(),
+                cert_pem: cert.into(),
+                key_pem: key.into(),
+                cert_path: cert_path.into(),
+                key_path: key_path.into(),
+            }
+        };
+        let config = vec![rule("h.test", "CERT", "CONFIGKEY", "/c/cert.pem", "/c/key.pem")];
+        let project = vec![
+            rule("h.test", "CERT", "PROJECTKEY", "/p/cert.pem", "/p/key.pem"),
+            rule("other.test", "CERT2", "KEEPKEY", "/p2/cert.pem", "/p2/key.pem"),
+        ];
+        let (merged, notes) = ClientCertRule::merge_config_rules(&config, &project);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].key_pem, "CONFIGKEY");
+        assert_eq!(merged[1].host_pattern, "other.test");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("h.test"), "{notes:?}");
+        assert!(notes[0].contains("/p/cert.pem"), "{notes:?}");
+        assert!(!notes[0].contains("PROJECTKEY"), "{notes:?}");
+        assert!(!notes[0].contains("CONFIGKEY"), "{notes:?}");
+        assert!(!notes[0].contains("key.pem"), "{notes:?}");
+        assert!(!notes[0].contains("KEEPKEY"), "{notes:?}");
+    }
 
     struct TempDir(std::path::PathBuf);
     impl Drop for TempDir {
