@@ -478,22 +478,54 @@ pub fn apply_repeater_options(
     true
 }
 
-/// One note per simple exclude rule that [`add_scope_options`] writes as an
-/// anchored Burp prefix although WebProbe matches it anywhere in the URL (a
-/// literal exclude that starts with `http://` or `https://`). In Burp it
-/// excludes less, so the scope there is wider: a URL that only contains the
-/// text, for example in its query string, is no longer excluded. A literal
-/// include needs no note (it includes less, the safe side), nor does a rule
-/// that was read from a Burp prefix (it means the same). Empty in advanced
-/// mode. The caller writes the notes to the event log.
-pub fn scope_export_notes(scope: &crate::net::ScopeRules) -> Vec<String> {
+/// Enabled simple excludes that have no form in Burp's simple list: a
+/// literal that is not a URL start, or a hand-written regex. When there is
+/// one, [`add_scope_options`] leaves the whole `target.scope` section out
+/// (fail closed: an importing Burp keeps its own scope rather than taking
+/// one that is missing an exclude) and [`scope_export_notes`] names each.
+fn unexportable_excludes(scope: &crate::net::ScopeRules) -> Vec<String> {
     if scope.advanced_mode() {
         return Vec::new();
     }
     scope
         .rules()
         .iter()
-        .filter(|r| !r.include && !r.is_regex && burp_prefix_of(r).is_some())
+        .filter(|r| r.enabled && !r.include && burp_prefix_of(r).is_none())
+        .map(|r| r.pattern.clone())
+        .collect()
+}
+
+/// Notes about what the scope export does, for the event log. When an
+/// enabled exclude has no Burp form the export fails closed (no scope
+/// section at all, [`unexportable_excludes`]) and each such rule is named
+/// with the reason. Otherwise, one note per enabled simple exclude rule
+/// that [`add_scope_options`] writes as an anchored Burp prefix although
+/// WebProbe matches it anywhere in the URL (a literal exclude that starts
+/// with `http://` or `https://`): in Burp it excludes less, so the scope
+/// there is wider, and a URL that only contains the text, for example in
+/// its query string, is no longer excluded. A literal include needs no note
+/// (it includes less, the safe side), nor does a rule that was read from a
+/// Burp prefix (it means the same), nor a disabled rule (inert). Empty in
+/// advanced mode. The caller writes the notes to the event log.
+pub fn scope_export_notes(scope: &crate::net::ScopeRules) -> Vec<String> {
+    let unexportable = unexportable_excludes(scope);
+    if !unexportable.is_empty() {
+        return unexportable
+            .iter()
+            .map(|p| {
+                format!(
+                    "Scope export: the exclude rule {p:?} has no form in Burp's simple list (a literal exports only as a URL-start prefix); the whole target.scope section was left out, so an importing Burp keeps its own scope"
+                )
+            })
+            .collect();
+    }
+    if scope.advanced_mode() {
+        return Vec::new();
+    }
+    scope
+        .rules()
+        .iter()
+        .filter(|r| r.enabled && !r.include && !r.is_regex && burp_prefix_of(r).is_some())
         .map(|r| {
             format!(
                 "Scope export: the exclude rule {:?} matches anywhere in a URL here but only at its start in Burp's prefix; URLs that merely contain it are not excluded in the exported scope",
@@ -513,10 +545,18 @@ pub fn scope_export_notes(scope: &crate::net::ScopeRules) -> Vec<String> {
 /// matches anywhere in the URL, or a hand-written regex, is left out. A
 /// literal exclude that is a URL start is written as a prefix, which is
 /// narrower than WebProbe's rule: [`scope_export_notes`] names each one.
+/// With an enabled exclude that has no Burp form at all, no scope section
+/// is written ([`unexportable_excludes`]).
 pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
     let Some(root) = options.as_object_mut() else {
         return;
     };
+    // Fail closed: with an enabled exclude that Burp cannot express, write
+    // no scope section at all, so an importing Burp keeps its own scope
+    // instead of one that is missing an exclude. The notes name the rule.
+    if !unexportable_excludes(scope).is_empty() {
+        return;
+    }
     let (mut include, mut exclude) = (Vec::new(), Vec::new());
     if scope.advanced_mode() {
         for r in scope.advanced_rules() {
@@ -1258,6 +1298,48 @@ mod tests {
         .unwrap();
         assert!(scope_export_notes(&read).is_empty());
         assert!(scope_export_notes(&ScopeRules::default()).is_empty());
+    }
+
+    /// #768, CEO ruling: an enabled exclude with no Burp form fails the
+    /// scope export closed (no `target.scope` section) and the notes name
+    /// it; a disabled exclude is inert and changes nothing.
+    #[test]
+    fn an_unexportable_exclude_omits_the_scope_section() {
+        use crate::net::{ScopeRule, ScopeRules};
+        let rule = |enabled: bool, include: bool, pattern: &str, is_regex: bool| ScopeRule {
+            enabled,
+            include,
+            pattern: pattern.into(),
+            is_regex,
+        };
+        // A literal that is not a URL start, and a hand-written regex.
+        for bad in [rule(true, false, "/admin", false), rule(true, false, "admin|logout", true)] {
+            let scope: ScopeRules = vec![rule(true, true, "https://a.test/", false), bad].into();
+            let mut out = json!({});
+            add_scope_options(&mut out, &scope);
+            assert!(out.pointer("/target/scope").is_none(), "{out}");
+            let notes = scope_export_notes(&scope);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("keeps its own scope"), "{notes:?}");
+        }
+        // An unexportable include does not close the export: dropping it can
+        // only include less... except with no include left at all, which is
+        // the pre-existing J3 wording. The ruling covers excludes only.
+        let inc_only: ScopeRules = vec![rule(true, true, "/admin", false)].into();
+        let mut out = json!({});
+        add_scope_options(&mut out, &inc_only);
+        assert!(out.pointer("/target/scope").is_some(), "{out}");
+        // A disabled unexportable exclude is inert: the section is written.
+        let scope: ScopeRules = vec![
+            rule(true, true, "https://a.test/", false),
+            rule(false, false, "/admin", false),
+        ]
+        .into();
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        let written = out.pointer("/target/scope").expect("section written");
+        assert_eq!(written["exclude"], json!([]), "{written}");
+        assert!(scope_export_notes(&scope).is_empty());
     }
 
     /// Input that cannot be read must not widen the scope.
