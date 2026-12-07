@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 
-use parking_lot::Mutex;
+use webprobe_support::sync::Mutex;
 
 use crate::net::Shared;
 

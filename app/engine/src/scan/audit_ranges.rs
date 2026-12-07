@@ -56,9 +56,10 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
         shared.event(
             webprobe_support::diagnostics::Level::Warn,
             "scan.audit_ranges_unmatched",
-            &format!("Extension audit task {id}: {note}"),
+            "Extension audit: no insertion point overlaps the ranges given, nothing was attacked",
             &[],
         );
+        shared.log(&format!("Extension audit task {id}: {note}"));
         update(shared, id, |p| {
             p.points = 0;
             p.note = note;
