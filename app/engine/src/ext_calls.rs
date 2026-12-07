@@ -1035,14 +1035,21 @@ mod tests {
             matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
             "variant: {id}"
         );
-        assert_eq!(project_identity("/home/u/work/acme-audit.json").1, id, "stable");
+        assert_eq!(
+            project_identity("/home/u/work/acme-audit.json").1,
+            id,
+            "stable"
+        );
         assert_ne!(
             project_identity("/home/u/other/acme-audit.json").1,
             id,
             "path decides the id"
         );
         assert_eq!(project_identity("").0, "WebProbe project");
-        assert_eq!(project_identity("/tmp/webprobe-temporary-12-34.json").0, "WebProbe project");
+        assert_eq!(
+            project_identity("/tmp/webprobe-temporary-12-34.json").0,
+            "WebProbe project"
+        );
     }
 
     #[test]
