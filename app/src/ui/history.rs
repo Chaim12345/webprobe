@@ -302,14 +302,18 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
     match cmd {
         "scope" => {
             let mut scope = app.shared.scope.lock();
+            let before = scope.cache_key();
             let mut added = std::collections::BTreeSet::new();
             for e in entries {
                 if added.insert((e.https, e.host.clone(), e.port)) {
                     scope.add_origin(e.https, &e.host, e.port);
                 }
             }
+            // Hosts already in scope add no rule: extensions hear only a
+            // real change.
+            let changed = scope.cache_key() != before;
             drop(scope);
-            if !added.is_empty() {
+            if changed {
                 webprobe_core::ext_host::scope_changed(&app.shared);
             }
             feedback::toast(

@@ -71,8 +71,9 @@ pub fn with_host<R>(shared: &crate::net::Shared, f: impl FnOnce(&mut ExtensionHo
 /// "Add to scope" / "Remove from scope" menu items): tell every running
 /// extension's scope change handlers. Call it with no scope lock held.
 pub fn scope_changed(shared: &crate::net::Shared) {
-    let hooks = with_host(shared, |h| h.active());
-    for h in hooks {
+    // Not `with_host`: that installs an empty host when none exists, and
+    // the scanner's budgeted transport then reads the host as present.
+    for h in active_hooks(shared) {
         h.scope_changed();
     }
 }
@@ -2770,10 +2771,23 @@ mod tests {
                 self.0.fetch_add(1, Ordering::SeqCst);
             }
         }
-        let shared = crate::net::Shared::new();
+        let shared = crate::net::Shared::in_memory();
         let on = Arc::new(AtomicUsize::new(0));
         let off = Arc::new(AtomicUsize::new(0));
+        // No host yet: the call reaches nobody and installs none.
+        super::scope_changed(&shared);
+        assert!(
+            shared
+                .ext_hooks
+                .lock()
+                .as_any_mut()
+                .downcast_mut::<ExtensionHost>()
+                .is_none(),
+            "a scope change does not install an extension host"
+        );
         with_host(&shared, |h| {
+            h.extensions
+                .push(LoadedExtension::new(Counting(on.clone())));
             h.extensions
                 .push(LoadedExtension::new(Counting(on.clone())));
             let mut disabled = LoadedExtension::new(Counting(off.clone()));
@@ -2783,7 +2797,8 @@ mod tests {
         super::scope_changed(&shared);
         assert_eq!(
             (on.load(Ordering::SeqCst), off.load(Ordering::SeqCst)),
-            (1, 0)
+            (2, 0),
+            "each enabled extension once, the disabled one never"
         );
     }
 
