@@ -696,9 +696,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                     }
                                     _ if !task_urls.is_empty() => {
                                         let key = format!("{}{}", history_host(e), e.path);
-                                        task_urls
-                                            .iter()
-                                            .any(|u| key.starts_with(u.trim_end_matches('/')))
+                                        task_urls.iter().any(|u| seed_matches(&key, u))
                                     }
                                     _ => e.audited,
                                 })
@@ -1042,6 +1040,17 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
 
 /// Dashboard > New scan: fetch each URL once and run the active audit on it,
 /// one after the other (Burp: "Audit" scan type over the listed URLs).
+/// Whether `key` (a history row's `scheme://host[:port]` plus path) lies
+/// under the crawl seed `seed`: equal, or the next character starts a new
+/// path part (`/`), the query (`?`) or the fragment (`#`). A bare prefix
+/// would let the seed `https://host/app` also match `/apple`, and
+/// `https://host` match `https://hostile`. A trailing slash on the seed is
+/// ignored.
+fn seed_matches(key: &str, seed: &str) -> bool {
+    key.strip_prefix(seed.trim_end_matches('/'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+}
+
 pub(crate) fn start_url_scan(app: &mut App, urls: Vec<String>) {
     let audit_only = app.dash.new_scan_type == 1;
     let name = format!(
@@ -1566,5 +1575,58 @@ mod site_selection_tests {
             "/crawled"
         );
         assert!(find_site_entry(&entries, &flags, (true, 2)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod crawl_seed_match_tests {
+    use super::seed_matches;
+
+    /// #590: the seed `/app` covers `/app`, `/app/x` and `/app?q`, not `/apple`.
+    #[test]
+    fn seed_match_respects_path_boundaries() {
+        let seed = "https://host/app";
+        for key in [
+            "https://host/app",
+            "https://host/app/x",
+            "https://host/app?q=1",
+            "https://host/app#frag",
+        ] {
+            assert!(seed_matches(key, seed), "{key} is under {seed}");
+        }
+        for key in [
+            "https://host/apple",
+            "https://host/application/x",
+            "https://host/ap",
+            "https://other/app",
+        ] {
+            assert!(!seed_matches(key, seed), "{key} is not under {seed}");
+        }
+    }
+
+    /// #590: a trailing slash on the seed is trimmed and the root seed still
+    /// matches every path on its host, but not a longer host name.
+    #[test]
+    fn seed_match_handles_trailing_slash_and_root_seeds() {
+        assert!(seed_matches("https://host/app", "https://host/app/"));
+        assert!(seed_matches("https://host/app/x", "https://host/app/"));
+        assert!(!seed_matches("https://host/apple", "https://host/app/"));
+        assert!(seed_matches("https://host/", "https://host/"));
+        assert!(seed_matches("https://host/a/b?x=1", "https://host/"));
+        assert!(!seed_matches("https://hostile/x", "https://host/"));
+    }
+
+    /// #590: a non-default port is part of the host key and keeps matching.
+    #[test]
+    fn seed_match_keeps_port_forms_working() {
+        let seed = "http://host:8080/app";
+        assert!(seed_matches("http://host:8080/app", seed));
+        assert!(seed_matches("http://host:8080/app/x", seed));
+        assert!(!seed_matches("http://host:8080/apple", seed));
+        assert!(!seed_matches("http://host:80801/app", "http://host:8080"));
+        assert!(
+            !seed_matches("http://host/app", seed),
+            "another port is another origin"
+        );
     }
 }
