@@ -242,20 +242,35 @@ pub fn add_streaming_options(
 
 /// Apply `http.streaming_responses` (top level, or under `project_options`
 /// as the settings' own names put it). Only the keys present change; a key
-/// of the wrong type is reported in `notes` and left alone.
+/// of the wrong type, a key WebProbe does not model and a section that is
+/// not an object are reported in `notes` and left alone. True when the
+/// tree carries the section as an object.
 pub fn apply_streaming_options(
     json: &Value,
     streaming: &mut webprobe_support::streaming::StreamSettings,
     notes: &mut Vec<String>,
-) {
-    let section = json
+) -> bool {
+    let Some(value) = json
         .get("http")
         .or_else(|| json.get("project_options").and_then(|p| p.get("http")))
         .and_then(|h| h.get("streaming_responses"))
-        .and_then(Value::as_object);
-    let Some(section) = section else {
-        return;
+    else {
+        return false;
     };
+    let Some(section) = value.as_object() else {
+        notes.push("streaming_responses is not an object; ignored".to_string());
+        return false;
+    };
+    for key in section.keys() {
+        if !matches!(
+            key.as_str(),
+            "urls" | "use_text_event_stream_header" | "store" | "strip_chunked_encoding_metadata"
+        ) {
+            notes.push(format!(
+                "unsupported setting `streaming_responses.{key}` ignored"
+            ));
+        }
+    }
     if let Some(urls) = section.get("urls") {
         match urls.as_array().map(|a| {
             a.iter()
@@ -284,6 +299,7 @@ pub fn apply_streaming_options(
             )),
         }
     }
+    true
 }
 
 /// `target.scope` in Burp's key names, added to an exported options tree:

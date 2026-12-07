@@ -1132,10 +1132,20 @@ pub fn dispatch(
                 notes.push("proxy listener settings are not changed by an extension".to_string());
             }
             crate::scan_config::apply_http_options(shared, &http);
-            {
+            let streaming_line = {
                 let mut streaming = shared.streaming.lock();
-                crate::burp_config::apply_streaming_options(&tree, &mut streaming, &mut notes);
-            }
+                if crate::burp_config::apply_streaming_options(&tree, &mut streaming, &mut notes) {
+                    format!(
+                        ", streaming responses: {} URL prefix(es), event-stream header {}, store {}, strip chunked metadata {}",
+                        streaming.urls.len(),
+                        if streaming.event_stream { "on" } else { "off" },
+                        if streaming.store { "on" } else { "off" },
+                        if streaming.strip_chunked { "on" } else { "off" },
+                    )
+                } else {
+                    String::new()
+                }
+            };
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
                 *shared.scope.lock() = scope;
                 shared.wake();
@@ -1147,7 +1157,7 @@ pub fn dispatch(
                 crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
-            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
         // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
@@ -1999,12 +2009,17 @@ mod tests {
             .unwrap();
         assert!(!shared.streaming.lock().event_stream);
         // A wrong type is left alone and reported.
-        import(r#"{"http":{"streaming_responses":{"store":"yes","urls":[1]}}}"#).unwrap();
+        import(r#"{"http":{"streaming_responses":{"store":"yes","urls":[1],"made_up":1}}}"#)
+            .unwrap();
+        import(r#"{"http":{"streaming_responses":[]}}"#).unwrap();
         assert!(!shared.streaming.lock().store);
         assert_eq!(shared.streaming.lock().urls.len(), 1);
         let log = shared.events.lock().join("\n");
         assert!(
             log.contains("streaming_responses.store is not true or false")
+                && log.contains("unsupported setting `streaming_responses.made_up` ignored")
+                && log.contains("streaming_responses is not an object; ignored")
+                && log.contains("streaming responses: 1 URL prefix(es), event-stream header on, store off, strip chunked metadata on")
                 && log.contains("streaming_responses.urls is not a list of strings"),
             "{log}"
         );
