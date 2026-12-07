@@ -1138,6 +1138,17 @@ pub fn crawl_and_audit_collecting(
     // start URLs lead to is audited once (#763).
     let mut audited = std::collections::BTreeSet::new();
     for url in start_urls {
+        // A start URL that an earlier one's crawl already brought has been
+        // crawled from and audited: it is not fetched and crawled again.
+        if seed_location(url).is_some_and(|key| audited.contains(&key)) {
+            shared.event(
+                Level::Info,
+                "crawl.seed.skipped",
+                "Start URL already crawled and audited in this run",
+                &[],
+            );
+            continue;
+        }
         let mut items = if audit_only {
             crate::crawl::crawl_single(shared, url)
         } else {
@@ -1280,6 +1291,38 @@ fn first_seen_items(
         .collect()
 }
 
+/// The location of a start URL as [`first_seen_items`] writes the location
+/// of a GET item, or None for something that is not an http(s) URL.
+fn seed_location(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let rest = rest.split('#').next().unwrap_or_default();
+    let cut = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(cut);
+    let authority = authority.rsplit('@').next().unwrap_or_default();
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && !p.contains(']') => (h, p.parse().ok()?),
+        _ => (authority, default_port),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let path = match path {
+        "" => "/".to_string(),
+        p if p.starts_with('?') => format!("/{p}"),
+        p => p.to_string(),
+    };
+    Some(format!(
+        "GET {scheme}://{host}:{port}{}",
+        crate::crawl::location_key(&path)
+    ))
+}
+
 /// Passive checks, then the active audit, of each crawled item in turn.
 /// False when the scan was stopped before the last item.
 fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) -> bool {
@@ -1375,6 +1418,44 @@ mod g11_tests {
 
     /// #763: an item that an earlier start URL already brought is not
     /// audited again; a different method, origin or parameter set is new.
+    /// A start URL is known when an earlier crawl brought it as a GET item:
+    /// the two keys must be the same text.
+    #[test]
+    fn a_start_url_has_the_location_key_of_its_get_item() {
+        let mut seen = std::collections::BTreeSet::new();
+        first_seen_items(
+            &mut seen,
+            vec![HistEntry {
+                method: "GET".into(),
+                https: false,
+                host: "a.test".into(),
+                port: 8080,
+                path: "/search?q=one&page=1".into(),
+                ..Default::default()
+            }],
+        );
+        let known = |url: &str| seed_location(url).is_some_and(|k| seen.contains(&k));
+        assert!(known("http://a.test:8080/search?page=9&q=two#top"));
+        assert!(
+            !known("http://a.test:8080/search?q=two"),
+            "other parameters"
+        );
+        assert!(
+            !known("https://a.test:8080/search?q=1&page=1"),
+            "other scheme"
+        );
+        assert!(!known("http://a.test/search?q=1&page=1"), "other port");
+        assert_eq!(
+            seed_location("http://b.test").as_deref(),
+            Some("GET http://b.test:80/")
+        );
+        assert_eq!(
+            seed_location("https://b.test?x=1").as_deref(),
+            Some("GET https://b.test:443/?x")
+        );
+        assert!(seed_location("ftp://b.test/").is_none() && seed_location("b.test/").is_none());
+    }
+
     #[test]
     fn items_are_audited_once_per_run_by_location() {
         let item = |method: &str, https: bool, host: &str, path: &str| HistEntry {
