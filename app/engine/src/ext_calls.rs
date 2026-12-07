@@ -57,6 +57,17 @@ pub enum PayloadError {
         position: usize,
         source_position: usize,
     },
+    /// A processor on a recursive-grep set did not return exactly one
+    /// payload for the one it was given (a skip or an addition); the walk
+    /// has no next payload to fall back on, so the attack stops.
+    #[error(
+        "The payload processor {name} on position {position} returned {got} payloads for one recursive-grep payload; a recursive payload cannot be skipped or multiplied, so the attack stopped"
+    )]
+    RecursiveProcessorCount {
+        name: String,
+        position: usize,
+        got: usize,
+    },
     /// The extension's own failure (its text).
     #[error("{0}")]
     Extension(String),
@@ -129,7 +140,7 @@ pub fn apply_extension_generators(
     specs: &mut [webprobe_intruder::intruder::SetSpec],
 ) -> Result<(), PayloadError> {
     use webprobe_intruder::intruder::{AttackType, PayloadSource, SetSpec};
-    let bases = template.position_values();
+    let bases = template.position_values().to_vec();
     if bases.len() < 2 || kind == AttackType::BatteringRam {
         return Ok(());
     }
@@ -172,12 +183,66 @@ pub fn apply_extension_generators(
     Ok(())
 }
 
+/// The payload processor chosen for a recursive-grep set, to be called once
+/// per probe while the attack runs (the payload is made from the previous
+/// response, so it cannot be processed in a batch before the attack, as a
+/// list is). `None` when no processor is chosen for it. The processor sees
+/// each payload with the base value of the position it is placed in, as for
+/// a list. A call that does not return exactly one payload is a
+/// [`PayloadError::RecursiveProcessorCount`].
+pub fn recursive_processor(
+    shared: &Shared,
+    template: &webprobe_intruder::intruder::Template,
+    specs: &[webprobe_intruder::intruder::SetSpec],
+    processors: &[String],
+) -> Result<Option<crate::intruder_run::RecursiveProcessor>, PayloadError> {
+    use webprobe_intruder::intruder::SetSpec;
+    let Some((index, name)) = specs.iter().enumerate().find_map(|(i, spec)| {
+        let name = processors.get(i).filter(|n| !n.is_empty())?;
+        matches!(spec, SetSpec::Recursive { .. }).then(|| (i, name.clone()))
+    }) else {
+        return Ok(None);
+    };
+    let ext = crate::ext_host::active_hooks(shared)
+        .into_iter()
+        .find(|e| {
+            e.ui()
+                .is_some_and(|u| u.processors.iter().any(|p| p == &name))
+        })
+        .ok_or_else(|| PayloadError::NoProcessor(name.clone()))?;
+    let bases = template.position_values().to_vec();
+    Ok(Some(std::sync::Arc::new(move |payload, at| {
+        let done = ext
+            .process_payloads(
+                &name,
+                &[payload.to_string()],
+                bases.get(at).map_or("", String::as_str),
+            )
+            .map_err(|e| {
+                webprobe_intruder::intruder::PayloadProcessError(
+                    PayloadError::Extension(e).to_string(),
+                )
+            })?;
+        match <[String; 1]>::try_from(done) {
+            Ok([one]) => Ok(one),
+            Err(done) => Err(webprobe_intruder::intruder::PayloadProcessError(
+                PayloadError::RecursiveProcessorCount {
+                    name: name.clone(),
+                    position: index + 1,
+                    got: done.len(),
+                }
+                .to_string(),
+            )),
+        }
+    })))
+}
+
 /// Run each payload set through the extension payload processor chosen
 /// for it (`processors[i]` for set i, "" = none), as Burp's "Invoke Burp
 /// extension" processing rule: the processor sees each payload with the
 /// base value of its position and may change or skip it. Copy-other and
-/// recursive-grep sets are made while the attack runs and are not
-/// processed.
+/// recursive-grep sets are made while the attack runs, so they are not
+/// processed here; [`recursive_processor`] runs their processor per probe.
 pub fn apply_extension_processors(
     shared: &Shared,
     template: &webprobe_intruder::intruder::Template,
@@ -189,7 +254,7 @@ pub fn apply_extension_processors(
         return Ok(());
     }
     let exts = crate::ext_host::active_hooks(shared);
-    let bases = template.position_values();
+    let bases = template.position_values().to_vec();
     for (spec, name) in specs.iter_mut().zip(processors) {
         if name.is_empty() {
             continue;
