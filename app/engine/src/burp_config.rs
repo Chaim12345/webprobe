@@ -189,6 +189,71 @@ impl Default for HttpOptions {
     }
 }
 
+/// Burp's `repeater.follow_redirections` values. Only `"never"` is
+/// confirmed from a live export (qa/burp-comparison-2026-12-07); the
+/// others are exported in snake_case and imported under the common
+/// spellings, since which strings Burp reads back is unconfirmed (#805).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepeaterFollow {
+    #[default]
+    Never,
+    OnSite,
+    InScope,
+    Always,
+}
+
+impl RepeaterFollow {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::OnSite => "on_site",
+            Self::InScope => "in_scope",
+            Self::Always => "always",
+        }
+    }
+
+    pub fn from_burp_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "never" => Some(Self::Never),
+            "on_site" | "onsite" | "on-site" => Some(Self::OnSite),
+            "in_scope" | "inscope" | "in-scope" => Some(Self::InScope),
+            "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+}
+
+/// Burp's project options `repeater` section, modelled as a snapshot the
+/// desktop UI fills from its Repeater state (the state itself lives in the
+/// app crate, which this crate cannot reach; #805). Only the keys WebProbe
+/// acts on are modelled — Burp's `enable_http1_keep_alive`,
+/// `enable_http2_connection_reuse`, `streaming_response_timeout_millis`,
+/// `unpack_gzip_deflate` and `update_content_length` have no counterpart
+/// here and are noted as unsupported on import. Defaults match a live
+/// Burp export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepeaterOptions {
+    pub allow_http2_alpn_override: bool,
+    pub enforce_protocol_in_redirections: bool,
+    pub follow_redirections: RepeaterFollow,
+    pub normalize_line_endings: bool,
+    pub process_cookies_in_redirections: bool,
+    pub strip_connection_header_over_http2: bool,
+}
+
+impl Default for RepeaterOptions {
+    fn default() -> Self {
+        Self {
+            allow_http2_alpn_override: false,
+            enforce_protocol_in_redirections: false,
+            follow_redirections: RepeaterFollow::Never,
+            normalize_line_endings: true,
+            process_cookies_in_redirections: false,
+            strip_connection_header_over_http2: true,
+        }
+    }
+}
+
 /// Project options JSON, Burp's `proxy.request_listeners` and
 /// `http.http2.enable_http2` shapes. WebProbe has one listener, so it is
 /// the single array entry.
@@ -297,6 +362,117 @@ pub fn apply_streaming_options(
             Some(_) => notes.push(format!(
                 "streaming_responses.{key} is not true or false; ignored"
             )),
+        }
+    }
+    true
+}
+
+/// The top-level `repeater` section of an exported options tree, in the
+/// key names and shapes of a live Burp export (#805).
+pub fn add_repeater_options(options: &mut Value, repeater: &RepeaterOptions) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    root.insert(
+        "repeater".to_string(),
+        obj(vec![
+            (
+                "allow_http2_alpn_override",
+                Value::Bool(repeater.allow_http2_alpn_override),
+            ),
+            (
+                "enforce_protocol_in_redirections",
+                Value::Bool(repeater.enforce_protocol_in_redirections),
+            ),
+            (
+                "follow_redirections",
+                Value::String(repeater.follow_redirections.as_str().to_string()),
+            ),
+            (
+                "normalize_line_endings",
+                Value::Bool(repeater.normalize_line_endings),
+            ),
+            (
+                "process_cookies_in_redirections",
+                Value::Bool(repeater.process_cookies_in_redirections),
+            ),
+            (
+                "strip_connection_header_over_http2",
+                Value::Bool(repeater.strip_connection_header_over_http2),
+            ),
+        ]),
+    );
+}
+
+/// Apply the `repeater` section (top level, as Burp exports it, or under
+/// `project_options`). Only the keys present change; a key of the wrong
+/// type, an unrecognised follow value, a key WebProbe does not model and
+/// a section that is not an object are reported in `notes` and left
+/// alone. True when the tree carries the section as an object.
+pub fn apply_repeater_options(
+    json: &Value,
+    repeater: &mut RepeaterOptions,
+    notes: &mut Vec<String>,
+) -> bool {
+    let Some(value) = json
+        .get("repeater")
+        .or_else(|| json.get("project_options").and_then(|p| p.get("repeater")))
+    else {
+        return false;
+    };
+    let Some(section) = value.as_object() else {
+        notes.push("repeater is not an object; ignored".to_string());
+        return false;
+    };
+    for key in section.keys() {
+        if !matches!(
+            key.as_str(),
+            "allow_http2_alpn_override"
+                | "enforce_protocol_in_redirections"
+                | "follow_redirections"
+                | "normalize_line_endings"
+                | "process_cookies_in_redirections"
+                | "strip_connection_header_over_http2"
+        ) {
+            notes.push(format!("unsupported setting `repeater.{key}` ignored"));
+        }
+    }
+    match section.get("follow_redirections") {
+        None => {}
+        Some(Value::String(s)) => match RepeaterFollow::from_burp_str(s) {
+            Some(follow) => repeater.follow_redirections = follow,
+            None => notes.push(format!(
+                "repeater.follow_redirections value \"{s}\" not understood; ignored"
+            )),
+        },
+        Some(_) => notes.push("repeater.follow_redirections is not a string; ignored".to_string()),
+    }
+    for (key, slot) in [
+        (
+            "allow_http2_alpn_override",
+            &mut repeater.allow_http2_alpn_override,
+        ),
+        (
+            "enforce_protocol_in_redirections",
+            &mut repeater.enforce_protocol_in_redirections,
+        ),
+        (
+            "normalize_line_endings",
+            &mut repeater.normalize_line_endings,
+        ),
+        (
+            "process_cookies_in_redirections",
+            &mut repeater.process_cookies_in_redirections,
+        ),
+        (
+            "strip_connection_header_over_http2",
+            &mut repeater.strip_connection_header_over_http2,
+        ),
+    ] {
+        match section.get(key) {
+            None => {}
+            Some(Value::Bool(b)) => *slot = *b,
+            Some(_) => notes.push(format!("repeater.{key} is not true or false; ignored")),
         }
     }
     true
@@ -1244,5 +1420,127 @@ mod keep_alive_setting_tests {
         );
         assert!(nested.keep_alive && !nested.http2_enabled);
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn repeater_options_round_trip_through_the_export_shape() {
+        // #805: every modelled key survives export -> import, and the
+        // exported tree matches Burp's top-level `repeater` section.
+        let want = RepeaterOptions {
+            allow_http2_alpn_override: true,
+            enforce_protocol_in_redirections: true,
+            follow_redirections: RepeaterFollow::OnSite,
+            normalize_line_endings: false,
+            process_cookies_in_redirections: true,
+            strip_connection_header_over_http2: false,
+        };
+        let mut tree = json!({});
+        add_repeater_options(&mut tree, &want);
+        assert_eq!(tree["repeater"]["follow_redirections"], "on_site");
+        assert_eq!(tree["repeater"]["normalize_line_endings"], false);
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert_eq!(got, want);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn repeater_options_apply_a_live_burp_section() {
+        // The section exactly as a live Burp export carries it
+        // (qa/burp-comparison-2026-12-07), unmodelled keys included:
+        // modelled keys apply, the rest are noted, nothing else moves.
+        let tree = json!({
+            "repeater": {
+                "allow_http2_alpn_override": true,
+                "enable_http1_keep_alive": true,
+                "enable_http2_connection_reuse": false,
+                "enforce_protocol_in_redirections": true,
+                "follow_redirections": "always",
+                "normalize_line_endings": false,
+                "process_cookies_in_redirections": true,
+                "streaming_response_timeout_millis": 1234,
+                "strip_connection_header_over_http2": false,
+                "unpack_gzip_deflate": false,
+                "update_content_length": false
+            }
+        });
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert_eq!(
+            got,
+            RepeaterOptions {
+                allow_http2_alpn_override: true,
+                enforce_protocol_in_redirections: true,
+                follow_redirections: RepeaterFollow::Always,
+                normalize_line_endings: false,
+                process_cookies_in_redirections: true,
+                strip_connection_header_over_http2: false,
+            }
+        );
+        for key in [
+            "enable_http1_keep_alive",
+            "enable_http2_connection_reuse",
+            "streaming_response_timeout_millis",
+            "unpack_gzip_deflate",
+            "update_content_length",
+        ] {
+            assert!(
+                notes.iter().any(|n| n.contains(&format!("repeater.{key}"))),
+                "missing unsupported note for {key}: {notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeater_follow_spellings_bad_values_and_locations() {
+        for (spelling, want) in [
+            ("never", RepeaterFollow::Never),
+            ("on_site", RepeaterFollow::OnSite),
+            ("onsite", RepeaterFollow::OnSite),
+            ("in-scope", RepeaterFollow::InScope),
+            ("always", RepeaterFollow::Always),
+        ] {
+            let tree = json!({"repeater": {"follow_redirections": spelling}});
+            let mut got = RepeaterOptions::default();
+            let mut notes = Vec::new();
+            assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+            assert_eq!(got.follow_redirections, want, "{spelling}");
+            assert!(notes.is_empty(), "{spelling}: {notes:?}");
+        }
+        // The same section under `project_options` is read too.
+        let tree = json!({"project_options": {"repeater": {
+            "process_cookies_in_redirections": true
+        }}});
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert!(got.process_cookies_in_redirections && notes.is_empty());
+
+        // Unknown follow value, wrong-typed bool and a non-object section
+        // are noted and leave the options alone.
+        let tree = json!({"repeater": {
+            "follow_redirections": "sometimes",
+            "normalize_line_endings": "yes"
+        }});
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert_eq!(got, RepeaterOptions::default());
+        assert_eq!(notes.len(), 2, "{notes:?}");
+
+        let mut notes = Vec::new();
+        assert!(!apply_repeater_options(
+            &json!({"repeater": "nope"}),
+            &mut got,
+            &mut notes
+        ));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(!apply_repeater_options(
+            &json!({"http": {}}),
+            &mut got,
+            &mut notes
+        ));
     }
 }

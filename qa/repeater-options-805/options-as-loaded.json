@@ -1,0 +1,35 @@
+{
+  "http": {
+    "http1": {
+      "enable_keep_alive": false
+    },
+    "http2": {
+      "enable_http2": true
+    }
+  },
+  "proxy": {
+    "request_listeners": [
+      {
+        "certificate_mode": "per_host",
+        "listen_mode": "loopback_only",
+        "listener_port": 18080,
+        "running": true
+      }
+    ]
+  },
+  "repeater": {
+    "allow_http2_alpn_override": false,
+    "enforce_protocol_in_redirections": false,
+    "follow_redirections": "always",
+    "normalize_line_endings": false,
+    "process_cookies_in_redirections": true,
+    "strip_connection_header_over_http2": true
+  },
+  "target": {
+    "scope": {
+      "advanced_mode": false,
+      "exclude": [],
+      "include": []
+    }
+  }
+}
