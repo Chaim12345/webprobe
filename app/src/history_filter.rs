@@ -299,6 +299,21 @@ impl HistoryFilter {
         self.compile(shared).matches(entry)
     }
 
+    /// Widths of the filter strip and the search box for a bar `avail`
+    /// wide. The switch, its label and the result count keep a fixed share
+    /// ([`Self::BAR_FIXED`]); the search box narrows first (240 down to 80),
+    /// then the strip (down to 120), so the count stays inside the bar down
+    /// to 480 px.
+    pub fn bar_widths(avail: f32) -> (f32, f32) {
+        let search = (avail - 200.0 - Self::BAR_FIXED).clamp(80.0, 240.0);
+        let strip = (avail - Self::BAR_FIXED - search).max(120.0);
+        (strip, search)
+    }
+
+    /// Room for the gaps, the "Filter on" switch with its label and the
+    /// result count ("12345 of 12345 shown").
+    pub const BAR_FIXED: f32 = 280.0;
+
     /// The count shown beside the filter bar.
     pub fn count_label(shown: usize, total: usize) -> String {
         if shown == total {
@@ -403,9 +418,7 @@ impl HistoryFilter {
         }
         ui.horizontal(|ui| {
             ui.set_height(24.0);
-            // Room for the search box, the switch and the result count.
-            let right_w = 520.0;
-            let w = (ui.available_width() - right_w).max(200.0);
+            let (w, search_w) = Self::bar_widths(ui.available_width());
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::click());
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Filter settings")
@@ -434,7 +447,7 @@ impl HistoryFilter {
             ui.add_space(10.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.text)
-                    .desired_width(240.0)
+                    .desired_width(search_w)
                     .hint_text("Search"),
             );
             ui.add_space(8.0);
@@ -666,6 +679,22 @@ pub fn toggle(on: &mut bool) -> impl egui::Widget + '_ {
 
 #[cfg(test)]
 mod tests {
+    /// #700: the count stays inside the bar at narrow widths.
+    #[test]
+    fn the_filter_bar_fits_its_width() {
+        use super::HistoryFilter;
+        for avail in [480.0_f32, 600.0, 900.0, 1600.0] {
+            let (strip, search) = HistoryFilter::bar_widths(avail);
+            assert!(
+                strip + search + HistoryFilter::BAR_FIXED <= avail + 0.5,
+                "{avail}: {strip} + {search}"
+            );
+            assert!(strip >= 120.0 && (80.0..=240.0).contains(&search));
+        }
+        assert_eq!(HistoryFilter::bar_widths(600.0), (200.0, 120.0));
+        assert_eq!(HistoryFilter::bar_widths(900.0), (380.0, 240.0));
+    }
+
     #[test]
     fn the_count_and_the_empty_state_say_what_is_shown() {
         use super::{EmptyState, HistoryFilter};
