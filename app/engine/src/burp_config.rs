@@ -369,12 +369,17 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
         }
     };
     let (mut simple, mut advanced) = (Vec::new(), Vec::new());
+    // Includes the file listed that could not be read, and includes kept:
+    // with the first and not the second, the scope would be "no includes",
+    // which means everything, so it is left as it was instead.
+    let (mut unread_includes, mut kept_includes) = (false, false);
     for (list, include) in [("include", true), ("exclude", false)] {
         let Some(entries) = scope.get(list) else {
             continue;
         };
         let Some(entries) = entries.as_array() else {
             notes.push(format!("target.scope.{list} is not a list; ignored"));
+            unread_includes |= include;
             continue;
         };
         for (i, entry) in entries.iter().enumerate() {
@@ -382,6 +387,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
                 notes.push(format!(
                     "target.scope.{list}[{i}] is not an object; ignored"
                 ));
+                unread_includes |= include;
                 continue;
             };
             let enabled = get_bool(entry, "enabled").unwrap_or(true);
@@ -395,6 +401,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
                     notes.push(format!(
                         "target.scope.{list}[{i}] has a field that is not text; ignored"
                     ));
+                    unread_includes |= include;
                     continue;
                 }
                 let text = |key: &str| get_str(entry, key).unwrap_or_default();
@@ -414,10 +421,12 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
                     port: text("port"),
                     file: text("file"),
                 });
+                kept_includes |= include;
                 continue;
             }
             let Some(prefix) = get_str(entry, "prefix").filter(|p| !p.trim().is_empty()) else {
                 notes.push(format!("target.scope.{list}[{i}] has no prefix; ignored"));
+                unread_includes |= include;
                 continue;
             };
             let subdomains = get_bool(entry, "include_subdomains").unwrap_or(false);
@@ -427,7 +436,12 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
                 pattern: prefix_pattern(&prefix, subdomains),
                 is_regex: true,
             });
+            kept_includes |= include;
         }
+    }
+    if unread_includes && !kept_includes {
+        notes.push("target.scope lists includes and none could be read; the scope is ignored".to_string());
+        return None;
     }
     let scope = ScopeRules::with_advanced(simple, advanced, advanced_mode);
     if !scope.has_includes() {
@@ -875,6 +889,24 @@ mod tests {
         }}});
         let wide = scope_from_options(&wide, &mut Vec::new()).unwrap();
         assert!(wide.in_scope("https://y/") && !wide.in_scope("https://x/"));
+        // J1b: includes were listed and none could be read: the section is
+        // ignored (the scope stays as it was), never "no includes".
+        for bad in [
+            json!({"advanced_mode": true, "include": [{"enabled": true, "host": 7}]}),
+            json!({"advanced_mode": false, "include": [{"enabled": true}]}),
+            json!({"include": [7]}),
+            json!({"include": "x"}),
+        ] {
+            let mut notes = Vec::new();
+            let got = scope_from_options(&json!({"target": {"scope": bad}}), &mut notes);
+            assert!(got.is_none(), "{bad}");
+            assert!(notes.iter().any(|n| n.contains("none could be read")), "{notes:?}");
+        }
+        // One readable include next to an unreadable one is kept.
+        let mixed = json!({"target": {"scope": {"advanced_mode": true, "include": [
+            {"enabled": true, "host": 7}, {"enabled": true, "host": "^a\\.test$"}]}}});
+        let mixed = scope_from_options(&mixed, &mut Vec::new()).unwrap();
+        assert!(mixed.in_scope("https://a.test/") && !mixed.in_scope("https://other.test/"));
         assert!(!wide.in_scope("http://x/"));
         assert_eq!(notes.len(), 2, "{notes:?}");
         // What is written reads back as the same rules.
