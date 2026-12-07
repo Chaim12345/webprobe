@@ -71,8 +71,9 @@ pub fn with_host<R>(shared: &crate::net::Shared, f: impl FnOnce(&mut ExtensionHo
 /// "Add to scope" / "Remove from scope" menu items): tell every running
 /// extension's scope change handlers. Call it with no scope lock held.
 pub fn scope_changed(shared: &crate::net::Shared) {
-    let hooks = with_host(shared, |h| h.active());
-    for h in hooks {
+    // Not `with_host`: that installs an empty host when none exists, and
+    // the scanner's budgeted transport then reads the host as present.
+    for h in active_hooks(shared) {
         h.scope_changed();
     }
 }
@@ -2759,6 +2760,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #777: a slow scope change handler does not hold up the extension's
+    /// hotkeys (another lane), and a burst of scope changes that arrives
+    /// while it runs is delivered as one more call, not one each.
+    #[test]
+    fn montoya_slow_scope_handler_neither_blocks_the_ui_lane_nor_queues_a_burst() {
+        let Some(dir) = stage_extension("SlowScopeExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("slow scope extension loads");
+        let keys = eventually(|| {
+            let keys = sc.ui().map(|u| u.hotkeys).unwrap_or_default();
+            (keys.len() == 1).then_some(keys)
+        });
+        let logged = |want: &str| sc.errors().iter().any(|l| l.contains(want));
+        // The first call starts and then sleeps for two seconds.
+        sc.scope_changed();
+        eventually(|| logged("scope start 1").then_some(()));
+        // While it sleeps: a burst of changes, and a hotkey on the UI lane.
+        for _ in 0..9 {
+            sc.scope_changed();
+        }
+        let row = MenuContext {
+            tool: "Proxy".into(),
+            invocation: "PROXY_HISTORY".into(),
+            messages: vec![MenuMessage {
+                request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
+                response: None,
+                service: HttpService::new("qa.test", 80, false),
+            }],
+            editor: None,
+        };
+        let started = std::time::Instant::now();
+        assert!(sc.invoke_hotkey(&keys[0].id, &row).ok, "{:#?}", sc.errors());
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1500),
+            "the hotkey waited for the scope handler: {:?}",
+            started.elapsed()
+        );
+        eventually(|| logged("hotkey ran").then_some(()));
+        assert!(
+            !logged("scope end 1"),
+            "the hotkey ran while the handler slept"
+        );
+        // The nine changes made one more call; nothing else follows.
+        eventually(|| logged("scope end 2").then_some(()));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!logged("scope start 3"), "{:#?}", sc.errors());
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The host-level call reaches every enabled extension and none that is
     /// switched off.
     #[test]
@@ -2773,10 +2830,23 @@ mod tests {
                 self.0.fetch_add(1, Ordering::SeqCst);
             }
         }
-        let shared = crate::net::Shared::new();
+        let shared = crate::net::Shared::in_memory();
         let on = Arc::new(AtomicUsize::new(0));
         let off = Arc::new(AtomicUsize::new(0));
+        // No host yet: the call reaches nobody and installs none.
+        super::scope_changed(&shared);
+        assert!(
+            shared
+                .ext_hooks
+                .lock()
+                .as_any_mut()
+                .downcast_mut::<ExtensionHost>()
+                .is_none(),
+            "a scope change does not install an extension host"
+        );
         with_host(&shared, |h| {
+            h.extensions
+                .push(LoadedExtension::new(Counting(on.clone())));
             h.extensions
                 .push(LoadedExtension::new(Counting(on.clone())));
             let mut disabled = LoadedExtension::new(Counting(off.clone()));
@@ -2786,7 +2856,8 @@ mod tests {
         super::scope_changed(&shared);
         assert_eq!(
             (on.load(Ordering::SeqCst), off.load(Ordering::SeqCst)),
-            (1, 0)
+            (2, 0),
+            "each enabled extension once, the disabled one never"
         );
     }
 

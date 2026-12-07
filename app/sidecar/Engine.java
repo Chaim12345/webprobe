@@ -398,7 +398,11 @@ final class Engine {
      *  "scope-change" message from WebProbe, changes made in its own UI. */
     static void scopeChanged() {
         Object ev = Api.obj().as(burp.api.montoya.scope.ScopeChange.class);
-        for (Object h : SCOPE_HANDLERS) ((burp.api.montoya.scope.ScopeChangeHandler) h).scopeChanged((burp.api.montoya.scope.ScopeChange) ev);
+        for (Object h : SCOPE_HANDLERS) {
+            // A handler that throws does not keep the later ones from hearing.
+            try { ((burp.api.montoya.scope.ScopeChangeHandler) h).scopeChanged((burp.api.montoya.scope.ScopeChange) ev); }
+            catch (Throwable t) { Logs.error("scope change handler failed: " + Logs.trace(t)); }
+        }
     }
 
     static burp.api.montoya.sitemap.SiteMap siteMap() {

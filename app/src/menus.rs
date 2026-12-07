@@ -217,17 +217,13 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
         &mut app.rops.process_cookies,
         "Process cookies in redirections",
     );
-    let mut no = false;
+    ui.checkbox(
+        &mut app.rops.enforce_protocol_in_redirections,
+        "Enforce protocol choice on cross-domain redirections",
+    );
     ui.checkbox(
         &mut app.rops.normalize_line_endings,
         "Normalize HTTP/1 line endings",
-    );
-    ui.add_enabled(
-        false,
-        egui::Checkbox::new(
-            &mut no,
-            "Enforce protocol choice on cross-domain redirections",
-        ),
     );
     ui.checkbox(&mut app.rops.reuse_h1, "Enable HTTP/1 connection reuse");
     ui.checkbox(&mut app.rops.reuse_h2, "Enable HTTP/2 connection reuse");
