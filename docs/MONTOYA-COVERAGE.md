@@ -184,4 +184,4 @@ this commit, on parity before the lane-1 bridge fixes (#622-#627):
 | Param Miner (39) | yes | FAIL: flyout shows only "Route requests..." (#623) |
 | Turbo Intruder (69) | yes | FAIL: no Extensions flyout in the context menu (#624) |
 | WebSocket Turbo Intruder (5) | yes | FAIL: no Extensions flyout in the context menu (#626) |
-| Sharpener (45) | yes | FAIL: extension unloads itself at startup (#627) |
+| Sharpener (45) | no: loads, then unloads itself (#627) | FAIL: never reaches a usable state |
