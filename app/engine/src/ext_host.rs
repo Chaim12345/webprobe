@@ -1799,7 +1799,51 @@ mod tests {
     /// with its BurpExtension service entry; None (test skipped) without a
     /// JDK or a Montoya API jar.
     fn stage_extension(name: &str) -> Option<std::path::PathBuf> {
+        stage_extension_with(name, webprobe_support::paths::montoya_jar().ok()?)
+    }
+
+    /// The user-supplied jar that carries Burp's legacy `burp.IBurpExtender`
+    /// interfaces: WEBPROBE_BURP_LEGACY_JAR first (needed when the Burp
+    /// install is older than the pinned Montoya API), then the jar the
+    /// Montoya resolver finds (a Burp install, ~/.m2, WEBPROBE_BURP_JAR) if
+    /// it has them. None when only a bare montoya-api.jar exists. Nothing of
+    /// Burp is committed or cached by this repo.
+    fn legacy_burp_jar() -> Option<std::path::PathBuf> {
+        let has_legacy = |p: &std::path::Path| {
+            let needle = b"burp/IBurpExtender.class";
+            std::fs::read(p)
+                .map(|b| b.windows(needle.len()).any(|w| w == needle))
+                .unwrap_or(false)
+        };
+        std::env::var_os("WEBPROBE_BURP_LEGACY_JAR")
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .chain(webprobe_support::paths::montoya_jar().ok())
+            .find(|p| has_legacy(p))
+    }
+
+    /// Compile `name` against the Montoya API jar and the legacy jar, then
+    /// bundle only the legacy `burp/I*.class` interfaces into the temporary
+    /// extension directory, the way a BApp bundles its own copy. The
+    /// directory is removed by the test.
+    fn legacy_stage_extension(name: &str, legacy: &std::path::Path) -> Option<std::path::PathBuf> {
         let api = webprobe_support::paths::montoya_jar().ok()?;
+        let cp = std::env::join_paths([api.as_path(), legacy]).ok()?;
+        let dir = stage_extension_with(name, cp.into())?;
+        let ok = Command::new("unzip")
+            .args(["-q", "-o"])
+            .arg(legacy)
+            .arg("burp/I*.class")
+            .arg("-d")
+            .arg(&dir)
+            .status()
+            .ok()?
+            .success();
+        assert!(ok, "could not bundle the legacy interfaces from {legacy:?}");
+        Some(dir)
+    }
+
+    fn stage_extension_with(name: &str, api: std::path::PathBuf) -> Option<std::path::PathBuf> {
         let java = webprobe_support::paths::java().ok()?;
         let javac = [
             java.with_file_name("javac"),
@@ -1835,6 +1879,60 @@ mod tests {
             .success();
         assert!(ok, "javac failed on {name}");
         Some(dir)
+    }
+
+    /// Legacy shim, slice 1: a dual-entry class gets registerExtenderCallbacks
+    /// first (real helpers, printOutput, listener registration) and then
+    /// initialize, as measured on real Burp 2026.3.3
+    /// (docs/specs/legacy-shim-probe.md). Needs the user-supplied Burp jar;
+    /// skips loudly without it. CI does not run it (issue #636), so the lane
+    /// gate does.
+    #[test]
+    fn legacy_dual_entry_runs_callbacks_then_initialize() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!("skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only");
+            return;
+        };
+        let dir = legacy_stage_extension("DualEntryExtension", &legacy).expect("dual-entry extension compiles");
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("dual-entry extension loads");
+        let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(sc.extension_name(), format!("Dual Entry ({dir_name})"));
+        sc.unload();
+        let log = sc.errors();
+        let pos = |want: &str| {
+            log.iter()
+                .position(|l| l == want)
+                .unwrap_or_else(|| panic!("missing {want:?} in {log:#?}"))
+        };
+        let legacy = pos("[out] legacy entry first: helpers=true");
+        let montoya = pos("[out] montoya entry after legacy=true");
+        assert!(legacy < montoya, "legacy entry must run first: {log:#?}");
+        pos("[out] legacy helpers: a+b%26c aGk= hi");
+        pos("[error] legacy stderr line");
+        pos("[out] legacy unloaded");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A failing legacy entry must not stop the Montoya entry.
+    #[test]
+    fn legacy_entry_failure_does_not_stop_initialize() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!("skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only");
+            return;
+        };
+        let dir = legacy_stage_extension("DualEntryLegacyThrowsExtension", &legacy)
+            .expect("extension compiles");
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("extension still loads");
+        let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(sc.extension_name(), format!("Legacy Throws ({dir_name})"));
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l == "[out] montoya entry ran after a failed legacy entry"),
+            "{log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// R-20: the public Montoya keyword analyzer, exercised by a real JVM

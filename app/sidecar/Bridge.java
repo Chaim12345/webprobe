@@ -124,12 +124,15 @@ final class Bridge {
     static BurpSuite burpSuite() {
         Version version = Api.obj()
                 .on("name", a -> "WebProbe")
-                .on("major", a -> "1")
-                .on("minor", a -> "0")
-                .on("build", a -> "0")
+                // Extensions gate on a Burp-shaped year.release version (InQL
+                // refuses anything below 2023.1.2), so report the Burp level the
+                // bridge is measured against. The name and text stay WebProbe's.
+                .on("major", a -> "2026")
+                .on("minor", a -> "3")
+                .on("build", a -> "3")
                 .on("buildNumber", a -> 0L)
                 .on("edition", a -> BurpSuiteEdition.COMMUNITY_EDITION)
-                .text("WebProbe 1.0 (Montoya bridge)")
+                .text("WebProbe (Montoya bridge, Burp 2026.3.3 compat level)")
                 .as(Version.class);
         TaskExecutionEngine engine = Api.obj()
                 .on("getState", a -> taskState)

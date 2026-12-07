@@ -305,6 +305,9 @@ public class MontoyaBridge {
                     JarEntry je = en.nextElement();
                     String n = je.getName();
                     if (!n.endsWith(".class") || n.startsWith("burp/api/montoya/") || n.contains("META-INF/")) continue;
+                    // A class file is never this big; skip it instead of
+                    // reading a hostile or odd entry whole into memory.
+                    if (je.getSize() > (8L << 20)) continue;
                     byte[] b = jf.getInputStream(je).readAllBytes();
                     if (Messages.find(b, marker, true, 0, b.length) < 0) continue;
                     Class<?> c = Class.forName(n.substring(0, n.length() - 6).replace('/', '.'), false, cl);

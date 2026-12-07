@@ -14,12 +14,17 @@ import java.nio.charset.StandardCharsets;
 final class Logs {
     private Logs() {}
 
+    // Captured before any extension runs: legacy extensions often point
+    // System.err/System.out at callbacks.getStderr()/getStdout(), which
+    // would otherwise feed our own sink back into itself without end.
+    private static final PrintStream SINK = System.err;
+
     static synchronized void output(String s) {
-        for (String line : String.valueOf(s).split("\n", -1)) System.err.println("[out] " + line);
+        for (String line : String.valueOf(s).split("\n", -1)) SINK.println("[out] " + line);
     }
 
     static synchronized void error(String s) {
-        for (String line : String.valueOf(s).split("\n", -1)) System.err.println("[error] " + line);
+        for (String line : String.valueOf(s).split("\n", -1)) SINK.println("[error] " + line);
     }
 
     static String trace(Throwable t) {
