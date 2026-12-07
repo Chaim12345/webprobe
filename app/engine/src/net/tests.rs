@@ -4715,12 +4715,12 @@ fn inherited_net_refused_h2_retry_retains_old_cancelled_context_after_reset() {
         "unexpected H2 response: {:?}",
         response.resp
     );
+    let protocol = response.protocol;
     let diagnostic = response.error.unwrap_or_default();
     assert!(
         diagnostic.contains("context"),
-        "H2 refusal/reset diagnostic={diagnostic:?}; opened={}; protocol={}",
+        "H2 refusal/reset diagnostic={diagnostic:?}; opened={}; protocol={protocol}",
         shared.conn.opened.load(Ordering::SeqCst),
-        last_protocol()
     );
     let listener = join(server);
     listener.set_nonblocking(true).unwrap();

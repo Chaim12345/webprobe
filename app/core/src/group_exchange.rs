@@ -159,6 +159,7 @@ pub(crate) fn finish_item(
             let up = Upstream {
                 resp: Some(resp.clone()),
                 error: None,
+                protocol,
             };
             net::jar_response(shared, &ctx, &item.host, request, &up);
             net::session_after(shared, &ctx, &item.host);
@@ -176,6 +177,7 @@ pub(crate) fn finish_item(
             let up = Upstream {
                 resp: None,
                 error: Some(e.clone()),
+                ..Upstream::default()
             };
             net::jar_response(shared, &ctx, &item.host, request, &up);
             net::session_after(shared, &ctx, &item.host);

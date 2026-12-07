@@ -107,11 +107,6 @@ pub fn http2_scope(choice: Http2Choice) -> Http2Scope {
     Http2Scope(H2_CHOICE.with(|c| c.replace(Some(choice))))
 }
 
-/// The protocol the last send on this thread used ("HTTP/1.1"/"HTTP/2").
-pub fn last_protocol() -> &'static str {
-    LAST_PROTOCOL.with(|p| p.get())
-}
-
 /// An HTTP/1.1 request line for a request shown as `HTTP/2` (the
 /// listener's h2 requests, Repeater tabs) that goes out over HTTP/1.
 pub fn as_http1(req: &[u8]) -> std::borrow::Cow<'_, [u8]> {

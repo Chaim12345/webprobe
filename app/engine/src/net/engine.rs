@@ -795,11 +795,14 @@ pub fn serve_h2_client<S: ProxyIo>(
         return;
     }
     shared.log(&format!("HTTP/2 client connection for {host}:{port}"));
-    let listener = LISTENER_PORT.with(|p| p.get());
+    // One captured context for every stream: the same listener port, tool,
+    // protocol choice and SNI the connection thread had (AR-04: the h2
+    // stream threads no longer re-seed a single thread-local by hand).
+    let stream_ctx = SendContext::capture();
     let pipeline_shared = Arc::clone(&shared);
     let handler: webprobe_h2::h2_server::Handler = Arc::new(
         move |req: Vec<u8>, mut out: webprobe_h2::h2_server::ResponseWriter| {
-            LISTENER_PORT.with(|p| p.set(listener));
+            let _context = stream_ctx.install();
             // A reset or closed stream flips the writer's closed flag.
             let (req, state) =
                 intercept_request(&pipeline_shared, req, 443, &|| !out.peer_closed());

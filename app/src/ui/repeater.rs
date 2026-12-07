@@ -603,6 +603,7 @@ pub(crate) fn repeater_send(app: &mut App) {
         let up = net::Upstream {
             resp: fr.response,
             error: fr.error,
+            protocol: fr.protocol,
         };
         let followed = fr.followed;
         let source = net::RepResponseSource {
@@ -613,7 +614,7 @@ pub(crate) fn repeater_send(app: &mut App) {
                 fr.service.https,
             ),
         };
-        let protocol = net::last_protocol();
+        let protocol = up.protocol;
         // Burp Community 2026.11.2, measured 2026-11-22: even after
         // following redirects, Send leaves the editor byte-identical.
         // Keep handler edits and redirect targets local to the send worker.

@@ -209,8 +209,11 @@ impl RequestCheck for CollaboratorEverywhere {
             if cx.stopped() {
                 break;
             }
-            let _sni = probe.sni.as_deref().map(net::sni_scope);
-            let resp = burp_send(cx, probe.request.as_bytes());
+            let ctx = net::SendContext {
+                sni: probe.sni.clone(),
+                ..net::SendContext::capture()
+            };
+            let resp = cx.exchange_with(probe.request.as_bytes(), &ctx).resp;
             for (slot, shown, label) in &probe.ids {
                 let Some((_, token, _)) = find(slot) else {
                     continue;

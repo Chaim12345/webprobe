@@ -149,15 +149,34 @@ impl ScanCtx {
     /// choke point: every response is searched for other points' stored
     /// input tokens here (burp.Zhqw.detectAndReport), not in the checks.
     pub fn send(&self, raw: &[u8]) -> Option<Vec<u8>> {
-        let resp = send_one(&self.shared, self.entry.https, &self.host, self.port, raw);
-        if let Some(r) = &resp {
+        self.exchange(raw).resp
+    }
+
+    /// [`ScanCtx::send`] returning the whole exchange, so a check can branch
+    /// on the protocol actually used without a thread-local.
+    pub fn exchange(&self, raw: &[u8]) -> crate::net::Upstream {
+        self.exchange_with(raw, &crate::net::SendContext::capture())
+    }
+
+    /// [`ScanCtx::exchange`] under an explicit context (a probe that needs
+    /// its own SNI).
+    pub fn exchange_with(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
+        let up = crate::scan_send::exchange_one_with(
+            &self.shared,
+            ctx,
+            self.entry.https,
+            &self.host,
+            self.port,
+            raw,
+        );
+        if let Some(r) = &up.resp {
             for pair in self.shared.stored.observe(self.item, raw, r) {
                 if self.stored_report {
                     self.report(vec![stored_input_issue(&pair, raw, r)]);
                 }
             }
         }
-        resp
+        up
     }
 
     /// [`ScanCtx::send`], then same-origin redirects as Burp's

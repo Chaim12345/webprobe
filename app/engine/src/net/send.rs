@@ -27,6 +27,7 @@ pub fn send_raw_with(
         return Upstream {
             resp: None,
             error: Some(error.to_string()),
+            ..Upstream::default()
         };
     }
     #[cfg(test)]
@@ -36,13 +37,16 @@ pub fn send_raw_with(
             return Upstream {
                 resp: None,
                 error: Some(error.to_string()),
+                ..Upstream::default()
             };
         }
-        let outcome = scanner_io::send_budgeted(shared, &permit, false, host, port, request);
+        let outcome =
+            scanner_io::send_budgeted_with(shared, ctx, &permit, false, host, port, request);
         return Upstream {
             resp: (outcome.status == scanner_io::ExchangeStatus::Complete)
                 .then_some(outcome.response),
             error: outcome.diagnostic,
+            ..Upstream::default()
         };
     }
     let request = jar_request(shared, ctx, host, false, request);
@@ -52,14 +56,15 @@ pub fn send_raw_with(
             return Upstream {
                 resp: None,
                 error: Some(error.to_string()),
+                ..Upstream::default()
             };
         }
     };
     let mut tool_sink = tool_sink(shared, ctx, host, port, false, &request);
     let up = match (sink, tool_sink.as_mut()) {
-        (Some(s), _) => send_from(shared, host, port, &request, Some(s)),
-        (None, Some(t)) => send_from(shared, host, port, &request, Some(t)),
-        (None, None) => send_from(shared, host, port, &request, None),
+        (Some(s), _) => send_from(shared, ctx, host, port, &request, Some(s)),
+        (None, Some(t)) => send_from(shared, ctx, host, port, &request, Some(t)),
+        (None, None) => send_from(shared, ctx, host, port, &request, None),
     };
     jar_response(shared, ctx, host, &request, &up);
     session_after(shared, ctx, host);
@@ -80,13 +85,14 @@ pub fn request_url(host: &str, port: u16, https: bool, request: &[u8]) -> String
 
 pub fn send_from(
     shared: &Shared,
+    ctx: &SendContext,
     host: &str,
     port: u16,
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Upstream {
     let t0 = std::time::Instant::now();
-    let r = send_inner(shared, host, port, req, sink);
+    let r = send_inner(shared, ctx, host, port, req, sink);
     // Opt-in timing diagnostics, never raw request lines or error strings.
     if std::env::var_os("WB_TRACE").is_some() && t0.elapsed().as_millis() > 2000 {
         tracing::debug!(target: "webprobe", event_code = "net.upstream.slow",
@@ -94,13 +100,15 @@ pub fn send_from(
             "Slow upstream exchange (request and error text omitted)");
     }
     match r {
-        Ok(resp) => Upstream {
+        Ok((resp, protocol)) => Upstream {
             resp: Some(resp),
             error: None,
+            protocol,
         },
         Err(e) => Upstream {
             resp: None,
             error: Some(e),
+            ..Upstream::default()
         },
     }
 }

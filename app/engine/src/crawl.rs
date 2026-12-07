@@ -1498,6 +1498,7 @@ pub fn replay_seen(shared: &Arc<Shared>, r: &SeenRequest) -> HistEntry {
         (Some(h), Some(b)) => net::Upstream {
             resp: Some(browser_response(h, b)),
             error: None,
+            protocol: "HTTP/1.1",
         },
         (head, body) => {
             let missing = match (head.is_some(), body.is_some()) {
@@ -1510,6 +1511,7 @@ pub fn replay_seen(shared: &Arc<Shared>, r: &SeenRequest) -> HistEntry {
                 error: Some(format!(
                     "{INCOMPLETE_CAPTURE_NOTE}: {missing} not captured; request kept, not resent"
                 )),
+                ..net::Upstream::default()
             }
         }
     };

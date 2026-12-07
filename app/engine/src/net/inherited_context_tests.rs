@@ -99,8 +99,13 @@ fn inherited_net_old_cancel_new_owner_reset_blocks_plain_tls_helpers_and_macro()
             let _helper = tool_scope("Session");
             let raw = b"GET /old HTTP/1.1\r\nHost: h\r\n\r\n";
             assert!(send_raw(&sh, "127.0.0.1", port, raw).resp.is_none());
-            assert!(send_from(&sh, "127.0.0.1", port, raw, None).resp.is_none());
-            assert!(send_inner(&sh, "127.0.0.1", port, raw, None).is_err());
+            let ctx = SendContext::capture();
+            assert!(
+                send_from(&sh, &ctx, "127.0.0.1", port, raw, None)
+                    .resp
+                    .is_none()
+            );
+            assert!(send_inner(&sh, &ctx, "127.0.0.1", port, raw, None).is_err());
             assert!(send_tls_raw(&sh, "127.0.0.1", port, raw).resp.is_none());
             assert!(
                 send_tls_inner(&sh, &SendContext::capture(), "127.0.0.1", port, raw, None).is_err()

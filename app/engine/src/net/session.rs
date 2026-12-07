@@ -180,13 +180,17 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
                 .cookie_jar
                 .lock()
                 .apply(&request, &host, https, util::now_secs());
-        let up = in_session(|| {
-            if https {
-                send_tls_raw(shared, &host, port, &request)
-            } else {
-                send_raw(shared, &host, port, &request)
-            }
-        });
+        // Explicit context: the guard no longer travels through a
+        // thread-local (AR-04), so nested sends cannot lose it.
+        let ctx = SendContext {
+            in_session: true,
+            ..SendContext::capture()
+        };
+        let up = if https {
+            send_tls_raw_with(shared, &ctx, &host, port, &request, None)
+        } else {
+            send_raw_with(shared, &ctx, &host, port, &request, None)
+        };
         if let Some(resp) = &up.resp {
             shared.session.cookie_jar.lock().update_from_response(
                 &host,
@@ -399,13 +403,15 @@ pub fn apply_session_rules_for(
                 ));
             }
             "check session" => {
-                let probe = in_session(|| {
-                    if https {
-                        send_tls_raw(shared, &host, port, &out)
-                    } else {
-                        send_raw(shared, &host, port, &out)
-                    }
-                });
+                let probe_ctx = SendContext {
+                    in_session: true,
+                    ..SendContext::capture()
+                };
+                let probe = if https {
+                    send_tls_raw_with(shared, &probe_ctx, &host, port, &out, None)
+                } else {
+                    send_raw_with(shared, &probe_ctx, &host, port, &out, None)
+                };
                 let Some(resp) = probe.resp else {
                     shared.log(&format!(
                         "Session rule '{}': validation request failed",

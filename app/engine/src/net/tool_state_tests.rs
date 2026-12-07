@@ -7,6 +7,7 @@ fn up(resp: Option<&[u8]>) -> Upstream {
     Upstream {
         resp: resp.map(|r| r.to_vec()),
         error: None,
+        ..Upstream::default()
     }
 }
 

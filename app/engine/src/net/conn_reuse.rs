@@ -174,20 +174,21 @@ pub fn response_headers_allow_reuse(resp: &[u8]) -> bool {
 
 pub fn send_inner(
     shared: &Shared,
+    _ctx: &SendContext,
     host: &str,
     port: u16,
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, &'static str), String> {
     #[cfg(test)]
     scanner_send_admission(shared)?;
     #[cfg(test)]
     if let Some(permit) = scanner_io::permit(shared) {
-        scanner_io::supported(shared, &SendContext::capture(), host, sink.is_some())
+        scanner_io::supported(shared, _ctx, host, sink.is_some())
             .inspect_err(|_| permit.mark_incomplete())?;
-        let outcome = scanner_io::exchange(shared, &permit, host, port, req);
+        let outcome = scanner_io::exchange(shared, _ctx, &permit, host, port, req);
         return if outcome.status == scanner_io::ExchangeStatus::Complete {
-            Ok(outcome.response)
+            Ok((outcome.response, "HTTP/1.1"))
         } else {
             Err(outcome.diagnostic.unwrap_or_else(|| "incomplete".into()))
         };
@@ -236,7 +237,7 @@ pub fn send_inner(
                 // pooled either: its reply was read without the authoritative
                 // method-aware read_message outcome, so completeness is
                 // unproven. A fresh connection costs one handshake.
-                return Ok(resp);
+                return Ok((resp, HTTP2_WITHOUT_ALPN));
             }
             Ok(None) => {}
             // The upgrade includes the full request, potentially with effects.
@@ -246,7 +247,6 @@ pub fn send_inner(
     }
     // Cleartext is HTTP/1 here: a request shown as HTTP/2 goes as HTTP/1.1.
     let routed = as_http1(&routed).into_owned();
-    LAST_PROTOCOL.with(|p| p.set("HTTP/1.1"));
     // A failed exchange may already have committed the request at the origin.
     // Neither a pooled socket nor an idempotent method proves it was not sent.
     // Retire on error and let the caller decide whether another send is safe.
@@ -259,7 +259,7 @@ pub fn send_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok(resp)
+    Ok((resp, "HTTP/1.1"))
 }
 
 pub fn send_tls_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstream {
@@ -280,6 +280,7 @@ pub fn send_tls_raw_with(
         return Upstream {
             resp: None,
             error: Some(error.to_string()),
+            ..Upstream::default()
         };
     }
     #[cfg(test)]
@@ -288,6 +289,7 @@ pub fn send_tls_raw_with(
         return Upstream {
             resp: None,
             error: Some("budgeted transport incomplete: TLS unsupported".into()),
+            ..Upstream::default()
         };
     }
     let request = jar_request(shared, ctx, host, true, request);
@@ -297,6 +299,7 @@ pub fn send_tls_raw_with(
             return Upstream {
                 resp: None,
                 error: Some(error),
+                ..Upstream::default()
             };
         }
     };
@@ -307,13 +310,15 @@ pub fn send_tls_raw_with(
         (None, None) => send_tls_inner(shared, ctx, host, port, &request, None),
     };
     let up = match sent {
-        Ok(resp) => Upstream {
+        Ok((resp, protocol)) => Upstream {
             resp: Some(resp),
             error: None,
+            protocol,
         },
         Err(e) => Upstream {
             resp: None,
             error: Some(e),
+            ..Upstream::default()
         },
     };
     jar_response(shared, ctx, host, &request, &up);
@@ -358,7 +363,7 @@ pub fn send_tls_inner(
     port: u16,
     req: &[u8],
     mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, &'static str), String> {
     #[cfg(test)]
     scanner_send_admission(shared)?;
     #[cfg(test)]
@@ -408,7 +413,6 @@ pub fn send_tls_inner(
         h2conn = None;
     }
     if let Some(mut conn) = h2conn {
-        LAST_PROTOCOL.with(|p| p.set("HTTP/2"));
         let mut h2req = webprobe_h2::h2::request_from_raw(&req, "https")
             .ok_or("h2: request without Host header")?;
         if choice.is_some_and(|c| !c.strip_connection) {
@@ -423,7 +427,7 @@ pub fn send_tls_inner(
                 if keep_alive && conn.idle() {
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok(resp);
+                return Ok((resp, "HTTP/2"));
             }
             Err(e) if e.retryable() || !conn.committed() => {
                 // Proven not processed (typed GOAWAY/REFUSED_STREAM) or the
@@ -477,13 +481,11 @@ pub fn send_tls_inner(
             _ => false,
         };
     let use_h2 = alpn_h2 || force_h2;
-    LAST_PROTOCOL.with(|p| {
-        p.set(match (use_h2, alpn_h2) {
-            (true, true) => "HTTP/2",
-            (true, false) => HTTP2_WITHOUT_ALPN,
-            (false, _) => "HTTP/1.1",
-        })
-    });
+    let protocol = match (use_h2, alpn_h2) {
+        (true, true) => "HTTP/2",
+        (true, false) => HTTP2_WITHOUT_ALPN,
+        (false, _) => "HTTP/1.1",
+    };
     if want_h2 == Some(true) && !use_h2 {
         return Err(
             "the server did not agree to HTTP/2 (ALPN); switch the request to HTTP/1".into(),
@@ -506,7 +508,7 @@ pub fn send_tls_inner(
                 if keep_alive && !custom_sni && !force_h2 && conn.idle() {
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok(resp);
+                return Ok((resp, protocol));
             }
             Err(e) if e.retryable() => {
                 // The server never processed the stream (GOAWAY/
@@ -538,7 +540,7 @@ pub fn send_tls_inner(
                     }
                     _ => Err(e.message()),
                 };
-                return retried;
+                return retried.map(|r| (r, protocol));
             }
             Err(e) => return Err(e.message()),
         }
@@ -556,7 +558,7 @@ pub fn send_tls_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok(result)
+    Ok((result, protocol))
 }
 
 pub fn new_tls_conn(

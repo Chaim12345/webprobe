@@ -486,6 +486,8 @@ pub struct FollowResult {
     pub service: Service,
     pub response: Option<Vec<u8>>,
     pub error: Option<String>,
+    /// The protocol the terminal exchange used.
+    pub protocol: &'static str,
     /// Redirections followed.
     pub followed: usize,
 }
@@ -510,6 +512,7 @@ fn send_once(
         return net::Upstream {
             resp: None,
             error: Some("request dropped by extension".into()),
+            ..net::Upstream::default()
         };
     }
     // Keep the exact bytes for transport and initiatingRequest, including
@@ -576,6 +579,7 @@ pub fn send_following(
                 service: current,
                 response: None,
                 error: up.error,
+                protocol: up.protocol,
                 followed,
             };
         };
@@ -602,6 +606,7 @@ pub fn send_following(
             service: current,
             response: Some(resp),
             error: None,
+            protocol: up.protocol,
             followed,
         };
     }
