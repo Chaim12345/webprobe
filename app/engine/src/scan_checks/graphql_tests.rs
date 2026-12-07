@@ -186,6 +186,26 @@ fn backup_names_add_jsp_variants_only_for_jsp_in_any_case() {
     );
 }
 
+/// Candidate and control are the same mutation, also when a name repeats
+/// for one stem and not for the other.
+#[test]
+fn backup_pairs_keep_candidate_and_control_on_the_same_mutation() {
+    for (stem, ext) in [
+        ("README", ""),
+        ("index", ".html"),
+        ("x_old", ""),
+        ("login", ".jsp"),
+    ] {
+        let pairs = backup_pairs(stem, "qqqqqqqqqq", ext);
+        let names: Vec<&String> = pairs.iter().map(|(n, _)| n).collect();
+        assert_eq!(names.len(), backup_names(stem, ext).len(), "{stem}{ext}");
+        for (name, control) in &pairs {
+            // The control is the candidate with the stem swapped.
+            assert_eq!(&name.replacen(stem, "qqqqqqqqqq", 1), control, "{name}");
+        }
+    }
+}
+
 #[test]
 fn backup_names_without_an_extension_still_mutate_the_stem() {
     let n = backup_names("README", "");
