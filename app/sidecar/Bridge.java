@@ -328,6 +328,9 @@ final class Bridge {
         o.onP("withConcurrentRequestLimit", (self, px, a) -> {
             PoolSpec n = new PoolSpec();
             n.limit = ((Number) a[0]).intValue();
+            // The Montoya javadoc gives the range; 0 would read as "not set".
+            if (n.limit < 1 || n.limit > 999)
+                throw new IllegalArgumentException("concurrent request limit must be between 1 and 999: " + n.limit);
             return poolObj(n);
         });
         o.onP("withThrottle", (self, px, a) -> {
@@ -395,7 +398,16 @@ final class Bridge {
             this.reqs = reqs;
             this.labels = labels;
             this.total = reqs.size();
-            this.deadlineNanos = deadline == null ? Long.MAX_VALUE : startNanos + deadline.toNanos();
+            this.deadlineNanos = deadlineFrom(startNanos, deadline);
+        }
+
+        /** The deadline on the nanoTime clock. A duration too long for it
+         *  (toNanos overflows after about 292 years) means no deadline. */
+        static long deadlineFrom(long start, java.time.Duration deadline) {
+            if (deadline == null) return Long.MAX_VALUE;
+            long nanos;
+            try { nanos = deadline.toNanos(); } catch (ArithmeticException e) { return Long.MAX_VALUE; }
+            return nanos >= Long.MAX_VALUE / 2 ? Long.MAX_VALUE : start + nanos;
         }
 
         /** Give every request not started a final status. Caller holds the lock. */
@@ -605,7 +617,14 @@ final class Bridge {
             while (run.awaitRunnable()) {
                 java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fire =
                         new java.util.concurrent.atomic.AtomicReference<>();
-                run.engine.permits.acquire();
+                // Another run of this engine may hold every permit past this
+                // run's deadline: wake to sweep the unstarted requests, so
+                // the run ends at its deadline and not when a permit frees.
+                boolean left = true;
+                while (!run.engine.permits.tryAcquire(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    if (!run.awaitRunnable()) { left = false; break; }
+                }
+                if (!left) break;
                 try {
                     workOne(run, fire);
                 } finally {
@@ -654,14 +673,21 @@ final class Bridge {
                 .as(burp.api.montoya.http.execution.RequestResult.class);
     }
 
+    /** One snapshot: the five numbers and the time belong to the same moment. */
     static Object statsObj(Run run) {
+        final int[] c;
+        final java.time.Duration elapsed;
+        synchronized (run) {
+            c = run.counts();
+            elapsed = run.elapsed();
+        }
         return Api.obj()
-                .on("requested", a -> run.counts()[0])
-                .on("completed", a -> run.counts()[1])
-                .on("failed", a -> run.counts()[2])
-                .on("inFlight", a -> run.counts()[3])
-                .on("pending", a -> run.counts()[4])
-                .on("elapsed", a -> run.elapsed())
+                .on("requested", a -> c[0])
+                .on("completed", a -> c[1])
+                .on("failed", a -> c[2])
+                .on("inFlight", a -> c[3])
+                .on("pending", a -> c[4])
+                .on("elapsed", a -> elapsed)
                 .as(burp.api.montoya.http.execution.ExecutionStats.class);
     }
 

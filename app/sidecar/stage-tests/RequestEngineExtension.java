@@ -276,6 +276,37 @@ public class RequestEngineExtension implements BurpExtension {
         release("h0");
         check(until(() -> followed.get() == 1), "a handler can wait on a follow-on run with a pool limit of 1");
 
+        // 9. A run whose engine has no free permit still ends at its
+        //    deadline: the other run of the engine holds the only permit.
+        RequestExecutionEngine pme = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("permit").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(1)));
+        pme.queue(reqGate(svc, "pm0"), "P0");
+        RequestExecution holder = pme.sendAll();
+        check(until(() -> hits("pm0") == 1), "permit test: the holding send reached the server");
+        pme.queue(req(svc, 10, "pm1"), "P1");
+        RequestExecution waiter = pme.sendAll(Duration.ofMillis(300));
+        check(until(() -> waiter.lifetime().finished()), "a run waiting for a permit ends at its deadline");
+        check(!holder.lifetime().finished() && hits("pm1") == 0, "the permit holder was still on the wire");
+        RequestExecutionResult waited = waiter.lifetime().awaitCompletion();
+        check(count(waited, RequestStatus.TIMED_OUT) == 1, "the waiting request timed out: " + waited.results().get(0).status());
+        release("pm0");
+        holder.lifetime().awaitCompletion();
+
+        // 10. A pool limit outside 1 to 999 is refused.
+        for (int bad : new int[] { 0, -1, 1000 }) {
+            boolean refused = false;
+            try { ResourcePool.resourcePool().withConcurrentRequestLimit(bad); }
+            catch (IllegalArgumentException e) { refused = true; }
+            check(refused, "pool limit " + bad + " is refused");
+        }
+
+        // 11. A deadline too long for the clock means no deadline; the
+        //     queued request is still sent.
+        RequestExecutionEngine le = api.http().createRequestEngine();
+        le.queue(req(svc, 10, "l0"), "L0");
+        RequestExecutionResult lres = le.sendAll(Duration.ofSeconds(Long.MAX_VALUE)).lifetime().awaitCompletion();
+        check(count(lres, RequestStatus.RESPONDED) == 1, "a very long deadline still sends the request");
+
         // 8. An empty queue finishes at once.
         RequestExecution empty = api.http().createRequestEngine().sendAll();
         check(empty.lifetime().finished() && empty.lifetime().awaitCompletion().results().isEmpty(), "empty queue");
