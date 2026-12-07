@@ -86,6 +86,12 @@ final class Bridge {
                 .on("comparer", a -> Engine.comparer())
                 .on("decoder", a -> Engine.decoder())
                 .on("websockets", a -> Engine.websockets())
+                // Bambda.importBambda(text): WebProbe stores the script in its
+                // Bambda library and reports what it could not import. It is
+                // never compiled or run here; the user enables it.
+                .on("bambda", a -> Api.obj()
+                        .on("importBambda", x -> importBambda(String.valueOf(x[0])))
+                        .as(burp.api.montoya.bambda.Bambda.class))
                 // WebProbe has no Burp AI: extensions see it switched off. An
                 // extension that calls prompt() anyway gets the PromptException
                 // its signature declares, not an UnsupportedOperationException.
@@ -133,6 +139,27 @@ final class Bridge {
                 })
                 .on("registerUnloadingHandler", a -> register(UNLOADING, (ExtensionUnloadingHandler) a[0]))
                 .as(Extension.class);
+    }
+
+    /** Bambda.importBambda: ask WebProbe to add the script to its library. */
+    @SuppressWarnings("unchecked")
+    private static burp.api.montoya.bambda.BambdaImportResult importBambda(String text) {
+        java.util.List<String> errors = new java.util.ArrayList<>();
+        try {
+            Object r = Wire.call("bambda.import", "{\"text\":" + Wire.Json.esc(text) + "}");
+            Object list = r instanceof java.util.Map<?, ?> m ? m.get("errors") : null;
+            if (list instanceof java.util.List<?> l) for (Object o : l) errors.add(String.valueOf(o));
+        } catch (RuntimeException e) {
+            errors.add(String.valueOf(e.getMessage()));
+        }
+        var status = errors.isEmpty()
+                ? burp.api.montoya.bambda.BambdaImportResult.Status.LOADED_WITHOUT_ERRORS
+                : burp.api.montoya.bambda.BambdaImportResult.Status.LOADED_WITH_ERRORS;
+        return Api.obj()
+                .on("status", x -> status)
+                .on("importErrors", x -> java.util.List.copyOf(errors))
+                .text("BambdaImportResult " + status)
+                .as(burp.api.montoya.bambda.BambdaImportResult.class);
     }
 
     /** One field of WebProbe's `project.info` answer, or `fallback`. */
