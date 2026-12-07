@@ -557,7 +557,7 @@ fn send_once(
     up
 }
 
-/// The protocol choice of one hop (burp.Zrp4.Zw): the tab's own choice,
+/// The protocol choice of one hop (Burp's behaviour, per the R-12 research notes): the tab's own choice,
 /// except on a redirection to another service with "Enforce protocol
 /// choice on cross-domain redirections" off, where the protocol is
 /// negotiated with the new server.
@@ -4388,8 +4388,9 @@ mod protocol_tests {
         assert_eq!(http2_choice(&h2, false, true).want_h2, Some(true));
         assert_eq!(http2_choice(r, false, true).want_h2, Some(false));
         assert_eq!(http2_choice(r, true, true).want_h2, None);
-        // burp.Zrp4.Zw: a redirection to another service negotiates its
-        // protocol unless the protocol choice is enforced.
+        // Burp's behaviour, per the R-12 research notes: a redirection to
+        // another service negotiates its protocol unless the protocol choice
+        // is enforced.
         let tab = Some(http2_choice(&h2, false, true));
         assert_eq!(hop_choice(tab, false, false), tab, "same service");
         assert_eq!(hop_choice(tab, true, true), tab, "enforced");
