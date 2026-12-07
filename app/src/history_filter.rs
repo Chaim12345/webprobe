@@ -84,6 +84,19 @@ impl HistoryFilter {
         crate::net::burp_mime_of(entry)
     }
 
+    /// Restore the visible-history defaults without closing the settings popup.
+    pub fn show_all(&mut self) {
+        let open = self.open;
+        *self = Self {
+            enabled: true,
+            show_css: true,
+            show_images: true,
+            hide_specific: false,
+            open,
+            ..Default::default()
+        };
+    }
+
     /// The one-line summary Burp prints after "Filter settings:".
     pub fn summary(&self) -> String {
         if !self.enabled {
@@ -297,11 +310,65 @@ impl HistoryFilter {
         if self.regex && !self.text.trim().is_empty() {
             broken = regex::Regex::new(self.text.trim()).is_err();
         }
+        let count = format!("{shown} shown of {total} captured");
+        let count_width = ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    count.clone(),
+                    egui::FontId::proportional(11.0),
+                    theme::ink_faint(),
+                )
+                .size()
+                .x
+        }) + 4.0;
+        let filter_label_width = ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    "Filter on".to_owned(),
+                    egui::FontId::proportional(12.5),
+                    theme::ink_dim(),
+                )
+                .size()
+                .x
+        });
+        let clear_width = if self.text.is_empty() { 0.0 } else { 26.0 };
+        let count_on_second_line = ui.available_width() < 360.0;
+        let draw_count = |ui: &mut Ui| {
+            let count_response = ui.label(
+                RichText::new(count.clone())
+                    .size(11.0)
+                    .color(theme::ink_faint()),
+            );
+            count_response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, &count)
+            });
+            let _ = count_response
+                .on_hover_text("Visible HTTP history rows / total captured requests.");
+        };
         ui.horizontal(|ui| {
             ui.set_height(24.0);
-            let right_w = 400.0;
-            let w = (ui.available_width() - right_w).max(200.0);
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::click());
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let fixed_width =
+                10.0 + if clear_width > 0.0 {
+                    4.0 + clear_width
+                } else {
+                    0.0
+                } + 8.0
+                    + 24.0
+                    + 6.0
+                    + filter_label_width
+                    + if count_on_second_line {
+                        0.0
+                    } else {
+                        10.0 + count_width
+                    };
+            let available = ui.available_width();
+            let reserved_settings_width = if count_on_second_line { 30.0 } else { 80.0 };
+            let search_width =
+                240.0_f32.min((available - fixed_width - reserved_settings_width).max(60.0));
+            let settings_width = (available - fixed_width - search_width).max(0.0);
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(settings_width, 20.0), egui::Sense::click());
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Filter settings")
             });
@@ -320,26 +387,40 @@ impl HistoryFilter {
                 egui::FontId::proportional(12.5),
                 theme::ink_dim(),
             );
-            let resp = resp.on_hover_text(format!(
-                "{shown} of {total} items shown. Click to change the filter."
-            ));
+            let resp = resp.on_hover_text("Click to change the history filter settings.");
             if resp.clicked() {
                 self.open = !self.open;
             }
             ui.add_space(10.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.text)
-                    .desired_width(240.0)
+                    .desired_width(search_width)
                     .hint_text("Search"),
             );
+            if !self.text.is_empty() {
+                let clear = ui
+                    .add_sized(egui::vec2(22.0, 20.0), egui::Button::new("×"))
+                    .on_hover_text("Clear search");
+                if clear.clicked() {
+                    self.text.clear();
+                }
+            }
             ui.add_space(8.0);
             ui.add(toggle(&mut self.enabled));
+            ui.add_space(6.0);
             ui.label(
                 RichText::new("Filter on")
                     .size(12.5)
                     .color(theme::ink_dim()),
             );
+            if !count_on_second_line {
+                ui.add_space(10.0);
+                draw_count(ui);
+            }
         });
+        if count_on_second_line {
+            ui.horizontal(|ui| draw_count(ui));
+        }
         if self.open {
             let mut open = self.open;
             egui::Window::new("HTTP history filter")
@@ -430,15 +511,7 @@ impl HistoryFilter {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button("Show all").clicked() {
-                let open = self.open;
-                *self = Self {
-                    enabled: true,
-                    show_css: true,
-                    show_images: true,
-                    hide_specific: false,
-                    open,
-                    ..Default::default()
-                };
+                self.show_all();
             }
             if ui.button("Hide all").clicked() {
                 self.show_html = false;
@@ -764,6 +837,130 @@ mod tests {
         };
         assert!(off.matches(&js, &sh));
         assert_eq!(off.summary(), "Showing all items");
+    }
+
+    #[test]
+    fn filter_bar_paints_the_live_result_count_without_hover() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let shared = net::Shared::in_memory();
+        let mut filter = HistoryFilter::default();
+        let mut painted_text = Vec::new();
+
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, 3, 17);
+                    });
+                },
+            );
+            painted_text.extend(out.shapes.iter().filter_map(|clipped| {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    Some(text.galley.job.text.clone())
+                } else {
+                    None
+                }
+            }));
+            out.drop_without_applying_deltas();
+        }
+
+        assert!(
+            painted_text
+                .iter()
+                .any(|text| text == "3 shown of 17 captured"),
+            "result count should be painted without hover, got {painted_text:?}"
+        );
+    }
+
+    #[test]
+    fn narrow_filter_bar_places_the_count_below_the_controls() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(320.0, 600.0));
+        let shared = net::Shared::in_memory();
+        let mut filter = HistoryFilter {
+            text: "admin".into(),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    filter.ui(ui, &shared, 3, 17);
+                });
+            },
+        );
+        let positions: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((text.galley.job.text.clone(), text.pos.y)),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+
+        assert!(
+            positions.iter().any(|(text, _)| text == "×"),
+            "the narrow search field should retain its clear-search control: {positions:?}"
+        );
+        let filter_on_y = positions
+            .iter()
+            .find(|(text, _)| text == "Filter on")
+            .map(|(_, y)| *y)
+            .expect("filter toggle label should be painted");
+        let count_y = positions
+            .iter()
+            .find(|(text, _)| text == "3 shown of 17 captured")
+            .map(|(_, y)| *y)
+            .expect("the live count should be painted");
+        assert!(
+            count_y > filter_on_y + 4.0,
+            "narrow layouts should put the count on its own line: {positions:?}"
+        );
+    }
+
+    #[test]
+    fn show_all_clears_every_filter_while_preserving_the_popup_state() {
+        let mut filter = HistoryFilter {
+            text: "admin".into(),
+            regex: true,
+            method: "POST".into(),
+            status: "500".into(),
+            mime: "json".into(),
+            in_scope_only: true,
+            enabled: false,
+            show_html: false,
+            show_script: false,
+            show_xml: false,
+            show_css: false,
+            show_other_text: false,
+            show_images: false,
+            show_flash: false,
+            show_other_binary: false,
+            show_status: [false; 4],
+            hide_specific: true,
+            hide_items: "tmp".into(),
+            hide_without_response: true,
+            only_parameterized: true,
+            open: true,
+        };
+
+        filter.show_all();
+
+        assert_eq!(filter.summary(), "Showing all items");
+        assert!(
+            filter.open,
+            "resetting filters must not close the settings popup"
+        );
+        assert!(filter.show_css && filter.show_images);
     }
 
     #[test]

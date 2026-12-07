@@ -3,6 +3,48 @@
 
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryEmptyState {
+    NoTraffic,
+    NoMatches,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryRowBackground {
+    Selected,
+    Highlight(u8),
+    Hover,
+    Zebra,
+    Plain,
+}
+
+fn history_row_background(
+    id: u64,
+    selected: bool,
+    highlight: Option<u8>,
+    hovered: bool,
+) -> HistoryRowBackground {
+    if selected {
+        HistoryRowBackground::Selected
+    } else if let Some(highlight) = highlight {
+        HistoryRowBackground::Highlight(highlight)
+    } else if hovered {
+        HistoryRowBackground::Hover
+    } else if id.is_multiple_of(2) {
+        HistoryRowBackground::Zebra
+    } else {
+        HistoryRowBackground::Plain
+    }
+}
+
+fn history_empty_state(total_captured: usize) -> HistoryEmptyState {
+    if total_captured == 0 {
+        HistoryEmptyState::NoTraffic
+    } else {
+        HistoryEmptyState::NoMatches
+    }
+}
+
 /// Rows appended to the history since the cached view was built, filtered and
 /// newest first: what goes on top of the view while the default newest-first
 /// order is in force, so streaming traffic never rebuilds the whole view.
@@ -646,7 +688,9 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     // R-16 custom column values; borrowed outside the closure, which must not
     // take `app` while `app.hist_table` is mutably borrowed.
     let bambda_cells = &app.bambdas.tables.history;
-    table::table_body(
+    let mut show_all_history = false;
+    let mut open_proxy_browser = false;
+    table::table_body_with_empty(
         ui,
         "proxy_history",
         &columns,
@@ -659,27 +703,47 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 ui.cursor().min,
                 egui::vec2(ui.available_width(), row_height),
             );
-            if selected == Some(e.id) || multi.ids.contains(&e.id) {
-                // Burp's selectionBackground, so a selected row reads as selected
-                // and not as a warning.
-                ui.painter()
-                    .rect_filled(row_rect, egui::CornerRadius::ZERO, theme::selection_bg());
-                ui.painter().rect_stroke(
-                    row_rect.shrink(0.5),
-                    egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.0, c(0x5384B2)),
-                    egui::StrokeKind::Outside,
-                );
-                highlight_strip(ui, row_rect, e.highlight);
-            } else if let Some(k) = e.highlight {
-                ui.painter().rect_filled(
-                    row_rect,
-                    egui::CornerRadius::ZERO,
-                    highlight_colours(k).0,
-                );
-            } else if e.id % 2 == 0 {
-                ui.painter()
-                    .rect_filled(row_rect, egui::CornerRadius::ZERO, theme::zebra());
+            match history_row_background(
+                e.id,
+                selected == Some(e.id) || multi.ids.contains(&e.id),
+                e.highlight,
+                ui.rect_contains_pointer(row_rect),
+            ) {
+                HistoryRowBackground::Selected => {
+                    // Burp's selectionBackground, so a selected row reads as selected
+                    // and not as a warning.
+                    ui.painter().rect_filled(
+                        row_rect,
+                        egui::CornerRadius::ZERO,
+                        theme::selection_bg(),
+                    );
+                    ui.painter().rect_stroke(
+                        row_rect.shrink(0.5),
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.0, c(0x5384B2)),
+                        egui::StrokeKind::Outside,
+                    );
+                    highlight_strip(ui, row_rect, e.highlight);
+                }
+                HistoryRowBackground::Highlight(k) => {
+                    ui.painter().rect_filled(
+                        row_rect,
+                        egui::CornerRadius::ZERO,
+                        highlight_colours(k).0,
+                    );
+                }
+                HistoryRowBackground::Hover => {
+                    ui.painter().rect_filled(
+                        row_rect,
+                        egui::CornerRadius::ZERO,
+                        theme::row_hover_bg(),
+                    );
+                }
+                HistoryRowBackground::Zebra => {
+                    ui.painter()
+                        .rect_filled(row_rect, egui::CornerRadius::ZERO, theme::zebra());
+                }
+                HistoryRowBackground::Plain => {}
             }
             let row = ui
                 .horizontal(|ui| {
@@ -869,7 +933,59 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 crate::ext_menu::submenu(ui, &ext_shared, &ctx, None);
             });
         },
+        &mut |ui| {
+            ui.add_space(8.0);
+            match history_empty_state(total) {
+                HistoryEmptyState::NoTraffic => {
+                    ui.label(
+                        RichText::new("No HTTP traffic captured yet")
+                            .strong()
+                            .size(13.0)
+                            .color(theme::ink()),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Configure a client to use WebProbe's proxy, or launch its pre-configured browser.",
+                        )
+                        .size(12.0)
+                        .color(theme::ink_faint()),
+                    );
+                    if ui.button("Open browser").clicked() {
+                        open_proxy_browser = true;
+                    }
+                }
+                HistoryEmptyState::NoMatches => {
+                    ui.label(
+                        RichText::new("No HTTP history matches the current filters")
+                            .strong()
+                            .size(13.0)
+                            .color(theme::ink()),
+                    );
+                    ui.label(
+                        RichText::new("Clear the search or restore all visible history.")
+                            .size(12.0)
+                            .color(theme::ink_faint()),
+                    );
+                    if ui.button("Show all history").clicked() {
+                        show_all_history = true;
+                    }
+                }
+            }
+        },
     );
+    if show_all_history {
+        app.hist.filter.show_all();
+        app.bambdas.tables.history.filter.reset();
+    }
+    if open_proxy_browser {
+        match crate::browser_launch::launch_preconfigured_browser(&app.shared) {
+            Ok(name) => feedback::toast(
+                feedback::Level::Success,
+                format!("Launched {name} with the proxy preconfigured"),
+            ),
+            Err(error) => feedback::toast(feedback::Level::Error, error),
+        }
+    }
     if let Some((id, ctrl, shift)) = click {
         app.hist.multi.click(&order, id, ctrl, shift);
     }
@@ -1047,4 +1163,35 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     ui.add_space(2.0);
     splitter(ui, &mut app.detail.split, pane_h);
     detail(app, ui);
+}
+
+#[cfg(test)]
+mod microinteraction_tests {
+    use super::*;
+
+    #[test]
+    fn empty_history_state_distinguishes_no_traffic_from_filtered_results() {
+        assert_eq!(history_empty_state(0), HistoryEmptyState::NoTraffic);
+        assert_eq!(history_empty_state(4), HistoryEmptyState::NoMatches);
+    }
+
+    #[test]
+    fn history_row_hover_does_not_override_selection_or_highlights() {
+        assert_eq!(
+            history_row_background(7, false, None, true),
+            HistoryRowBackground::Hover
+        );
+        assert_eq!(
+            history_row_background(8, true, Some(2), true),
+            HistoryRowBackground::Selected
+        );
+        assert_eq!(
+            history_row_background(7, false, Some(2), true),
+            HistoryRowBackground::Highlight(2)
+        );
+        assert_eq!(
+            history_row_background(8, false, None, false),
+            HistoryRowBackground::Zebra
+        );
+    }
 }

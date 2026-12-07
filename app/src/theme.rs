@@ -54,6 +54,7 @@ pub struct Tokens {
     pub line: Color32,
     pub line_strong: Color32,
     pub zebra: Color32,
+    pub row_hover_bg: Color32,
     pub selection_bg: Color32,
     pub subtle_bg: Color32,
     pub ink: Color32,
@@ -86,6 +87,7 @@ impl Tokens {
                 line: c(0xDFDFDF),
                 line_strong: c(0xC9C9C9),
                 zebra: c(0xFAFAFA),
+                row_hover_bg: c(0xF0F0F0),
                 selection_bg: c(0xEBF1F6),
                 subtle_bg: c(0xEEEEEE),
                 ink: c(0x000000),
@@ -108,6 +110,7 @@ impl Tokens {
                 line: c(MONO2),
                 line_strong: c(MONO3),
                 zebra: c(ZEBRA),
+                row_hover_bg: c(0x46494B),
                 selection_bg: c(SEL_BG),
                 subtle_bg: c(SELECTION_SUBTLE),
                 ink: c(MONO7),
@@ -154,6 +157,10 @@ pub fn line_strong() -> Color32 {
 /// Alternating table row.
 pub fn zebra() -> Color32 {
     Tokens::current().zebra
+}
+/// Hovered table row, subordinate to selection and manual highlights.
+pub fn row_hover_bg() -> Color32 {
+    Tokens::current().row_hover_bg
 }
 /// Selected table row / list item.
 pub fn selection_bg() -> Color32 {
@@ -711,6 +718,7 @@ mod tests {
         assert_eq!(t.line, c(MONO2));
         assert_eq!(t.line_strong, c(MONO3));
         assert_eq!(t.zebra, c(ZEBRA));
+        assert_eq!(t.row_hover_bg, c(0x46494B));
         assert_eq!(t.selection_bg, c(SEL_BG));
         assert_eq!(t.ink, c(MONO7));
         assert_eq!(t.ink_dim, c(EDITOR_TEXT));
@@ -731,9 +739,19 @@ mod tests {
             ("ink_dim", dark.ink_dim, light.ink_dim),
             ("ink_faint", dark.ink_faint, light.ink_faint),
             ("line", dark.line, light.line),
+            ("row_hover_bg", dark.row_hover_bg, light.row_hover_bg),
             ("header_ink", dark.header_ink, light.header_ink),
         ] {
             assert_ne!(d, l, "{name} must flip between palettes");
+        }
+    }
+
+    #[test]
+    fn row_hover_color_is_distinct_from_zebra_and_selection() {
+        for palette in [Palette::Dark, Palette::Light, Palette::HighContrast] {
+            let t = Tokens::for_palette(palette);
+            assert_ne!(t.row_hover_bg, t.zebra, "{palette:?}");
+            assert_ne!(t.row_hover_bg, t.selection_bg, "{palette:?}");
         }
     }
 
@@ -749,6 +767,7 @@ mod tests {
             ("surface", t.surface),
             ("header_bg", t.header_bg),
             ("zebra", t.zebra),
+            ("row_hover_bg", t.row_hover_bg),
             ("selection_bg", t.selection_bg),
         ] {
             assert!(
