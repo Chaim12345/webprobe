@@ -596,6 +596,9 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             update_cl: app.repeater.update_cl,
             follow: app.rops.follow as u8,
             process_cookies: app.rops.process_cookies,
+            h2_alpn_override: app.rops.h2_alpn_override,
+            normalize_line_endings: app.rops.normalize_line_endings,
+            enforce_protocol_in_redirections: app.rops.enforce_protocol_in_redirections,
         }),
         // Issue #508: the display filters and the Organizer / Comparer view.
         // The Organizer status menu stays in egui's memory (issue #271).
@@ -1068,6 +1071,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // with a settings-only restore. Older files and Restore defaults carry
     // none, so the live options go back to the new-app defaults instead of
     // keeping the previous project's follow mode and cookie processing.
+    // The three protocol flags go with them (#802).
     if let Some(o) = data.repeater_options {
         app.repeater.update_cl = o.update_cl;
         app.rops.follow = crate::repeater_ops::FollowMode::ALL
@@ -1075,10 +1079,16 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             .copied()
             .unwrap_or_default();
         app.rops.process_cookies = o.process_cookies;
+        app.rops.h2_alpn_override = o.h2_alpn_override;
+        app.rops.normalize_line_endings = o.normalize_line_endings;
+        app.rops.enforce_protocol_in_redirections = o.enforce_protocol_in_redirections;
     } else {
         app.repeater.update_cl = true;
         app.rops.follow = crate::repeater_ops::FollowMode::default();
         app.rops.process_cookies = false;
+        app.rops.h2_alpn_override = false;
+        app.rops.normalize_line_endings = true;
+        app.rops.enforce_protocol_in_redirections = false;
     }
     if !content {
         return;

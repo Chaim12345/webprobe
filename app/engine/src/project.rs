@@ -1464,6 +1464,20 @@ pub struct ProjectRepeaterOptions {
     pub update_cl: bool,
     pub follow: u8,
     pub process_cookies: bool,
+    /// "Allow HTTP/2 ALPN override". Older files carry none: off.
+    #[serde(default)]
+    pub h2_alpn_override: bool,
+    /// "Normalize HTTP/1 line endings". Older files carry none: on.
+    #[serde(default = "default_normalize_line_endings")]
+    pub normalize_line_endings: bool,
+    /// "Enforce protocol choice on cross-domain redirections". Older files
+    /// carry none: off.
+    #[serde(default)]
+    pub enforce_protocol_in_redirections: bool,
+}
+
+fn default_normalize_line_endings() -> bool {
+    true
 }
 
 fn default_hide_items() -> String {
@@ -3188,6 +3202,9 @@ mod tests {
                 update_cl: false,
                 follow: 2,
                 process_cookies: true,
+                h2_alpn_override: true,
+                normalize_line_endings: false,
+                enforce_protocol_in_redirections: true,
             }),
             history_filter: ProjectHistoryFilter {
                 text: "admin".into(),
@@ -3275,6 +3292,18 @@ mod tests {
         );
         assert_eq!(loaded.version, PROJECT_VERSION);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// #802: a project saved before the three protocol flags existed has
+    /// Repeater options without them: off, on, off (the new-app defaults).
+    #[test]
+    fn older_repeater_options_get_the_protocol_flag_defaults() {
+        let o: ProjectRepeaterOptions =
+            serde_json::from_str(r#"{"update_cl":true,"follow":1,"process_cookies":true}"#)
+                .unwrap();
+        assert!(!o.h2_alpn_override);
+        assert!(o.normalize_line_endings);
+        assert!(!o.enforce_protocol_in_redirections);
     }
 
     /// Issue #508: a file written before tab history, the Logger row's
