@@ -110,9 +110,108 @@ fn live_audit() -> TaskConfiguration {
     }
 }
 
+/// The sub-tabs every Dashboard task has.
+const TASK_TABS: [&str; 6] = [
+    "Summary",
+    "Audit items",
+    "Issues",
+    "Event log",
+    "Logger",
+    "Audit log",
+];
+
+/// The live crawl card's own sub-tab (Burp's "Live crawl view"), after the
+/// shared ones.
+pub const LIVE_CRAWL_TAB: usize = TASK_TABS.len();
+
+/// The sub-tabs of the selected task: the live crawl card (0) adds its
+/// view of what the crawl found.
+pub fn task_tabs(card: usize) -> Vec<&'static str> {
+    let mut tabs = TASK_TABS.to_vec();
+    if card == 0 {
+        tabs.push("Live crawl view");
+    }
+    tabs
+}
+
+/// The sub-tab to show for `card`: a tab that card does not have (the live
+/// crawl view of another task) falls back to Summary.
+pub fn task_sub(card: usize, sub: usize) -> usize {
+    if sub < task_tabs(card).len() { sub } else { 0 }
+}
+
+/// What the Live crawl view's rows were built from: they are rebuilt when
+/// any of these changes (new traffic, deleted rows, a replaced project,
+/// new links).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveCrawlStamp {
+    pub history_rows: usize,
+    pub history_last: u64,
+    pub links: usize,
+}
+
+/// One location the live passive crawl found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveCrawlRow {
+    pub origin: String,
+    pub path: String,
+    /// A request for it is in the proxy history.
+    pub requested: bool,
+}
+
+/// The live crawl's locations in order (by origin, then path), each marked
+/// with whether it has been requested since.
+pub fn live_crawl_rows(
+    links: &std::collections::BTreeSet<(String, String)>,
+    requested: &std::collections::HashSet<(String, String)>,
+) -> Vec<LiveCrawlRow> {
+    links
+        .iter()
+        .map(|link| LiveCrawlRow {
+            origin: link.0.clone(),
+            path: link.1.clone(),
+            requested: requested.contains(link),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UI-DB-03: only the live crawl card has the Live crawl view, and its
+    /// rows say which found locations were requested since.
+    #[test]
+    fn the_live_crawl_card_has_its_own_view() {
+        assert_eq!(task_tabs(0).last(), Some(&"Live crawl view"));
+        assert_eq!(task_tabs(0).len(), LIVE_CRAWL_TAB + 1);
+        assert_eq!(task_tabs(1).len(), LIVE_CRAWL_TAB);
+        assert_eq!(task_sub(0, LIVE_CRAWL_TAB), LIVE_CRAWL_TAB);
+        assert_eq!(task_sub(1, LIVE_CRAWL_TAB), 0, "another task shows Summary");
+        assert_eq!(task_sub(1004, 3), 3);
+
+        let link = |o: &str, p: &str| (o.to_string(), p.to_string());
+        let links: std::collections::BTreeSet<_> = [
+            link("https://b.test", "/z"),
+            link("https://a.test", "/login"),
+            link("https://a.test", "/about"),
+        ]
+        .into();
+        let requested: std::collections::HashSet<_> = [link("https://a.test", "/login")].into();
+        let rows = live_crawl_rows(&links, &requested);
+        let shown: Vec<(&str, &str, bool)> = rows
+            .iter()
+            .map(|r| (r.origin.as_str(), r.path.as_str(), r.requested))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("https://a.test", "/about", false),
+                ("https://a.test", "/login", true),
+                ("https://b.test", "/z", false),
+            ]
+        );
+    }
 
     #[test]
     fn the_selected_card_describes_itself() {
