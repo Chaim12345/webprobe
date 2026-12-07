@@ -828,10 +828,12 @@ pub fn g11_css_probes() -> Vec<String> {
     vec![g11_token(8)]
 }
 
-/// The HPP probe pair (burp.Zpy1): `<random3>&<random3>`; the stripped
-/// static suffix and the '?' prefix are not established and omitted.
+/// The HPP probe (burp.Zpy1.Zh): `<random3>&<random3>=1`. The suffix is
+/// Zpy1's static string, read from the loaded class of build 51467. Burp
+/// puts a '?' in front when Zpy1 is built with its flag set; which caller
+/// sets it was not traced, so that form is not sent.
 pub fn g11_hpp_probes() -> Vec<String> {
-    vec![format!("{}&{}", g11_token(3), g11_token(3))]
+    vec![format!("{}&{}=1", g11_token(3), g11_token(3))]
 }
 
 /// The form action probe: a random URL (burp.Zc51).
@@ -961,10 +963,9 @@ pub fn run_css_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
 }
 
 /// Client-side HTTP parameter pollution (reflected), burp.Zb_5 -> Zi4q
-/// (KB 00501400): burp.Zpy1 builds `<random3>&<random3><suffix>`,
-/// optionally prefixed by '?'; the static suffix is stripped from the jar
-/// (not established), so WebProbe's probe is `<random3>&<random3>` with
-/// no suffix and no '?' prefix. Reported when the pair reflects in an
+/// (KB 00501400): burp.Zpy1 builds `<random3>&<random3>=1`, optionally
+/// prefixed by '?' (not sent here, see [`g11_hpp_probes`]). Reported when
+/// the probe reflects in an
 /// HTML attribute value, a JavaScript string or a response header — the
 /// contexts client-side code reads query parameters from (Zpy2's
 /// transformed-reflection match is verbatim here; transformations are
