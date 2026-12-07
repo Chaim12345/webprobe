@@ -239,8 +239,10 @@ public class RequestEngineExtension implements BurpExtension {
         check(until(() -> hits("d0") + hits("d1") == 2), "deadline test: first two sends on the wire");
         release("d0");
         release("d1");
+        // If the machine is so slow that these two start after the deadline,
+        // the final split below says so (two more TIMED_OUT). The time this
+        // thread saw them is not when they started, so it is not asserted.
         check(until(() -> hits("d2") + hits("d3") == 2), "deadline test: next two sends on the wire");
-        check(System.nanoTime() - dStart < 1_500_000_000L, "deadline test: four sends started before the deadline");
         long dWait = 1_700_000_000L - (System.nanoTime() - dStart);
         if (dWait > 0) Thread.sleep(dWait / 1_000_000L + 1);
         release("d2");
