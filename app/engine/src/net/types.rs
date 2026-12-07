@@ -180,6 +180,12 @@ fn remember_and_backfill(shared: &Shared, host: &str, ip: &str) {
 /// call delivers it into the cache and the empty history rows. A DNS
 /// answer for a host name is a global fact, so a result picked up by a
 /// different `Shared` than the one that asked is still the same answer.
+/// The mailbox is therefore keyed by host alone, deliberately not
+/// per-`Shared`: keying it per-`Shared` would strand answers whose asker
+/// has been dropped, and a wrong-`Shared` delivery is harmless because
+/// the cached IP for a host is identical either way (issue #568). The
+/// in-flight set above IS keyed per-`Shared`, so two projects never
+/// share or suppress each other's lookups.
 fn dns_results() -> &'static webprobe_support::sync::Mutex<std::collections::HashMap<String, String>>
 {
     static RESULTS: std::sync::OnceLock<
@@ -189,16 +195,15 @@ fn dns_results() -> &'static webprobe_support::sync::Mutex<std::collections::Has
 }
 
 fn drain_dns(shared: &Shared) {
-    let results: Vec<(String, String)> = {
-        let mail = dns_results().lock();
-        mail.iter()
-            .map(|(host, ip)| (host.clone(), ip.clone()))
-            .collect()
+    // One lock acquisition, `mem::take`: everything currently parked moves
+    // into `results`, and anything delivered after the take stays parked for
+    // the next drain. The previous clone-then-clear took the lock twice, and
+    // a delivery landing between the clone and the clear was wiped without
+    // ever being drained (issue #568).
+    let results: std::collections::HashMap<String, String> = {
+        let mut mail = dns_results().lock();
+        std::mem::take(&mut *mail)
     };
-    if results.is_empty() {
-        return;
-    }
-    dns_results().lock().clear();
     for (host, ip) in results {
         remember_and_backfill(shared, &host, &ip);
     }
@@ -903,6 +908,67 @@ mod resolve_ip_tests {
         assert!(
             ip == "127.0.0.1" || ip == "::1",
             "unexpected localhost address {ip}"
+        );
+    }
+
+    /// A result parked in the mailbox lands in the cache and the mailbox is
+    /// empty afterwards (issue #568).
+    #[test]
+    fn drain_dns_delivers_parked_results() {
+        let _serial = serial();
+        super::dns_results().lock().clear();
+        let shared = crate::net::Shared::in_memory();
+        super::dns_results()
+            .lock()
+            .insert("parked.example".to_string(), "203.0.113.9".to_string());
+        super::drain_dns(&shared);
+        assert_eq!(
+            shared.ip_cache.lock().get("parked.example").cloned(),
+            Some("203.0.113.9".to_string())
+        );
+        assert!(
+            super::dns_results().lock().is_empty(),
+            "mailbox not empty after drain"
+        );
+    }
+
+    /// Regression for #568: deliveries landing while a drain runs must not be
+    /// lost. The old clone-then-clear drain wiped anything inserted between
+    /// its two lock acquisitions. `mem::take` makes loss impossible at any
+    /// interleaving, so this stress must pass deterministically.
+    #[test]
+    fn drain_dns_loses_nothing_while_delivering() {
+        let _serial = serial();
+        super::dns_results().lock().clear();
+        let shared = crate::net::Shared::in_memory();
+        const N: usize = 2000;
+        let done = Arc::new(AtomicBool::new(false));
+        let producer_done = Arc::clone(&done);
+        let producer = std::thread::spawn(move || {
+            for i in 0..N {
+                super::dns_results()
+                    .lock()
+                    .insert(format!("drain-race-{i}.example"), "203.0.113.7".to_string());
+            }
+            producer_done.store(true, Ordering::SeqCst);
+        });
+        while !done.load(Ordering::SeqCst) {
+            super::drain_dns(&shared);
+        }
+        producer.join().expect("producer panicked");
+        super::drain_dns(&shared);
+        let cache = shared.ip_cache.lock();
+        for i in 0..N {
+            let host = format!("drain-race-{i}.example");
+            assert_eq!(
+                cache.get(&host).cloned(),
+                Some("203.0.113.7".to_string()),
+                "lost delivery for {host}"
+            );
+        }
+        assert!(
+            super::dns_results().lock().is_empty(),
+            "mailbox not empty after final drain"
         );
     }
 }
