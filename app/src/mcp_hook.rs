@@ -256,7 +256,8 @@ impl Mcp {
                 let rt = live.rt.clone();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
                     egui::ScreenshotCallback::new(move |img| {
-                        let rgba: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
+                        let rgba: Vec<u8> =
+                            img.pixels().iter().flat_map(|p| p.to_array()).collect();
                         let png = compressed_png(img.width() as u32, img.height() as u32, &rgba);
                         let c = client.clone();
                         rt.spawn(async move { c.set_screenshot(png).await });
