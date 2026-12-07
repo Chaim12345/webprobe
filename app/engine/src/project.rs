@@ -449,13 +449,22 @@ pub fn load_client_certificates(
     out
 }
 
-/// The lines to tell the user after opening `data`; empty when there is
-/// nothing to say.
-pub fn client_certificate_notes(data: &ProjectData) -> Vec<String> {
-    let load = load_client_certificates(
-        &data.proxy.client_certificates,
-        data.proxy.embed_client_keys,
-    );
+/// True when a snapshot written to disk would hold client-certificate
+/// private keys as cleartext: the opt-in is on and at least one entry
+/// carries key material (#698 f). The save warning reads this, not the
+/// live opt-in toggle, so it always describes the file that was written.
+pub fn snapshot_holds_client_keys(data: &ProjectData) -> bool {
+    data.proxy.embed_client_keys
+        && data
+            .proxy
+            .client_certificates
+            .iter()
+            .any(|c| !c.key_pem.is_empty() || has_private_key(&c.certificate_pem))
+}
+
+/// The lines to tell the user after opening `data`, from the one read of
+/// its key files (#698 i); empty when there is nothing to say.
+pub fn notes_for_client_cert_load(load: &ClientCertLoad) -> Vec<String> {
     let mut notes = Vec::new();
     if load.legacy_embedded > 0 {
         notes.push(format!(
@@ -470,6 +479,17 @@ pub fn client_certificate_notes(data: &ProjectData) -> Vec<String> {
         ));
     }
     notes
+}
+
+/// The lines to tell the user after opening `data`; empty when there is
+/// nothing to say. Reads the key files itself: callers that already applied
+/// the project's settings have the one read and should use
+/// [`notes_for_client_cert_load`] instead (#698 i).
+pub fn client_certificate_notes(data: &ProjectData) -> Vec<String> {
+    notes_for_client_cert_load(&load_client_certificates(
+        &data.proxy.client_certificates,
+        data.proxy.embed_client_keys,
+    ))
 }
 
 /// The key never goes into a log or a failed assertion.
@@ -2448,9 +2468,11 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
 /// A headless run over an opened project: what `capture_engine` holds
 /// replaces those lists in `base`, and everything else the project had (its
 /// settings, Repeater tabs, Organizer, layout) is kept as it was loaded.
+/// The client-certificate keys follow the desktop's rule (#571, #698 a):
+/// without the opt-in no private key goes into the file.
 pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> ProjectData {
     let now = capture_engine(shared);
-    ProjectData {
+    let mut out = ProjectData {
         history: now.history,
         issues: now.issues,
         crawl_items: now.crawl_items,
@@ -2458,7 +2480,14 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         websockets: now.websockets,
         cookie_jar: now.cookie_jar,
         ..base
+    };
+    if !out.proxy.embed_client_keys {
+        for c in &mut out.proxy.client_certificates {
+            c.certificate_pem = strip_private_keys(&c.certificate_pem);
+            c.key_pem.clear();
+        }
     }
+    out
 }
 
 /// The project settings the engine itself acts on, put into `shared`:
@@ -2466,8 +2495,10 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
 /// macros, upstream proxies, the scanner's configuration, and the proxy's
 /// connection, streaming, TLS pass-through and WebSocket rules. The desktop
 /// app and the headless binary both restore them through here; listeners,
-/// interception and everything a window shows are the caller's.
-pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
+/// interception and everything a window shows are the caller's. Returns the
+/// one read of the project's client-certificate key files (#698 i), for the
+/// open notes of [`notes_for_client_cert_load`].
+pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) -> ClientCertLoad {
     use std::sync::atomic::Ordering;
     let rules_of = |list: &[ProjectRule], kind: &str| {
         std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(
@@ -2568,11 +2599,13 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
         .egress
         .embed_client_keys
         .store(data.proxy.embed_client_keys, Ordering::SeqCst);
-    *shared.egress.client_certs.lock() = load_client_certificates(
+    // #698 i: the one read of the project's key files serves the rules and
+    // the open notes alike, so the two can never disagree.
+    let client_certs = load_client_certificates(
         &data.proxy.client_certificates,
         data.proxy.embed_client_keys,
-    )
-    .rules;
+    );
+    *shared.egress.client_certs.lock() = client_certs.rules.clone();
     shared
         .crawl
         .capture
@@ -2581,6 +2614,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) {
         .scan_cfg
         .enabled
         .store(data.tasks.live_audit, Ordering::SeqCst);
+    client_certs
 }
 
 /// The lists `capture_engine` saves, put back: proxy history, issues, the
@@ -2818,6 +2852,72 @@ mod tests {
         // The certificate survives in the same escaped shape it arrived in.
         assert!(out.contains("\\n"), "{out}");
         assert!(!out.contains('\n'), "{out}");
+    }
+
+    /// #698 f: the save warning reads the written snapshot, not the live
+    /// opt-in toggle.
+    #[test]
+    fn snapshot_holds_client_keys_follows_the_written_data() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let mut data = ProjectData::default();
+        data.proxy.client_certificates = vec![ProjectClientCertificate {
+            host: "h.test".into(),
+            certificate_pem: cert_pem,
+            key_pem: key_pem.clone(),
+            ..Default::default()
+        }];
+        // Opt-in off: no keys written, whatever the entries hold.
+        assert!(!snapshot_holds_client_keys(&data));
+        // Opt-in on with key material: keys written.
+        data.proxy.embed_client_keys = true;
+        assert!(snapshot_holds_client_keys(&data));
+        // Opt-in on but the entries carry no key: nothing to warn about.
+        data.proxy.client_certificates[0].key_pem.clear();
+        assert!(!snapshot_holds_client_keys(&data));
+        // A combined certificate-plus-key text counts as key material.
+        data.proxy.client_certificates[0].certificate_pem = format!(
+            "{}{}",
+            data.proxy.client_certificates[0].certificate_pem,
+            key_pem
+        );
+        assert!(snapshot_holds_client_keys(&data));
+    }
+
+    /// #698 i: apply_engine_settings returns the one read of the project's
+    /// key files, and the open notes come from that same read.
+    #[test]
+    fn apply_engine_settings_returns_the_client_cert_load_for_the_notes() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let mut data = ProjectData::default();
+        data.proxy.client_certificates = vec![
+            // A pre-#571 project: a cleartext key, no opt-in.
+            ProjectClientCertificate {
+                host: "legacy.test".into(),
+                certificate_pem: cert_pem,
+                key_pem,
+                ..Default::default()
+            },
+            // A key file that moved.
+            ProjectClientCertificate {
+                host: "moved.test".into(),
+                certificate_pem: shared
+                    .mitm
+                    .client_certificate("client2")
+                    .unwrap()
+                    .0,
+                key_path: "/definitely/not/there/key.pem".into(),
+                ..Default::default()
+            },
+        ];
+        let load = apply_engine_settings(&shared, &data);
+        assert_eq!(load.legacy_embedded, 1);
+        assert_eq!(load.key_missing, vec!["moved.test".to_string()]);
+        assert_eq!(shared.egress.client_certs.lock().len(), 2);
+        let notes = notes_for_client_cert_load(&load);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes, client_certificate_notes(&data));
     }
 
     /// Advanced scope rules and the mode survive a save and a load, reach
@@ -4490,6 +4590,37 @@ mod engine_restore_tests {
         assert_eq!(saved.repeaters.len(), 1);
         assert_eq!(saved.scanner.concurrency, Some(3));
         assert!(!saved.proxy.http1_keep_alive);
+    }
+
+    /// #698 a: a headless save follows the desktop's key rule (#571):
+    /// without the opt-in no private key goes into the file, not even a
+    /// legacy cleartext one; with it the key is kept.
+    #[test]
+    fn capture_engine_over_strips_keys_without_the_opt_in() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let mut base = ProjectData::default();
+        base.proxy.client_certificates = vec![ProjectClientCertificate {
+            host: "h.test".into(),
+            certificate_pem: format!("{cert_pem}{key_pem}"),
+            key_pem: key_pem.clone(),
+            cert_path: "/c/cert.pem".into(),
+            key_path: "/k/key.pem".into(),
+            ..Default::default()
+        }];
+        let saved = capture_engine_over(&shared, base.clone());
+        let entry = &saved.proxy.client_certificates[0];
+        assert!(entry.key_pem.is_empty(), "key saved without the opt-in");
+        assert!(!has_private_key(&entry.certificate_pem));
+        assert!(entry.certificate_pem.contains("BEGIN CERTIFICATE"));
+        assert_eq!(entry.cert_path, "/c/cert.pem");
+        assert_eq!(entry.key_path, "/k/key.pem");
+        let mut opted = base.clone();
+        opted.proxy.embed_client_keys = true;
+        let saved = capture_engine_over(&shared, opted);
+        let entry = &saved.proxy.client_certificates[0];
+        assert_eq!(entry.key_pem, key_pem);
+        assert!(has_private_key(&entry.certificate_pem));
     }
 }
 

@@ -86,6 +86,7 @@ pub fn autosave_project(app: &mut App) {
 type SaveResult = (
     String,
     bool,
+    bool,
     Result<(), webprobe_core::project::ProjectError>,
 );
 
@@ -102,21 +103,15 @@ fn report_save_result(
     app: &mut App,
     target: &str,
     quiet: bool,
+    keys_written: bool,
     result: &Result<(), webprobe_core::project::ProjectError>,
 ) {
     match result {
         Ok(()) => {
             app.proj.status = format!("saved {target}");
-            // Issue #571: say it every time keys went into the file.
-            if app.shared.egress.embed_client_keys.load(Ordering::SeqCst)
-                && app
-                    .shared
-                    .egress
-                    .client_certs
-                    .lock()
-                    .iter()
-                    .any(|r| !r.key_pem.is_empty())
-            {
+            // Issue #571: say it every time keys went into the file. #698 f:
+            // the written snapshot decides, not the live opt-in toggle.
+            if keys_written {
                 crate::feedback::toast(
                     crate::feedback::Level::Warn,
                     "This project file holds client certificate private keys as cleartext. Do not share it or attach it to a report.",
@@ -138,8 +133,8 @@ fn report_save_result(
 
 pub fn drain_save_results(app: &mut App) {
     let done = std::mem::take(&mut *save_results().lock());
-    for (target, quiet, result) in done {
-        report_save_result(app, &target, quiet, &result);
+    for (target, quiet, keys_written, result) in done {
+        report_save_result(app, &target, quiet, keys_written, &result);
     }
 }
 
@@ -674,12 +669,17 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
         app.proj.path.clone()
     };
     let data = project_snapshot(app);
+    let keys_written = project::snapshot_holds_client_keys(&data);
     if background {
         let reported = target.clone();
         project::save_in_background(
             std::path::PathBuf::from(&target),
             data,
-            Box::new(move |result| save_results().lock().push((reported, quiet, result))),
+            Box::new(move |result| {
+                save_results()
+                    .lock()
+                    .push((reported, quiet, keys_written, result))
+            }),
         );
         return Ok(());
     }
@@ -691,7 +691,7 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     let result =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| project::save(&path, &data)))
             .unwrap_or_else(|_| Err(project::ProjectError::SavePanicked { path: path.clone() }));
-    report_save_result(app, &target, quiet, &result);
+    report_save_result(app, &target, quiet, keys_written, &result);
     result.map_err(|e| e.to_string())
 }
 
@@ -804,11 +804,12 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     // restores from a project). That replaces the client-certificate list
     // with the project file's entries; put `--config-file` rules back in
     // front so a later restore does not drop them.
-    project::apply_engine_settings(&app.shared, data);
+    let client_cert_load = project::apply_engine_settings(&app.shared, data);
     install_config_client_certs(app);
     // Issue #571: a project from before keys stayed out of the file may hold
     // cleartext keys, and a moved key file leaves a certificate without one.
-    for note in project::client_certificate_notes(data) {
+    // The notes come from the one read of the key files above (#698 i).
+    for note in project::notes_for_client_cert_load(&client_cert_load) {
         app.shared.log(&note);
         crate::feedback::toast(crate::feedback::Level::Warn, note);
     }
@@ -952,20 +953,18 @@ pub(crate) fn install_config_client_certs(app: &App) {
     if config.is_empty() {
         return;
     }
-    // The key is not compared: a project no longer saves it (#571), so the
-    // project's copy of a config-file rule has none until its file is read.
-    let same = |have: &net::ClientCertRule, want: &net::ClientCertRule| {
-        have.host_pattern == want.host_pattern && have.cert_pem == want.cert_pem
+    // #698 l: the config file is the explicit later source; a project entry
+    // with the same host and certificate is dropped for it, and the drop is
+    // said out loud (host and certificate path, never key material).
+    let (merged, notes) = {
+        let certs = app.shared.egress.client_certs.lock();
+        net::ClientCertRule::merge_config_rules(config, &certs)
     };
-    let mut certs = app.shared.egress.client_certs.lock();
-    let mut merged = config.clone();
-    merged.extend(
-        certs
-            .iter()
-            .filter(|have| !config.iter().any(|want| same(have, want)))
-            .cloned(),
-    );
-    *certs = merged;
+    *app.shared.egress.client_certs.lock() = merged;
+    for note in notes {
+        app.shared.log(&note);
+        crate::feedback::toast(crate::feedback::Level::Warn, note);
+    }
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {

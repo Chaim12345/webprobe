@@ -405,8 +405,13 @@ fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::Pro
             // The port is --port, a headless proxy never holds a message,
             // and unfinished tasks stay in the file: listeners, interception
             // and those tasks are not restored.
-            project::apply_engine_settings(shared, &data);
+            let client_cert_load = project::apply_engine_settings(shared, &data);
             project::apply_engine_content(shared, &data);
+            // #698 a, i: the desktop shows these on open; a headless run
+            // prints them, from the same one read of the key files.
+            for note in project::notes_for_client_cert_load(&client_cert_load) {
+                eprintln!("{note}");
+            }
             eprintln!(
                 "opened {path}: {} exchange(s), {} issue(s)",
                 data.history.len(),
