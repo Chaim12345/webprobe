@@ -331,7 +331,9 @@ final class Legacy {
 
     /** A legacy IScannerCheck as a Montoya ScanCheck inside WebProbe's scans.
      *  Passive and active (per insertion point) run; duplicate consolidation
-     *  maps the old -1/0/1 answer onto Montoya's. Any failure inside the
+     *  maps the old -1/0/1 answer onto Montoya's, but WebProbe's engine does not
+     *  call consolidateIssues, so that answer is NOT applied today (#841).
+     *  A failure inside one check call is logged and skipped. Any failure inside the
      *  extension's check is logged by the engine, never swallowed here. */
     private static void registerScanner(Object legacy) {
         Class<?> iface = cls("burp.IScannerCheck");
@@ -347,12 +349,23 @@ final class Legacy {
         ScanCheck check = new ScanCheck() {
             @Override
             public AuditResult activeAudit(HttpRequestResponse base, AuditInsertionPoint point) {
-                return issuesOf(invokeLegacy(active, legacy, legacyMessage(base), insertionPoint(point)));
+                // One point's failure must not skip the remaining points.
+                try {
+                    return issuesOf(invokeLegacy(active, legacy, legacyMessage(base), insertionPoint(point)));
+                } catch (Throwable t) {
+                    Logs.error("[bridge] legacy scan check failed on insertion point " + point.name() + ": " + t);
+                    return issuesOf(null);
+                }
             }
 
             @Override
             public AuditResult passiveAudit(HttpRequestResponse base) {
-                return issuesOf(invokeLegacy(passive, legacy, legacyMessage(base)));
+                try {
+                    return issuesOf(invokeLegacy(passive, legacy, legacyMessage(base)));
+                } catch (Throwable t) {
+                    Logs.error("[bridge] legacy passive scan check failed: " + t);
+                    return issuesOf(null);
+                }
             }
 
             @Override
@@ -362,6 +375,10 @@ final class Legacy {
                 return v < 0 ? ConsolidationAction.KEEP_EXISTING : v > 0 ? ConsolidationAction.KEEP_NEW : ConsolidationAction.KEEP_BOTH;
             }
         };
+        if (REGISTRATIONS.containsKey(legacy)) {
+            Logs.error("[bridge] registerScannerCheck: this check is already registered; ignoring the second registration");
+            return;
+        }
         REGISTRATIONS.put(legacy, Engine.reg(Engine.LEGACY, check));
     }
 
@@ -406,15 +423,18 @@ final class Legacy {
                     var bytes = burp.api.montoya.core.ByteArray.byteArray(payload);
                     List<burp.api.montoya.core.Range> r = p.issueHighlights(bytes);
                     if (r != null && !r.isEmpty()) return new int[] { r.get(0).startIndexInclusive(), r.get(0).endIndexExclusive() };
-                    // WebProbe's own points report no highlight: find the
-                    // payload where the point put it in the built request.
+                    // WebProbe's own points report no highlight: diff the
+                    // request built with this payload against one built with an
+                    // empty payload. The changed span is the payload, also when
+                    // the point encodes it, and earlier identical text in the
+                    // request cannot be mistaken for it.
                     byte[] built = Messages.rawOf(p.buildHttpRequestWithPayload(bytes));
-                    int at = Messages.find(built, payload, true, 0, built.length);
-                    if (at >= 0) return new int[] { at, at + payload.length };
-                    if (WARNED_POINT_TYPES.add("offsets:" + p.name())) {
-                        Logs.error("[bridge] getPayloadOffsets: the payload is not in the request built by insertion point " + p.name() + " (encoded?); returning null");
-                    }
-                    return null;
+                    byte[] empty = Messages.rawOf(p.buildHttpRequestWithPayload(burp.api.montoya.core.ByteArray.byteArray(new byte[0])));
+                    int max = Math.min(built.length, empty.length), pre = 0;
+                    while (pre < max && built[pre] == empty[pre]) pre++;
+                    int suf = 0;
+                    while (suf < max - pre && built[built.length - 1 - suf] == empty[empty.length - 1 - suf]) suf++;
+                    return new int[] { pre, built.length - suf };
                 })
                 .on("getInsertionPointType", a -> {
                     String t = p.type().name();

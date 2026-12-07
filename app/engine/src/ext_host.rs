@@ -2202,6 +2202,30 @@ mod tests {
         );
         assert_eq!(issue.sev, "medium");
         assert_eq!(issue.confidence, "Firm");
+        // The same check in the passive scan.
+        let passive = crate::scan::passive_check_for(
+            &shared,
+            &crate::net::HistEntry {
+                id: 2,
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port,
+                path: "/p".into(),
+                status: "200".into(),
+                req_raw: format!("GET /p HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            passive
+                .iter()
+                .any(|i| i.name == "Legacy passive" && i.detail.contains("passive /p")),
+            "no Legacy passive issue among {} issues",
+            passive.len()
+        );
         let log = sc.errors();
         assert!(
             !log.iter()

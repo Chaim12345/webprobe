@@ -47,17 +47,18 @@ Real Backslash Powered Scanner 1.30, JDK 21, harness driving the bridge, planted
 | /xform (500 SQL error on an unescaped apostrophe) | issue "String - apostrophe" reported, 59 requests sent |
 | passive scan | 0 issues (check reached) |
 
-Jar-dependent test run (WEBPROBE_REQUIRE_JAVA=1, legacy interfaces from the user-supplied jar, not committed):
+Jar-dependent test run (WEBPROBE_REQUIRE_JAVA=1, legacy interfaces from the user-supplied jar, not committed), after review fixes:
 
 ```
-test ext_host::tests::legacy_entry_failure_does_not_stop_initialize ... ok
 test ext_host::tests::legacy_dual_entry_runs_callbacks_then_initialize ... ok
+test ext_host::tests::legacy_entry_failure_does_not_stop_initialize ... ok
 test ext_host::tests::stage7_failing_legacy_entry_does_not_stop_initialize_with_a_stand_in ... ok
 test ext_host::tests::stage7_legacy_entry_runs_before_initialize_with_a_stand_in ... ok
 test intruder_run::tests::missing_response_never_retries_even_with_legacy_retry_settings ... ok
 test project::tests::load_accepts_legacy_bare_json ... ok
 test ext_host::tests::legacy_scan_check_runs_in_real_passive_and_active_scans ... ok
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 903 filtered out; finished in 6.99s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 903 filtered out; finished in 9.31s
 ```
 
 These tests are jar-dependent: CI does not run them and they are not in EXPECTED_TESTS.
+Not applied: the legacy consolidateDuplicateIssues answer (engine never calls consolidateIssues).
