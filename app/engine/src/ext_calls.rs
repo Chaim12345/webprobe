@@ -2324,6 +2324,10 @@ mod response_timeout_tests {
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(err.starts_with("read:"), "a read timeout, got: {err}");
         assert!(
+            waited >= std::time::Duration::from_millis(250),
+            "waited for the timeout: {waited:?}"
+        );
+        assert!(
             waited < std::time::Duration::from_millis(1300),
             "the send's timeout, not the 10 s open-ended one: {waited:?}"
         );

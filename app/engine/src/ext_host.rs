@@ -545,7 +545,7 @@ impl JavaSidecar {
                 let sends = {
                     let link = link.clone();
                     crate::ext_send_pool::SendPool::new(
-                        crate::ext_send_pool::EXT_SEND_LIMIT,
+                        crate::ext_send_pool::Limits::default(),
                         move |line| {
                             if let Some(l) = &link {
                                 (l.event)("info", line);
@@ -1133,8 +1133,10 @@ fn serve_send(
         .unwrap_or_default();
     let send_opts = SendOpts::from_wire(msg);
     let refused = back.clone();
-    let accepted = sends.submit(move || {
+    let accepted = sends.submit(move |expired| {
         let result = match &link {
+            // The bridge has stopped waiting for this answer: do not send.
+            _ if expired => Err("the send waited too long for a free slot and was not sent".into()),
             Some(l) => (l.send)(&svc, &raw, Some(&send_opts)),
             None => Err("this extension host has no HTTP sender".into()),
         };
@@ -1148,7 +1150,7 @@ fn serve_send(
     });
     if !accepted {
         let _ = refused.send(
-            serde_json::json!({"type": "sent", "sid": sid, "error": "the send could not be started"})
+            serde_json::json!({"type": "sent", "sid": sid, "error": "the send was not started: too many sends are waiting, or the extension is unloading"})
                 .to_string(),
         );
     }

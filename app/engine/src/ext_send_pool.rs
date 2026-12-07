@@ -6,25 +6,57 @@
 //! of one extension run at a time; the rest wait in a queue, in order, and
 //! the first one that has to wait puts a line in the event log.
 //!
+//! The queue is bounded too: past [`EXT_SEND_QUEUE`] waiting sends a new one
+//! is refused. A send that waited longer than [`QUEUE_WAIT`] is not sent:
+//! the bridge stops waiting for its answer after 120 s, and a request sent
+//! after that would reach the target with nobody to read the response.
+//!
 //! One `sendRequest` holds one slot for its whole life, redirect hops
 //! included. A send still queued when the extension unloads is dropped
 //! unanswered: the JVM that asked is gone.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Sends of one extension that run at the same time.
 pub const EXT_SEND_LIMIT: usize = 32;
+/// Sends of one extension that may wait for a slot.
+pub const EXT_SEND_QUEUE: usize = 1024;
+/// Longest wait for a slot after which a send is still sent (the bridge
+/// gives up on the answer at 120 s, `Wire.sendRequest`).
+pub const QUEUE_WAIT: Duration = Duration::from_secs(100);
 /// How long a worker with nothing to do stays around.
 const IDLE: Duration = Duration::from_secs(30);
 
-type Job = Box<dyn FnOnce() + Send + 'static>;
+/// A queued send. It is called with `true` when it waited past the limit
+/// and must not send.
+type Job = Box<dyn FnOnce(bool) + Send + 'static>;
 type Note = Box<dyn Fn(&str) + Send + Sync>;
+
+/// The pool's bounds.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub running: usize,
+    pub queued: usize,
+    pub wait: Duration,
+    idle: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            running: EXT_SEND_LIMIT,
+            queued: EXT_SEND_QUEUE,
+            wait: QUEUE_WAIT,
+            idle: IDLE,
+        }
+    }
+}
 
 #[derive(Default)]
 struct State {
-    queue: VecDeque<Job>,
+    queue: VecDeque<(Instant, Job)>,
     workers: usize,
     idle: usize,
     closed: bool,
@@ -35,8 +67,7 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     wake: Condvar,
-    limit: usize,
-    idle: Duration,
+    limits: Limits,
     note: Note,
 }
 
@@ -53,38 +84,33 @@ pub struct SendPool(Arc<Inner>);
 
 impl SendPool {
     /// `note` receives the event-log line when sends start to wait.
-    pub fn new(limit: usize, note: impl Fn(&str) + Send + Sync + 'static) -> Self {
-        Self::with_idle(limit, IDLE, note)
-    }
-
-    fn with_idle(
-        limit: usize,
-        idle: Duration,
-        note: impl Fn(&str) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(limits: Limits, note: impl Fn(&str) + Send + Sync + 'static) -> Self {
         Self(Arc::new(Inner {
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
-            limit: limit.max(1),
-            idle,
+            limits: Limits {
+                running: limits.running.max(1),
+                ..limits
+            },
             note: Box::new(note),
         }))
     }
 
-    /// Run `job` when a slot is free. False when the pool is closed or no
-    /// worker could be started for it: the job was not and will not be run.
-    pub fn submit(&self, job: impl FnOnce() + Send + 'static) -> bool {
+    /// Run `job` when a slot is free; it gets `true` when it waited too long
+    /// to be sent. False when the pool is closed, the queue is full or no
+    /// worker could be started: the job was not and will not be run.
+    pub fn submit(&self, job: impl FnOnce(bool) + Send + 'static) -> bool {
         let inner = &self.0;
         let mut s = inner.lock();
-        if s.closed {
+        if s.closed || s.queue.len() >= inner.limits.queued.max(1) {
             return false;
         }
-        s.queue.push_back(Box::new(job));
+        s.queue.push_back((Instant::now(), Box::new(job)));
         if s.queue.len() <= s.idle {
             inner.wake.notify_one();
             return true;
         }
-        if s.workers < inner.limit {
+        if s.workers < inner.limits.running {
             s.workers += 1;
             let worker = Arc::clone(inner);
             if webprobe_support::util::try_spawn_named("ext_send", move || work(&worker)).is_ok() {
@@ -103,7 +129,7 @@ impl SendPool {
         if note {
             (inner.note)(&format!(
                 "Extension sendRequest: {} sends are in flight, further sends wait for one to finish",
-                inner.limit
+                inner.limits.running
             ));
         }
         true
@@ -126,7 +152,7 @@ impl SendPool {
 
 fn work(inner: &Inner) {
     loop {
-        let job = {
+        let (queued_at, job) = {
             let mut s = inner.lock();
             loop {
                 if let Some(job) = s.queue.pop_front() {
@@ -142,7 +168,7 @@ fn work(inner: &Inner) {
                 s.idle += 1;
                 let (guard, waited) = inner
                     .wake
-                    .wait_timeout(s, inner.idle)
+                    .wait_timeout(s, inner.limits.idle)
                     .unwrap_or_else(|e| e.into_inner());
                 s = guard;
                 s.idle -= 1;
@@ -152,9 +178,11 @@ fn work(inner: &Inner) {
                 }
             }
         };
+        let expired = queued_at.elapsed() > inner.limits.wait;
         // Contain and continue (#32): a panicking send must not take its
         // slot with it.
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+        let run = std::panic::AssertUnwindSafe(move || job(expired));
+        if std::panic::catch_unwind(run).is_err() {
             webprobe_support::notice::toast(
                 webprobe_support::notice::Level::Warn,
                 "worker thread 'ext_send' panicked in a send; the session continues".to_string(),
@@ -169,6 +197,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
+    const WAIT: Duration = Duration::from_secs(10);
+
     fn notes() -> (
         Arc<Mutex<Vec<String>>>,
         impl Fn(&str) + Send + Sync + 'static,
@@ -180,12 +210,29 @@ mod tests {
         })
     }
 
+    fn limits(running: usize) -> Limits {
+        Limits {
+            running,
+            ..Limits::default()
+        }
+    }
+
+    fn until_no_workers(pool: &SendPool) {
+        for _ in 0..500 {
+            if pool.workers() == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("workers still alive");
+    }
+
     /// Six sends on a pool of two: never more than two run together, all
-    /// six finish in order of arrival per slot, and the wait is logged once.
+    /// six finish, and the wait is logged once.
     #[test]
     fn at_most_limit_jobs_run_at_once_and_the_rest_wait() {
         let (lines, note) = notes();
-        let pool = SendPool::new(2, note);
+        let pool = SendPool::new(limits(2), note);
         let (running, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (started_tx, started_rx) = mpsc::channel::<usize>();
         let (done_tx, done_rx) = mpsc::channel::<usize>();
@@ -195,7 +242,8 @@ mod tests {
             releases.push(release_tx);
             let (running, peak) = (Arc::clone(&running), Arc::clone(&peak));
             let (started, done) = (started_tx.clone(), done_tx.clone());
-            assert!(pool.submit(move || {
+            assert!(pool.submit(move |expired| {
+                assert!(!expired);
                 let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(now, Ordering::SeqCst);
                 started.send(i).unwrap();
@@ -204,11 +252,10 @@ mod tests {
                 done.send(i).unwrap();
             }));
         }
-        let wait = Duration::from_secs(10);
         // The first two start; the other four wait for a slot.
         let mut first = [
-            started_rx.recv_timeout(wait).unwrap(),
-            started_rx.recv_timeout(wait).unwrap(),
+            started_rx.recv_timeout(WAIT).unwrap(),
+            started_rx.recv_timeout(WAIT).unwrap(),
         ];
         first.sort_unstable();
         assert_eq!(first, [0, 1]);
@@ -218,7 +265,7 @@ mod tests {
             release.send(()).unwrap();
         }
         let mut done: Vec<usize> = (0..6)
-            .map(|_| done_rx.recv_timeout(wait).unwrap())
+            .map(|_| done_rx.recv_timeout(WAIT).unwrap())
             .collect();
         done.sort_unstable();
         assert_eq!(done, [0, 1, 2, 3, 4, 5]);
@@ -228,60 +275,119 @@ mod tests {
         assert!(lines[0].contains("2 sends are in flight"));
     }
 
+    /// With one slot the waiting sends start in the order they arrived.
+    #[test]
+    fn waiting_jobs_start_in_arrival_order() {
+        let (_lines, note) = notes();
+        let pool = SendPool::new(limits(1), note);
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let (order_tx, order_rx) = mpsc::channel::<usize>();
+        let first = order_tx.clone();
+        assert!(pool.submit(move |_| {
+            gate_rx.recv().unwrap();
+            first.send(0).unwrap();
+        }));
+        for i in 1..6 {
+            let order = order_tx.clone();
+            assert!(pool.submit(move |_| order.send(i).unwrap()));
+        }
+        gate_tx.send(()).unwrap();
+        let order: Vec<usize> = (0..6)
+            .map(|_| order_rx.recv_timeout(WAIT).unwrap())
+            .collect();
+        assert_eq!(order, [0, 1, 2, 3, 4, 5]);
+    }
+
+    /// A full queue refuses the next send; one that waited past the limit
+    /// is told so instead of being sent.
+    #[test]
+    fn a_full_queue_refuses_and_a_long_wait_expires() {
+        let (_lines, note) = notes();
+        let pool = SendPool::new(
+            Limits {
+                running: 1,
+                queued: 2,
+                wait: Duration::from_millis(20),
+                ..Limits::default()
+            },
+            note,
+        );
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let (seen_tx, seen_rx) = mpsc::channel::<(usize, bool)>();
+        let seen = seen_tx.clone();
+        assert!(pool.submit(move |expired| {
+            started_tx.send(()).unwrap();
+            gate_rx.recv().unwrap();
+            seen.send((0, expired)).unwrap();
+        }));
+        started_rx.recv_timeout(WAIT).unwrap();
+        for i in 1..3 {
+            let seen = seen_tx.clone();
+            assert!(pool.submit(move |expired| seen.send((i, expired)).unwrap()));
+        }
+        assert!(!pool.submit(|_| {}), "two are waiting already");
+        std::thread::sleep(Duration::from_millis(60));
+        gate_tx.send(()).unwrap();
+        let seen: Vec<(usize, bool)> = (0..3)
+            .map(|_| seen_rx.recv_timeout(WAIT).unwrap())
+            .collect();
+        assert_eq!(seen, [(0, false), (1, true), (2, true)]);
+        // The queue has room again.
+        assert!(pool.submit(move |expired| seen_tx.send((9, expired)).unwrap()));
+        assert_eq!(seen_rx.recv_timeout(WAIT).unwrap(), (9, false));
+    }
+
     /// A closed pool (the extension unloaded) drops what was queued, lets
     /// the running send finish and refuses new ones.
     #[test]
     fn close_drops_queued_jobs_and_refuses_new_ones() {
         let (_lines, note) = notes();
-        let pool = SendPool::new(1, note);
+        let pool = SendPool::new(limits(1), note);
         let (started_tx, started_rx) = mpsc::channel::<()>();
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let (done_tx, done_rx) = mpsc::channel::<&'static str>();
         let done = done_tx.clone();
-        assert!(pool.submit(move || {
+        assert!(pool.submit(move |_| {
             started_tx.send(()).unwrap();
             release_rx.recv().unwrap();
             done.send("running").unwrap();
         }));
-        started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(pool.submit(move || done_tx.send("queued").unwrap()));
+        started_rx.recv_timeout(WAIT).unwrap();
+        assert!(pool.submit(move |_| done_tx.send("queued").unwrap()));
         pool.close();
-        assert!(!pool.submit(|| {}));
+        assert!(!pool.submit(|_| {}));
         release_tx.send(()).unwrap();
+        assert_eq!(done_rx.recv_timeout(WAIT).unwrap(), "running");
+        // The queued job was dropped, and with it the last sender: the
+        // channel is disconnected, not merely silent.
         assert_eq!(
-            done_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
-            "running"
+            done_rx.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
         );
-        // The queued job was dropped, and with it the last sender.
-        assert!(done_rx.recv_timeout(Duration::from_secs(10)).is_err());
-        for _ in 0..200 {
-            if pool.workers() == 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(pool.workers(), 0, "the worker ended");
+        until_no_workers(&pool);
     }
 
     /// A send that panics gives its slot back, and idle workers go away.
     #[test]
     fn a_panicking_job_frees_its_slot_and_idle_workers_end() {
         let (_lines, note) = notes();
-        let pool = SendPool::with_idle(1, Duration::from_millis(50), note);
-        assert!(pool.submit(|| panic!("a send that panics")));
+        let pool = SendPool::new(
+            Limits {
+                running: 1,
+                idle: Duration::from_millis(50),
+                ..Limits::default()
+            },
+            note,
+        );
+        assert!(pool.submit(|_| panic!("a send that panics")));
         let (tx, rx) = mpsc::channel::<()>();
-        assert!(pool.submit(move || tx.send(()).unwrap()));
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        for _ in 0..200 {
-            if pool.workers() == 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(pool.workers(), 0, "idle workers end");
+        assert!(pool.submit(move |_| tx.send(()).unwrap()));
+        rx.recv_timeout(WAIT).unwrap();
+        until_no_workers(&pool);
         // And the pool still serves after they did.
         let (tx, rx) = mpsc::channel::<()>();
-        assert!(pool.submit(move || tx.send(()).unwrap()));
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(pool.submit(move |_| tx.send(()).unwrap()));
+        rx.recv_timeout(WAIT).unwrap();
     }
 }

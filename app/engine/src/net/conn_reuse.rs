@@ -293,6 +293,13 @@ pub fn send_inner(
     // http module drop the socket on an unhandled `Upgrade: h2c`, so it is
     // opt-in (WEBPROBE_H2C=1). Any answer other than 101 is handed back as the
     // ordinary HTTP/1.1 response.
+    // The send's own response timeout is in force before anything is
+    // written, the opt-in h2c upgrade request included (#715 item 2).
+    if let Some(ms) = ctx.response_timeout_ms.filter(|ms| *ms > 0) {
+        stream
+            .set_read_timeout_ms(ms)
+            .map_err(|e| format!("response timeout not applied: {e}"))?;
+    }
     let h2c = shared.conn.h2c_upgrade.load(Ordering::SeqCst);
     if h2c && !reused && config.kind == webprobe_upstream::upstream::UpstreamKind::None {
         #[cfg(test)]

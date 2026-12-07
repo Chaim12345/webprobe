@@ -629,6 +629,18 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
         match read {
             Ok(0) => break left.is_none() && dechunk.is_none(),
             Ok(n) => pending.extend_from_slice(&chunk[..n]),
+            // A send with its own response timeout reports a wait that ran
+            // out as an error, also while streaming (#717).
+            Err(e)
+                if stream.send_timeout_ms().is_some()
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+            {
+                sink.end(false);
+                return Err(e);
+            }
             Err(_) => break false,
         }
     };
