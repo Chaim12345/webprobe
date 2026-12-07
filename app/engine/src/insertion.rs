@@ -1230,7 +1230,10 @@ mod tests {
             target,
             "/nullbyte/comments?comment=hello%00<script>x</script>"
         );
-        assert!(!sent.as_bytes().contains(&0u8), "no raw NUL byte on the wire");
+        assert!(
+            !sent.as_bytes().contains(&0u8),
+            "no raw NUL byte on the wire"
+        );
     }
 
     #[test]

@@ -999,7 +999,9 @@ mod tests {
     #[test]
     fn stored_xss_behind_a_nul_byte() {
         fn escape(s: &str) -> String {
-            s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
         }
         let run = |content_type: &'static str| {
             let store = RefCell::new(String::new());
@@ -1024,7 +1026,10 @@ mod tests {
         };
         let hit = run("text/html; charset=utf-8").expect("markup after the NUL is stored XSS");
         assert!(hit.payload.contains('\0'), "{:?}", hit.payload);
-        assert!(run("text/plain; charset=utf-8").is_none(), "the markup rule, not the NUL");
+        assert!(
+            run("text/plain; charset=utf-8").is_none(),
+            "the markup rule, not the NUL"
+        );
     }
 
     #[test]
