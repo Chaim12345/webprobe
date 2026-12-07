@@ -1033,6 +1033,7 @@ pub fn dispatch(
                 "note": note,
                 "requests": mine.iter().map(|t| t.done).sum::<usize>(),
                 "issues": mine.iter().map(|t| t.issues_found).sum::<usize>(),
+                "errors": mine.iter().map(|t| crate::tasks::errors_of(shared, t)).sum::<usize>(),
                 "open": open,
                 "known": mine.len(),
             }))
@@ -1317,6 +1318,53 @@ mod tests {
         assert_eq!(ok["errors"], json!([]));
         let bad = dispatch(&shared, "x", "bambda.import", &json!({"text": "junk"})).unwrap();
         assert_eq!(bad["errors"], json!(["not a bambda: junk"]));
+    }
+
+    /// #661: `scanner.audit-status` sums the failed probe requests of the
+    /// audit's own tasks.
+    #[test]
+    fn audit_status_reports_the_failed_requests_of_its_own_tasks() {
+        let shared = Shared::in_memory();
+        let task = |id: u64, errors: usize| crate::tasks::ScanTask {
+            id,
+            name: "audit".into(),
+            kind: crate::tasks::TaskKind::Audit(Vec::new()),
+            state: crate::tasks::TaskState::Finished,
+            done: 1,
+            total: Some(1),
+            issues_found: 0,
+            errors,
+            created: 0,
+            finished: Some(0),
+        };
+        shared
+            .tasks
+            .lock()
+            .extend([task(1, 2), task(2, 3), task(3, 50)]);
+        let status = dispatch(
+            &shared,
+            "x",
+            "scanner.audit-status",
+            &json!({"ids": [1, 2]}),
+        )
+        .unwrap();
+        assert_eq!(status["errors"], 5);
+        assert_eq!(status["known"], 2);
+        // The task that is running reports its failures as they happen.
+        let mut running = task(4, 0);
+        running.state = crate::tasks::TaskState::Running;
+        shared.tasks.lock().push(running);
+        shared.scan.running_task.store(4, Ordering::SeqCst);
+        shared.scan.probe_errors.store(10, Ordering::SeqCst);
+        shared.scan.task_errors_base.store(7, Ordering::SeqCst);
+        let status = dispatch(
+            &shared,
+            "x",
+            "scanner.audit-status",
+            &json!({"ids": [1, 4]}),
+        )
+        .unwrap();
+        assert_eq!(status["errors"], 2 + 3);
     }
 
     #[test]
@@ -2232,24 +2280,40 @@ mod response_timeout_tests {
     use super::*;
     use std::io::{Read, Write};
 
-    /// A server that answers after `delay_ms` on every connection.
-    fn slow_lab(delay_ms: u64) -> u16 {
+    type Seen = std::sync::Arc<std::sync::atomic::AtomicUsize>;
+
+    /// A server that reads the request, writes `first` at once, waits
+    /// `delay_ms`, writes `rest` and closes. It counts the requests it read.
+    fn lab(first: &'static [u8], delay_ms: u64, rest: &'static [u8]) -> (u16, Seen) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let seen = Seen::default();
+        let counter = seen.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut s) = stream else { break };
+                let counter = counter.clone();
                 std::thread::spawn(move || {
                     let mut buf = [0u8; 4096];
-                    let _ = s.read(&mut buf);
+                    if s.read(&mut buf).is_ok_and(|n| n > 0) {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let _ = s.write_all(first);
                     std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                    let _ = s.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                    );
+                    let _ = s.write_all(rest);
                 });
             }
         });
-        port
+        (port, seen)
+    }
+
+    /// A server that answers after `delay_ms` on every connection.
+    fn slow_lab(delay_ms: u64) -> (u16, Seen) {
+        lab(
+            b"",
+            delay_ms,
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        )
     }
 
     fn opts(timeout_ms: Option<u64>) -> SendOpts {
@@ -2263,19 +2327,59 @@ mod response_timeout_tests {
     /// response; without it the same response arrives.
     #[test]
     fn response_timeout_ends_the_wait_for_a_slow_http1_response() {
-        let port = slow_lab(1500);
+        let (port, seen) = slow_lab(1500);
         let shared = Shared::in_memory();
         let svc = webprobe_support::ext::HttpService::new("127.0.0.1", port, false);
         let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
         let started = std::time::Instant::now();
         let slow = send_with_opts(&shared, &svc, req.as_bytes(), Some(&opts(Some(300))));
-        assert!(slow.is_err(), "the 300 ms timeout must end the wait");
+        let waited = started.elapsed();
+        let err = slow
+            .expect_err("the 300 ms timeout must end the wait")
+            .to_string();
+        // A send that failed at once (a refused connection, say) would also
+        // be an error in under 1.3 s: the request reached the server, the
+        // wait lasted about the timeout and the error is the read's.
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(err.starts_with("read:"), "a read timeout, got: {err}");
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(1300),
-            "returned at the timeout, not at the response: {:?}",
-            started.elapsed()
+            waited >= std::time::Duration::from_millis(250),
+            "waited for the timeout: {waited:?}"
+        );
+        assert!(
+            waited < std::time::Duration::from_millis(1300),
+            "returned at the timeout, not at the response: {waited:?}"
         );
         let full = send_with_opts(&shared, &svc, req.as_bytes(), Some(&opts(None))).unwrap();
         assert!(String::from_utf8_lossy(&full).ends_with("ok"));
+    }
+
+    /// #717: a body with no length and no chunking that stalls past the
+    /// send's timeout is an error, not a truncated response; without a
+    /// timeout the whole close-delimited body arrives.
+    #[test]
+    fn response_timeout_bounds_a_close_delimited_body() {
+        let (port, seen) = lab(b"HTTP/1.1 200 OK\r\n\r\npart-", 1500, b"whole");
+        let shared = Shared::in_memory();
+        let svc = webprobe_support::ext::HttpService::new("127.0.0.1", port, false);
+        let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let started = std::time::Instant::now();
+        let cut = send_with_opts(&shared, &svc, req.as_bytes(), Some(&opts(Some(300))));
+        let waited = started.elapsed();
+        let err = cut
+            .expect_err("a body cut off by the timeout is not a response")
+            .to_string();
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(err.starts_with("read:"), "a read timeout, got: {err}");
+        assert!(
+            waited >= std::time::Duration::from_millis(250),
+            "waited for the timeout: {waited:?}"
+        );
+        assert!(
+            waited < std::time::Duration::from_millis(1300),
+            "the send's timeout, not the 10 s open-ended one: {waited:?}"
+        );
+        let full = send_with_opts(&shared, &svc, req.as_bytes(), Some(&opts(None))).unwrap();
+        assert!(String::from_utf8_lossy(&full).ends_with("part-whole"));
     }
 }

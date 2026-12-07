@@ -523,9 +523,24 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
         BodyKind::UntilEof => {
             // No length information: the open-ended timeout bounds the read
             // (ProjectDefaults.json connections.timeouts.open_ended_response_timeout).
-            stream.set_open_ended_timeout()?;
+            // A send with its own response timeout keeps it instead, and a
+            // wait that runs out is then an error: a body cut off by the
+            // caller's timeout is not a response (#717).
+            let timed = stream.send_timeout_ms().is_some();
+            if !timed {
+                stream.set_open_ended_timeout()?;
+            }
             loop {
                 match read_more(stream, buffer) {
+                    Err(e)
+                        if timed
+                            && matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                    {
+                        return Err(e);
+                    }
                     Ok(0) | Err(_) => break,
                     Ok(_) if buffer.len() > MAX_BODY => break,
                     Ok(_) => {}
@@ -614,6 +629,18 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
         match read {
             Ok(0) => break left.is_none() && dechunk.is_none(),
             Ok(n) => pending.extend_from_slice(&chunk[..n]),
+            // A send with its own response timeout reports a wait that ran
+            // out as an error, also while streaming (#717).
+            Err(e)
+                if stream.send_timeout_ms().is_some()
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+            {
+                sink.end(false);
+                return Err(e);
+            }
             Err(_) => break false,
         }
     };

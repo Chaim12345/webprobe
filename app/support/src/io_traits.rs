@@ -19,6 +19,13 @@ pub trait ResponseRead: Read {
     fn set_open_ended_timeout(&self) -> std::io::Result<()> {
         self.set_read_timeout_ms(OPEN_ENDED_RESPONSE_TIMEOUT_MS)
     }
+    /// The caller's own limit on each wait for response data, when this one
+    /// exchange carries one (an extension's `withResponseTimeout`). A reader
+    /// that has one keeps it for a body without length information and
+    /// reports a wait that ran out as an error, not as the end of the body.
+    fn send_timeout_ms(&self) -> Option<u64> {
+        None
+    }
     /// Ask the kernel to acknowledge what arrives next at once, where it
     /// can ([`quick_ack`]). Nothing by default.
     fn quick_ack(&self) {}

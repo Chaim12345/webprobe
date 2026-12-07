@@ -73,6 +73,8 @@ pub struct ScanTask {
     pub total: Option<usize>,
     /// Issues reported while the task ran.
     pub issues_found: usize,
+    /// Requests of the task that failed to get a response (#661).
+    pub errors: usize,
     pub created: u64,
     pub finished: Option<u64>,
 }
