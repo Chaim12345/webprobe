@@ -1451,6 +1451,34 @@ mod save_restore_tests {
         assert!(!app.rops.process_cookies);
     }
 
+    /// #802: the three Repeater protocol flags survive a save and a restore,
+    /// and an older project (no repeater options) puts them back to the
+    /// defaults.
+    #[test]
+    fn repeater_protocol_flags_round_trip_and_reset() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        assert!(!app.rops.h2_alpn_override);
+        assert!(app.rops.normalize_line_endings);
+        assert!(!app.rops.enforce_protocol_in_redirections);
+        app.rops.h2_alpn_override = true;
+        app.rops.normalize_line_endings = false;
+        app.rops.enforce_protocol_in_redirections = true;
+        let saved = project_snapshot(&mut app);
+
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &saved, false);
+        assert!(fresh.rops.h2_alpn_override);
+        assert!(!fresh.rops.normalize_line_endings);
+        assert!(fresh.rops.enforce_protocol_in_redirections);
+
+        let mut legacy = saved.clone();
+        legacy.repeater_options = None;
+        apply_project(&mut fresh, &legacy, false);
+        assert!(!fresh.rops.h2_alpn_override);
+        assert!(fresh.rops.normalize_line_endings);
+        assert!(!fresh.rops.enforce_protocol_in_redirections);
+    }
+
     /// Issue #518: saved Intruder rows whose target no longer parses are
     /// left out with a log line, the same as an unparseable template.
     #[test]
