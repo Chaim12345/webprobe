@@ -1506,10 +1506,14 @@ pub struct State {
 /// TLS, path with query). None for any other scheme or no host.
 pub fn ws_target(url: &str) -> Option<(String, u16, bool, String)> {
     let url = url.trim();
-    let (tls, rest) = if let Some(r) = url.strip_prefix("wss://") {
-        (true, r)
+    // The scheme is case-insensitive (#973 review).
+    let lower = url.get(..6).unwrap_or(url).to_ascii_lowercase();
+    let (tls, rest) = if lower.starts_with("wss://") {
+        (true, &url[6..])
+    } else if lower.starts_with("ws://") {
+        (false, &url[5..])
     } else {
-        (false, url.strip_prefix("ws://")?)
+        return None;
     };
     let (authority, path) = match rest.find(['/', '?']) {
         Some(i) => (&rest[..i], &rest[i..]),
@@ -1521,12 +1525,23 @@ pub fn ws_target(url: &str) -> Option<(String, u16, bool, String)> {
         path.to_string()
     };
     let default = if tls { 443 } else { 80 };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.ends_with(']') || authority.starts_with('[') => match p.parse::<u16>() {
-            Ok(p) => (h.to_string(), p),
-            Err(_) => return None,
-        },
-        _ => (authority.to_string(), default),
+    // A bracketed IPv6 host keeps its colons; only a port after the
+    // closing bracket counts, and the brackets are not part of the host.
+    let (host, port_text) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, after) = v6.split_once(']')?;
+        match after {
+            "" => (h.to_string(), None),
+            p => (h.to_string(), Some(p.strip_prefix(':')?)),
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        }
+    };
+    let port = match port_text {
+        Some(p) => p.parse::<u16>().ok()?,
+        None => default,
     };
     if host.is_empty() {
         return None;
@@ -1541,13 +1556,25 @@ pub fn open_ws_tab(shared: &net::Shared, url: &str) -> Result<usize, String> {
     let (host, port, tls, path) =
         ws_target(url).ok_or_else(|| "Enter a ws:// or wss:// URL with a host".to_string())?;
     let default = if tls { 443 } else { 80 };
-    let host_header = if port == default {
-        host.clone()
+    let bracketed = if host.contains(':') {
+        format!("[{host}]")
     } else {
-        format!("{host}:{port}")
+        host.clone()
+    };
+    let host_header = if port == default {
+        bracketed
+    } else {
+        format!("{bracketed}:{port}")
+    };
+    // A fresh 16-byte nonce per handshake (RFC 6455 4.1), not a fixed key.
+    let key = {
+        use rand::RngCore;
+        let mut nonce = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        crate::util::b64_encode(&nonce)
     };
     let handshake = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"
     );
     let session =
         webprobe_core::ws_repeater::new_session(shared, &host, port, tls, &handshake, None);
@@ -1944,6 +1971,8 @@ fn plus_menu(app: &mut crate::App, ui: &mut Ui) {
             0,
             TabCommand::Close(CloseWhich::All),
         );
+        // The closed tabs leave their groups, as on the tab strip.
+        crate::repeater_groups::prune(app);
     }
 }
 
@@ -4266,6 +4295,19 @@ mod tests {
         assert_eq!(ws_target("https://h.test/"), None);
         assert_eq!(ws_target("wss://"), None);
         assert_eq!(ws_target("ws://h:notaport/"), None);
+        assert_eq!(
+            ws_target("WSS://H.test"),
+            Some(("H.test".into(), 443, true, "/".into()))
+        );
+        assert_eq!(
+            ws_target("wss://[::1]/s"),
+            Some(("::1".into(), 443, true, "/s".into()))
+        );
+        assert_eq!(
+            ws_target("ws://[::1]:9000"),
+            Some(("::1".into(), 9000, false, "/".into()))
+        );
+        assert_eq!(ws_target("ws://[::1"), None);
     }
 
     #[test]
