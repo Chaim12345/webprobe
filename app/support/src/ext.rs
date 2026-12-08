@@ -336,7 +336,28 @@ pub struct ScanMessage {
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
     pub service: HttpService,
-    pub points: Vec<(String, String)>,
+    pub points: Vec<ScanPoint>,
+}
+
+/// One insertion point given to an extension's active check: its name, base
+/// value and Montoya type, kept together so they cannot fall out of step.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanPoint {
+    pub name: String,
+    pub base: String,
+    /// The Montoya `AuditInsertionPointType` name (#968); empty means
+    /// EXTENSION_PROVIDED.
+    pub kind: &'static str,
+}
+
+impl ScanPoint {
+    pub fn new(name: impl Into<String>, base: impl Into<String>, kind: &'static str) -> Self {
+        ScanPoint {
+            name: name.into(),
+            base: base.into(),
+            kind,
+        }
+    }
 }
 
 /// What an extension's active check may use while it runs inside a scan.

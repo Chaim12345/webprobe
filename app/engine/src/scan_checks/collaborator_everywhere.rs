@@ -403,7 +403,13 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
         service: crate::ext_host::HttpService::new(&cx.entry.host, cx.entry.port, cx.entry.https),
         points: points
             .iter()
-            .map(|p| (p.name.clone(), p.decoded_value()))
+            .map(|p| {
+                crate::ext_host::ScanPoint::new(
+                    p.name.clone(),
+                    p.decoded_value(),
+                    p.kind.point_type().montoya_type(),
+                )
+            })
             .collect(),
     };
     let helper = Helper { cx, points };

@@ -1359,7 +1359,14 @@ impl ProxyHooks for JavaSidecar {
         line["points"] = msg
             .points
             .iter()
-            .map(|(n, b)| serde_json::json!({"name": n, "base": b}))
+            .map(|p| {
+                let kind = if p.kind.is_empty() {
+                    "EXTENSION_PROVIDED"
+                } else {
+                    p.kind
+                };
+                serde_json::json!({"name": p.name, "base": p.base, "type": kind})
+            })
             .collect::<Vec<_>>()
             .into();
         let mut on_call =
@@ -2210,6 +2217,41 @@ mod tests {
             "payload offsets point at the payload in the built request: {}",
             issue.detail
         );
+        // #968: every point the scan gave the check (URL parameters, path,
+        // headers, ...) has offsets that bound exactly the payload.
+        let actives: Vec<String> = shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.name.starts_with("Legacy active "))
+            .map(|i| format!("{}: {}", i.name, i.detail))
+            .collect();
+        assert!(
+            actives.iter().all(|d| d.contains(" exact=true ")),
+            "a point's offsets do not bound exactly the payload: {actives:#?}"
+        );
+        // The header point (Referer, added when absent) is among them, typed
+        // INS_HEADER (32), and so is the URL path filename (37).
+        assert!(
+            actives
+                .iter()
+                .any(|d| d.starts_with("Legacy active Referer:") && d.contains(" type=32 ")),
+            "{actives:#?}"
+        );
+        assert!(
+            actives
+                .iter()
+                .any(|d| d.starts_with("Legacy active URL path filename:")
+                    && d.contains(" type=37 ")),
+            "{actives:#?}"
+        );
+        // #968: WebProbe's own points carry their type, here a URL
+        // parameter (INS_PARAM_URL = 0), not INS_EXTENSION_PROVIDED (65).
+        assert!(
+            issue.detail.contains(" type=0 "),
+            "a URL parameter point reports INS_PARAM_URL: {}",
+            issue.detail
+        );
         assert!(
             issue.detail.contains("dupright=true"),
             "offsets are of the point's own span, not the first equal text: {}",
@@ -2389,6 +2431,11 @@ mod tests {
         assert!(
             issue.detail.contains("found=lgcy7 "),
             "the span is the payload, not the Content-Length change before it: {}",
+            issue.detail
+        );
+        assert!(
+            issue.detail.contains(" type=1 "),
+            "a body parameter point reports INS_PARAM_BODY: {}",
             issue.detail
         );
         sc.unload();
@@ -4590,7 +4637,7 @@ mod tests {
             request: b"GET /s?q=a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
             response: None,
             service: HttpService::new("h", 80, false),
-            points: vec![("q".into(), "a".into())],
+            points: vec![ScanPoint::new("q", "a", "PARAM_URL")],
         };
         assert!(sc.scan_active(&msg, &stopped).is_empty());
         assert_eq!(
@@ -5205,7 +5252,7 @@ mod tests {
             request: b"GET /s?q=a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
             response: None,
             service: HttpService::new("h", 80, false),
-            points: vec![("q".into(), "a".into())],
+            points: vec![ScanPoint::new("q", "a", "PARAM_URL")],
         };
         let (hooked, issues) = std::thread::scope(|s| {
             let scan = s.spawn(|| sc.scan_active(&msg, &held));

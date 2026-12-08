@@ -1050,7 +1050,8 @@ final class Engine {
 
     /** One of WebProbe's insertion points: payloads are placed (and
      *  encoded) by WebProbe. */
-    static AuditInsertionPoint hostPoint(int scan, int index, String name, String base, HttpService svc) {
+    static AuditInsertionPoint hostPoint(int scan, int index, String name, String base, String type, HttpService svc) {
+        var kind = pointType(type);
         return Api.obj()
                 .on("name", a -> name)
                 .on("baseValue", a -> base)
@@ -1059,9 +1060,19 @@ final class Engine {
                     return Messages.request(Wire.unb64(String.valueOf(r)), Messages.svcOf(svc), null, HttpRequest.class);
                 })
                 .on("issueHighlights", a -> List.of())
-                .on("type", a -> burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointType.EXTENSION_PROVIDED)
+                .on("type", a -> kind)
                 .text(name)
                 .as(AuditInsertionPoint.class);
+    }
+
+    /** The Montoya type WebProbe named for one of its points (#968);
+     *  EXTENSION_PROVIDED when it named none or one this API lacks. */
+    static burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointType pointType(String type) {
+        try {
+            return burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointType.valueOf(type);
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointType.EXTENSION_PROVIDED;
+        }
     }
 
     /** AuditInsertionPoint.auditInsertionPoint(name, request, start, end). */
@@ -1099,7 +1110,7 @@ final class Engine {
             int k = 0;
             for (Object o : l) {
                 Map<String, Object> p = (Map<String, Object>) o;
-                points.add(hostPoint(id, k++, Wire.str(p, "name", ""), Wire.str(p, "base", ""), base.request().httpService()));
+                points.add(hostPoint(id, k++, Wire.str(p, "name", ""), Wire.str(p, "base", ""), Wire.str(p, "type", ""), base.request().httpService()));
             }
         }
         for (AuditInsertionPointProvider p : POINT_PROVIDERS) {

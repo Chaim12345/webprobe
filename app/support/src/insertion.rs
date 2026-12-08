@@ -94,6 +94,33 @@ pub enum PointType {
     Base64Url,
 }
 
+impl PointType {
+    /// The Montoya `AuditInsertionPointType` an extension sees for a point
+    /// of this type (#968), also the legacy `INS_` constant the sidecar maps
+    /// it to. Multipart part values are body parameters (Burp keeps
+    /// PARAM_MULTIPART_ATTR for attributes such as filename). A nested
+    /// Base64 point has no Montoya type and stays EXTENSION_PROVIDED.
+    pub fn montoya_type(self) -> &'static str {
+        match self {
+            PointType::UrlParam => "PARAM_URL",
+            PointType::BodyParamUrlEncoded | PointType::BodyParamMultipart => "PARAM_BODY",
+            PointType::Cookie => "PARAM_COOKIE",
+            PointType::XmlParam => "PARAM_XML",
+            PointType::XmlAttr => "PARAM_XML_ATTR",
+            PointType::PathFolder => "URL_PATH_FOLDER",
+            PointType::PathFilename => "URL_PATH_FILENAME",
+            PointType::JsonParam => "PARAM_JSON",
+            PointType::ParamNameUrl => "PARAM_NAME_URL",
+            PointType::ParamNameBodyUrlEncoded | PointType::ParamNameBodyMultipart => {
+                "PARAM_NAME_BODY"
+            }
+            PointType::Header => "HEADER",
+            PointType::EntireBody => "ENTIRE_BODY",
+            PointType::Base64 | PointType::Base64Url => "EXTENSION_PROVIDED",
+        }
+    }
+}
+
 impl IpKind {
     pub fn point_type(&self) -> PointType {
         match self {
@@ -468,6 +495,61 @@ pub fn insertion_type(kind: &IpKind) -> Option<&'static InsertionType> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #968: every kind maps to a Montoya type name, and the names are ones
+    /// AuditInsertionPointType defines (montoya-api 2026.4).
+    #[test]
+    fn every_point_kind_has_its_montoya_type() {
+        let montoya = [
+            "PARAM_URL",
+            "PARAM_BODY",
+            "PARAM_COOKIE",
+            "PARAM_XML",
+            "PARAM_XML_ATTR",
+            "PARAM_MULTIPART_ATTR",
+            "PARAM_JSON",
+            "PARAM_AMF",
+            "HEADER",
+            "PARAM_NAME_URL",
+            "PARAM_NAME_BODY",
+            "ENTIRE_BODY",
+            "URL_PATH_FILENAME",
+            "URL_PATH_FOLDER",
+            "USER_PROVIDED",
+            "EXTENSION_PROVIDED",
+            "UNKNOWN",
+        ];
+        let cases = [
+            (IpKind::Query, "PARAM_URL"),
+            (IpKind::Body, "PARAM_BODY"),
+            (
+                IpKind::Multipart {
+                    index: 0,
+                    filename: None,
+                },
+                "PARAM_BODY",
+            ),
+            (IpKind::Cookie, "PARAM_COOKIE"),
+            (IpKind::Header, "HEADER"),
+            (IpKind::Json(vec!["a".into()]), "PARAM_JSON"),
+            (IpKind::XmlParam { start: 0, end: 0 }, "PARAM_XML"),
+            (IpKind::XmlTag { close: 0, end: 0 }, "PARAM_XML"),
+            (IpKind::XmlAttr { start: 0, end: 0 }, "PARAM_XML_ATTR"),
+            (IpKind::PathFolder(0), "URL_PATH_FOLDER"),
+            (IpKind::PathFilename(0), "URL_PATH_FILENAME"),
+            (IpKind::EntireBody, "ENTIRE_BODY"),
+            (IpKind::ParamName(NameSite::Url), "PARAM_NAME_URL"),
+            (IpKind::ParamName(NameSite::PhpPathInfo), "PARAM_NAME_URL"),
+            (IpKind::ParamName(NameSite::Body), "PARAM_NAME_BODY"),
+            (IpKind::ParamName(NameSite::Multipart), "PARAM_NAME_BODY"),
+            (IpKind::Base64 { url: false }, "EXTENSION_PROVIDED"),
+        ];
+        for (kind, want) in cases {
+            let got = kind.point_type().montoya_type();
+            assert_eq!(got, want, "{kind:?}");
+            assert!(montoya.contains(&got), "{got} is not a Montoya type");
+        }
+    }
 
     #[test]
     fn one_table_names_every_insertion_point_type() {
