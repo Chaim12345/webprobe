@@ -1,0 +1,11 @@
+State: Intruder tab, request sent from HTTP history, Auto § positions set, Payloads dock open.
+Query 1: ui_widget_tree {"content_contains":"processing","limit":5}
+### ui_attach (0.1s)
+{"attached":{"label":"WebProbe","protocol_version":1,"transport":"127.0.0.1:5719"},"ok":true}
+### ui_widget_tree (0.1s)
+{"nodes":[]}
+Query 2: ui_widget_tree {"content_contains":"Hash","limit":5}
+### ui_attach (0.1s)
+{"attached":{"label":"WebProbe","protocol_version":1,"transport":"127.0.0.1:5719"},"ok":true}
+### ui_widget_tree (0.1s)
+{"nodes":[]}
