@@ -79,9 +79,88 @@ fn wait_for_change(shared: &Shared, at_most: Duration) {
     );
 }
 
+/// The scanner settings a task runs with (#875): taken when it is queued and
+/// put in force when it starts, so what changes while it waits (another New
+/// scan's configuration, an edit in Settings) does not reach it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskScanSettings {
+    pub config: crate::scan_config::ScanConfig,
+    /// Audit speed and accuracy, as in [`crate::net::ScanSettings`].
+    pub speed: u8,
+    pub accuracy: u8,
+}
+
+impl TaskScanSettings {
+    /// The settings in force now.
+    pub fn current(shared: &Shared) -> Self {
+        TaskScanSettings {
+            config: crate::scan_config::shared_config(shared).lock().clone(),
+            speed: shared.scan_cfg.speed.load(Ordering::SeqCst).min(2),
+            accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst).min(2),
+        }
+    }
+
+    /// Put these settings in force (they stay after the task, as the last
+    /// scan configuration applied). Only the scan configuration's own parts:
+    /// the project HTTP options and the loaded BChecks kept in the same
+    /// slot are not a scan's and stay as they are now.
+    pub fn install(&self, shared: &Shared) {
+        {
+            let slot = crate::scan_config::shared_config(shared);
+            let mut live = slot.lock();
+            let c = &self.config;
+            live.disabled_checks = c.disabled_checks.clone();
+            live.static_js = c.static_js;
+            live.static_js_seconds = c.static_js_seconds;
+            live.disabled_insertion = c.disabled_insertion.clone();
+            live.crawl = c.crawl.clone();
+            live.issues = c.issues.clone();
+        }
+        shared.scan_cfg.speed.store(self.speed, Ordering::SeqCst);
+        shared
+            .scan_cfg
+            .accuracy
+            .store(self.accuracy, Ordering::SeqCst);
+    }
+}
+
+crate::net::tool_slot!(
+    /// The settings of each task that has not started yet (#875).
+    QueuedSettings(webprobe_support::sync::Mutex<std::collections::HashMap<u64, TaskScanSettings>>)
+);
+
+/// The settings task `id` was queued with, if it has not started.
+pub fn queued_settings(shared: &Shared, id: u64) -> Option<TaskScanSettings> {
+    let queued: QueuedSettings = shared.tool_state.get_or_insert();
+    queued.lock().get(&id).cloned()
+}
+
+fn take_queued_settings(shared: &Shared, id: u64) -> Option<TaskScanSettings> {
+    let queued: QueuedSettings = shared.tool_state.get_or_insert();
+    queued.lock().remove(&id)
+}
+
 /// Add a scan to the queue and make sure the runner is going. Returns its id.
+/// It runs with the scanner settings in force now (#875).
 pub fn enqueue(shared: &Arc<Shared>, name: impl Into<String>, kind: TaskKind) -> u64 {
+    let settings = TaskScanSettings::current(shared);
+    enqueue_with(shared, name, kind, settings)
+}
+
+/// [`enqueue`] with the scanner settings the task runs with given (a New
+/// scan with a configuration from the library).
+pub fn enqueue_with(
+    shared: &Arc<Shared>,
+    name: impl Into<String>,
+    kind: TaskKind,
+    settings: TaskScanSettings,
+) -> u64 {
     let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
+    // Before the task is listed: the runner may claim it at once.
+    {
+        let queued: QueuedSettings = shared.tool_state.get_or_insert();
+        queued.lock().insert(id, settings);
+    }
     let total = match &kind {
         TaskKind::Audit(e) => Some(e.len()),
         TaskKind::Single { .. } => Some(1),
@@ -200,6 +279,10 @@ pub fn cancel(shared: &Shared, id: u64) {
         }
     };
     if changed {
+        // A task cancelled before it started never needs its settings.
+        if shared.scan.running_task.load(Ordering::SeqCst) != id {
+            take_queued_settings(shared, id);
+        }
         notify_change(shared);
         shared.wake();
     }
@@ -301,6 +384,10 @@ fn wait_idle(shared: &Shared) {
 }
 
 fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
+    // #875: the settings it was queued with, before anything is sent.
+    if let Some(settings) = take_queued_settings(shared, id) {
+        settings.install(shared);
+    }
     let issues_before = shared.issues.lock().len();
     // Tasks run one at a time, so the failed sends counted from the claim
     // (`claim_next` stored the base) to the task's end are its own (#661).
@@ -546,6 +633,75 @@ mod tests {
             finished: None,
         });
         id
+    }
+
+    /// #875: a queued task runs with the settings in force when it was
+    /// queued, not with what changed while it waited; project HTTP options
+    /// changed meanwhile are left as they are.
+    #[test]
+    fn a_queued_task_runs_with_the_settings_it_was_queued_with() {
+        let shared = Shared::in_memory();
+        let speed = |shared: &Shared| shared.scan_cfg.speed.load(Ordering::SeqCst);
+        let disabled = |shared: &Shared| {
+            crate::scan_config::shared_config(shared)
+                .lock()
+                .disabled_checks
+                .clone()
+        };
+        // Something else holds the scanner: both tasks wait.
+        let busy = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        shared.scan_cfg.speed.store(0, Ordering::SeqCst);
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .disabled_checks
+            .insert("first-off".into());
+        let a = enqueue(&shared, "a", TaskKind::Audit(Vec::new()));
+        // A later New scan with its own configuration.
+        let mut later = TaskScanSettings::current(&shared);
+        later.speed = 2;
+        later.config.disabled_checks = ["second-off".to_string()].into();
+        let b = enqueue_with(&shared, "b", TaskKind::Audit(Vec::new()), later.clone());
+        pause(&shared, b);
+        // Edits while they wait.
+        shared.scan_cfg.speed.store(1, Ordering::SeqCst);
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .disabled_checks
+            .clear();
+        let h2 = !crate::scan_config::shared_config(&shared)
+            .lock()
+            .http
+            .http2_enabled;
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .http
+            .http2_enabled = h2;
+        assert_eq!(queued_settings(&shared, a).unwrap().speed, 0);
+        assert_eq!(queued_settings(&shared, b), Some(later));
+        drop(busy);
+        notify_change(&shared);
+        assert!(wait_for(&shared, a, TaskState::Finished, 20));
+        assert_eq!(speed(&shared), 0, "a ran with its own speed");
+        assert_eq!(disabled(&shared), ["first-off".to_string()].into());
+        assert_eq!(
+            crate::scan_config::shared_config(&shared)
+                .lock()
+                .http
+                .http2_enabled,
+            h2,
+            "not a scan setting"
+        );
+        assert_eq!(queued_settings(&shared, a), None, "taken when it started");
+        resume(&shared, b);
+        assert!(wait_for(&shared, b, TaskState::Finished, 20));
+        assert_eq!(speed(&shared), 2);
+        assert_eq!(disabled(&shared), ["second-off".to_string()].into());
+        // A task cancelled while queued drops its settings.
+        let busy = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        let c = enqueue(&shared, "c", TaskKind::Audit(Vec::new()));
+        cancel(&shared, c);
+        assert_eq!(queued_settings(&shared, c), None);
+        drop(busy);
     }
 
     #[test]

@@ -798,11 +798,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     let ok = egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1)).min_size(egui::vec2(70.0, 24.0));
                     if ui.add(ok).clicked() {
                         let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-                        let applied = crate::scan_library_ui::apply_launch(app);
+                        let (settings, applied) = crate::scan_library_ui::launch_settings(app);
                         if !applied.is_empty() {
                             app.shared.log(&format!("Scan configuration from library: {}", applied.join(", ")));
                         }
-                        start_url_scan(app, urls, &applied);
+                        start_url_scan(app, urls, &applied, settings);
                         app.dash.new_scan_open = false;
                         app.dash.task = 2;
                     }
@@ -1155,8 +1155,13 @@ fn seed_matches(key: &str, seed: &str) -> bool {
 }
 
 /// `config` is the library configurations applied for this scan (empty: the
-/// default scan configuration).
-pub(crate) fn start_url_scan(app: &mut App, urls: Vec<String>, config: &[String]) {
+/// default scan configuration); `settings` are what it runs with (#875).
+pub(crate) fn start_url_scan(
+    app: &mut App,
+    urls: Vec<String>,
+    config: &[String],
+    settings: webprobe_core::tasks::TaskScanSettings,
+) {
     let audit_only = app.dash.new_scan_type == 1;
     let name = format!(
         "{} of {}",
@@ -1167,10 +1172,11 @@ pub(crate) fn start_url_scan(app: &mut App, urls: Vec<String>, config: &[String]
         },
         urls.first().cloned().unwrap_or_default()
     );
-    let id = crate::tasks::enqueue(
+    let id = crate::tasks::enqueue_with(
         &app.shared,
         name,
         crate::tasks::TaskKind::CrawlAudit { urls, audit_only },
+        settings,
     );
     let label = if config.is_empty() {
         "Current scan settings".to_string()
