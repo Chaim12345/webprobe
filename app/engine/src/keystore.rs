@@ -84,10 +84,34 @@ pub fn set_key_store(store: std::sync::Arc<dyn KeyStore>) {
     }
 }
 
-/// The reference a project entry carries for a client certificate's
-/// private key.
+/// The host-only reference older builds wrote for a client certificate's
+/// private key. Every rule for one host shared it (#1023); it is still
+/// read, see [`client_cert_key_reference_matches`].
 pub fn client_cert_key_reference(host: &str) -> String {
     format!("keychain:client-cert-key/{host}")
+}
+
+/// The reference a rule's private key is stored under: the host and the
+/// SHA-256 of the rule's certificate, so two rules for one host never
+/// share a slot and editing or deleting one leaves the other alone
+/// (#1023). Without a readable certificate it is the host-only form.
+pub fn client_cert_key_reference_for(host: &str, cert_pem: &str) -> String {
+    match webprobe_support::tls::describe_certificate(cert_pem) {
+        Some((_, fingerprint)) => format!(
+            "keychain:client-cert-key/{host}/{}",
+            fingerprint.replace(':', "").to_ascii_lowercase()
+        ),
+        None => client_cert_key_reference(host),
+    }
+}
+
+/// True when `reference` is one the entry for `host` with `cert_pem`
+/// would carry: its per-rule reference, or the host-only form an older
+/// build wrote. Anything else could point this host at another host's or
+/// another certificate's key (CTO review of #879), so it does not resolve.
+pub fn client_cert_key_reference_matches(reference: &str, host: &str, cert_pem: &str) -> bool {
+    reference == client_cert_key_reference_for(host, cert_pem)
+        || reference == client_cert_key_reference(host)
 }
 
 /// The reference for a PKCS#12 archive's password (the password is never
@@ -200,6 +224,27 @@ mod tests {
         assert_eq!(store.get(&reference), None);
         // Deleting what was never there is not an error.
         store.delete(&reference).unwrap();
+    }
+
+    /// #1023: two certificates for one host get two references; each
+    /// matches only its own certificate, and the host-only form older
+    /// builds wrote still matches.
+    #[test]
+    fn per_rule_references_keep_two_certificates_for_one_host_apart() {
+        let shared = crate::net::Shared::in_memory();
+        let (a, _) = shared.mitm.client_certificate("a").unwrap();
+        let (b, _) = shared.mitm.client_certificate("b").unwrap();
+        let ra = client_cert_key_reference_for("mtls.test", &a);
+        let rb = client_cert_key_reference_for("mtls.test", &b);
+        assert_ne!(ra, rb);
+        assert!(ra.starts_with("keychain:client-cert-key/mtls.test/"));
+        assert!(client_cert_key_reference_matches(&ra, "mtls.test", &a));
+        assert!(!client_cert_key_reference_matches(&rb, "mtls.test", &a));
+        assert!(!client_cert_key_reference_matches(&ra, "other.test", &a));
+        let legacy = client_cert_key_reference("mtls.test");
+        assert!(client_cert_key_reference_matches(&legacy, "mtls.test", &a));
+        // No certificate to fingerprint: the host-only form.
+        assert_eq!(client_cert_key_reference_for("mtls.test", "junk"), legacy);
     }
 
     /// #690: references name their purpose and host, never the secret.

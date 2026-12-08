@@ -373,11 +373,23 @@ pub struct ClientCertLoad {
     /// no secret: the store has no entry, or no store is installed (a
     /// headless run). The note names the reference, never a secret.
     pub keychain_missing: Vec<(String, String)>,
+    /// #1025: (host, keychain reference) pairs whose stored key was found
+    /// but does not make a working identity with the certificate (a key
+    /// for another certificate, or damaged).
+    pub keychain_invalid: Vec<(String, String)>,
 }
 
 // The test lives with the rule type (net), which also needs it; a call
 // from net into this module would close a module cycle.
 pub use crate::net::has_private_key;
+
+/// The private key blocks of `pem` (what [`strip_private_keys`] removes),
+/// each followed by a line break, so a combined certificate-and-key PEM can
+/// be split into its certificate and its key (#1021). Blocks are found the
+/// way [`strip_private_keys`] finds them.
+pub fn private_key_blocks(pem: &str) -> String {
+    private_key_blocks_impl(pem)
+}
 
 /// `pem` without its private key blocks; certificates and every other
 /// block stay. A project saved without the opt-in holds this (issue #571),
@@ -391,6 +403,27 @@ pub use crate::net::has_private_key;
 /// KEY-----", or to the end of the text when the END is missing (fail
 /// closed).
 pub fn strip_private_keys(pem: &str) -> String {
+    strip_private_keys_impl(pem)
+}
+
+fn private_key_blocks_impl(pem: &str) -> String {
+    let mut out = String::new();
+    let mut rest = pem;
+    while let Some((start, end)) = crate::net::private_key_begin_marker(rest) {
+        let label = &rest[start + "-----BEGIN ".len()..end - 5];
+        let end_marker = format!("-----END {label}-----");
+        let stop = match rest[end..].find(&end_marker) {
+            Some(rel) => end + rel + end_marker.len(),
+            None => rest.len(),
+        };
+        out.push_str(&rest[start..stop]);
+        out.push('\n');
+        rest = &rest[stop..];
+    }
+    out
+}
+
+fn strip_private_keys_impl(pem: &str) -> String {
     let mut out = String::with_capacity(pem.len());
     let mut rest = pem;
     while let Some((start, end)) = crate::net::private_key_begin_marker(rest) {
@@ -450,6 +483,23 @@ pub fn load_client_certificates(
         if (!key_pem.is_empty() || has_private_key(&cert_pem)) && !embed_keys {
             out.legacy_embedded += 1;
         }
+        // #690: an entry that names a keychain reference resolves it first;
+        // a certificate file that also holds the key is only a fallback
+        // (#1021). Only a reference this entry's own host and certificate
+        // would carry resolves (CTO review of #879, #1023): anything else
+        // could point this host at another key, so it reads as missing.
+        // (None: no reference; Some(true): the store had the key.)
+        let mut keychain_found: Option<bool> = None;
+        if key_pem.is_empty() && !has_private_key(&cert_pem) && !c.key_keychain.is_empty() {
+            let own = crate::keystore::client_cert_key_reference_matches(
+                &c.key_keychain,
+                &c.host,
+                &cert_pem,
+            );
+            let secret = own.then(|| key_store.get(&c.key_keychain)).flatten();
+            keychain_found = Some(secret.is_some());
+            key_pem = secret.unwrap_or_default();
+        }
         // #698 b: material re-read from a path the project named is marked,
         // so a save never re-embeds it.
         let mut from_path = false;
@@ -466,26 +516,15 @@ pub fn load_client_certificates(
                 from_path = true;
             }
         }
-        // #690: still no key, and the entry names a keychain reference:
-        // resolve it through the machine's store. Only the reference this
-        // host's own entry would carry resolves (CTO review of #879):
-        // anything else could point this host at another host's key, so
-        // it reads as unresolvable and takes the keychain-missing note.
-        if key_pem.is_empty()
-            && !has_private_key(&cert_pem)
-            && !c.key_keychain.is_empty()
-            && c.key_keychain == crate::keystore::client_cert_key_reference(&c.host)
-        {
-            key_pem = key_store.get(&c.key_keychain).unwrap_or_default();
-        }
         if webprobe_support::tls::client_identity(&cert_pem, &key_pem).is_err() {
-            // Not a working identity: do not keep half a key.
+            // Not a working identity: do not keep half a key. A key the
+            // store returned that does not fit is not "missing" (#1025).
             key_pem.clear();
-            if !c.key_keychain.is_empty() {
-                out.keychain_missing
-                    .push((c.host.clone(), c.key_keychain.clone()));
-            } else {
-                out.key_missing.push(c.host.clone());
+            let pair = (c.host.clone(), c.key_keychain.clone());
+            match keychain_found {
+                Some(true) => out.keychain_invalid.push(pair),
+                Some(false) => out.keychain_missing.push(pair),
+                None => out.key_missing.push(c.host.clone()),
             }
         }
         out.rules.push(crate::net::ClientCertRule {
@@ -533,6 +572,11 @@ pub fn notes_for_client_cert_load(load: &ClientCertLoad) -> Vec<String> {
     for (host, reference) in &load.keychain_missing {
         notes.push(format!(
             "No keychain entry {reference} for the client certificate of {host}: store the key again or add it from a file (Settings > Network)."
+        ));
+    }
+    for (host, reference) in &load.keychain_invalid {
+        notes.push(format!(
+            "The key in keychain entry {reference} does not match the client certificate of {host}: add the certificate and its key again (Settings > Network)."
         ));
     }
     notes
@@ -3143,7 +3187,13 @@ mod tests {
         let load = load_client_certificates(
             &[
                 entry("kc.test", &reference),
-                entry("gone.test", "keychain:client-cert-key/absent"),
+                // gone.test's own reference, so the store is asked and has
+                // nothing (#1025: the old test's reference was refused by
+                // the host check before any lookup).
+                entry(
+                    "gone.test",
+                    &crate::keystore::client_cert_key_reference("gone.test"),
+                ),
             ],
             false,
             &store,
@@ -3158,10 +3208,79 @@ mod tests {
         let notes = notes_for_client_cert_load(&load);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(
-            notes[0].contains("keychain:client-cert-key/absent"),
+            notes[0].contains("keychain:client-cert-key/gone.test"),
             "{notes:?}"
         );
         assert!(!notes[0].contains(&key_pem));
+        assert!(load.keychain_invalid.is_empty());
+    }
+
+    /// #1023, #1025: per-rule references keep two certificates for one host
+    /// apart; a stored key that does not fit its certificate is reported as
+    /// not matching, not as missing.
+    #[test]
+    fn per_rule_keychain_references_resolve_and_a_wrong_key_is_not_missing() {
+        use crate::keystore::{KeyStore, client_cert_key_reference_for};
+        let shared = crate::net::Shared::in_memory();
+        let (cert_a, key_a) = shared.mitm.client_certificate("a").unwrap();
+        let (cert_b, key_b) = shared.mitm.client_certificate("b").unwrap();
+        let store = crate::keystore::InMemoryKeyStore::default();
+        let ref_a = client_cert_key_reference_for("two.test", &cert_a);
+        let ref_b = client_cert_key_reference_for("two.test", &cert_b);
+        assert_ne!(ref_a, ref_b);
+        store.set(&ref_a, &key_a).unwrap();
+        store.set(&ref_b, &key_b).unwrap();
+        let entry = |cert: &str, keychain: &str| ProjectClientCertificate {
+            host: "two.test".into(),
+            certificate_pem: cert.into(),
+            key_keychain: keychain.into(),
+            ..Default::default()
+        };
+        let load = load_client_certificates(
+            &[entry(&cert_a, &ref_a), entry(&cert_b, &ref_b)],
+            false,
+            &store,
+        );
+        assert_eq!(load.rules[0].key_pem, key_a);
+        assert_eq!(load.rules[1].key_pem, key_b);
+        // Certificate A naming B's reference does not resolve.
+        let load = load_client_certificates(&[entry(&cert_a, &ref_b)], false, &store);
+        assert!(load.rules[0].key_pem.is_empty());
+        assert_eq!(load.keychain_missing.len(), 1);
+        // A damaged key under A's own reference: found, so not missing, but
+        // not a working identity.
+        let damaged = "not a PEM key";
+        store.set(&ref_a, damaged).unwrap();
+        let load = load_client_certificates(&[entry(&cert_a, &ref_a)], false, &store);
+        assert!(load.rules[0].key_pem.is_empty());
+        assert!(
+            load.keychain_missing.is_empty(),
+            "{:?}",
+            load.keychain_missing
+        );
+        assert_eq!(
+            load.keychain_invalid,
+            vec![("two.test".to_string(), ref_a.clone())]
+        );
+        let notes = notes_for_client_cert_load(&load);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("does not match"), "{notes:?}");
+        assert!(!notes[0].contains(damaged));
+    }
+
+    /// #1021: a combined PEM splits into its certificate and its key blocks.
+    #[test]
+    fn private_key_blocks_split_a_combined_pem() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert, key) = shared.mitm.client_certificate("c").unwrap();
+        let combined = format!("{cert}\n{key}");
+        let blocks = private_key_blocks(&combined);
+        assert!(has_private_key(&blocks));
+        assert!(!blocks.contains("CERTIFICATE"));
+        let rest = strip_private_keys(&combined);
+        assert!(!has_private_key(&rest));
+        assert!(webprobe_support::tls::client_identity(&rest, &blocks).is_ok());
+        assert!(private_key_blocks(&cert).is_empty());
     }
 
     /// #690, CTO review of #879: an entry whose keychain reference is not

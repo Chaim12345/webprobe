@@ -17,15 +17,34 @@ use crate::tools::{burp_options_json, hint};
 /// the key's file path. The in-memory copy stays for the run. Compiled
 /// for feature builds and tests: the checkbox that calls it is a
 /// `keychain`-feature UI element.
+///
+/// A combined PEM (certificate and key in one file) is split first: the key
+/// blocks move to the store and the rule keeps only the certificate (#1021).
+/// The reference is per rule, from the host and the certificate's SHA-256,
+/// so two rules for one host keep separate entries (#1023).
 #[cfg(any(feature = "keychain", test))]
 pub(crate) fn move_rule_key_to_key_store(
     rule: &mut net::ClientCertRule,
 ) -> Result<(), webprobe_core::keystore::KeyStoreError> {
-    if rule.key_pem.is_empty() {
+    let combined = rule.key_pem.is_empty() && project::has_private_key(&rule.cert_pem);
+    let key_pem = if combined {
+        project::private_key_blocks(&rule.cert_pem)
+    } else {
+        rule.key_pem.clone()
+    };
+    if key_pem.is_empty() {
         return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
     }
-    let reference = webprobe_core::keystore::client_cert_key_reference(&rule.host_pattern);
-    webprobe_core::keystore::key_store().set(&reference, &rule.key_pem)?;
+    let cert_pem = if combined {
+        project::strip_private_keys(&rule.cert_pem)
+    } else {
+        rule.cert_pem.clone()
+    };
+    let reference =
+        webprobe_core::keystore::client_cert_key_reference_for(&rule.host_pattern, &cert_pem);
+    webprobe_core::keystore::key_store().set(&reference, &key_pem)?;
+    rule.cert_pem = cert_pem;
+    rule.key_pem = key_pem;
     rule.key_keychain = reference;
     rule.key_path.clear();
     Ok(())
