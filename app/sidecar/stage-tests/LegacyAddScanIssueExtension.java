@@ -8,6 +8,7 @@ import burp.IBurpExtenderCallbacks;
 import burp.IHttpRequestResponse;
 import burp.IHttpService;
 import burp.IScanIssue;
+import burp.IScannerInsertionPoint;
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
 
@@ -38,6 +39,32 @@ public class LegacyAddScanIssueExtension implements BurpExtension, IBurpExtender
             cb.printOutput("issue reported");
         } catch (Throwable t) {
             cb.printOutput("addScanIssue failed: " + t);
+        }
+        // #837: an insertion point over the value of a in a body.
+        try {
+            java.nio.charset.Charset iso = java.nio.charset.StandardCharsets.ISO_8859_1;
+            byte[] req = "POST /p HTTP/1.1\r\nHost: legacy.test\r\nContent-Length: 7\r\n\r\na=1&b=2".getBytes(iso);
+            int from = new String(req, iso).indexOf("a=1") + 2;
+            IScannerInsertionPoint ip = cb.getHelpers().makeScannerInsertionPoint("a", req, from, from + 1);
+            byte[] payload = "0123456789".getBytes(iso);
+            byte[] built = ip.buildRequest(payload);
+            int[] off = ip.getPayloadOffsets(payload);
+            String text = new String(built, iso);
+            cb.printOutput("point " + ip.getInsertionPointName() + " " + ip.getBaseValue() + " "
+                    + new String(built, off[0], off[1] - off[0], iso) + " "
+                    + (text.contains("Content-Length: 16\r\n") && text.endsWith("a=0123456789&b=2") ? "length-fixed" : "length-wrong:" + text)
+                    + (ip.getInsertionPointType() == IScannerInsertionPoint.INS_EXTENSION_PROVIDED ? " extension-type" : " other-type"));
+        } catch (Throwable t) {
+            cb.printOutput("makeScannerInsertionPoint failed: " + t);
+        }
+        // #838: a passive scan of a request and response sends nothing.
+        try {
+            byte[] req = "GET /passive HTTP/1.1\r\nHost: legacy.test\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            byte[] resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            cb.doPassiveScan("legacy.test", 443, true, req, resp);
+            cb.printOutput("passive queued");
+        } catch (Throwable t) {
+            cb.printOutput("doPassiveScan failed: " + t);
         }
     }
 

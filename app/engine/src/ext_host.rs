@@ -2532,6 +2532,18 @@ mod tests {
             log.iter().any(|l| l == "[out] issue reported"),
             "addScanIssue did not return: {log:#?}"
         );
+        // #837: the payload lands where the point is, Content-Length follows
+        // the body, and the offsets cover exactly the payload.
+        assert!(
+            log.iter()
+                .any(|l| l == "[out] point a 1 0123456789 length-fixed extension-type"),
+            "makeScannerInsertionPoint: {log:#?}"
+        );
+        // #838: doPassiveScan reaches WebProbe's audit.
+        assert!(
+            log.iter().any(|l| l == "[out] passive queued"),
+            "doPassiveScan: {log:#?}"
+        );
         let issues = shared.issues.lock();
         let issue = issues
             .iter()
