@@ -2534,7 +2534,8 @@ mod tests {
                 intruder::ProcessingRule::new(intruder::Processor::AddPrefix("PRE-".into())),
                 intruder::ProcessingRule::new(intruder::Processor::AddSuffix("-SUF".into())),
             ]],
-        );
+        )
+        .unwrap();
         let settings = AttackSettings {
             retry: RetryConfig {
                 retries: 0,
@@ -2584,14 +2585,16 @@ mod tests {
                 regex: "TOK".into(),
             }),
         ]];
-        let ext: RecursiveProcessor = Arc::new(|p, at| Ok(format!("{p}@{at}")));
+        // The extension adds lowercase text: had the rules run after it,
+        // Uppercase would have changed it.
+        let ext: RecursiveProcessor = Arc::new(|p, at| Ok(format!("{p}@x{at}")));
         let both = with_processing_rules(Some(ext.clone()), &specs, &rules).unwrap();
-        assert_eq!(both("tok1", 0).unwrap(), "TOK1@0");
+        assert_eq!(both("tok1", 0).unwrap(), "TOK1@x0");
         let own = with_processing_rules(None, &specs, &rules).unwrap();
         assert_eq!(own("tok1", 0).unwrap(), "TOK1");
         assert!(with_processing_rules(None, &specs, &[vec![]]).is_none());
         let kept = with_processing_rules(Some(ext), &specs, &[]).unwrap();
-        assert_eq!(kept("a", 1).unwrap(), "a@1");
+        assert_eq!(kept("a", 1).unwrap(), "a@x1");
     }
 
     /// Issue #42: the probe pool bounds in-flight requests at

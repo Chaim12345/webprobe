@@ -252,7 +252,10 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                     }
                                 });
                                 ui.end_row();
-                                let count = sets.get(set_n).map(Vec::len).unwrap_or(0);
+                                // #891 review: after skip rules and Make unique.
+                                let count = crate::intruder_ui::processed_counts(app)
+                                    .and_then(|(n, _)| n.get(set_n).copied().flatten())
+                                    .unwrap_or_else(|| sets.get(set_n).map(Vec::len).unwrap_or(0));
                                 let reqs = crate::intruder_ui::request_count_text(app);
                                 ui.label(RichText::new("Payload count:").size(12.5).color(theme::ink()));
                                 ui.label(RichText::new(count.to_string()).size(12.5).color(theme::ink_dim()));
