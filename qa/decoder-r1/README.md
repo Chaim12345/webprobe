@@ -65,6 +65,11 @@ radios, Decode as…, Encode as…, Hash… dropdowns, Smart decode,
 plus a Clear button that resets to a single empty pane.
 Operations on the top pane write to the lower pane.
 
+These observations predate #935 and the #927 fix: ASCII hex
+decode now accepts bare pairs, and Hex decode now reads a hex
+integer and shows its decimal value, both matching Burp. The
+rows below are kept as captured at the time.
+
 | Claim | Evidence |
 |---|---|
 | Smart decode of `aGVsbG8=` yields `hello` | `shots/09` |
@@ -104,9 +109,11 @@ keep WebProbe's behaviour as an intended difference):
    `deadbeef` — Burp reads hex integer, WebProbe rejects it.
 2. ASCII hex decode input format (#926): Burp bare hex pairs →
    ASCII codes (both strings); WebProbe `\xNN` escapes (both
-   bare strings error, both escaped strings decode).
+   bare strings error, both escaped strings decode). Resolved
+   in #935: WebProbe accepts bare pairs.
 3. Hex decode semantics (#927): Burp hex integer → decimal
-   string (both strings); WebProbe hex pairs → bytes.
+   string (both strings); WebProbe hex pairs → bytes. Resolved:
+   WebProbe reads a hex integer and shows its decimal value.
 4. Invalid Smart decode handling (#928): Burp shows no error
    (empty output for `!!!not-base64!!!`, a transformed string
    for `%%%invalid%%%`); WebProbe shows an inline error for
@@ -117,9 +124,13 @@ keep WebProbe's behaviour as an intended difference):
 - #925 — Smart decode heuristic differs from Burp (owner
   decision: match Burp or keep WebProbe's).
 - #926 — ASCII hex decode format differs from Burp (owner
-  decision).
+  decision: match Burp). Resolved: ASCII hex decode accepts
+  bare pairs (`68656c6c6f` -> `hello`) and keeps `\xNN`
+  escapes; mixed forms are rejected.
 - #927 — Hex decode semantics differ from Burp (owner
-  decision).
+  decision: match Burp). Resolved: Hex decode reads one hex
+  integer and shows its decimal value (`68656c6c6f` ->
+  `448378203247`); pairs-as-bytes moved to ASCII hex decode.
 - #928 — Invalid Smart decode handling differs from Burp
   (owner decision).
 
