@@ -1032,7 +1032,20 @@ pub(crate) fn log_orphaned_key(
 /// does not mark them as named by a project (#886 item 5).
 pub(crate) struct KeptClientKeys {
     rules: Vec<net::ClientCertRule>,
-    user_picked: Vec<(String, String)>,
+    /// Host, key source path and certificate of each user-picked key.
+    user_picked: Vec<(String, String, String)>,
+}
+
+/// The file a rule's key is read from: its key file, or its certificate
+/// file when the key is carried in the certificate PEM.
+fn key_source(r: &net::ClientCertRule) -> &str {
+    if !r.key_path.is_empty() {
+        &r.key_path
+    } else if r.key_pem.is_empty() && !r.keyless() {
+        &r.cert_path
+    } else {
+        ""
+    }
 }
 
 impl KeptClientKeys {
@@ -1055,8 +1068,14 @@ pub(crate) fn keep_unrecoverable_client_keys(app: &App) -> KeptClientKeys {
             .collect(),
         user_picked: rules
             .iter()
-            .filter(|r| !r.key_from_project_path && !r.key_path.is_empty())
-            .map(|r| (r.host_pattern.clone(), r.key_path.clone()))
+            .filter(|r| !r.key_from_project_path && !key_source(r).is_empty())
+            .map(|r| {
+                (
+                    r.host_pattern.clone(),
+                    key_source(r).to_string(),
+                    r.cert_pem.clone(),
+                )
+            })
             .collect(),
     }
 }
@@ -1068,21 +1087,20 @@ pub(crate) fn restore_kept_client_keys(app: &App, kept: KeptClientKeys) -> usize
     let mut rules = app.shared.egress.client_certs.lock();
     for r in rules.iter_mut() {
         if r.key_from_project_path
-            && kept
-                .user_picked
-                .iter()
-                .any(|(h, p)| h.eq_ignore_ascii_case(&r.host_pattern) && *p == r.key_path)
+            && kept.user_picked.iter().any(|(h, p, c)| {
+                h.eq_ignore_ascii_case(&r.host_pattern) && p == key_source(r) && *c == r.cert_pem
+            })
         {
             r.key_from_project_path = false;
         }
     }
     let mut n = 0;
-    let mut orphaned = Vec::new();
     for rule in kept.rules {
         let same = |r: &net::ClientCertRule| {
             r.host_pattern.eq_ignore_ascii_case(&rule.host_pattern) && r.cert_pem == rule.cert_pem
         };
-        if rules.iter().any(|r| same(r) && !r.key_pem.is_empty()) {
+        // A key carried in the certificate PEM counts as a key.
+        if rules.iter().any(|r| same(r) && !r.keyless()) {
             continue;
         }
         n += 1;
@@ -1090,14 +1108,10 @@ pub(crate) fn restore_kept_client_keys(app: &App, kept: KeptClientKeys) -> usize
             rules[i] = rule;
             continue;
         }
-        let host = rule.host_pattern.clone();
-        if let Some((reference, e)) = net::ClientCertRule::add_to(&mut rules, rule).orphaned {
-            orphaned.push((host, reference, e));
-        }
-    }
-    drop(rules);
-    for (host, reference, e) in orphaned {
-        log_orphaned_key(app, &host, &reference, e);
+        // Appended, not `add_to`: that replaces a keyless rule for the
+        // host whatever its certificate, and would drop a config-file
+        // certificate the reset installed (#1107 review).
+        rules.push(rule);
     }
     n
 }

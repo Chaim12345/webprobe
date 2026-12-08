@@ -859,6 +859,31 @@ pub fn client_auth_config(
     Ok(Arc::new(config))
 }
 
+/// Largest key or certificate file read from a recorded path.
+pub const PEM_FILE_MAX: u64 = 1 << 20;
+
+/// Read a PEM file a rule or project names: only an absolute path to a
+/// regular file (a FIFO or device could block for ever), and at most `max`
+/// bytes. Anything else reads as no file.
+pub fn read_pem_file(path: &str, max: u64) -> Option<String> {
+    use std::io::Read;
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(max + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= max).then_some(text)
+}
+
 /// A client certificate and its key from PEM text. The certificate text may
 /// hold a chain (leaf first). The key is PKCS#8, PKCS#1 (RSA) or SEC1 (EC),
 /// and may sit in the certificate text when no separate key is given.

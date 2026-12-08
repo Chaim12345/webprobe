@@ -2324,20 +2324,100 @@ mod save_restore_tests {
                 ..Default::default()
             });
         }
+        let (other_cert, _) = app.shared.mitm.client_certificate("other").unwrap();
+        {
+            let mut rules = app.shared.egress.client_certs.lock();
+            // #1107 review: a user-picked certificate file that carries its key.
+            rules.push(net::ClientCertRule {
+                host_pattern: "both.test".into(),
+                cert_pem: format!("{cert_pem}\n{key_pem}"),
+                cert_path: "/c/both.pem".into(),
+                ..Default::default()
+            });
+            // Same host and key path, another certificate, from the project.
+            rules.push(net::ClientCertRule {
+                host_pattern: "picked.test".into(),
+                cert_pem: other_cert.clone(),
+                key_pem: key_pem.clone(),
+                key_path: "/c/picked-key.pem".into(),
+                key_from_project_path: true,
+                ..Default::default()
+            });
+        }
         let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
-        // The reset re-read the picked key through the project path.
+        // The reset re-read the picked keys through the project path.
         app.shared.egress.client_certs.lock()[1].key_from_project_path = true;
+        app.shared.egress.client_certs.lock()[2].key_from_project_path = true;
         for _ in 0..2 {
             let again = crate::project_io::keep_unrecoverable_client_keys(&app);
             assert_eq!(crate::project_io::restore_kept_client_keys(&app, again), 0);
         }
         assert_eq!(crate::project_io::restore_kept_client_keys(&app, kept), 0);
         let rules = app.shared.egress.client_certs.lock();
-        assert_eq!(rules.len(), 2, "no copies after repeated resets");
+        assert_eq!(rules.len(), 4, "no copies after repeated resets");
         assert!(
             !rules[1].key_from_project_path,
             "the picked key stays user-picked"
         );
+        assert!(
+            !rules[2].key_from_project_path,
+            "a picked certificate file with its key stays user-picked"
+        );
+        assert!(
+            rules[3].key_from_project_path,
+            "another certificate with the same host and key path stays the project's"
+        );
+    }
+
+    /// #1024: a keychain-backed rule survives a settings reset with its
+    /// reference, and putting it back never replaces a keyless rule for the
+    /// same host that has another certificate (#1107 review).
+    #[test]
+    fn restore_defaults_keeps_a_keychain_rule_and_other_certificates() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let (other_cert, _) = app.shared.mitm.client_certificate("other").unwrap();
+        let reference = "keychain:client-cert-key/kc.test/ab/cd".to_string();
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "kc.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                key_keychain: reference.clone(),
+                ..Default::default()
+            });
+        let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
+        assert_eq!(kept.len(), 1);
+        let current = crate::project_io::project_snapshot(&mut app);
+        let reset = crate::project::with_section_defaults(
+            &current,
+            crate::project::SettingsSection::Network,
+        );
+        crate::project_io::apply_project(&mut app, &reset, false);
+        // A keyless rule for the same host with another certificate, as a
+        // config file installs.
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "KC.test".into(),
+                cert_pem: other_cert.clone(),
+                ..Default::default()
+            });
+        assert_eq!(crate::project_io::restore_kept_client_keys(&app, kept), 1);
+        let rules = app.shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 2, "{} rules", rules.len());
+        assert!(
+            rules.iter().any(|r| r.cert_pem == other_cert),
+            "the other certificate stays"
+        );
+        let back = rules.iter().find(|r| r.cert_pem == cert_pem).unwrap();
+        assert_eq!(back.key_keychain, reference);
+        assert!(!back.key_pem.is_empty());
     }
 
     /// #698 c: Restore defaults keeps the in-memory client-certificate keys

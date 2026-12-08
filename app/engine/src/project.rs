@@ -480,7 +480,7 @@ fn strip_private_keys_impl(pem: &str) -> String {
 }
 
 /// Largest key or certificate file read when a project opens.
-pub const SAVED_PEM_MAX: u64 = 1 << 20;
+pub const SAVED_PEM_MAX: u64 = webprobe_support::tls::PEM_FILE_MAX;
 
 /// The text of a key or certificate file a project names (#698 d, e). The
 /// path comes from the project file, which may be someone else's, so:
@@ -489,22 +489,7 @@ pub const SAVED_PEM_MAX: u64 = 1 << 20;
 /// device could block the open for ever), and at most [`SAVED_PEM_MAX`]
 /// bytes. Anything else reads as no file, and the rule has no key.
 fn read_saved_pem(path: &str) -> Option<String> {
-    use std::io::Read;
-    let path = std::path::Path::new(path);
-    if !path.is_absolute() {
-        return None;
-    }
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > SAVED_PEM_MAX {
-        return None;
-    }
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(SAVED_PEM_MAX + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    (text.len() as u64 <= SAVED_PEM_MAX).then_some(text)
+    webprobe_support::tls::read_pem_file(path, SAVED_PEM_MAX)
 }
 
 /// Turn a project's client certificates into rules. A saved key is used as
@@ -639,7 +624,9 @@ pub fn notes_for_effective_client_certs(
     let still_keyless = |host: &str| {
         effective
             .iter()
-            .any(|r| r.host_pattern == host && r.key_pem.is_empty())
+            // Host patterns compare case-insensitively, and a key carried
+            // in the certificate PEM counts (#1107 review).
+            .any(|r| r.host_pattern.eq_ignore_ascii_case(host) && r.keyless())
     };
     notes_for_client_cert_load(&ClientCertLoad {
         rules: Vec::new(),

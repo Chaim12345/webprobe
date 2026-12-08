@@ -204,15 +204,22 @@ impl ClientCertRule {
             return true;
         }
         // #886 item 1: a recorded path is a way back only when the file is
-        // there and still holds a private key. A separate key file works
+        // there and its key still makes a working identity with this rule's
+        // certificate (#1107 review): a reset reloads from it, and a key
+        // that no longer fits would leave the rule without one. It is read
+        // as opening a project reads it: a regular file, bounded, so a FIFO
+        // or a huge file cannot hang the reset. A separate key file works
         // even when the certificate is a PKCS#12 archive (whose password is
         // never saved).
-        let holds_key = |path: &str| {
+        let fits = |path: &str| {
             !path.is_empty()
                 && !pkcs12_file(path)
-                && std::fs::read_to_string(path).is_ok_and(|t| t.contains("PRIVATE KEY-----"))
+                && webprobe_support::tls::read_pem_file(path, webprobe_support::tls::PEM_FILE_MAX)
+                    .is_some_and(|text| {
+                        webprobe_support::tls::client_identity(&self.cert_pem, &text).is_ok()
+                    })
         };
-        !(holds_key(&self.key_path) || holds_key(&self.cert_path))
+        !(fits(&self.key_path) || fits(&self.cert_path))
     }
 
     /// Merge `--config-file` certificate rules in front of a project's
@@ -521,9 +528,12 @@ mod tests {
     /// settings reset.
     #[test]
     fn key_has_no_way_back_only_for_unrecoverable_keys() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert, real_key) = shared.mitm.client_certificate("client").unwrap();
+        let (_, other_key) = shared.mitm.client_certificate("other").unwrap();
         let rule = |key: &str, cert_path: &str, key_path: &str| ClientCertRule {
             host_pattern: "h.test".into(),
-            cert_pem: "CERT".into(),
+            cert_pem: cert.clone(),
             key_pem: key.into(),
             cert_path: cert_path.into(),
             key_path: key_path.into(),
@@ -545,17 +555,11 @@ mod tests {
         let key = dir.join("key.pem");
         let both = dir.join("both.pem");
         let cert_only = dir.join("cert.pem");
-        std::fs::write(
-            &key,
-            "-----BEGIN PRIVATE KEY-----\nAA\n-----END PRIVATE KEY-----\n",
-        )
-        .unwrap();
-        std::fs::write(&both, "-----BEGIN CERTIFICATE-----\nAA\n-----END CERTIFICATE-----\n-----BEGIN EC PRIVATE KEY-----\nAA\n-----END EC PRIVATE KEY-----\n").unwrap();
-        std::fs::write(
-            &cert_only,
-            "-----BEGIN CERTIFICATE-----\nAA\n-----END CERTIFICATE-----\n",
-        )
-        .unwrap();
+        let other = dir.join("other-key.pem");
+        std::fs::write(&key, &real_key).unwrap();
+        std::fs::write(&both, format!("{cert}\n{real_key}")).unwrap();
+        std::fs::write(&cert_only, &cert).unwrap();
+        std::fs::write(&other, &other_key).unwrap();
         let p = |f: &std::path::Path| f.to_str().unwrap().to_string();
         assert!(!rule("KEY", &p(&cert_only), &p(&key)).key_has_no_way_back());
         assert!(!rule("KEY", &p(&both), "").key_has_no_way_back());
@@ -565,6 +569,10 @@ mod tests {
         );
         // A PKCS#12 certificate with a separate key file comes back from the key file.
         assert!(!rule("KEY", "/c/client.p12", &p(&key)).key_has_no_way_back());
+        // #1107 review: a key file whose key no longer fits the certificate
+        // is no way back, nor is a path that is not a regular file.
+        assert!(rule("KEY", &p(&cert_only), &p(&other)).key_has_no_way_back());
+        assert!(rule("KEY", &p(&cert_only), &p(&dir)).key_has_no_way_back());
         // #1024: a keychain key has no file; only the rule names it.
         let mut kc = rule("KEY", &p(&cert_only), &p(&key));
         kc.key_keychain = "keychain:client-cert-key/h.test/ab/cd".into();
