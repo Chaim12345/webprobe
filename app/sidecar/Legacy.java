@@ -786,12 +786,29 @@ final class Legacy {
      *  yet handed to WebProbe (#962). */
     private static final ThreadLocal<Memory.Batch> UNDELIVERED = new ThreadLocal<>();
 
-    /** WebProbe took the issues of the last legacy check call on this thread
-     *  (the engine serialized all of them into its reply): remember them. */
-    static void delivered() {
+    /** Batches in the reply to a scan message, by its id, until WebProbe
+     *  says whether it received that reply (#962 review). Each id is
+     *  touched only on its scan's lane. */
+    private static final java.util.Map<Integer, List<Memory.Batch>> AWAITING = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The issues of the last legacy check call on this thread are in the
+     *  reply to scan message id: hold them until WebProbe confirms it. */
+    static void delivered(int id) {
         Memory.Batch b = UNDELIVERED.get();
         UNDELIVERED.remove();
-        if (b != null) b.commit();
+        if (b != null) AWAITING.computeIfAbsent(id, k -> new ArrayList<>()).add(b);
+    }
+
+    /** WebProbe's word on the reply to scan message id: it has the issues
+     *  (remember them), or it gave up before the reply came (release
+     *  them, so the same issue is reported by a later scan). */
+    static void received(int id, boolean ok) {
+        List<Memory.Batch> held = AWAITING.remove(id);
+        if (held == null) return;
+        for (Memory.Batch b : held) {
+            if (ok) b.commit();
+            else b.cancel();
+        }
     }
 
     /** The last call's issues did not reach WebProbe: release them. */

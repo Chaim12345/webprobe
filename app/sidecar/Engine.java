@@ -1134,7 +1134,7 @@ final class Engine {
         for (ScanCheck c : LEGACY) {
             // A legacy check's issues count as reported once they are in the
             // reply (#962).
-            try { for (AuditInsertionPoint p : points) { collect(c.activeAudit(base, p), issues); Legacy.delivered(); } }
+            try { for (AuditInsertionPoint p : points) { collect(c.activeAudit(base, p), issues); Legacy.delivered(id); } }
             catch (Throwable t) { Legacy.undelivered(); Logs.error("[bridge] scan check failed: " + Logs.trace(t)); }
         }
         return "{\"id\":" + id + ",\"issues\":[" + String.join(",", issues) + "]}";
@@ -1147,7 +1147,7 @@ final class Engine {
             try { collect(c.doCheck(base), issues); } catch (Throwable t) { Logs.error("[bridge] passive scan check " + c.checkName() + " failed: " + Logs.trace(t)); }
         }
         for (ScanCheck c : LEGACY) {
-            try { collect(c.passiveAudit(base), issues); Legacy.delivered(); }
+            try { collect(c.passiveAudit(base), issues); Legacy.delivered(id); }
             catch (Throwable t) { Legacy.undelivered(); Logs.error("[bridge] scan check failed: " + Logs.trace(t)); }
         }
         return "{\"id\":" + id + ",\"issues\":[" + String.join(",", issues) + "]}";

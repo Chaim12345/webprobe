@@ -218,8 +218,9 @@ public class MontoyaBridge {
     static String lane(String type) {
         switch (type) {
             case "request": case "response": return "http";
-            case "scan-active": return "active";
-            case "scan-passive": return "passive";
+            // A scan's receipt runs on the scan's lane, after its handler.
+            case "scan-active": case "scan-active-received": return "active";
+            case "scan-passive": case "scan-passive-received": return "passive";
             case "menu": case "menu-invoke": case "hotkey": case "editors": case "editor-get": return "ui";
             // Its own lane: a slow scope change handler must not hold up menus and hotkeys.
             case "scope-change": return "scope";
@@ -251,6 +252,10 @@ public class MontoyaBridge {
                 case "editor-get" -> Ui.edited(mid);
                 case "scan-active" -> Engine.scanActive(mid, msg);
                 case "scan-passive" -> Engine.scanPassive(mid, msg);
+                case "scan-active-received", "scan-passive-received" -> {
+                    Legacy.received(mid, Boolean.TRUE.equals(msg.get("ok")));
+                    yield null;
+                }
                 case "intruder-generate" -> Engine.generate(mid, msg);
                 case "intruder-process" -> Engine.process(mid, msg);
                 case "ws-open" -> Engine.wsOpen(mid, msg);
