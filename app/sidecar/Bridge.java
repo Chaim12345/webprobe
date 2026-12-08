@@ -870,10 +870,12 @@ final class Bridge {
             long delay = Math.max(1, run.deadlineNanos - System.nanoTime());
             // Cancelled when the run ends early (completeLocked), so a
             // finished run does not sit in the scheduler until its
-            // deadline. Assigned under the run lock, as is every read, so
-            // a fast run's completion never misses the timer.
+            // deadline. Assigned under the run lock, as is every read; a
+            // run that already finished schedules no timer at all.
             synchronized (run) {
-                run.sweepFuture = DEADLINES.schedule(run::sweepDeadline, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
+                if (!run.finished) {
+                    run.sweepFuture = DEADLINES.schedule(run::sweepDeadline, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
+                }
             }
         }
         return run;
