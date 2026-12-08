@@ -1100,6 +1100,112 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
     }
 }
 
+/// The marker [`inject_payload_bytes`] places first: letters and digits
+/// only, so every point encoder leaves it as it is.
+const BYTES_MARKER: &str = "wpPayloadMarker7Q3xK9";
+
+/// [`inject_payload`] for a payload given as bytes (an extension's
+/// `buildRequest`, #968). The payload is not decoded as UTF-8: the request
+/// is built with an ASCII marker at the point, and the marker is replaced
+/// with the payload bytes encoded for the point's kind byte by byte, as
+/// Burp encodes the ISO-8859-1 string of the bytes. A byte the point would
+/// send as it is (a path segment, a multipart part, the entire body) is
+/// sent unchanged, also when it is not valid UTF-8.
+///
+/// A nested point composes its content into the parent with the parent's
+/// encoder (Base64, for one), which rewrites the marker; such a point, and a
+/// request that already contains the marker, take the text path with the
+/// payload decoded lossily, as before.
+pub fn inject_payload_bytes(req: &str, ip: &InsertionPoint, payload: &[u8]) -> Vec<u8> {
+    let lossy = || inject_payload(req, ip, &String::from_utf8_lossy(payload)).into_bytes();
+    if ip.parent.is_some() || req.contains(BYTES_MARKER) {
+        return lossy();
+    }
+    let built = inject_payload(req, ip, BYTES_MARKER);
+    let mut parts = built.split(BYTES_MARKER);
+    let (Some(before), Some(after), None) = (parts.next(), parts.next(), parts.next()) else {
+        return lossy();
+    };
+    let encoded = encode_payload_bytes(&ip.kind, payload);
+    // The text path set Content-Length for the marker; a point in the body
+    // moves it by the difference between the payload and the marker.
+    let before = match before.find("\r\n\r\n") {
+        Some(head_end) if encoded.len() != BYTES_MARKER.len() => {
+            let delta = encoded.len() as i64 - BYTES_MARKER.len() as i64;
+            let (head, rest) = before.split_at(head_end);
+            let mut lines: Vec<String> = head.split("\r\n").map(str::to_string).collect();
+            for line in lines.iter_mut().skip(1) {
+                let Some((name, value)) = line.split_once(':') else {
+                    continue;
+                };
+                if !name.trim().eq_ignore_ascii_case("content-length") {
+                    continue;
+                }
+                if let Ok(n) = value.trim().parse::<i64>() {
+                    *line = format!("{name}: {}", (n + delta).max(0));
+                }
+            }
+            format!("{}{rest}", lines.join("\r\n"))
+        }
+        _ => before.to_string(),
+    };
+    let mut out = Vec::with_capacity(built.len() + encoded.len());
+    out.extend_from_slice(before.as_bytes());
+    out.extend_from_slice(&encoded);
+    out.extend_from_slice(after.as_bytes());
+    out
+}
+
+/// A top-level point's encoder over bytes, matching [`inject_payload`] for
+/// ASCII. The percent encoders work per byte (Burp's ISO-8859-1 view of the
+/// payload); the escaping encoders touch only ASCII, so a run of valid
+/// UTF-8 goes through them and any other byte is kept as it is.
+fn encode_payload_bytes(kind: &IpKind, payload: &[u8]) -> Vec<u8> {
+    let escape_text = |f: fn(&str) -> String| {
+        let mut out = Vec::with_capacity(payload.len());
+        for chunk in payload.utf8_chunks() {
+            out.extend_from_slice(f(chunk.valid()).as_bytes());
+            out.extend_from_slice(chunk.invalid());
+        }
+        out
+    };
+    match kind {
+        IpKind::Query | IpKind::Body | IpKind::Cookie | IpKind::Header => {
+            let mut out = Vec::with_capacity(payload.len());
+            for &b in payload {
+                if b <= 0x20 || b >= 0x7f || b == b'&' || b == b'#' {
+                    out.extend_from_slice(format!("%{b:02X}").as_bytes());
+                } else {
+                    out.push(b);
+                }
+            }
+            out
+        }
+        IpKind::ParamName(NameSite::Url | NameSite::Body | NameSite::PhpPathInfo) => {
+            // encode_url_param already works on bytes; feed it one at a time
+            // so a byte that is not UTF-8 is encoded rather than replaced.
+            let mut out = Vec::with_capacity(payload.len());
+            for &b in payload {
+                if b.is_ascii() {
+                    out.extend_from_slice(encode_url_param(&(b as char).to_string()).as_bytes());
+                } else {
+                    out.extend_from_slice(format!("%{b:02X}").as_bytes());
+                }
+            }
+            out
+        }
+        IpKind::Json(_) => escape_text(json_escape),
+        IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => escape_text(xml_text_escape),
+        IpKind::XmlAttr { .. } => escape_text(xml_attr_escape),
+        IpKind::ParamName(NameSite::Multipart) => escape_text(multipart_name_escape),
+        IpKind::Multipart { .. }
+        | IpKind::PathFolder(_)
+        | IpKind::PathFilename(_)
+        | IpKind::EntireBody
+        | IpKind::Base64 { .. } => payload.to_vec(),
+    }
+}
+
 /// The request with `value` placed verbatim at the insertion point (already
 /// encoded for it; see [`inject_payload`]). For a nested point, `value` goes
 /// verbatim into the parent's content, which is then encoded for the parent.
@@ -2020,5 +2126,71 @@ mod tests {
             "{:?}",
             t0.elapsed()
         );
+    }
+
+    /// #968: an extension's payload bytes reach the request unaltered where
+    /// the point sends them as they are, and percent-encoded byte by byte
+    /// where it encodes; bytes that are not UTF-8 are not replaced.
+    #[test]
+    fn extension_payload_bytes_are_placed_without_a_utf8_round_trip() {
+        let req = "POST /a/file.php?q=1 HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"k\":\"v\"}";
+        let points = insertion_points(req);
+        let find = |pred: &dyn Fn(&IpKind) -> bool| {
+            points
+                .iter()
+                .find(|p| p.parent.is_none() && pred(&p.kind))
+                .expect("point")
+        };
+        let payload: &[u8] = &[b'x', 0xa0, 0xff, b'"', b'&'];
+        let contains = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+
+        let file = find(&|k| matches!(k, IpKind::PathFilename(_)));
+        let out = inject_payload_bytes(req, file, payload);
+        assert!(
+            contains(&out, b"/a/x\xa0\xff\"&"),
+            "{:?}",
+            String::from_utf8_lossy(&out)
+        );
+
+        let query = find(&|k| matches!(k, IpKind::Query));
+        let out = inject_payload_bytes(req, query, &[b'x', 0xa0, 0xc3, 0xa9, b'&']);
+        assert!(
+            contains(&out, b"q=x%A0%C3%A9%26 "),
+            "{:?}",
+            String::from_utf8_lossy(&out)
+        );
+
+        let json = find(&|k| matches!(k, IpKind::Json(_)));
+        let out = inject_payload_bytes(req, json, payload);
+        assert!(
+            contains(&out, b"x\xa0\xff\\\"&"),
+            "{:?}",
+            String::from_utf8_lossy(&out)
+        );
+
+        // With a binary payload, Content-Length still matches the body.
+        for p in points.iter() {
+            let out = inject_payload_bytes(req, p, &[0xa0, 0xff, b'z']);
+            let Some(split) = out.windows(4).position(|w| w == b"\r\n\r\n") else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&out[..split]).to_ascii_lowercase();
+            if let Some(cl) = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+            {
+                assert_eq!(cl, out.len() - split - 4, "{}", p.name);
+            }
+        }
+        // An ASCII payload builds the same request as the text path.
+        for p in points.iter() {
+            assert_eq!(
+                inject_payload_bytes(req, p, b"ab<c"),
+                inject_payload(req, p, "ab<c").into_bytes(),
+                "{}",
+                p.name
+            );
+        }
     }
 }

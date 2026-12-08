@@ -1,7 +1,9 @@
 // Split from scan.rs (L5, issue #35): scan is now a module directory.
 
 use crate::net::{self, HistEntry, Shared};
-pub use insertion::{InsertionPoint, IpKind, audit_points, inject, inject_payload};
+pub use insertion::{
+    InsertionPoint, IpKind, audit_points, inject, inject_payload, inject_payload_bytes,
+};
 pub mod audit_ranges;
 pub use insertion::{NameSite, SYNTH_REFERER, insertion_points};
 use std::sync::Arc;

@@ -294,14 +294,7 @@ pub fn test_run(
             }
             fn build(&self, point: usize, payload: &[u8]) -> Option<Vec<u8>> {
                 let ip = self.points.get(point)?;
-                Some(
-                    crate::scan::inject_payload(
-                        self.request,
-                        ip,
-                        &String::from_utf8_lossy(payload),
-                    )
-                    .into_bytes(),
-                )
+                Some(crate::scan::inject_payload_bytes(self.request, ip, payload))
             }
             fn stopped(&self) -> bool {
                 self.sent.load(std::sync::atomic::Ordering::SeqCst) >= MAX_TEST_REQUESTS
