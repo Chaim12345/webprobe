@@ -348,8 +348,22 @@ impl Shared {
         host: &str,
         path: &str,
     ) {
-        let issues: Vec<webprobe_support::issues::ScanIssue> = exts
-            .iter()
+        let issues = ext_scan_issues(exts, host, path);
+        if let Some(hooks) = scan_hooks() {
+            hooks.add_issues(self, issues);
+        }
+    }
+}
+
+/// The issues the extensions raised on a message, as scan issues. Their text
+/// comes from outside, so the detail is sanitized here (#980).
+fn ext_scan_issues(
+    exts: &[Arc<dyn webprobe_support::ext::ProxyHooks>],
+    host: &str,
+    path: &str,
+) -> Vec<webprobe_support::issues::ScanIssue> {
+    {
+        exts.iter()
             .flat_map(|e| e.take_issues())
             .map(|i| webprobe_support::issues::ScanIssue {
                 id: 0,
@@ -369,7 +383,7 @@ impl Shared {
                 } else {
                     i.path
                 },
-                detail: i.detail,
+                detail: webprobe_support::issues::untrusted_detail(&i.detail, ""),
                 false_positive: false,
                 confidence: match i.confidence.as_str() {
                     c @ ("Certain" | "Firm" | "Tentative") => c.to_string(),
@@ -379,10 +393,7 @@ impl Shared {
                 evidence: Vec::new(),
                 ident: String::new(),
             })
-            .collect();
-        if let Some(hooks) = scan_hooks() {
-            hooks.add_issues(self, issues);
-        }
+            .collect()
     }
 }
 
@@ -446,5 +457,40 @@ mod diagnostic_tests {
         assert!(events.contains("scan.missing_host"));
         assert!(!events.contains("secret"));
         assert!(!events.contains("Cookie"));
+    }
+
+    #[test]
+    fn extension_issue_detail_is_sanitized() {
+        struct Raises;
+        impl webprobe_support::ext::ProxyHooks for Raises {
+            fn extension_name(&self) -> &str {
+                "raises"
+            }
+            fn take_issues(&self) -> Vec<webprobe_support::ext::ExtIssue> {
+                vec![webprobe_support::ext::ExtIssue {
+                    name: "Ext issue".into(),
+                    severity: "low".into(),
+                    confidence: "Firm".into(),
+                    detail: "<b>ok</b><script>x()</script>".into(),
+                    ..Default::default()
+                }]
+            }
+        }
+        let exts: Vec<Arc<dyn webprobe_support::ext::ProxyHooks>> = vec![Arc::new(Raises)];
+        let issues = ext_scan_issues(&exts, "h", "/p");
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].detail.contains("<b>ok</b>"));
+        assert!(
+            !issues[0].detail.contains("<script"),
+            "{}",
+            issues[0].detail
+        );
+        assert!(
+            issues[0]
+                .detail
+                .contains("&lt;script&gt;x()&lt;/script&gt;"),
+            "the disallowed tags are encoded, not dropped: {}",
+            issues[0].detail
+        );
     }
 }
