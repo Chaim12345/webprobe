@@ -314,11 +314,42 @@ pub fn sample_traffic_to(shared: &std::sync::Arc<net::Shared>, host: &str) {
 
 /// One sample request through the listener to `host`, reported in the
 /// event log and a toast. Blocks until the proxy answers.
+/// Whether the proxy would take the sample to the loopback page itself: no
+/// listener redirect to another host and no upstream proxy for 127.0.0.1.
+/// Either would carry the sample off this machine (#1039 review), so the
+/// button then sends nothing and says why.
+fn sample_route_is_local(shared: &net::Shared, listener_port: u16) -> Result<(), String> {
+    let loopback = |h: &str| matches!(h, "127.0.0.1" | "localhost" | "::1" | "[::1]");
+    if let Some((host, port)) = shared.listen.redirects.lock().get(&listener_port).cloned()
+        && !loopback(&host)
+    {
+        return Err(format!(
+            "the listener on port {listener_port} redirects to {host}:{port}"
+        ));
+    }
+    let up = shared.upstream_for("127.0.0.1");
+    if up.kind != crate::upstream::UpstreamKind::None {
+        return Err(format!(
+            "an upstream proxy ({}:{}) is set for 127.0.0.1",
+            up.host, up.port
+        ));
+    }
+    Ok(())
+}
+
 fn send_sample(shared: &std::sync::Arc<net::Shared>, host: &str) {
     let port = shared
         .listen
         .proxy_port
         .load(std::sync::atomic::Ordering::SeqCst);
+    if let Err(why) = sample_route_is_local(shared, port) {
+        shared.log(&format!("Sample traffic not sent: {why}"));
+        feedback::toast(
+            feedback::Level::Error,
+            format!("Sample traffic not sent: {why}, so it would leave this machine"),
+        );
+        return;
+    }
     let request = format!(
         "GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\nUser-Agent: WebProbe/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
     );
@@ -413,10 +444,9 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let shared = net::Shared::in_memory();
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
-        shared.listen.proxy_port.store(port, Ordering::SeqCst);
+        // Port 0: the listener binds a free port itself and stores it, so
+        // no other process can take the port between a probe and the bind.
+        shared.listen.proxy_port.store(0, Ordering::SeqCst);
         net::start_proxy(shared.clone());
         for _ in 0..100 {
             if shared.listen.running.load(Ordering::SeqCst) {
@@ -441,18 +471,58 @@ mod tests {
         assert_eq!(history[0].status, "200");
     }
 
+    /// #1039 review: a listener redirect or an upstream proxy for 127.0.0.1
+    /// would carry the sample off the machine, so it is not sent then.
+    #[test]
+    fn sample_is_not_sent_when_the_route_leaves_the_machine() {
+        let shared = net::Shared::in_memory();
+        assert!(sample_route_is_local(&shared, 8080).is_ok());
+        shared
+            .listen
+            .redirects
+            .lock()
+            .insert(8080, ("example.test".into(), 80));
+        assert!(
+            sample_route_is_local(&shared, 8080)
+                .unwrap_err()
+                .contains("example.test")
+        );
+        assert!(
+            sample_route_is_local(&shared, 8081).is_ok(),
+            "another listener is not redirected"
+        );
+        shared.listen.redirects.lock().clear();
+        *shared.egress.upstream.lock() = crate::upstream::UpstreamConfig {
+            kind: crate::upstream::UpstreamKind::Http,
+            host: "proxy.test".into(),
+            port: "3128".into(),
+            ..Default::default()
+        };
+        assert!(
+            sample_route_is_local(&shared, 8080)
+                .unwrap_err()
+                .contains("proxy.test")
+        );
+    }
+
     /// With the listener off, the sample page's thread still ends.
     #[test]
     fn the_sample_page_ends_when_nothing_reaches_it() {
         let page = SamplePage::start().unwrap();
         let addr = page.addr;
         page.finish();
-        // The one accept was used up by finish(): nothing listens any more.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(
-            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500))
-                .is_err()
-        );
+        // The one accept was used up by finish(): the thread ends and drops
+        // the listener. Wait for that rather than for a fixed time.
+        let closed = (0..100).any(|_| {
+            let refused =
+                std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200))
+                    .is_err();
+            if !refused {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            refused
+        });
+        assert!(closed, "the sample page still listens");
     }
 
     #[test]
@@ -460,10 +530,9 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let shared = net::Shared::in_memory(); // already an Arc<Shared>
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
-        shared.listen.proxy_port.store(port, Ordering::SeqCst);
+        // Port 0: the listener binds a free port itself and stores it, so
+        // no other process can take the port between a probe and the bind.
+        shared.listen.proxy_port.store(0, Ordering::SeqCst);
         net::start_proxy(shared.clone());
         for _ in 0..100 {
             if shared.listen.running.load(Ordering::SeqCst) {
