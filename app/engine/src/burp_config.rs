@@ -486,7 +486,9 @@ pub fn apply_repeater_options(
 /// that is missing a rule - a missing exclude widens it, and a missing
 /// include narrows it, since Burp reads "no includes" as nothing in scope)
 /// and [`scope_export_notes`] names each. The internal [`NEVER_MATCHING`] include
-/// is skipped: it is not a rule the operator wrote.
+/// is skipped: it is not a rule the operator wrote. So are a blank rule and
+/// an invalid regex: `ScopeRules` compiles neither into a match, so leaving
+/// them out of the export changes nothing (#893).
 fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool)> {
     if scope.advanced_mode() {
         return Vec::new();
@@ -497,10 +499,38 @@ fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool)> {
         .filter(|r| {
             r.enabled
                 && !(r.include && r.is_regex && r.pattern == NEVER_MATCHING)
+                && !matches_nothing(r)
                 && burp_prefix_of(r).is_none()
         })
         .map(|r| (r.pattern.clone(), r.include))
         .collect()
+}
+
+/// A simple rule that can never match: blank, or an invalid regex.
+fn matches_nothing(r: &crate::net::ScopeRule) -> bool {
+    r.pattern.trim().is_empty() || (r.is_regex && regex::Regex::new(&r.pattern).is_err())
+}
+
+/// True when an export filtered to `paths` (see [`select_paths`]) asks for
+/// the `target.scope` section: no paths, `target`, or a path under
+/// `target.scope`, with empty segments ignored as [`select_paths`] ignores
+/// them (#893).
+pub fn paths_select_scope(paths: &[String]) -> bool {
+    paths.is_empty()
+        || paths.iter().any(|p| {
+            let keys: Vec<&str> = p.split('.').filter(|k| !k.is_empty()).collect();
+            keys == ["target"] || keys.starts_with(&["target", "scope"])
+        })
+}
+
+/// True when the scope export notes describe what a caller got: the paths
+/// ask for the scope, and either the filtered export holds it or the scope
+/// section was left out of the whole export (the notes then say why). A
+/// path to a key the scope does not have, such as `target.scope.missing`,
+/// selects nothing and gets no notes (#893 review).
+pub fn scope_notes_apply(all: &Value, chosen: &Value, paths: &[String]) -> bool {
+    paths_select_scope(paths)
+        && (chosen.pointer("/target/scope").is_some() || all.pointer("/target/scope").is_none())
 }
 
 /// Notes about what the scope export does, for the event log. When an
@@ -569,6 +599,16 @@ pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
     let (mut include, mut exclude) = (Vec::new(), Vec::new());
     if scope.advanced_mode() {
         for r in scope.advanced_rules() {
+            // The import's "nothing in scope" marker (an advanced scope with
+            // no enabled include) is not a rule the operator wrote; Burp
+            // reads an empty include list the same way (#893).
+            if r.include
+                && [&r.host, &r.port, &r.file]
+                    .iter()
+                    .any(|f| f.as_str() == NEVER_MATCHING)
+            {
+                continue;
+            }
             let rule = obj(vec![
                 ("enabled", Value::Bool(r.enabled)),
                 ("file", Value::String(r.file.clone())),
@@ -624,7 +664,22 @@ pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
 /// out; one with an unknown protocol is kept, with a protocol that matches no include and every exclude (as in a project file).
 pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate::net::ScopeRules> {
     use crate::net::{AdvancedScopeRule, ScopeProtocol, ScopeRule, ScopeRules};
-    let scope = json.pointer("/target/scope")?.as_object()?;
+    // A full project file nests the options under `project_options`, as
+    // the HTTP settings are read (#877). The first candidate that is an
+    // object is used, so a malformed top-level value does not hide a valid
+    // nested scope.
+    let candidates = [
+        json.pointer("/target/scope"),
+        json.pointer("/project_options/target/scope"),
+    ];
+    let scope = match candidates.iter().flatten().find_map(|v| v.as_object()) {
+        Some(scope) => scope,
+        None if candidates.iter().any(Option::is_some) => {
+            notes.push("target.scope is not an object; the scope is ignored".to_string());
+            return None;
+        }
+        None => return None,
+    };
     // A mode that cannot be read would pick the wrong list: take nothing.
     let advanced_mode = match scope.get("advanced_mode") {
         None => false,
@@ -1362,7 +1417,150 @@ mod tests {
         add_scope_options(&mut out, &scope);
         let written = out.pointer("/target/scope").expect("section written");
         assert_eq!(written["exclude"], json!([]), "{written}");
+        let include = written["include"].as_array().expect("include list");
+        assert_eq!(include.len(), 1, "{written}");
+        assert_eq!(include[0]["enabled"], json!(true), "{written}");
         assert!(scope_export_notes(&scope).is_empty());
+    }
+
+    /// #893: each unexportable rule is named by exactly one note; a blank
+    /// rule and an invalid regex match nothing, so they neither fail the
+    /// export nor get a note.
+    #[test]
+    fn each_unexportable_rule_has_one_note_and_inert_rules_have_none() {
+        use crate::net::{ScopeRule, ScopeRules};
+        let rule = |include: bool, pattern: &str, is_regex: bool| ScopeRule {
+            enabled: true,
+            include,
+            pattern: pattern.into(),
+            is_regex,
+        };
+        let scope: ScopeRules = vec![
+            rule(true, "https://a.test/", false),
+            rule(false, "/admin", false),
+            rule(false, "logout|signout", true),
+            rule(true, "/api", false),
+        ]
+        .into();
+        let notes = scope_export_notes(&scope);
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        for (pattern, kind) in [
+            ("\"/admin\"", "exclude"),
+            ("\"logout|signout\"", "exclude"),
+            ("\"/api\"", "include"),
+        ] {
+            let named: Vec<_> = notes.iter().filter(|n| n.contains(pattern)).collect();
+            assert_eq!(named.len(), 1, "{pattern}: {notes:?}");
+            assert!(named[0].contains(&format!("the {kind} rule")), "{named:?}");
+        }
+
+        let inert: ScopeRules = vec![
+            rule(true, "https://a.test/", false),
+            rule(false, "   ", false),
+            rule(false, "(unclosed", true),
+            rule(true, "", false),
+        ]
+        .into();
+        assert!(scope_export_notes(&inert).is_empty());
+        let mut out = json!({});
+        add_scope_options(&mut out, &inert);
+        let written = out.pointer("/target/scope").expect("section written");
+        assert_eq!(
+            written["include"].as_array().map(Vec::len),
+            Some(1),
+            "{written}"
+        );
+        assert_eq!(written["exclude"], json!([]), "{written}");
+    }
+
+    /// #893: an imported advanced scope with no enabled include exports an
+    /// empty include list, not the internal never-matching marker.
+    #[test]
+    fn an_imported_empty_advanced_scope_exports_no_marker_rule() {
+        let empty = json!({"target": {"scope": {"advanced_mode": true, "include": [],
+            "exclude": [{"enabled": true, "protocol": "any", "host": "^x\\.test$", "port": "", "file": ""}]}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&empty, &mut notes).unwrap();
+        assert!(!scope.in_scope("https://a.test/"));
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        assert_eq!(
+            out["target"]["scope"]["advanced_mode"],
+            json!(true),
+            "{out}"
+        );
+        assert_eq!(out["target"]["scope"]["include"], json!([]), "{out}");
+        assert_eq!(
+            out["target"]["scope"]["exclude"].as_array().map(Vec::len),
+            Some(1),
+            "{out}"
+        );
+        assert!(!out.to_string().contains(NEVER_MATCHING), "{out}");
+    }
+
+    /// #877: a scope nested under `project_options` is read like the HTTP
+    /// settings, and a `target.scope` that is not an object gets a note.
+    #[test]
+    fn a_nested_scope_is_read_and_a_non_object_scope_is_noted() {
+        let nested = json!({"project_options": {"target": {"scope": {"advanced_mode": false,
+            "include": [{"enabled": true, "prefix": "https://a.test/", "include_subdomains": false}]}}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&nested, &mut notes).expect("nested scope read");
+        assert!(scope.in_scope("https://a.test/x"), "{notes:?}");
+        assert!(!scope.in_scope("https://b.test/x"), "{notes:?}");
+
+        for bad in [
+            json!({"target": {"scope": "all"}}),
+            json!({"target": {"scope": [1]}}),
+        ] {
+            let mut notes = Vec::new();
+            assert!(scope_from_options(&bad, &mut notes).is_none());
+            assert_eq!(
+                notes,
+                ["target.scope is not an object; the scope is ignored"]
+            );
+        }
+        let mut notes = Vec::new();
+        assert!(scope_from_options(&json!({"proxy": {}}), &mut notes).is_none());
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn scope_notes_follow_the_paths_that_keep_the_scope() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(paths_select_scope(&[]));
+        assert!(paths_select_scope(&p(&["target"])));
+        assert!(paths_select_scope(&p(&["target.scope"])));
+        assert!(paths_select_scope(&p(&[".target.scope."])));
+        assert!(paths_select_scope(&p(&["http", "target.scope.include"])));
+        assert!(!paths_select_scope(&p(&["target.proxy"])));
+        assert!(!paths_select_scope(&p(&["proxy", "targets"])));
+
+        let all = json!({"target": {"scope": {"include": [], "exclude": []}}, "proxy": {}});
+        let notes_for = |paths: &[&str], all: &Value| {
+            let paths = p(paths);
+            scope_notes_apply(all, &select_paths(all, &paths), &paths)
+        };
+        assert!(notes_for(&["target.scope"], &all));
+        assert!(notes_for(&["target.scope.include"], &all));
+        assert!(!notes_for(&["target.scope.missing"], &all));
+        assert!(!notes_for(&["proxy"], &all));
+        // The scope was left out (fail closed): the notes say why.
+        let omitted = json!({"proxy": {}});
+        assert!(notes_for(&["target.scope"], &omitted));
+        assert!(notes_for(&[], &omitted));
+    }
+
+    /// #893 review: a malformed top-level scope does not hide a valid scope
+    /// nested under project_options.
+    #[test]
+    fn a_valid_nested_scope_is_used_when_the_top_level_one_is_malformed() {
+        let both = json!({"target": {"scope": "bad"}, "project_options": {"target": {"scope": {
+            "include": [{"enabled": true, "prefix": "https://a.test/", "include_subdomains": false}]}}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&both, &mut notes).expect("nested scope used");
+        assert!(scope.in_scope("https://a.test/x"), "{notes:?}");
+        assert!(!scope.in_scope("https://b.test/x"), "{notes:?}");
     }
 
     /// Input that cannot be read must not widen the scope.
