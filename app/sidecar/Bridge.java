@@ -73,6 +73,9 @@ final class Bridge {
 
     static void setCurrent(Annotations a) { CURRENT.set(a); }
 
+    /** True on a thread that is inside an extension's handler call. */
+    static boolean inHandler() { return CURRENT.get() != null; }
+
     static <T> Object register(List<T> list, T item) {
         list.add(item);
         return Api.registration(() -> list.remove(item));
