@@ -58,7 +58,7 @@ pub fn apply(op: Op, input: &str) -> Result<String, String> {
         Op::Base64Decode => base64_decode(input),
         Op::AsciiHexEncode => Ok(ascii_hex_encode(input)),
         Op::AsciiHexDecode => ascii_hex_decode(input),
-        Op::HexEncode => Ok(util::hex_encode(input.as_bytes())),
+        Op::HexEncode => Ok(hex_encode_number(input)),
         Op::HexDecode => {
             // The reference Decoder's Hex decode reads its input as one
             // hexadecimal integer and shows the decimal value:
@@ -276,6 +276,25 @@ fn ascii_hex_decode(input: &str) -> Result<String, String> {
         return Err("no hex bytes found".into());
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Reference Hex encode (qa/decoder-r1b): parse the leading run of
+/// ASCII decimal digits as an integer and show it as lowercase hex
+/// with no `0x` prefix and no leading zeros; everything after the run
+/// passes through unchanged. With no leading digits the input is
+/// unchanged. This never errors. A run beyond u128 is left unchanged:
+/// the reference behavior past 64 bits is unpinned, so overflowing
+/// input keeps the existing octal/binary convention.
+fn hex_encode_number(input: &str) -> String {
+    let digits = input.len() - input.trim_start_matches(|b: char| b.is_ascii_digit()).len();
+    let (run, rest) = input.split_at(digits);
+    if run.is_empty() {
+        return input.to_string();
+    }
+    match run.parse::<u128>() {
+        Ok(value) => format!("{value:x}{rest}"),
+        Err(_) => input.to_string(),
+    }
 }
 
 // ---------- Octal / Binary ----------
