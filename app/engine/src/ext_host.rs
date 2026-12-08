@@ -2399,6 +2399,36 @@ mod tests {
         );
     }
 
+    /// #657: HttpRequest.withDefaultHeaders adds Burp's default headers after
+    /// the request's own, ending with Connection: close.
+    #[test]
+    fn montoya_with_default_headers_adds_burps_default_set() {
+        let Some(dir) = stage_extension("DefaultHeadersExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("extension loads");
+        sc.unload();
+        let log = sc.errors();
+        for want in [
+            "[out] count 15",
+            "[out] first Host second X-Own",
+            "[out] ua Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+            "[out] last Connection: close",
+            "[out] done",
+        ] {
+            assert!(
+                log.iter().any(|l| l == want),
+                "{want:?} not logged in {log:#?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
         let Some(legacy) = legacy_burp_jar() else {
