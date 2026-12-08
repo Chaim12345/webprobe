@@ -442,10 +442,13 @@ def backslash_evidence(name, control=False):
 
 
 def smuggler_clte_pred(r):
-    blob = json.dumps(r.get("headers", {})).lower()
+    # Header NAMES, not a substring of the serialised headers: a value that
+    # merely mentions "transfer-encoding" must not count (#1090 review).
+    # planted_server.py logs headers as a dict keyed by lower-cased name.
+    names = {str(k).lower() for k in (r.get("headers") or {})}
     return (r.get("kind") == "http"
-            and "transfer-encoding" in blob
-            and "content-length" in blob)
+            and "transfer-encoding" in names
+            and "content-length" in names)
 
 
 def smuggler_sample(r):
