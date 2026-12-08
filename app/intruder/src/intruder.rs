@@ -2387,7 +2387,8 @@ fn digest(op: Op, input: &str) -> String {
 fn url_encode_all(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 3);
     for byte in input.bytes() {
-        out.push_str(&format!("%{byte:02X}"));
+        // Lowercase hex, matching Burp's Intruder encode-all processor.
+        out.push_str(&format!("%{byte:02x}"));
     }
     out
 }
@@ -3008,9 +3009,11 @@ mod tests {
 
     #[test]
     fn url_encode_all_differs_from_key_encoding() {
+        // Burp's Intruder URL-encode-all processor writes lowercase hex
+        // (capture 08, qa/intruder-rules-r1: "a b/c" -> "%61%20%62%2f%63").
         assert_eq!(
-            process("a b", &[Processor::UrlEncodeAll]).unwrap(),
-            "%61%20%62"
+            process("a b/c", &[Processor::UrlEncodeAll]).unwrap(),
+            "%61%20%62%2f%63"
         );
         assert_eq!(process("a b", &[Processor::UrlEncodeKey]).unwrap(), "a%20b");
     }
