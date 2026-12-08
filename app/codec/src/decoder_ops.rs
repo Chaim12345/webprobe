@@ -837,7 +837,9 @@ fn smart_decode(input: &str) -> Result<String, String> {
         return Ok(text);
     }
 
-    Err(format!("no decoder layer recognised in {input:?}"))
+    // The reason never repeats the input: it may be a secret, and the message
+    // goes to logs and terminals.
+    Err("no decoder layer recognised".into())
 }
 
 #[cfg(test)]

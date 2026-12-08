@@ -1088,7 +1088,23 @@ fn decode_op_list() -> String {
 /// Run a comma-separated list of `decode` operations over `input`. A name
 /// that is not an operation is an `Err` before anything runs; a step that
 /// fails names itself (`decoder_ops::pipeline`).
+/// Largest input `decode` reads, and largest result of any one step. An
+/// operation list can multiply its text (ASCII-hex encoding makes it four times
+/// as long per step), so a short list over a large input must stop with an
+/// error before it allocates without bound.
+const DECODE_MAX_INPUT: usize = 16 * 1024 * 1024;
+const DECODE_MAX_STEP_OUTPUT: usize = 64 * 1024 * 1024;
+
 fn run_decode(spec: &str, input: &str) -> Result<String, String> {
+    run_decode_within(spec, input, DECODE_MAX_INPUT, DECODE_MAX_STEP_OUTPUT)
+}
+
+fn run_decode_within(
+    spec: &str,
+    input: &str,
+    max_input: usize,
+    max_step_output: usize,
+) -> Result<String, String> {
     let mut ops = Vec::new();
     for name in spec.split(',').filter(|n| !n.trim().is_empty()) {
         ops.push(
@@ -1100,7 +1116,55 @@ fn run_decode(spec: &str, input: &str) -> Result<String, String> {
     if ops.is_empty() {
         return Err("no operation given".into());
     }
-    decoder_ops::pipeline(input, &ops)
+    if input.len() > max_input {
+        return Err(format!("input is larger than {max_input} bytes"));
+    }
+    let mut current = input.to_string();
+    for (idx, op) in ops.iter().enumerate() {
+        current = decoder_ops::apply(*op, &current)
+            .map_err(|e| format!("step {} ({op:?}): {e}", idx + 1))?;
+        if current.len() > max_step_output {
+            return Err(format!(
+                "step {} ({op:?}): result is larger than {max_step_output} bytes",
+                idx + 1
+            ));
+        }
+    }
+    Ok(current)
+}
+
+/// The result as it is shown on a terminal: control characters other than
+/// newline and tab are written as `\u{..}` escapes, so decoded text cannot
+/// move the cursor, retitle the window or draw over earlier output. A
+/// redirected stdout gets the bytes as they are.
+fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() && c != '\n' && c != '\t' {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Read at most `DECODE_MAX_INPUT` bytes of `source` as UTF-8 text; more than
+/// that is an error rather than an unbounded buffer.
+fn read_decode_input(source: impl std::io::Read, what: &str) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    source
+        .take(DECODE_MAX_INPUT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read {what}: {e}"))?;
+    if bytes.len() > DECODE_MAX_INPUT {
+        return Err(format!(
+            "{what} is larger than {} MiB",
+            DECODE_MAX_INPUT / (1024 * 1024)
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{what} is not valid UTF-8 text"))
 }
 
 /// `decode OP[,OP...] [--input TEXT | --file PATH]` (#985).
@@ -1123,28 +1187,22 @@ fn decode_cmd(mut args: Vec<String>) {
     let spec = args.remove(0);
     let input = match (text, file) {
         (Some(text), _) => text,
-        (None, Some(path)) => std::fs::read(&path)
+        (None, Some(path)) => std::fs::File::open(&path)
             .map_err(|e| format!("cannot read {path}: {e}"))
-            .and_then(|bytes| {
-                String::from_utf8(bytes).map_err(|_| format!("{path} is not valid UTF-8 text"))
-            })
+            .and_then(|f| read_decode_input(f, &path))
             .unwrap_or_else(|e| {
                 eprintln!("webprobe-headless: {e}");
                 std::process::exit(1)
             }),
-        (None, None) => {
-            let mut bytes = Vec::new();
-            if let Err(e) = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes) {
-                eprintln!("webprobe-headless: cannot read standard input: {e}");
-                std::process::exit(1);
-            }
-            String::from_utf8(bytes).unwrap_or_else(|_| {
-                eprintln!("webprobe-headless: standard input is not valid UTF-8 text");
-                std::process::exit(1)
-            })
-        }
+        (None, None) => read_decode_input(std::io::stdin(), "standard input").unwrap_or_else(|e| {
+            eprintln!("webprobe-headless: {e}");
+            std::process::exit(1)
+        }),
     };
     match run_decode(&spec, &input) {
+        Ok(out) if std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
+            println!("{}", printable(&out))
+        }
         Ok(out) => println!("{out}"),
         Err(reason) => {
             eprintln!("webprobe-headless: decode: {reason}");
@@ -1221,6 +1279,53 @@ mod tests {
         assert!(err.contains("unknown operation 'frobnicate'"), "{err}");
         assert!(run_decode("", "x").is_err());
         assert!(run_decode(" , ", "x").is_err());
+    }
+
+    /// The reason for a failed smart decode never repeats the input (it may be
+    /// a secret and the message goes to logs).
+    #[test]
+    fn a_failed_decode_does_not_echo_the_input() {
+        let err = run_decode("smart-decode", "hunter2-secret").unwrap_err();
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+
+    /// An operation list that multiplies its text stops with an error instead
+    /// of allocating without bound.
+    #[test]
+    fn a_growing_operation_list_stops_at_the_step_limit() {
+        // Each ASCII-hex step makes the text four times as long: 4 -> 16 ->
+        // 64 -> 256 -> 1024 bytes, so a 500-byte step limit stops step 4.
+        let spec = ["ascii-hex-encode"; 8].join(",");
+        let err = run_decode_within(&spec, &"a".repeat(4), 100, 500).unwrap_err();
+        assert!(err.starts_with("step 4"), "{err}");
+        assert!(err.contains("larger than 500 bytes"), "{err}");
+        let err = run_decode_within("md5", &"a".repeat(101), 100, 500).unwrap_err();
+        assert!(err.contains("input is larger"), "{err}");
+        // Within both limits the chain runs.
+        assert!(run_decode_within("md5", "a", 100, 500).is_ok());
+    }
+
+    #[test]
+    fn input_is_read_up_to_the_limit_and_no_further() {
+        use std::io::Read as _;
+        let ok = read_decode_input(std::io::repeat(b'a').take(1000), "standard input");
+        assert_eq!(ok.unwrap().len(), 1000);
+        let err = read_decode_input(std::io::repeat(b'a'), "standard input").unwrap_err();
+        assert!(err.contains("larger than 16 MiB"), "{err}");
+        assert!(
+            read_decode_input(&[0xff, 0xfe][..], "x")
+                .unwrap_err()
+                .contains("UTF-8")
+        );
+    }
+
+    #[test]
+    fn terminal_output_escapes_control_characters() {
+        assert_eq!(
+            printable("a\x1b[31mb\n\tc\u{7}"),
+            "a\\u{1b}[31mb\n\tc\\u{7}"
+        );
+        assert_eq!(printable("plain é"), "plain é");
     }
 
     #[test]
