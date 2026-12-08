@@ -208,24 +208,25 @@ fn ascii_hex_encode(input: &str) -> String {
 /// high byte, so the lossy conversion below shows U+FFFD there and
 /// byte-exactness is not claimed.
 fn ascii_hex_decode(input: &str) -> Result<String, String> {
-    let chars: Vec<(usize, char)> = input.char_indices().collect();
-    let mut out: Vec<u8> = Vec::with_capacity(chars.len() / 2);
+    // Streaming over char_indices with a cloned lookahead: no per-character
+    // table of the whole input (#983).
+    let mut out: Vec<u8> = Vec::with_capacity(input.len() / 2);
     // False: bare pairs. True: \xNN escapes. Set by the first item.
     let mut escapes: Option<bool> = None;
-    let mut i = 0;
-    while i < chars.len() {
-        let (at, c) = chars[i];
-        if c == '\\' && matches!(chars.get(i + 1), Some(&(_, 'x')) | Some(&(_, 'X'))) {
+    let mut it = input.char_indices();
+    while let Some((at, c)) = it.next() {
+        if c == '\\' && matches!(it.clone().next(), Some((_, 'x')) | Some((_, 'X'))) {
             if escapes == Some(false) {
                 return Err(format!(
                     "mixed bare hex pairs and \\xNN escapes at byte {at}"
                 ));
             }
             escapes = Some(true);
+            it.next(); // the 'x'
             let mut value = 0u32;
-            for k in 2..4 {
-                match chars.get(i + k) {
-                    Some(&(off, d)) => {
+            for _ in 0..2 {
+                match it.next() {
+                    Some((off, d)) => {
                         value = value * 16
                             + d.to_digit(16)
                                 .ok_or_else(|| format!("not a hex digit at byte {off}"))?;
@@ -234,13 +235,11 @@ fn ascii_hex_decode(input: &str) -> Result<String, String> {
                 }
             }
             out.push(value as u8);
-            i += 4;
             continue;
         }
         if escapes == Some(true) {
             // Whitespace between escapes is ignored, anything else errors.
             if c.is_ascii_whitespace() {
-                i += 1;
                 continue;
             }
             return Err(format!(
@@ -249,17 +248,16 @@ fn ascii_hex_decode(input: &str) -> Result<String, String> {
         }
         if escapes.is_none() && c.is_ascii_whitespace() {
             // Leading whitespace before the first item does not pick a form.
-            i += 1;
             continue;
         }
         escapes = Some(false);
-        let pair = match (c.to_digit(16), chars.get(i + 1)) {
-            (Some(high), Some(&(_, d))) => d.to_digit(16).map(|low| high * 16 + low),
+        let pair = match (c.to_digit(16), it.clone().next()) {
+            (Some(high), Some((_, d))) => d.to_digit(16).map(|low| high * 16 + low),
             _ => None,
         };
         if let Some(byte) = pair {
             out.push(byte as u8);
-            i += 2;
+            it.next();
         } else {
             // Pass through: one byte up to U+00FF, UTF-8 bytes above.
             let mut buf = [0u8; 4];
@@ -269,7 +267,6 @@ fn ascii_hex_decode(input: &str) -> Result<String, String> {
             } else {
                 out.extend_from_slice(text.as_bytes());
             }
-            i += 1;
         }
     }
     if out.is_empty() {
