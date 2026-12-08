@@ -27,10 +27,17 @@ public class LegacySuiteTabExtension implements BurpExtension, IBurpExtender {
             public String getTabCaption() { return "Legacy gone"; }
             public Component getUiComponent() { return panel; }
         };
+        // Two distinct tabs that share a caption and compare equal are two
+        // registrations; removing one leaves the other.
+        ITab dupA = new EqualTab("Legacy dup");
+        ITab dupB = new EqualTab("Legacy dup");
         cb.addSuiteTab(keep);
         cb.addSuiteTab(keep);
         cb.addSuiteTab(gone);
         cb.removeSuiteTab(gone);
+        cb.addSuiteTab(dupA);
+        cb.addSuiteTab(dupB);
+        cb.removeSuiteTab(dupA);
         cb.printOutput("tabs added");
         // The same ITab added twice is registered once (its caption is asked once).
         cb.printOutput("keep caption calls " + captionCalls[0]);
@@ -38,4 +45,17 @@ public class LegacySuiteTabExtension implements BurpExtension, IBurpExtender {
 
     @Override
     public void initialize(MontoyaApi api) {}
+
+    /** Equal to every other EqualTab, whatever the caption. */
+    static final class EqualTab implements ITab {
+        private final String caption;
+        private final JPanel panel = new JPanel();
+
+        EqualTab(String caption) { this.caption = caption; }
+
+        public String getTabCaption() { return caption; }
+        public Component getUiComponent() { return panel; }
+        @Override public boolean equals(Object o) { return o instanceof EqualTab; }
+        @Override public int hashCode() { return 1; }
+    }
 }

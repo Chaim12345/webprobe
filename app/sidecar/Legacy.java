@@ -74,7 +74,17 @@ final class Legacy {
     /** The key of a hook registration: one legacy object may be registered
      *  for several hook types (a class implementing both IHttpListener and
      *  IScannerCheck), so the hook type is part of the key (#965, #966). */
-    private record RegKey(String hook, Object legacy) {}
+    private record RegKey(String hook, Object legacy) {
+        /** Identity, not the object's own equals and hashCode: two distinct
+         *  extension objects that compare equal are two registrations. */
+        @Override public boolean equals(Object o) {
+            return o instanceof RegKey k && hook.equals(k.hook) && legacy == k.legacy;
+        }
+
+        @Override public int hashCode() {
+            return 31 * hook.hashCode() + System.identityHashCode(legacy);
+        }
+    }
 
     /** Guarded by itself: install and dereg are atomic with each other, and so
      *  are the hook lists (HTTP_LISTENERS and the others) with them: the
@@ -522,10 +532,10 @@ final class Legacy {
         try {
             String title = String.valueOf(call(caption, tab));
             java.awt.Component c = (java.awt.Component) call(component, tab);
-            Ui.addTab(title, c);
+            Ui.Tab shown = Ui.addSuiteTab(title, c);
             if (!Ui.startup) Ui.show();
             Ui.pushState();
-            Object done = Api.registration(() -> Ui.removeTab(title));
+            Object done = Api.registration(() -> Ui.removeTab(shown));
             synchronized (real) {
                 real[0] = done;
                 if (removed[0]) ((burp.api.montoya.core.Registration) done).deregister();
