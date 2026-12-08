@@ -183,15 +183,15 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                     .clicked()
                 {
                     // #698 c: never drop an unrecoverable key silently.
-                    let kept = crate::project_io::keep_unrecoverable_client_keys(app);
-                    match snapshot(app).and_then(|current| {
-                        install(
-                            app,
-                            &crate::project::with_section_defaults(&current, section),
-                        )
+                    match crate::project_io::reset_keeping_client_keys(app, |app| {
+                        snapshot(app).and_then(|current| {
+                            install(
+                                app,
+                                &crate::project::with_section_defaults(&current, section),
+                            )
+                        })
                     }) {
-                        Ok(()) => {
-                            let n = crate::project_io::restore_kept_client_keys(app, kept);
+                        Ok(n) => {
                             if n > 0 {
                                 crate::feedback::toast(
                                     crate::feedback::Level::Warn,
@@ -400,12 +400,11 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
     }
     ui.separator();
     if ui.button("Restore defaults").clicked() {
-        let kept = crate::project_io::keep_unrecoverable_client_keys(app);
-        match snapshot(app)
-            .and_then(|current| install(app, &crate::project::with_default_settings(&current)))
-        {
-            Ok(()) => {
-                let n = crate::project_io::restore_kept_client_keys(app, kept);
+        match crate::project_io::reset_keeping_client_keys(app, |app| {
+            snapshot(app)
+                .and_then(|current| install(app, &crate::project::with_default_settings(&current)))
+        }) {
+            Ok(n) => {
                 if n > 0 {
                     toast(
                         Level::Warn,

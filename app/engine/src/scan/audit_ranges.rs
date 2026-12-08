@@ -34,7 +34,9 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
         let has_response = entry.resp_raw.is_some();
         if has_response && let Some(hooks) = crate::net::scan_hooks() {
             let issues = hooks.passive_check_live(shared, entry);
-            hooks.add_passive_issues(shared, issues);
+            // The task's own findings (#1105): no scan is busy here, so
+            // add_issues would not record an owner.
+            crate::scan::add_passive_issues_owned(shared, issues, Some(id));
         }
         let note = if has_response {
             "Passive audit: no request was sent".to_string()

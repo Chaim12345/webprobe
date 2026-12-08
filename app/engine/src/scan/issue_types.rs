@@ -116,6 +116,15 @@ pub fn issue_owners(shared: &Shared) -> std::collections::HashMap<u64, u64> {
     owners.lock().clone()
 }
 
+/// Record `task` as the scan that reported the issues `ids`.
+pub fn record_issue_owner(shared: &Shared, ids: &[u64], task: u64) {
+    if ids.is_empty() {
+        return;
+    }
+    let owners: IssueOwners = shared.tool_state.get_or_insert();
+    owners.lock().extend(ids.iter().map(|id| (*id, task)));
+}
+
 /// Forget which scan reported what (the issue list was replaced).
 pub fn clear_issue_owners(shared: &Shared) {
     let owners: IssueOwners = shared.tool_state.get_or_insert();

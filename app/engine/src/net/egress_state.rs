@@ -14,6 +14,11 @@ pub struct EgressState {
     pub tls_bypass: Mutex<Vec<String>>,
     /// Client certificates presented to upstream servers (mTLS), matched by host.
     pub client_certs: Mutex<Vec<ClientCertRule>>,
+    /// Held for writing while the client-certificate list is rebuilt in
+    /// more than one step (a settings reset: install, then the kept keys go
+    /// back in, #1112); a connection's lookup holds it for reading, so it
+    /// sees the list before or after, never half-way.
+    pub client_certs_publish: webprobe_support::sync::RwLock<()>,
     /// Save client-certificate private keys inside the project file (off by
     /// default, issue #571).
     pub embed_client_keys: AtomicBool,
@@ -36,6 +41,7 @@ impl Default for EgressState {
             rules: Mutex::new(Vec::new()),
             tls_bypass: Mutex::new(Vec::new()),
             client_certs: Mutex::new(Vec::new()),
+            client_certs_publish: webprobe_support::sync::RwLock::new(()),
             embed_client_keys: AtomicBool::new(false),
             tls_roots: Mutex::new(rustls::RootCertStore::from_iter(
                 webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
