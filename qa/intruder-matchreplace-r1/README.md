@@ -65,7 +65,7 @@ enabled; the payloads are `a b/c` and `hello` throughout.
 | Claim | Evidence |
 |---|---|
 | No Match/replace (or any processing) rule can be configured: the Payloads panel ends after the payload list editor; widget-tree searches for “processing” and “Match/replace” in this view (dock open, § set) return no nodes | `shots/16`, `mcp/webprobe-tree-searches.txt` |
-| The engine already implements it: `Processor::MatchReplace { regex, replacement }` applies Rust-regex `replace_all` with `$1`-style group references (`app/intruder/src/intruder.rs`), but no production caller applies user rules and there is no UI — same unwired state as slices 1–2 | code: `app/intruder/src/intruder.rs` |
+| The engine already implements it: `Processor::MatchReplace { regex, replacement }` finds matches with the Rust regex crate and expands the replacement with Java's `Matcher.replaceAll` rules (`java_replace_all` in `app/intruder/src/intruder.rs`, #919), but no production caller applies user rules and there is no UI — same unwired state as slices 1–2 | code: `app/intruder/src/intruder.rs` |
 
 Dialect notes for the eventual wiring (code-level, not live-probed
 in WebProbe — there is no UI to type a rule into):
@@ -75,12 +75,19 @@ in WebProbe — there is no UI to type a rule into):
   pattern does not compile and leaves the payload unchanged
   (documented on `process()` and covered by
   `invalid_regex_is_skipped_not_fatal`).
-- The engine passes the replacement straight to Rust `replace_all`
-  as a string, so `$0`/`$1` group references work (covered by
-  `match_replace_uses_capture_groups`); lone `$` and `\` follow the
-  Rust `regex` crate's replacement expansion, not the Java-style
-  behaviour captured above — including the silent no-substitution
-  outcome for `l+` → `$` and `l+` → `\`.
+- The engine reads the replacement with Java's `Matcher.replaceAll`
+  rules (`java_replace_all`, #919), not the Rust crate's expansion:
+  `$n` (further digits only while the number is still a group), `${name}`
+  and `\x` work; a group that did not take part adds nothing. A lone
+  `$` or `\`, `$` followed by something else, an unknown group or name
+  is an error in Java, which Burp reports as no substitution, so the
+  payload is left unchanged: the captured outcome for `l+` → `$` and
+  `l+` → `\`. Covered by `match_replace_follows_burps_replacement_syntax`.
+  The Java rules for `$1x`-style text come from the documented
+  `appendReplacement` contract, not a live Burp probe.
+- `check_regex` is the validation for the dialog (Burp refuses an
+  invalid regex there); WebProbe has no processing-rules dialog yet
+  (#891), so nothing calls it from the UI today.
 - Both engines are case-sensitive by default, and neither supports
   the other's full syntax surface (e.g. lookaround exists in
   Java-style patterns but not in the Rust `regex` crate). The
