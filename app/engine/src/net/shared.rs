@@ -122,7 +122,7 @@ impl Shared {
     }
 
     fn with_authority(mitm: webprobe_support::tls::MitmAuthority) -> Arc<Self> {
-        Arc::new(Self {
+        let shared = Arc::new(Self {
             mitm,
             history: Default::default(),
             events: Mutex::new(Vec::new()),
@@ -188,7 +188,15 @@ impl Shared {
             ext_hooks: Mutex::new(Box::new(NoExtHooks)),
             ip_cache: Mutex::new(std::collections::HashMap::new()),
             tool_log: Mutex::new(Vec::new()),
-        })
+        });
+        // A Collaborator payload belongs to the scan that embedded it, so a
+        // late interaction's finding is that scan's (#1105 review).
+        let scan = shared.scan.clone();
+        shared.oob.set_owner_source(move || {
+            scan.is_busy()
+                .then(|| scan.running_task.load(Ordering::SeqCst))
+        });
+        shared
     }
 
     /// Structured, traffic-free operational event, also shown in the UI.

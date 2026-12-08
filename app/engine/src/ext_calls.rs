@@ -960,22 +960,28 @@ pub fn dispatch(
         // reported (#1105: an extension audit's own findings, not every
         // issue on the hosts it audited).
         "scanner.issues" => {
-            let tasks: Option<Vec<u64>> = args["tasks"]
+            let tasks: Option<std::collections::HashSet<u64>> = args["tasks"]
                 .as_array()
                 .map(|a| a.iter().filter_map(Value::as_u64).collect());
-            // Owners first: `issues` is not held while another lock is taken.
+            // Issues first, then owners: writers record an issue's owner
+            // before the issue is visible, so every issue read here has its
+            // owner in the later snapshot (#1105 review).
+            let listed: Vec<(u64, Value)> = shared
+                .issues
+                .lock()
+                .iter()
+                .map(|i| (i.id, json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": format!("https://{}{}", i.host, i.path)})))
+                .collect();
             let owners = tasks.as_ref().map(|_| crate::scan::issue_owners(shared));
             let mine = |id: u64| match (&tasks, &owners) {
                 (Some(tasks), Some(owners)) => owners.get(&id).is_some_and(|t| tasks.contains(t)),
                 _ => true,
             };
             Ok(Value::Array(
-                shared
-                    .issues
-                    .lock()
-                    .iter()
-                    .filter(|i| mine(i.id))
-                    .map(|i| json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": format!("https://{}{}", i.host, i.path)}))
+                listed
+                    .into_iter()
+                    .filter(|(id, _)| mine(*id))
+                    .map(|(_, v)| v)
                     .collect(),
             ))
         }

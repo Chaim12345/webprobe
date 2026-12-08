@@ -2444,22 +2444,39 @@ mod save_restore_tests {
             std::sync::Arc::new(AtomicUsize::new(0)),
             std::sync::Arc::new(AtomicUsize::new(0)),
         );
+        let looking = std::sync::Arc::new(AtomicBool::new(false));
         let reader = {
-            let (shared, stop, looks, misses) = (
+            let (shared, stop, looks, misses, looking) = (
                 app.shared.clone(),
                 stop.clone(),
                 looks.clone(),
                 misses.clone(),
+                looking.clone(),
             );
             std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
+                    looking.store(true, Ordering::SeqCst);
                     let rule = net::client_cert_rule_for(&shared, "kept.test");
+                    looking.store(false, Ordering::SeqCst);
                     if rule.is_none_or(|r| r.key_pem.is_empty()) {
                         misses.fetch_add(1, Ordering::SeqCst);
                     }
                     looks.fetch_add(1, Ordering::SeqCst);
                 }
             })
+        };
+        // Review: every reset holds its window open until the reader is in a
+        // lookup, so each window is sampled (with the gate the lookup waits
+        // for the reset; without it, it runs and sees the reset list).
+        let reader_in_a_lookup = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !looking.load(Ordering::SeqCst) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the reader never looked"
+                );
+                std::thread::yield_now();
+            }
         };
         for _ in 0..25 {
             let n = crate::project_io::reset_keeping_client_keys(&mut app, |app| {
@@ -2469,6 +2486,8 @@ mod save_restore_tests {
                     crate::project::SettingsSection::Network,
                 );
                 crate::project_io::apply_project(app, &reset, false);
+                reader_in_a_lookup();
+                std::thread::sleep(std::time::Duration::from_millis(5));
                 Ok(())
             })
             .unwrap();

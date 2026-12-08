@@ -72,10 +72,12 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
         iss.push(issue);
         incoming += 1;
     }
-    drop(iss);
+    // Before the issues lock goes, so a reader that sees an added issue
+    // finds its owner (lock order: issues, then owners).
     if let Some(task) = owner {
         crate::scan::record_issue_owner(shared, &added, task);
     }
+    drop(iss);
     if incoming > 0 {
         shared.event(
             webprobe_support::diagnostics::Level::Info,

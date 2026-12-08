@@ -412,14 +412,8 @@ pub fn tls_client_config(shared: &Shared, host: &str) -> std::sync::Arc<rustls::
 }
 
 pub fn tls_client_config_base(shared: &Shared, host: &str) -> std::sync::Arc<rustls::ClientConfig> {
-    let rule = shared
-        .egress
-        .client_certs
-        .lock()
-        .iter()
-        .find(|r| host_matches(&r.host_pattern, host))
-        .cloned();
-    if let Some(rule) = rule {
+    // Through the publish gate, like every lookup (#1112 review).
+    if let Some(rule) = client_cert_rule_for(shared, host) {
         let roots = shared.egress.tls_roots.lock().clone();
         match webprobe_support::tls::client_auth_config(&rule.cert_pem, &rule.key_pem, roots) {
             Ok(config) => return config,

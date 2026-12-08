@@ -81,12 +81,7 @@ pub fn match_new_interactions(
     shared: &Shared,
     collab: &webprobe_collab::collaborator::CollaboratorState,
 ) -> usize {
-    let issues = shared.oob.match_new(collab);
-    let n = issues.len();
-    if n > 0 {
-        add_issues(shared, issues);
-    }
-    n
+    add_owned_issues(shared, shared.oob.match_new_owned(collab))
 }
 
 /// Match `interactions` against the pending ids and add the issues proved.
@@ -94,10 +89,22 @@ pub fn match_oob_interactions(
     shared: &Shared,
     interactions: &[webprobe_collab::collaborator::Interaction],
 ) -> usize {
-    let issues = shared.oob.match_interactions(interactions);
-    let n = issues.len();
-    if n > 0 {
-        add_issues(shared, issues);
+    add_owned_issues(shared, shared.oob.match_interactions_owned(interactions))
+}
+
+/// Add Collaborator findings as the scan's that registered each payload,
+/// not whichever scan runs when the interaction arrives (#1105 review).
+fn add_owned_issues(shared: &Shared, found: Vec<(ScanIssue, Option<u64>)>) -> usize {
+    let n = found.len();
+    let mut groups: Vec<(Option<u64>, Vec<ScanIssue>)> = Vec::new();
+    for (issue, owner) in found {
+        match groups.last_mut() {
+            Some((o, list)) if *o == owner => list.push(issue),
+            _ => groups.push((owner, vec![issue])),
+        }
+    }
+    for (owner, issues) in groups {
+        add_issues_owned_by(shared, issues, owner);
     }
     n
 }
@@ -131,15 +138,22 @@ pub fn clear_issue_owners(shared: &Shared) {
     owners.lock().clear();
 }
 
-pub fn add_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
-    if issues.is_empty() {
-        return;
-    }
+pub fn add_issues(shared: &Shared, issues: Vec<ScanIssue>) {
     // Reported while a scan runs: that scan's finding.
     let owner = shared
         .scan
         .is_busy()
         .then(|| shared.scan.running_task.load(Ordering::SeqCst));
+    add_issues_owned_by(shared, issues, owner);
+}
+
+/// [`add_issues`] with the scan task that reported them given (`None`: no
+/// scan's). The owners are recorded before the issues are visible, so a
+/// reader that sees an issue and then reads the owners finds its owner.
+fn add_issues_owned_by(shared: &Shared, mut issues: Vec<ScanIssue>, owner: Option<u64>) {
+    if issues.is_empty() {
+        return;
+    }
     let mut iss = shared.issues.lock();
     for issue in issues.iter_mut() {
         issue.id = shared.ids.next_issue.fetch_add(1, Ordering::SeqCst);
@@ -152,11 +166,12 @@ pub fn add_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
         }
         iss.push(issue.clone());
     }
-    drop(iss);
+    // Before the issues lock goes (lock order: issues, then owners).
     if let Some(task) = owner {
         let owners: IssueOwners = shared.tool_state.get_or_insert();
         owners.lock().extend(issues.iter().map(|i| (i.id, task)));
     }
+    drop(iss);
     shared.event(
         webprobe_support::diagnostics::Level::Info,
         "scan.issues.reported",
