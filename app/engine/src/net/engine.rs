@@ -1022,17 +1022,29 @@ fn stream_head_reusable(head: &[u8], method: &str) -> bool {
         )
 }
 
-/// The proxy listener this connection arrived on, in the Proxy Listeners
-/// UI format ("127.0.0.1:8080"): the accepted socket's local address, which
-/// is the listener's bind address and port. A stream with no socket of its
-/// own (an HTTP/2 stream) falls back to this thread's listener port on
-/// loopback, where the primary listener binds (#880).
+/// The proxy listener this connection arrived on, named as the Proxy
+/// Listeners UI names it: the listener's configured bind address and port
+/// ("127.0.0.1:8080"). The accepted socket's local address only says which
+/// interface answered - for a wildcard listener (0.0.0.0) that is the
+/// reached interface, not the shown bind - so the address comes from the
+/// listener set, matched by port. The primary listener binds loopback, so
+/// an unmatched port is "127.0.0.1:<port>". A stream with no socket of its
+/// own (an HTTP/2 stream) falls back to this thread's listener port (#880,
+/// #895 review).
 pub(crate) fn listener_name<S: ProxyIo>(stream: &S, shared: &Shared) -> String {
-    stream
+    let port = stream
         .socket()
         .and_then(|s| s.local_addr().ok())
-        .map(|a| a.to_string())
-        .unwrap_or_else(|| format!("127.0.0.1:{}", listener_port(shared)))
+        .map(|a| a.port())
+        .unwrap_or_else(|| listener_port(shared));
+    shared
+        .listen
+        .all
+        .lock()
+        .iter()
+        .find(|l| l.spec.port == port)
+        .map(|l| format!("{}:{}", l.spec.bind, l.spec.port))
+        .unwrap_or_else(|| format!("127.0.0.1:{port}"))
 }
 
 pub fn upstream_and_deliver<S: ProxyIo>(

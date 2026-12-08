@@ -4957,16 +4957,36 @@ impl webprobe_support::io_traits::ProxyIo for NoSocket {
 }
 
 #[test]
-fn listener_name_is_the_accepted_sockets_local_addr() {
-    // The accepted socket's local address IS the listener's bind address,
-    // so the name matches the Proxy Listeners UI format ("127.0.0.1:8080")
-    // (#880).
+fn listener_name_is_the_listeners_configured_bind() {
+    // The name is the listener's configured bind, the way the Proxy
+    // Listeners UI shows it. The primary listener binds loopback, so a
+    // connection on it is "127.0.0.1:<port>" (#880).
     let shared = Shared::in_memory();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let client = std::net::TcpStream::connect(addr).unwrap();
     let (accepted, _) = listener.accept().unwrap();
     assert_eq!(engine::listener_name(&accepted, &shared), addr.to_string());
+    drop(client);
+    // A wildcard listener: the accepted socket's local address is the
+    // reached interface (127.0.0.1 here), but the shown name is the
+    // configured "0.0.0.0:<port>" (#895 review).
+    let wildcard = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = wildcard.local_addr().unwrap().port();
+    shared
+        .listen
+        .all
+        .lock()
+        .push(Arc::new(ListenerState::new(ListenerSpec::new(
+            "0.0.0.0", port,
+        ))));
+    let client = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    let (accepted, _) = wildcard.accept().unwrap();
+    assert_eq!(accepted.local_addr().unwrap().ip().to_string(), "127.0.0.1");
+    assert_eq!(
+        engine::listener_name(&accepted, &shared),
+        format!("0.0.0.0:{port}")
+    );
     drop(client);
     // A stream with no socket of its own (an HTTP/2 stream) falls back to
     // this thread's listener port on loopback, where the primary listener
