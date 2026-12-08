@@ -2671,10 +2671,11 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         .store(data.proxy.embed_client_keys, Ordering::SeqCst);
     // #698 i: the one read of the project's key files serves the rules and
     // the open notes alike, so the two can never disagree.
+    let key_store = crate::keystore::key_store();
     let client_certs = load_client_certificates(
         &data.proxy.client_certificates,
         data.proxy.embed_client_keys,
-        &**shared.key_store.lock(),
+        &*key_store,
     );
     *shared.egress.client_certs.lock() = client_certs.rules.clone();
     shared

@@ -19,14 +19,13 @@ use crate::tools::{burp_options_json, hint};
 /// `keychain`-feature UI element.
 #[cfg(any(feature = "keychain", test))]
 pub(crate) fn move_rule_key_to_key_store(
-    shared: &net::Shared,
     rule: &mut net::ClientCertRule,
-) -> Result<(), String> {
+) -> Result<(), webprobe_core::keystore::KeyStoreError> {
     if rule.key_pem.is_empty() {
-        return Err("the entry has no private key to store".to_string());
+        return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
     }
     let reference = webprobe_core::keystore::client_cert_key_reference(&rule.host_pattern);
-    shared.key_store.lock().set(&reference, &rule.key_pem)?;
+    webprobe_core::keystore::key_store().set(&reference, &rule.key_pem)?;
     rule.key_keychain = reference;
     rule.key_path.clear();
     Ok(())

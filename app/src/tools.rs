@@ -402,7 +402,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     let mut rule = rule;
                     #[cfg(feature = "keychain")]
                     if keychain_pick {
-                        match crate::project_io::move_rule_key_to_key_store(&app.shared, &mut rule) {
+                        match crate::project_io::move_rule_key_to_key_store(&mut rule) {
                             Ok(()) => crate::feedback::toast(
                                 crate::feedback::Level::Success,
                                 "Private key kept in the OS keychain; the project stores only its reference",
@@ -2104,9 +2104,7 @@ mod save_restore_tests {
         let mut app = crate::App::new(net::Shared::in_memory());
         let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
         let reference = webprobe_core::keystore::client_cert_key_reference("kc.test");
-        app.shared
-            .key_store
-            .lock()
+        webprobe_core::keystore::key_store()
             .set(&reference, &key_pem)
             .unwrap();
         app.shared
@@ -2133,12 +2131,6 @@ mod save_restore_tests {
         assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
         // Opening resolves the reference through the store again.
         let mut fresh = crate::App::new(net::Shared::in_memory());
-        fresh
-            .shared
-            .key_store
-            .lock()
-            .set(&reference, &key_pem)
-            .unwrap();
         apply_project(&mut fresh, &data, true);
         assert_eq!(fresh.shared.egress.client_certs.lock()[0].key_pem, key_pem);
     }
@@ -2228,7 +2220,7 @@ mod save_restore_tests {
             key_from_project_path: false,
             key_keychain: String::new(),
         };
-        crate::project_io::move_rule_key_to_key_store(&app.shared, &mut rule).unwrap();
+        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
         assert!(rule.key_path.is_empty());
         assert_eq!(
             rule.key_keychain,
@@ -2236,9 +2228,7 @@ mod save_restore_tests {
         );
         // The store holds the secret; the in-memory rule keeps its copy.
         assert_eq!(
-            app.shared
-                .key_store
-                .lock()
+            webprobe_core::keystore::key_store()
                 .get(&rule.key_keychain)
                 .as_deref(),
             Some(key_pem.as_str())

@@ -1005,7 +1005,9 @@ fn main() {
     // reference). Default builds and the headless binary keep the
     // in-memory store: a restart takes the "supply the key again" path.
     #[cfg(feature = "keychain")]
-    shared.set_key_store(std::sync::Arc::new(webprobe_core::keystore::OsKeyStore));
+    webprobe_core::keystore::set_key_store(std::sync::Arc::new(
+        webprobe_core::keystore::OsKeyStore,
+    ));
     if let Some(p) = std::env::var("WEBPROBE_PORT")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok())

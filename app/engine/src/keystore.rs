@@ -22,9 +22,66 @@ pub trait KeyStore: Send + Sync {
     fn get(&self, reference: &str) -> Option<String>;
     /// Put `secret` under `reference`, replacing what was there. Fails
     /// (with a secret-free reason) when the store cannot be written.
-    fn set(&self, reference: &str, secret: &str) -> Result<(), String>;
+    fn set(&self, reference: &str, secret: &str) -> Result<(), KeyStoreError>;
     /// Drop `reference` if present; a store that cannot delete says so.
-    fn delete(&self, reference: &str) -> Result<(), String>;
+    fn delete(&self, reference: &str) -> Result<(), KeyStoreError>;
+}
+
+/// A key store failure. Carries no secret material and no platform
+/// detail: every variant reads as "the store could not do it" (ADR 0002:
+/// typed errors, never error text in a String).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyStoreError {
+    /// The store could not take the secret (locked, no desktop session).
+    Unwritable,
+    /// The store could not drop the reference.
+    Undeletable,
+    /// There is no secret to store.
+    NoSecret,
+}
+
+impl std::fmt::Display for KeyStoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            KeyStoreError::Unwritable => "the key store is not writable",
+            KeyStoreError::Undeletable => "the key store entry could not be deleted",
+            KeyStoreError::NoSecret => "the entry has no private key to store",
+        })
+    }
+}
+
+impl std::error::Error for KeyStoreError {}
+
+/// The process-wide key store behind client-certificate keychain
+/// references (#690). The in-memory default keeps secrets for the run;
+/// the desktop installs the OS store at startup when the `keychain`
+/// feature is on. A free-standing registry, not a field on Shared or the
+/// app: ADR 0002's ratchets count struct fields.
+static KEY_STORE: std::sync::RwLock<Option<std::sync::Arc<dyn KeyStore>>> =
+    std::sync::RwLock::new(None);
+
+fn default_key_store() -> std::sync::Arc<dyn KeyStore> {
+    static DEFAULT: std::sync::OnceLock<std::sync::Arc<dyn KeyStore>> = std::sync::OnceLock::new();
+    std::sync::Arc::clone(DEFAULT.get_or_init(|| std::sync::Arc::new(InMemoryKeyStore::default())))
+}
+
+/// The active store: the installed one, or the in-memory default until
+/// then. A poisoned lock reads as the default, never a panic.
+pub fn key_store() -> std::sync::Arc<dyn KeyStore> {
+    if let Ok(guard) = KEY_STORE.read()
+        && let Some(store) = guard.as_ref()
+    {
+        return std::sync::Arc::clone(store);
+    }
+    default_key_store()
+}
+
+/// Install the process-wide store (the desktop's OS store at startup). A
+/// poisoned lock keeps the previous store.
+pub fn set_key_store(store: std::sync::Arc<dyn KeyStore>) {
+    if let Ok(mut guard) = KEY_STORE.write() {
+        *guard = Some(store);
+    }
 }
 
 /// The reference a project entry carries for a client certificate's
@@ -53,18 +110,18 @@ impl KeyStore for InMemoryKeyStore {
         self.secrets.lock().ok()?.get(reference).cloned()
     }
 
-    fn set(&self, reference: &str, secret: &str) -> Result<(), String> {
+    fn set(&self, reference: &str, secret: &str) -> Result<(), KeyStoreError> {
         self.secrets
             .lock()
-            .map_err(|_| "in-memory key store poisoned".to_string())?
+            .map_err(|_| KeyStoreError::Unwritable)?
             .insert(reference.to_string(), secret.to_string());
         Ok(())
     }
 
-    fn delete(&self, reference: &str) -> Result<(), String> {
+    fn delete(&self, reference: &str) -> Result<(), KeyStoreError> {
         self.secrets
             .lock()
-            .map_err(|_| "in-memory key store poisoned".to_string())?
+            .map_err(|_| KeyStoreError::Undeletable)?
             .remove(reference);
         Ok(())
     }
@@ -106,20 +163,19 @@ impl KeyStore for OsKeyStore {
         Self::entry(reference)?.get_password().ok()
     }
 
-    fn set(&self, reference: &str, secret: &str) -> Result<(), String> {
-        let entry = Self::entry(reference)
-            .ok_or_else(|| "reference has no OS keychain entry".to_string())?;
+    fn set(&self, reference: &str, secret: &str) -> Result<(), KeyStoreError> {
+        let entry = Self::entry(reference).ok_or(KeyStoreError::Unwritable)?;
         entry
             .set_password(secret)
-            .map_err(|e| format!("OS keychain write failed: {e}"))
+            .map_err(|_| KeyStoreError::Unwritable)
     }
 
-    fn delete(&self, reference: &str) -> Result<(), String> {
+    fn delete(&self, reference: &str) -> Result<(), KeyStoreError> {
         match Self::entry(reference) {
             None => Ok(()),
             Some(entry) => match entry.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(e) => Err(format!("OS keychain delete failed: {e}")),
+                Err(_) => Err(KeyStoreError::Undeletable),
             },
         }
     }
@@ -155,6 +211,18 @@ mod tests {
         assert!(key.ends_with("mtls.test"));
         assert!(password.starts_with("keychain:client-cert-p12-password/"));
         assert_ne!(key, password);
+    }
+
+    /// #690: the registry hands out the in-memory default until a store
+    /// is installed; a secret round-trips through it.
+    #[test]
+    fn the_registry_default_round_trips() {
+        let store = key_store();
+        let reference = "keychain:client-cert-key/registry.test";
+        store.set(reference, "SECRET").unwrap();
+        assert_eq!(store.get(reference).as_deref(), Some("SECRET"));
+        store.delete(reference).unwrap();
+        assert_eq!(store.get(reference), None);
     }
 
     /// #690: a reference maps to its OS entry's service and user without
