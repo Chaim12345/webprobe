@@ -3175,7 +3175,8 @@ mod tests {
             return;
         };
         let shared = crate::net::Shared::in_memory();
-        crate::ext_calls::set_open_project(&shared, "/home/u/work/acme-audit.json");
+        // An opened project file (#642: the id is decided on open).
+        crate::ext_calls::open_project_identity(&shared, "/home/u/work/acme-audit.json", Some(""));
         let sc = JavaSidecar::spawn_with(
             dir.to_str().unwrap(),
             Some(crate::ext_calls::host_link(&shared)),

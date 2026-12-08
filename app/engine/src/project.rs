@@ -2671,6 +2671,8 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         site_links: now.site_links,
         websockets: now.websockets,
         cookie_jar: now.cookie_jar,
+        // #642: the id in force (an older file's migrated id included).
+        project_id: crate::ext_calls::project_id(shared),
         ..base
     };
     if !out.proxy.embed_client_keys {
@@ -5252,6 +5254,20 @@ mod engine_restore_tests {
         assert_eq!(saved.repeaters.len(), 1);
         assert_eq!(saved.scanner.concurrency, Some(3));
         assert!(!saved.proxy.http1_keep_alive);
+    }
+
+    /// #642 review: a headless save writes the id in force, so an older
+    /// file opened headless gets its migrated id and a saved one stays.
+    #[test]
+    fn a_headless_save_writes_the_project_id() {
+        let shared = crate::net::Shared::in_memory();
+        let data = opened();
+        assert!(data.project_id.is_empty(), "an older file");
+        let id = crate::ext_calls::open_project_identity(&shared, "/p/site.json", Some(""));
+        assert_eq!(capture_engine_over(&shared, data.clone()).project_id, id);
+        let saved = "0f1e2d3c-4b5a-4968-8776-655443322110";
+        crate::ext_calls::open_project_identity(&shared, "/p/site.json", Some(saved));
+        assert_eq!(capture_engine_over(&shared, data).project_id, saved);
     }
 
     /// #698 a: a headless save follows the desktop's key rule (#571):

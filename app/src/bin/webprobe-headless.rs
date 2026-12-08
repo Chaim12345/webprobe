@@ -549,6 +549,8 @@ fn open_project_with(
     let path = path?;
     let file = std::path::Path::new(path);
     if !file.exists() {
+        // #642: a new project at this path gets its own id.
+        webprobe_core::ext_calls::open_project_identity(shared, path, None);
         return None;
     }
     match project::load(file) {
@@ -561,6 +563,8 @@ fn open_project_with(
             // files, once the rules in effect are known.
             *certs = Some(project::apply_engine_settings(shared, &data));
             project::apply_engine_content(shared, &data);
+            // #642: the project's saved id (an older file: its path's id).
+            webprobe_core::ext_calls::open_project_identity(shared, path, Some(&data.project_id));
             // #698 g: a project written by a newer build says so on load.
             if let Some(warning) = project::version_floor_warning(&data) {
                 eprintln!("{warning}");

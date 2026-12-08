@@ -16,7 +16,7 @@ public class ProjectInfoExtension implements BurpExtension {
         var project = api.project();
         check("acme-audit".equals(project.name()), "name is the project file's stem: " + project.name());
         String id = project.id();
-        check(id.matches("[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"), "id is a UUID: " + id);
+        check(id.matches("[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"), "id is a UUID: " + id);
         check(id.equals(project.id()), "id is stable across calls");
         api.logging().logToError("project info regression passed: " + id);
     }
