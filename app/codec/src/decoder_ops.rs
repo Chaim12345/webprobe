@@ -89,9 +89,9 @@ pub fn apply(op: Op, input: &str) -> Result<String, String> {
         Op::GzipDecode => gzip_decode(input),
         Op::Rot13 => Ok(rot13(input)),
         Op::Hash(spec) => hash_list::digest_hex(spec, input.as_bytes()),
-        Op::Md5 => Ok(md5_hex(input)),
-        Op::Sha1 => Ok(sha1_hex(input)),
-        Op::Sha256 => Ok(sha256_hex(input)),
+        Op::Md5 => Ok(md5_hex(input.as_bytes())),
+        Op::Sha1 => Ok(sha1_hex(input.as_bytes())),
+        Op::Sha256 => Ok(sha256_hex(input.as_bytes())),
         Op::Sha512 => Ok(sha512_hex(input)),
         Op::SmartDecode => smart_decode(input),
     }
@@ -483,8 +483,21 @@ fn pad_be(msg: &[u8], block: usize, len_bytes: usize) -> Vec<u8> {
     data
 }
 
-fn md5_hex(input: &str) -> String {
-    let mut data = input.as_bytes().to_vec();
+/// The lowercase hex digest of `data` for a hash op (MD5, SHA-1, SHA-256);
+/// None for any other op. For a caller that hashes bytes rather than the
+/// UTF-8 of a string: Intruder's Hash rule hashes one byte per character
+/// (#907).
+pub fn hash_bytes_hex(op: Op, data: &[u8]) -> Option<String> {
+    match op {
+        Op::Md5 => Some(md5_hex(data)),
+        Op::Sha1 => Some(sha1_hex(data)),
+        Op::Sha256 => Some(sha256_hex(data)),
+        _ => None,
+    }
+}
+
+fn md5_hex(input: &[u8]) -> String {
+    let mut data = input.to_vec();
     data.push(0x80);
     while data.len() % 64 != 56 {
         data.push(0);
@@ -530,8 +543,8 @@ fn md5_hex(input: &str) -> String {
         .collect()
 }
 
-fn sha1_hex(input: &str) -> String {
-    let data = pad_be(input.as_bytes(), 64, 8);
+fn sha1_hex(input: &[u8]) -> String {
+    let data = pad_be(input, 64, 8);
     let mut h: [u32; 5] = [
         0x6745_2301,
         0xefcd_ab89,
@@ -589,8 +602,8 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn sha256_hex(input: &str) -> String {
-    let data = pad_be(input.as_bytes(), 64, 8);
+fn sha256_hex(input: &[u8]) -> String {
+    let data = pad_be(input, 64, 8);
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
