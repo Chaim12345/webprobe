@@ -594,6 +594,7 @@ impl JavaSidecar {
                                 request_editors: n("requestEditors"),
                                 response_editors: n("responseEditors"),
                                 ws_editors: n("wsEditors"),
+                                made_editors: n("madeEditors"),
                                 active_checks: n("activeChecks"),
                                 passive_checks: n("passiveChecks"),
                                 generators: names("generators"),
@@ -3927,6 +3928,72 @@ mod tests {
     /// context-menu items round-trip (an action sets the editor's request
     /// from the selection), the request editor takes a message, and
     /// utilities() work.
+    /// #994: deregistering editor providers drops the editors the sidecar made
+    /// for them, so no stale instance stays referenced after the extension
+    /// withdrew its providers.
+    #[test]
+    fn deregistered_editor_providers_lose_their_made_editors() {
+        let Some(dir) = stage_extension("EditorDeregisterExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let opts = SidecarOptions {
+            headless: true,
+            startup: false,
+            data: None,
+            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-dereg")),
+        };
+        let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
+        let u = eventually(|| {
+            sc.ui()
+                .filter(|u| (u.request_editors, u.response_editors, u.ws_editors) == (1, 1, 1))
+        });
+        assert_eq!(u.made_editors, 0, "nothing made before an editor opens");
+        let http = MenuMessage {
+            request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
+            service: HttpService::new("qa.test", 80, false),
+        };
+        let captions: Vec<String> = sc
+            .open_in_editors(&http, "Repeater")
+            .into_iter()
+            .map(|t| t.caption)
+            .collect();
+        assert_eq!(captions, ["Gone req", "Gone resp"]);
+        let ws = MenuMessage {
+            request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
+            response: Some(b"hello".to_vec()),
+            service: HttpService::new("qa.test", 80, false),
+        };
+        assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
+        eventually(|| sc.ui().filter(|u| u.made_editors == 3));
+        let ctx = MenuContext {
+            tool: "Repeater".into(),
+            invocation: "MESSAGE_EDITOR_REQUEST".into(),
+            messages: vec![http.clone()],
+            editor: None,
+        };
+        let items = sc.menu_items(&ctx);
+        let drop = items
+            .iter()
+            .find(|i| i.label == "Drop editors")
+            .expect("the drop item");
+        assert!(sc.invoke_menu_item(&drop.id).ok);
+        let u = eventually(|| sc.ui().filter(|u| u.request_editors == 0));
+        assert_eq!(
+            (u.response_editors, u.ws_editors, u.made_editors),
+            (0, 0, 0),
+            "the made editors are dropped with their providers"
+        );
+        assert!(
+            u.tabs.iter().all(|t| !t.starts_with("Editor: Gone")),
+            "{:?}",
+            u.tabs
+        );
+        assert!(sc.open_in_editors(&http, "Repeater").is_empty());
+        sc.unload();
+    }
+
     #[test]
     fn stage3_ui_headless_menus_editors_and_utilities() {
         let prefs = std::env::temp_dir().join(format!(

@@ -108,6 +108,7 @@ final class Ui {
          .append(",\"requestEditors\":").append(REQUEST_EDITORS.size())
          .append(",\"responseEditors\":").append(RESPONSE_EDITORS.size())
          .append(",\"wsEditors\":").append(WS_EDITORS.size())
+         .append(",\"madeEditors\":").append(MADE.size() + WS_MADE.size())
          .append(",\"activeChecks\":").append(Engine.activeCount())
          .append(",\"passiveChecks\":").append(Engine.passiveCount())
          .append(",\"wsHandlers\":").append(Engine.wsCount());
@@ -261,19 +262,19 @@ final class Ui {
                 .on("registerHttpRequestEditorProvider", a -> {
                     REQUEST_EDITORS.add((HttpRequestEditorProvider) a[0]);
                     pushState();
-                    return Api.registration(() -> { REQUEST_EDITORS.remove(a[0]); pushState(); });
+                    return Api.registration(() -> { REQUEST_EDITORS.remove(a[0]); evictEditor(a[0]); pushState(); });
                 })
                 .on("registerHttpResponseEditorProvider", a -> {
                     RESPONSE_EDITORS.add((HttpResponseEditorProvider) a[0]);
                     pushState();
-                    return Api.registration(() -> { RESPONSE_EDITORS.remove(a[0]); pushState(); });
+                    return Api.registration(() -> { RESPONSE_EDITORS.remove(a[0]); evictEditor(a[0]); pushState(); });
                 })
                 // Shown like the HTTP editors: a WebSockets history row's
                 // "Open in extension editors" sends its message here.
                 .on("registerWebSocketMessageEditorProvider", a -> {
                     WS_EDITORS.add((burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider) a[0]);
                     pushState();
-                    return Api.registration(() -> { WS_EDITORS.remove(a[0]); pushState(); });
+                    return Api.registration(() -> { WS_EDITORS.remove(a[0]); evictEditor(a[0]); pushState(); });
                 })
                 .on("createRawEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.RawEditor.class, a))
                 .on("createHttpRequestEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.HttpRequestEditor.class, a))
@@ -520,7 +521,30 @@ final class Ui {
         return s.append("]}").toString();
     }
 
-    static final Map<Object, burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor> WS_MADE = new LinkedHashMap<>();
+    static final Map<Object, burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor> WS_MADE = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
+
+    /** An editor provider was deregistered: drop the editors made for it, and
+     *  their tabs, so no stale instance stays referenced or is offered after
+     *  the extension is gone (#994). */
+    static void evictEditor(Object provider) {
+        onEdt(() -> {
+            Component made = null, madeWs = null;
+            ExtensionProvidedEditor e = MADE.remove(provider);
+            if (e != null) made = componentOf(e::uiComponent);
+            var w = WS_MADE.remove(provider);
+            if (w != null) madeWs = componentOf(w::uiComponent);
+            boolean tabs = false;
+            for (Component c : new Component[] { made, madeWs }) {
+                if (c == null) continue;
+                synchronized (TABS) { tabs |= TABS.removeIf(t -> !t.suite && t.component == c); }
+            }
+            if (tabs && !HEADLESS && frame != null) rebuildPane(null);
+        });
+    }
+
+    private static Component componentOf(java.util.function.Supplier<Component> s) {
+        try { return s.get(); } catch (Throwable t) { return null; }
+    }
 
     @SuppressWarnings("unchecked")
     static burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent wsEvent(Map<String, Object> m) {
@@ -643,7 +667,7 @@ final class Ui {
     // ------------------------------------------------------------ extension-provided editors
 
     /** One editor per provider, made on first use and kept. */
-    static final Map<Object, ExtensionProvidedEditor> MADE = new LinkedHashMap<>();
+    static final Map<Object, ExtensionProvidedEditor> MADE = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
 
     /** WebProbe sends its selected message to the extension's editors: each
      *  enabled one gets it and is shown as a tab of the window. */

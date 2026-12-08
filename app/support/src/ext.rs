@@ -299,6 +299,9 @@ pub struct ExtUi {
     pub response_editors: usize,
     /// WebSocket message editor providers.
     pub ws_editors: usize,
+    /// Editors the sidecar has created for the registered providers (HTTP and
+    /// WebSocket); a deregistered provider's editors are dropped (#994).
+    pub made_editors: usize,
     pub active_checks: usize,
     pub passive_checks: usize,
     /// Intruder payload generators and processors, by display name.
