@@ -265,29 +265,12 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
             // not yet in a group, the current tab ticked.
             if creating {
                 let tab = d.tab;
-                let tabs: Vec<(u64, String)> = app
-                    .shared
-                    .repeaters
-                    .lock()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| {
-                        r.id == tab || send_group::group_of(&app.rep_groups, r.id).is_none()
-                    })
-                    .map(|(i, r)| {
-                        (
-                            r.id,
-                            if r.name.is_empty() {
-                                (i + 1).to_string()
-                            } else {
-                                r.name.clone()
-                            },
-                        )
-                    })
-                    .collect();
-                let mut picked: Vec<u64> = ui
-                    .data_mut(|m| m.get_temp(pick_id()))
-                    .unwrap_or_else(|| vec![tab]);
+                let tabs = eligible_tabs(&app.shared, &app.rep_groups);
+                let ids: Vec<u64> = tabs.iter().map(|(id, _)| *id).collect();
+                // Re-checked every frame: a tab closed or grouped elsewhere
+                // while the dialog is open drops out of the selection.
+                let stored: Option<Vec<u64>> = ui.data_mut(|m| m.get_temp(pick_id(tab)));
+                let mut picked = members_to_create(stored.as_deref(), &ids, tab);
                 ui.add_space(6.0);
                 ui.label("Add tabs to group:");
                 let mut all = tabs.iter().all(|(id, _)| picked.contains(id));
@@ -312,17 +295,21 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
                             }
                         }
                     });
-                ui.data_mut(|m| m.insert_temp(pick_id(), picked));
+                ui.data_mut(|m| m.insert_temp(pick_id(tab), picked));
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let Some(d) = app.rep_group_dialog.as_ref() else {
                     return;
                 };
-                let picked_any = !creating
-                    || ui
-                        .data(|m| m.get_temp::<Vec<u64>>(pick_id()))
-                        .is_none_or(|p| !p.is_empty());
+                let picked_any = !creating || {
+                    let ids: Vec<u64> = eligible_tabs(&app.shared, &app.rep_groups)
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .collect();
+                    let stored: Option<Vec<u64>> = ui.data(|m| m.get_temp(pick_id(d.tab)));
+                    !members_to_create(stored.as_deref(), &ids, d.tab).is_empty()
+                };
                 let valid = !d.name.trim().is_empty() && picked_any;
                 if ui
                     .add_enabled(
@@ -338,9 +325,14 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
                 }
             });
         });
-    let picked: Option<Vec<u64>> = ctx.data(|m| m.get_temp(pick_id()));
+    let dialog_tab = app
+        .rep_group_dialog
+        .as_ref()
+        .map(|d| d.tab)
+        .unwrap_or_default();
+    let picked: Option<Vec<u64>> = ctx.data(|m| m.get_temp(pick_id(dialog_tab)));
     if done || !open || cancelled {
-        ctx.data_mut(|m| m.remove::<Vec<u64>>(pick_id()));
+        ctx.data_mut(|m| m.remove::<Vec<u64>>(pick_id(dialog_tab)));
     }
     if done {
         let Some(d) = app.rep_group_dialog.take() else {
@@ -350,8 +342,16 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
             None => {
                 let mut order = bar_order(app);
                 let id = app.shared.rep.new_tab_id();
-                // create_group keeps the members in tab-bar order.
-                let tabs = picked.unwrap_or_else(|| vec![d.tab]);
+                // Only tabs still open and ungrouped; create_group keeps
+                // them in tab-bar order.
+                let ids: Vec<u64> = eligible_tabs(&app.shared, &app.rep_groups)
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                let tabs = members_to_create(picked.as_deref(), &ids, d.tab);
+                if tabs.is_empty() {
+                    return;
+                }
                 send_group::create_group(
                     &mut app.rep_groups,
                     &mut order,
@@ -371,9 +371,42 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
     }
 }
 
-/// Where the create dialog keeps its ticked tabs between frames (#969).
-fn pick_id() -> egui::Id {
-    egui::Id::unique("rep_group_dialog_picked")
+/// Where the create dialog for `tab` keeps its ticked tabs between
+/// frames (#969); each dialog has its own.
+fn pick_id(tab: u64) -> egui::Id {
+    egui::Id::unique(("rep_group_dialog_picked", tab))
+}
+
+/// The tabs a new group may take: open and in no group, with their labels.
+fn eligible_tabs(shared: &net::Shared, groups: &[RepGroup]) -> Vec<(u64, String)> {
+    shared
+        .repeaters
+        .lock()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| send_group::group_of(groups, r.id).is_none())
+        .map(|(i, r)| {
+            let label = if r.name.is_empty() {
+                (i + 1).to_string()
+            } else {
+                r.name.clone()
+            };
+            (r.id, label)
+        })
+        .collect()
+}
+
+/// The tabs the create dialog will put in the new group: the ticked ones
+/// (the dialog's own tab before anything was ticked), kept only while they
+/// are still eligible.
+pub(crate) fn members_to_create(picked: Option<&[u64]>, eligible: &[u64], tab: u64) -> Vec<u64> {
+    let own = [tab];
+    picked
+        .unwrap_or(&own)
+        .iter()
+        .copied()
+        .filter(|t| eligible.contains(t))
+        .collect()
 }
 
 /// The group's items in tab-bar order, targets filled from the Host header
@@ -556,5 +589,29 @@ mod tests {
             send_group::group_of(&groups, 1).is_none()
                 && send_group::group_of(&groups, 3).is_none()
         );
+    }
+
+    /// #969 review: the dialog's create path takes the ticked tabs that are
+    /// still eligible; a tab closed or grouped elsewhere meanwhile drops out.
+    #[test]
+    fn create_takes_only_ticked_tabs_still_eligible() {
+        // Nothing ticked yet: the dialog's own tab.
+        assert_eq!(members_to_create(None, &[1, 2, 3], 2), [2]);
+        // Its own tab joined another group: nothing.
+        assert!(members_to_create(None, &[1, 3], 2).is_empty());
+        // Ticked 5, 2, 4; tab 4 was closed and 5 grouped elsewhere.
+        assert_eq!(members_to_create(Some(&[5, 2, 4]), &[1, 2, 3], 2), [2]);
+        // The create path end to end, minus the window: ticked and still
+        // eligible tabs become the group, in tab order.
+        let picked = members_to_create(Some(&[5, 2, 4]), &[1, 2, 4, 5], 2);
+        let mut groups = Vec::new();
+        let mut order = vec![1, 2, 3, 4, 5];
+        send_group::create_group(&mut groups, &mut order, 100, "g", 0, &picked).unwrap();
+        let members: Vec<u64> = order
+            .iter()
+            .copied()
+            .filter(|t| send_group::group_of(&groups, *t).is_some())
+            .collect();
+        assert_eq!(members, [2, 4, 5]);
     }
 }
