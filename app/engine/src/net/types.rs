@@ -87,13 +87,34 @@ pub(crate) fn destination_ip(shared: &Shared, host: &str) -> String {
     }
     schedule_host_dns(shared, host);
     let deadline = std::time::Instant::now() + HIST_DNS_TIMEOUT;
-    while std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    // Checked under the arrival lock, so an answer parked between the check
+    // and the wait still wakes this thread.
+    let (lock, arrived) = dns_arrived();
+    let mut generation = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
         if let HostIp::Known(ip) = host_ip(shared, host) {
             return ip;
         }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return String::new();
+        }
+        generation = arrived
+            .wait_timeout(generation, deadline - now)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
     }
-    String::new()
+}
+
+/// Signalled each time a background lookup parks an answer, for
+/// [`destination_ip`]'s bounded wait. The count is only there to hold the
+/// lock's place; waiters re-read the cache.
+fn dns_arrived() -> &'static (std::sync::Mutex<u64>, std::sync::Condvar) {
+    static ARRIVED: std::sync::OnceLock<(std::sync::Mutex<u64>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    ARRIVED.get_or_init(Default::default)
 }
 
 /// An address the history row can store now, or a name that still needs DNS.
@@ -155,6 +176,11 @@ pub(crate) fn schedule_host_dns(shared: &Shared, host: &str) {
         let ip = blocking_lookup(&host, mode);
         if started.elapsed() <= timeout {
             dns_results().lock().insert(host, ip);
+            let (lock, arrived) = dns_arrived();
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+            arrived.notify_all();
         }
     });
     if spawned.is_err() {
