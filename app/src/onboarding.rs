@@ -297,7 +297,8 @@ impl SamplePage {
     /// once so its thread's accept returns and the thread ends.
     fn finish(self) {
         if !self.served.load(std::sync::atomic::Ordering::SeqCst) {
-            let _ = std::net::TcpStream::connect_timeout(&self.addr, std::time::Duration::from_secs(1));
+            let _ =
+                std::net::TcpStream::connect_timeout(&self.addr, std::time::Duration::from_secs(1));
         }
     }
 }
@@ -423,7 +424,10 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        assert!(shared.listen.running.load(Ordering::SeqCst), "listener never started");
+        assert!(
+            shared.listen.running.load(Ordering::SeqCst),
+            "listener never started"
+        );
         sample_traffic(&shared);
         for _ in 0..100 {
             if !shared.history.is_empty() {
@@ -445,7 +449,10 @@ mod tests {
         page.finish();
         // The one accept was used up by finish(): nothing listens any more.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500)).is_err());
+        assert!(
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500))
+                .is_err()
+        );
     }
 
     #[test]
