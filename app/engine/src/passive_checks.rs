@@ -3101,6 +3101,20 @@ mod tests {
             assert_eq!(v.len(), 1, "{headers:?} {body:?}");
             v[0].detail.clone()
         };
+        // The ".html" ending is read from the path without its query, for
+        // the browser sets and for the text alike (burp.Zmac.Zt).
+        assert_eq!(
+            detail("/a?x=1.html", "Content-Type: plain\r\n", PNG),
+            detail("/a", "Content-Type: plain\r\n", PNG)
+        );
+        assert_eq!(
+            detail("/a.html?x=1", "Content-Type: plain\r\n", PNG),
+            detail("/a.html", "Content-Type: plain\r\n", PNG)
+        );
+        assert_ne!(
+            detail("/a.html", "Content-Type: plain\r\n", PNG),
+            detail("/a", "Content-Type: plain\r\n", PNG)
+        );
         let head = |stated: &str, inferred: &str| {
             format!(
                 "The response states that the content type is <b>{stated}</b>. However, it actually appears to contain <b>{inferred}</b>.<br><br>"
