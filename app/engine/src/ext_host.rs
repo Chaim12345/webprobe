@@ -1359,7 +1359,15 @@ impl ProxyHooks for JavaSidecar {
         line["points"] = msg
             .points
             .iter()
-            .map(|(n, b)| serde_json::json!({"name": n, "base": b}))
+            .enumerate()
+            .map(|(i, (n, b))| {
+                let kind = msg
+                    .point_types
+                    .get(i)
+                    .copied()
+                    .unwrap_or("EXTENSION_PROVIDED");
+                serde_json::json!({"name": n, "base": b, "type": kind})
+            })
             .collect::<Vec<_>>()
             .into();
         let mut on_call =
@@ -2210,6 +2218,13 @@ mod tests {
             "payload offsets point at the payload in the built request: {}",
             issue.detail
         );
+        // #968: WebProbe's own points carry their type, here a URL
+        // parameter (INS_PARAM_URL = 0), not INS_EXTENSION_PROVIDED (65).
+        assert!(
+            issue.detail.contains(" type=0 "),
+            "a URL parameter point reports INS_PARAM_URL: {}",
+            issue.detail
+        );
         assert!(
             issue.detail.contains("dupright=true"),
             "offsets are of the point's own span, not the first equal text: {}",
@@ -2389,6 +2404,11 @@ mod tests {
         assert!(
             issue.detail.contains("found=lgcy7 "),
             "the span is the payload, not the Content-Length change before it: {}",
+            issue.detail
+        );
+        assert!(
+            issue.detail.contains(" type=1 "),
+            "a body parameter point reports INS_PARAM_BODY: {}",
             issue.detail
         );
         sc.unload();
@@ -4591,6 +4611,7 @@ mod tests {
             response: None,
             service: HttpService::new("h", 80, false),
             points: vec![("q".into(), "a".into())],
+            point_types: vec!["PARAM_URL"],
         };
         assert!(sc.scan_active(&msg, &stopped).is_empty());
         assert_eq!(
@@ -5206,6 +5227,7 @@ mod tests {
             response: None,
             service: HttpService::new("h", 80, false),
             points: vec![("q".into(), "a".into())],
+            point_types: vec!["PARAM_URL"],
         };
         let (hooked, issues) = std::thread::scope(|s| {
             let scan = s.spawn(|| sc.scan_active(&msg, &held));

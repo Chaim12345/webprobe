@@ -405,6 +405,10 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
             .iter()
             .map(|p| (p.name.clone(), p.decoded_value()))
             .collect(),
+        point_types: points
+            .iter()
+            .map(|p| p.kind.point_type().montoya_type())
+            .collect(),
     };
     let helper = Helper { cx, points };
     for e in exts {

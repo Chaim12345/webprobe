@@ -337,6 +337,9 @@ pub struct ScanMessage {
     pub response: Option<Vec<u8>>,
     pub service: HttpService,
     pub points: Vec<(String, String)>,
+    /// The Montoya insertion point type of each point, in the order of
+    /// `points` (#968). A point without an entry is EXTENSION_PROVIDED.
+    pub point_types: Vec<&'static str>,
 }
 
 /// What an extension's active check may use while it runs inside a scan.

@@ -322,6 +322,10 @@ pub fn test_run(
                 .iter()
                 .map(|p| (p.name.clone(), p.decoded_value()))
                 .collect(),
+            point_types: points
+                .iter()
+                .map(|p| p.kind.point_type().montoya_type())
+                .collect(),
         };
         let issues = sidecar.scan_active(&message, &target);
         Ok(TestRun {
@@ -490,6 +494,7 @@ return AuditResult.auditResult(AuditIssue.auditIssue("Reflected probe",
             response: Some(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
             service: HttpService::new("h", 80, false),
             points: vec![("q".into(), "a".into()), ("id".into(), "7".into())],
+            point_types: vec!["PARAM_URL", "PARAM_URL"],
         };
         let issues = sidecar.scan_active(&message, &target);
         let sent = target.0.lock().clone();
