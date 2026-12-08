@@ -85,6 +85,28 @@ public class CreateWebSocketExtension implements BurpExtension {
             check(refused.status() == ExtensionWebSocketCreationStatus.CONNECTION_FAILED && refused.webSocket().isEmpty(), "a closed port fails: " + refused.status());
             var badPort = api.websockets().createWebSocket(HttpService.httpService("127.0.0.1", 0, false), "/");
             check(badPort.status() == ExtensionWebSocketCreationStatus.INVALID_PORT, "port 0: " + badPort.status());
+            // #650 item 1: a 502 the server itself sends is its answer, not a
+            // failed connection, also through WebProbe's proxy.
+            ServerSocket gateway = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+            Thread g = new Thread(() -> {
+                try (Socket s = gateway.accept()) {
+                    InputStream in = s.getInputStream();
+                    StringBuilder head = new StringBuilder();
+                    while (!head.toString().endsWith("\r\n\r\n")) { int c = in.read(); if (c < 0) return; head.append((char) c); }
+                    s.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    s.getOutputStream().flush();
+                } catch (Exception e) {
+                    // The check below fails if the server did not answer.
+                }
+            }, "ws-502");
+            g.setDaemon(true);
+            g.start();
+            var answered = api.websockets().createWebSocket(HttpService.httpService("127.0.0.1", gateway.getLocalPort(), false), "/");
+            check(answered.status() == ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE, "a server's own 502: " + answered.status());
+            gateway.close();
+            // A name that does not resolve is told from a refused connection.
+            var unknown = api.websockets().createWebSocket(HttpService.httpService("no-such-host.invalid", 80, false), "/");
+            check(unknown.status() == ExtensionWebSocketCreationStatus.UNKNOWN_HOST, "an unknown host: " + unknown.status());
             api.logging().logToError("createWebSocket regression passed");
         } catch (Exception e) {
             throw new AssertionError(e);

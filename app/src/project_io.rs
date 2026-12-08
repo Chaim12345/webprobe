@@ -335,11 +335,12 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         .iter()
         .map(project::ProjectIssue::from_issue)
         .collect();
-    let locked_websockets = app.shared.ws.history.with_rows(|rows| {
-        rows.iter()
-            .map(project::ProjectWebsocket::from_entry)
-            .collect()
-    });
+    let locked_websockets: Vec<project::ProjectWebsocket> =
+        app.shared.ws.history.with_rows(|rows| {
+            rows.iter()
+                .map(project::ProjectWebsocket::from_entry)
+                .collect()
+        });
     let locked_upstream = app.shared.egress.upstream.lock().clone();
     let locked_upstream_rules = app.shared.egress.rules.lock().clone();
     let locked_site_links = app.shared.crawl.links.lock().iter().cloned().collect();
@@ -469,6 +470,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         repeaters: locked_repeaters,
         repeater_groups: locked_rep_groups,
         issues: locked_issues,
+        websocket_services: project::ws_services_of(&app.shared, &locked_websockets),
         websockets: locked_websockets,
         upstream: locked_upstream,
         upstream_rules: locked_upstream_rules,
@@ -971,11 +973,12 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         webprobe_core::ext_host::with_host(&app.shared, |h| {
             h.restore_data(data.extension_data.clone());
         });
-        app.shared.ws.replace_history(
+        app.shared.ws.replace_history_with(
             data.websockets
                 .iter()
                 .map(project::ProjectWebsocket::to_entry)
                 .collect(),
+            &project::ws_service_tuples(&data.websocket_services),
         );
     }
     // An explicit WEBPROBE_PORT (QA runs, a second instance) wins

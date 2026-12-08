@@ -71,6 +71,10 @@ pub fn start_proxy(shared: Arc<Shared>) {
                                 .listen
                                 .proxy_port
                                 .store(bound.port(), Ordering::SeqCst);
+                            shared
+                                .listen
+                                .bound_port
+                                .store(bound.port(), Ordering::SeqCst);
                             bound.to_string()
                         }
                         Err(_) => addr,
@@ -121,11 +125,13 @@ pub fn start_proxy(shared: Arc<Shared>) {
                             Err(_) => continue,
                         }
                     }
+                    shared.listen.bound_port.store(0, Ordering::SeqCst);
                     shared.listen.running.store(false, Ordering::SeqCst);
                     shared.log("Proxy listener stopped for restart");
                     // fall through and rebind below (flag cleared at loop top via check)
                 }
                 Err(e) => {
+                    shared.listen.bound_port.store(0, Ordering::SeqCst);
                     shared.listen.running.store(false, Ordering::SeqCst);
                     shared.log(&format!(
                         "Proxy listener bind failed on {addr}: {e}; waiting for restart command"
@@ -336,7 +342,7 @@ pub fn stream_limit_check(shared: &Shared, stream: &mut TcpStream, limit: usize)
     if taken >= limit {
         shared.conn.active.fetch_sub(1, Ordering::SeqCst);
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 39\r\n\r\nWebProbe: too many connections at once");
+        let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nX-WebProbe-Error: busy\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 39\r\n\r\nWebProbe: too many connections at once");
         return false;
     }
     true
