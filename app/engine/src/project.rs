@@ -2702,7 +2702,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
         .items
         .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
     *shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
-    shared.ws.history.set_all(
+    shared.ws.replace_history(
         data.websockets
             .iter()
             .map(ProjectWebsocket::to_entry)

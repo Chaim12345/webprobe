@@ -2721,12 +2721,13 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         let mut keys: Vec<WsSortKey> = Vec::new();
         // Copied first: the history lock is never held with this one.
         let edited_ids = shared.ws.edited.lock().clone();
+        // Live and closed connections alike: a closed socket's row still
+        // names its real scheme (#998).
         let tls_of: std::collections::HashMap<u64, bool> = shared
             .ws
-            .live
-            .lock()
-            .iter()
-            .map(|(socket, live)| (*socket, live.tls))
+            .known_services()
+            .into_iter()
+            .map(|(socket, (tls, _))| (socket, tls))
             .collect();
         let mut urls = std::collections::HashMap::new();
         let mut positions = history.positions(|e| {
@@ -2988,14 +2989,18 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
 /// Proxy > WebSockets history > "Send to Repeater": a WebSocket Repeater
 /// tab for the message's connection, with the message in its editor.
 pub fn send_ws_to_repeater(shared: &std::sync::Arc<net::Shared>, e: &net::WsEntry) {
-    let tls = shared
-        .ws
-        .live
-        .lock()
-        .get(&e.socket)
-        .map(|l| l.tls)
-        .unwrap_or(false);
-    let session = webprobe_core::ws_repeater::from_history(shared, e.socket, &e.host, tls);
+    // A closed connection still names its real scheme and port (#998); only a
+    // row of an unknown connection falls back to what the host says.
+    let service = shared.ws.service_of(e.socket);
+    let tls = service.is_some_and(|(tls, _)| tls);
+    let host = match service {
+        Some((_, port)) => {
+            let (h, _) = net::split_h_p(&e.host, port);
+            format!("{h}:{port}")
+        }
+        None => e.host.clone(),
+    };
+    let session = webprobe_core::ws_repeater::from_history(shared, e.socket, &host, tls);
     let id = shared.rep.new_tab_id();
     shared.repeaters.lock().push(net::RepTab {
         id,

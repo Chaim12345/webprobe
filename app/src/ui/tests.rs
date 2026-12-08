@@ -494,18 +494,54 @@ mod suite {
     /// cached copy is kept and the fresh copy is dropped.
     #[test]
     fn a_row_in_the_cached_view_is_not_merged_twice() {
-        let old = vec![entry(1, "a.test"), entry(2, "a.test")];
+        let cached: std::collections::HashSet<u64> = [1, 2].into();
         let fresh = vec![entry(2, "a.test"), entry(3, "a.test")];
-        let ids: Vec<u64> = history_drop_cached(&old, fresh)
+        let ids: Vec<u64> = history_drop_cached(&cached, fresh)
             .iter()
             .map(|e| e.id)
             .collect();
         assert_eq!(ids, [3]);
-        let ids: Vec<u64> = history_drop_cached(&[], vec![entry(4, "a.test")])
+        let ids: Vec<u64> = history_drop_cached(&Default::default(), vec![entry(4, "a.test")])
             .iter()
             .map(|e| e.id)
             .collect();
         assert_eq!(ids, [4]);
+    }
+
+    /// Concurrent exchanges are numbered when they start and appended when
+    /// they end, so id 5 can land after id 6. The later, lower id is a new
+    /// row, not one the cache holds.
+    #[test]
+    fn a_lower_id_appended_after_a_higher_one_is_kept() {
+        let cached: std::collections::HashSet<u64> = [4, 6].into();
+        let ids: Vec<u64> = history_drop_cached(&cached, vec![entry(5, "a.test")])
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, [5]);
+    }
+
+    /// #1063: the dedup is correct on a large view kept up across many
+    /// single-row updates, and keeps exactly the new row each time. (It costs
+    /// the size of the new rows by construction: the id set persists.)
+    #[test]
+    fn dropping_cached_rows_does_not_scale_with_the_view() {
+        let mut cached: std::collections::HashSet<u64> = (1..=200_000u64).collect();
+        let mut max_id = 200_000u64;
+        for i in 0..20_000u64 {
+            let next = max_id + 1;
+            let kept = history_drop_cached(
+                &cached,
+                vec![entry(next, "a.test"), entry(next - 1, "a.test")],
+            );
+            assert_eq!(
+                kept.iter().map(|e| e.id).collect::<Vec<_>>(),
+                [next],
+                "update {i}"
+            );
+            cached.extend(kept.iter().map(|e| e.id));
+            max_id = next;
+        }
     }
 
     #[test]
