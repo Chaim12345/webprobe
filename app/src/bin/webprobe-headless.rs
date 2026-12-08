@@ -518,6 +518,7 @@ fn add_config_certs(shared: &net::Shared, config: Vec<net::ClientCertRule>) {
 /// does. Its settings and what it recorded go into the engine, and the run
 /// adds to it. A file that cannot be read as a project ends the run, so it
 /// is never overwritten.
+#[cfg(test)]
 fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::ProjectData> {
     let mut certs = None;
     let data = open_project_with(shared, path, &mut certs);

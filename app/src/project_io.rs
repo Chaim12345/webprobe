@@ -1037,6 +1037,7 @@ pub(crate) struct KeptClientKeys {
 
 impl KeptClientKeys {
     /// How many rules are kept.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.rules.len()
     }
@@ -1085,7 +1086,7 @@ pub(crate) fn restore_kept_client_keys(app: &App, kept: KeptClientKeys) -> usize
             continue;
         }
         n += 1;
-        if let Some(i) = rules.iter().position(|r| same(r)) {
+        if let Some(i) = rules.iter().position(same) {
             rules[i] = rule;
             continue;
         }
