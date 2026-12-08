@@ -107,6 +107,52 @@ pub fn pipeline(input: &str, ops: &[Op]) -> Result<String, String> {
     Ok(current)
 }
 
+/// The fixed operations by their command-line names (the Decoder's
+/// Encode as / Decode as / Hash menus). The 82 hash menu entries are not
+/// listed here: `parse_op` reads them as `hash:LABEL`.
+pub const OP_NAMES: &[(&str, Op)] = &[
+    ("url-encode", Op::UrlEncode),
+    ("url-decode", Op::UrlDecode),
+    ("html-encode", Op::HtmlEncode),
+    ("html-decode", Op::HtmlDecode),
+    ("base64-encode", Op::Base64Encode),
+    ("base64-decode", Op::Base64Decode),
+    ("ascii-hex-encode", Op::AsciiHexEncode),
+    ("ascii-hex-decode", Op::AsciiHexDecode),
+    ("hex-encode", Op::HexEncode),
+    ("hex-decode", Op::HexDecode),
+    ("octal-encode", Op::OctalEncode),
+    ("octal-decode", Op::OctalDecode),
+    ("binary-encode", Op::BinaryEncode),
+    ("binary-decode", Op::BinaryDecode),
+    ("gzip-encode", Op::GzipEncode),
+    ("gzip-decode", Op::GzipDecode),
+    ("rot13", Op::Rot13),
+    ("md5", Op::Md5),
+    ("sha1", Op::Sha1),
+    ("sha256", Op::Sha256),
+    ("sha512", Op::Sha512),
+    ("smart-decode", Op::SmartDecode),
+];
+
+/// An operation by its command-line name: one of `OP_NAMES`, or
+/// `hash:LABEL` for an entry of Burp's Hash menu (`hash:SHA-384`). Names are
+/// case-insensitive. `None` for anything else.
+pub fn parse_op(name: &str) -> Option<Op> {
+    let name = name.trim();
+    if let Some((_, op)) = OP_NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        return Some(*op);
+    }
+    let (prefix, label) = name.split_once(':')?;
+    if !prefix.eq_ignore_ascii_case("hash") {
+        return None;
+    }
+    let label = label.trim();
+    hash_menu_ops()
+        .into_iter()
+        .find(|op| matches!(op, Op::Hash(spec) if spec.label.eq_ignore_ascii_case(label)))
+}
+
 /// The Decoder's Hash dropdown in Burp's measured order (82 entries).
 pub fn hash_menu_ops() -> Vec<Op> {
     hash_list::MENU.iter().map(Op::Hash).collect()
@@ -1203,5 +1249,29 @@ mod gzip_contract_tests {
                 .unwrap_err()
                 .starts_with("expected base64-encoded GZIP:")
         );
+    }
+
+    /// #985: the command-line names reach every operation, hash entries
+    /// included, whatever the case.
+    #[test]
+    fn operations_are_found_by_their_command_line_names() {
+        assert_eq!(parse_op("base64-decode"), Some(Op::Base64Decode));
+        assert_eq!(parse_op(" SHA256 "), Some(Op::Sha256));
+        assert_eq!(parse_op("Smart-Decode"), Some(Op::SmartDecode));
+        for (name, op) in OP_NAMES {
+            assert_eq!(parse_op(name), Some(*op), "{name}");
+        }
+        let Some(Op::Hash(spec)) = parse_op("hash:sha-384") else {
+            panic!("hash:sha-384 is a Hash menu entry");
+        };
+        assert_eq!(spec.label, "SHA-384");
+        assert_eq!(parse_op("hash:no-such-digest"), None);
+        assert_eq!(parse_op("nonsense"), None);
+        assert_eq!(
+            parse_op("url"),
+            None,
+            "an encode/decode direction is required"
+        );
+        assert_eq!(parse_op(""), None);
     }
 }

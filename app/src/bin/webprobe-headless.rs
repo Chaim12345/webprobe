@@ -31,6 +31,20 @@
 //!         read from CERT. A .p12 or .pfx file needs its password, which may
 //!         be blank.
 //!
+//!     webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH]
+//!         The Decoder without a window: run the named operations in order
+//!         over the input (standard input when neither --input nor --file is
+//!         given) and print the result. The input is used exactly as given,
+//!         so `echo text | ... decode sha256` hashes "text\n". OP is
+//!         `url-encode`, `url-decode`, `html-encode`, `html-decode`,
+//!         `base64-encode`, `base64-decode`, `ascii-hex-encode`,
+//!         `ascii-hex-decode`, `hex-encode`, `hex-decode`, `octal-encode`,
+//!         `octal-decode`, `binary-encode`, `binary-decode`, `gzip-encode`,
+//!         `gzip-decode`, `rot13`, `md5`, `sha1`, `sha256`, `sha512`,
+//!         `smart-decode`, or `hash:LABEL` for an entry of Burp's Hash menu
+//!         (`hash:SHA-384`). `decode --list` prints every name. A step that
+//!         fails exits 1 and names the step; nothing is printed to stdout.
+//!
 //!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
@@ -61,10 +75,11 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
+use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -95,7 +110,7 @@ fn leftover_problem(args: &[String], wants_urls: bool) -> Option<String> {
 fn burp_command_first(args: &mut Vec<String>) {
     if !matches!(
         args.first().map(String::as_str),
-        Some("proxy" | "scan" | "--version" | "--help")
+        Some("proxy" | "scan" | "decode" | "--version" | "--help")
     ) {
         // Only a bare positional can be the command word: skip the values
         // of flags that take one, so `--config-file proxy` stays a file.
@@ -1053,6 +1068,91 @@ fn scan_urls(mut args: Vec<String>) {
     }
 }
 
+/// #985: the operations `decode` accepts, one per line.
+fn decode_op_list() -> String {
+    let mut out: Vec<String> = decoder_ops::OP_NAMES
+        .iter()
+        .map(|(name, _)| (*name).to_string())
+        .collect();
+    out.extend(
+        decoder_ops::hash_menu_ops()
+            .into_iter()
+            .filter_map(|op| match op {
+                decoder_ops::Op::Hash(spec) => Some(format!("hash:{}", spec.label)),
+                _ => None,
+            }),
+    );
+    out.join("\n")
+}
+
+/// Run a comma-separated list of `decode` operations over `input`. A name
+/// that is not an operation is an `Err` before anything runs; a step that
+/// fails names itself (`decoder_ops::pipeline`).
+fn run_decode(spec: &str, input: &str) -> Result<String, String> {
+    let mut ops = Vec::new();
+    for name in spec.split(',').filter(|n| !n.trim().is_empty()) {
+        ops.push(
+            decoder_ops::parse_op(name).ok_or_else(|| {
+                format!("unknown operation '{}' (see decode --list)", name.trim())
+            })?,
+        );
+    }
+    if ops.is_empty() {
+        return Err("no operation given".into());
+    }
+    decoder_ops::pipeline(input, &ops)
+}
+
+/// `decode OP[,OP...] [--input TEXT | --file PATH]` (#985).
+fn decode_cmd(mut args: Vec<String>) {
+    if take_flag(&mut args, "--list") {
+        println!("{}", decode_op_list());
+        return;
+    }
+    let text = take_opt(&mut args, "--input");
+    let file = take_opt(&mut args, "--file");
+    if text.is_some() && file.is_some() {
+        usage_because("decode takes --input or --file, not both");
+    }
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.len() != 1 {
+        usage_because("decode takes one operation list, such as base64-decode,url-decode");
+    }
+    let spec = args.remove(0);
+    let input = match (text, file) {
+        (Some(text), _) => text,
+        (None, Some(path)) => std::fs::read(&path)
+            .map_err(|e| format!("cannot read {path}: {e}"))
+            .and_then(|bytes| {
+                String::from_utf8(bytes).map_err(|_| format!("{path} is not valid UTF-8 text"))
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("webprobe-headless: {e}");
+                std::process::exit(1)
+            }),
+        (None, None) => {
+            let mut bytes = Vec::new();
+            if let Err(e) = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes) {
+                eprintln!("webprobe-headless: cannot read standard input: {e}");
+                std::process::exit(1);
+            }
+            String::from_utf8(bytes).unwrap_or_else(|_| {
+                eprintln!("webprobe-headless: standard input is not valid UTF-8 text");
+                std::process::exit(1)
+            })
+        }
+    };
+    match run_decode(&spec, &input) {
+        Ok(out) => println!("{out}"),
+        Err(reason) => {
+            eprintln!("webprobe-headless: decode: {reason}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     webprobe_core::diagnostics::init_stderr();
     webprobe_core::register_runtime();
@@ -1085,12 +1185,64 @@ fn main() {
         "--help" => println!("{USAGE}"),
         "proxy" => proxy(args),
         "scan" => scan_urls(args),
+        "decode" => decode_cmd(args),
         _ => usage(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// #985: Decoder operations from the command line, chained left to right.
+    #[test]
+    fn decode_runs_the_named_operations_in_order() {
+        assert_eq!(run_decode("hex-encode", "255"), Ok("ff".into()));
+        // "hi?" -> base64 "aGk/" -> URL-encoded "aGk%2F".
+        assert_eq!(
+            run_decode("base64-encode,url-encode", "hi?"),
+            Ok("aGk%2F".into())
+        );
+        assert_eq!(
+            run_decode("Base64-Decode, rot13", "dXJ5eWI="),
+            Ok("hello".into())
+        );
+        assert_eq!(
+            run_decode("sha256", "abc"),
+            Ok("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into())
+        );
+        assert_eq!(
+            run_decode("hash:md5", "abc"),
+            Ok("900150983cd24fb0d6963f7d28e17f72".into())
+        );
+    }
+
+    #[test]
+    fn decode_refuses_an_unknown_name_before_running_anything() {
+        let err = run_decode("base64-encode,frobnicate", "x").unwrap_err();
+        assert!(err.contains("unknown operation 'frobnicate'"), "{err}");
+        assert!(run_decode("", "x").is_err());
+        assert!(run_decode(" , ", "x").is_err());
+    }
+
+    #[test]
+    fn a_failing_decode_step_names_itself() {
+        let err = run_decode("url-encode,base64-decode", "!!").unwrap_err();
+        assert!(err.starts_with("step 2 (Base64Decode)"), "{err}");
+    }
+
+    #[test]
+    fn decode_list_names_every_operation_and_the_hash_menu() {
+        let list = decode_op_list();
+        let lines: Vec<&str> = list.lines().collect();
+        assert!(lines.contains(&"smart-decode"));
+        assert!(lines.contains(&"hash:SHA-384"));
+        assert_eq!(
+            lines.len(),
+            decoder_ops::OP_NAMES.len() + decoder_ops::hash_menu_ops().len()
+        );
+        for line in lines {
+            assert!(decoder_ops::parse_op(line).is_some(), "{line}");
+        }
+    }
 
     fn collab_args(from_project: bool, env: Option<&str>, file: Option<&str>) -> CollabArgs {
         CollabArgs {
