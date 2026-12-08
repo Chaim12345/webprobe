@@ -3186,11 +3186,47 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let sc = JavaSidecar::spawn_with(
-            dir.to_str().unwrap(),
-            Some(crate::ext_calls::host_link(&shared)),
-        )
-        .expect("handler extension loads");
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("handler extension loads"),
+        );
+        // The extension sits in the host the proxy reads, behind a recorder:
+        // a createWebSocket that went through the proxy instead of connecting
+        // directly would show up here (and would call the handler again). With
+        // no hooks installed (NoExtHooks) removing the bypass changed
+        // nothing the test could see (#1000).
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        struct Recorder {
+            inner: Arc<JavaSidecar>,
+            seen: Arc<Mutex<Vec<String>>>,
+        }
+        impl ProxyHooks for Recorder {
+            fn extension_name(&self) -> &str {
+                self.inner.extension_name()
+            }
+            fn handle_request(
+                &self,
+                svc: &HttpService,
+                method: &str,
+                path: &str,
+                req: &mut Vec<u8>,
+                ann: &mut Annotations,
+            ) -> ProxyAction {
+                self.seen
+                    .lock()
+                    .push(format!("{method} {path} via {:?}", ann.listener));
+                self.inner.handle_request(svc, method, path, req, ann)
+            }
+        }
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension::new(Recorder {
+                inner: Arc::clone(&sc),
+                seen: Arc::clone(&seen),
+            }))
+        });
         let started = std::time::Instant::now();
         let mut req = b"GET / HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
         let _ = sc.handle_request(
@@ -3211,6 +3247,13 @@ mod tests {
         assert!(
             took < std::time::Duration::from_secs(10),
             "the handler stalled for {took:?}"
+        );
+        // Only the direct call reached the hook: the handler's own socket did
+        // not go through the proxy (that would call the extension again).
+        let seen = seen.lock().clone();
+        assert!(
+            seen.is_empty(),
+            "the handler's createWebSocket went through the proxy: {seen:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
