@@ -171,11 +171,11 @@ final class Legacy {
          .on("registerScannerCheck", a -> { addUnique(SCANNER_CHECKS, a[0]); registerScanner(a[0]); return null; })
          .on("registerProxyListener", a -> {
              addUnique(PROXY_LISTENERS, a[0]);
-             Logs.error("[bridge] legacy IProxyListener " + a[0].getClass().getName() + " registered but not run: proxy listeners of the old API are not bridged yet");
+             registerProxyListener(a[0]);
              return null;
          })
          .on("getProxyListeners", a -> new ArrayList<>(PROXY_LISTENERS))
-         .on("removeProxyListener", a -> { PROXY_LISTENERS.remove(a[0]); return null; })
+         .on("removeProxyListener", a -> { PROXY_LISTENERS.remove(a[0]); dereg(a[0]); return null; })
          .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
          .on("removeScannerCheck", a -> { SCANNER_CHECKS.remove(a[0]); dereg(a[0]); return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
@@ -329,6 +329,106 @@ final class Legacy {
     }
 
     private static void addUnique(List<Object> l, Object x) { if (!l.contains(x)) l.add(x); }
+
+    /** A legacy IProxyListener as Montoya proxy request and response
+     *  handlers (#658): it runs for each message the proxy receives, may edit
+     *  it through the IHttpRequestResponse it is given, and may set the
+     *  intercept action. Drop is honoured. Intercept and do-not-intercept are
+     *  mapped to the Montoya actions, but the sidecar reply to the engine
+     *  carries only drop or continue (true for every Montoya extension, not
+     *  just legacy ones), so they run as continue; the "and rehook" variants
+     *  (0x10 to 0x12) act as their plain form. A changed service without
+     *  changed bytes is applied to the message but is not carried back to the
+     *  engine either. */
+    private static void registerProxyListener(Object listener) {
+        Method process;
+        try {
+            process = cls("burp.IProxyListener").getMethod("processProxyMessage", boolean.class, cls("burp.IInterceptedProxyMessage"));
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
+        burp.api.montoya.proxy.http.ProxyRequestHandler requests = new burp.api.montoya.proxy.http.ProxyRequestHandler() {
+            @Override
+            public burp.api.montoya.proxy.http.ProxyRequestReceivedAction handleRequestReceived(burp.api.montoya.proxy.http.InterceptedRequest r) {
+                Msg m = new Msg();
+                m.request = r.toByteArray().getBytes();
+                m.svc = Messages.svcOf(r.httpService());
+                m.comment = r.annotations().notes();
+                m.highlight = highlightName(r.annotations().highlightColor());
+                // A copy: the listener may edit the array getRequest() returns in place.
+                byte[] before = m.request.clone();
+                Messages.Svc svcBefore = m.svc;
+                int[] action = { 0 };
+                call(process, listener, true, interceptedMessage(r.messageId(), r.listenerInterface(), message(m), action));
+                Annotations ann = edited(r.annotations(), m);
+                HttpRequest out = Arrays.equals(before, m.request) && java.util.Objects.equals(svcBefore, m.svc) ? r : (HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class);
+                return switch (action[0] & 0x0f) {
+                    case 1 -> burp.api.montoya.proxy.http.ProxyRequestReceivedAction.intercept(out, ann);
+                    case 2 -> burp.api.montoya.proxy.http.ProxyRequestReceivedAction.doNotIntercept(out, ann);
+                    case 3 -> burp.api.montoya.proxy.http.ProxyRequestReceivedAction.drop();
+                    default -> burp.api.montoya.proxy.http.ProxyRequestReceivedAction.continueWith(out, ann);
+                };
+            }
+
+            @Override
+            public burp.api.montoya.proxy.http.ProxyRequestToBeSentAction handleRequestToBeSent(burp.api.montoya.proxy.http.InterceptedRequest r) {
+                return burp.api.montoya.proxy.http.ProxyRequestToBeSentAction.continueWith(r);
+            }
+        };
+        burp.api.montoya.proxy.http.ProxyResponseHandler responses = new burp.api.montoya.proxy.http.ProxyResponseHandler() {
+            @Override
+            public burp.api.montoya.proxy.http.ProxyResponseReceivedAction handleResponseReceived(burp.api.montoya.proxy.http.InterceptedResponse r) {
+                Msg m = new Msg();
+                m.request = r.initiatingRequest().toByteArray().getBytes();
+                m.response = r.toByteArray().getBytes();
+                m.svc = Messages.svcOf(r.initiatingRequest().httpService());
+                m.comment = r.annotations().notes();
+                m.highlight = highlightName(r.annotations().highlightColor());
+                byte[] before = m.response.clone();
+                int[] action = { 0 };
+                call(process, listener, false, interceptedMessage(r.messageId(), r.listenerInterface(), message(m), action));
+                Annotations ann = edited(r.annotations(), m);
+                HttpResponse out = m.response == null || Arrays.equals(before, m.response) ? r : (HttpResponse) Messages.response(m.response, null, HttpResponse.class);
+                return switch (action[0] & 0x0f) {
+                    case 1 -> burp.api.montoya.proxy.http.ProxyResponseReceivedAction.intercept(out, ann);
+                    case 2 -> burp.api.montoya.proxy.http.ProxyResponseReceivedAction.doNotIntercept(out, ann);
+                    case 3 -> burp.api.montoya.proxy.http.ProxyResponseReceivedAction.drop();
+                    default -> burp.api.montoya.proxy.http.ProxyResponseReceivedAction.continueWith(out, ann);
+                };
+            }
+
+            @Override
+            public burp.api.montoya.proxy.http.ProxyResponseToBeSentAction handleResponseToBeSent(burp.api.montoya.proxy.http.InterceptedResponse r) {
+                return burp.api.montoya.proxy.http.ProxyResponseToBeSentAction.continueWith(r);
+            }
+        };
+        // One registration per listener object; registration and removal are
+        // atomic with each other, and the request handler is withdrawn again if
+        // the response handler cannot be registered.
+        synchronized (REGISTRATIONS) {
+            if (REGISTRATIONS.containsKey(listener)) return;
+            burp.api.montoya.core.Registration a = Bridge.proxy().registerRequestHandler(requests);
+            burp.api.montoya.core.Registration b;
+            try {
+                b = Bridge.proxy().registerResponseHandler(responses);
+            } catch (RuntimeException | Error e) {
+                a.deregister();
+                throw e;
+            }
+            REGISTRATIONS.put(listener, Api.registration(() -> { a.deregister(); b.deregister(); }));
+        }
+    }
+
+    /** The IInterceptedProxyMessage handed to a legacy proxy listener. */
+    private static Object interceptedMessage(int id, String listenerInterface, Object info, int[] action) {
+        return proxy("burp.IInterceptedProxyMessage", Api.obj()
+                .on("getMessageReference", a -> id)
+                .on("getMessageInfo", a -> info)
+                .on("getInterceptAction", a -> action[0])
+                .on("setInterceptAction", a -> { action[0] = ((Number) a[0]).intValue(); return null; })
+                .on("getListenerInterface", a -> listenerInterface)
+                .on("getClientIpAddress", a -> java.net.InetAddress.getLoopbackAddress()));
+    }
 
     /** A legacy IIntruderPayloadProcessor as a Montoya PayloadProcessor, so
      *  it shows in the Intruder payload processing rules and runs in attacks

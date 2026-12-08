@@ -2427,6 +2427,39 @@ mod tests {
             );
         }
     }
+    /// #658: a legacy IProxyListener runs for proxied requests, an edit it
+    /// makes reaches the message, and ACTION_DROP drops it.
+    #[test]
+    fn legacy_proxy_listener_edits_and_drops_requests() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyProxyListenerExtension", &legacy)
+            .expect("proxy listener extension compiles");
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("extension loads");
+        let svc = HttpService::new("legacy.test", 80, false);
+        let mut req = b"GET /x HTTP/1.1\r\nHost: legacy.test\r\n\r\n".to_vec();
+        let kept = ProxyHooks::handle_request_received(&sc, &svc, "GET", "/x", &mut req);
+        let mut dropped_req = b"GET /drop HTTP/1.1\r\nHost: legacy.test\r\n\r\n".to_vec();
+        let dropped =
+            ProxyHooks::handle_request_received(&sc, &svc, "GET", "/drop", &mut dropped_req);
+        let log = sc.errors();
+        sc.unload();
+        assert!(
+            log.iter().any(|l| l == "[out] proxy listener registered"),
+            "registration did not return: {log:#?}"
+        );
+        assert!(matches!(kept, ProxyAction::Continue), "{log:#?}");
+        let text = String::from_utf8_lossy(&req).into_owned();
+        assert!(
+            text.starts_with("GET /x HTTP/1.1\r\nX-Legacy-Proxy: "),
+            "the listener's edit did not reach the request: {text:?} {log:#?}"
+        );
+        assert!(matches!(dropped, ProxyAction::Drop), "{log:#?}");
+    }
     /// #656: IBurpExtenderCallbacks.registerIntruderPayloadProcessor makes
     /// a processor that Intruder runs with the current payload, the original
     /// payload and the position's base value.
