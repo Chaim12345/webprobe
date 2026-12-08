@@ -1,0 +1,7 @@
+POST /org-probe?case=beta HTTP/1.1
+Host: 127.0.0.1:18765
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 8
+Connection: close
+
+org=beta
