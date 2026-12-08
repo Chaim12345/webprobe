@@ -37,6 +37,8 @@ pub struct IntruderView {
     /// Per payload set: the extension payload processor its payloads go
     /// through (Montoya `registerPayloadProcessor`), "" for none.
     pub ext_proc: Vec<String>,
+    /// Per payload set: its Payload processing rules, in order (#891).
+    pub rules: Vec<Vec<intruder::ProcessingRule>>,
     /// Shared table state for the intruder result list.
     pub table: table::TableState,
 }
@@ -69,6 +71,7 @@ impl Default for IntruderView {
             sets: vec![String::new()],
             sources: Vec::new(),
             ext_proc: Vec::new(),
+            rules: Vec::new(),
             table: table::TableState::sorted(),
         }
     }

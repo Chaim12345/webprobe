@@ -367,6 +367,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                 ui.add(egui::TextEdit::singleline(&mut app.intr.load_path).hint_text("File to load (Load ...)").desired_width(ui.available_width() - 8.0));
                             });
                             }
+                            crate::intruder_ui::processing_rules_panel(ui, app, set_n);
                         });
                         if app.intr.paste_pending {
                             app.intr.paste_pending = false;

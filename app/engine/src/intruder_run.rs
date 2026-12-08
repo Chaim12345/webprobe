@@ -1088,6 +1088,32 @@ enum Source {
 pub type RecursiveProcessor =
     Arc<dyn Fn(&str, usize) -> Result<String, intruder::PayloadProcessError> + Send + Sync>;
 
+/// `processor` with the recursive-grep set's own processing rules (#891) run
+/// first on each probe's payload. A skip rule does not apply: every probe
+/// sends one payload. Unchanged when that set has no enabled rule.
+pub fn with_processing_rules(
+    processor: Option<RecursiveProcessor>,
+    specs: &[SetSpec],
+    rules: &[Vec<intruder::ProcessingRule>],
+) -> Option<RecursiveProcessor> {
+    let own = specs
+        .iter()
+        .zip(rules)
+        .find(|(spec, _)| matches!(spec, SetSpec::Recursive { .. }))
+        .map(|(_, r)| intruder::enabled_rules(r))
+        .filter(|r| !r.is_empty());
+    let Some(own) = own else {
+        return processor;
+    };
+    Some(Arc::new(move |payload, at| {
+        let payload = intruder::one_for_one(payload, &own);
+        match &processor {
+            Some(next) => next(&payload, at),
+            None => Ok(payload),
+        }
+    }))
+}
+
 /// How long one recursive-grep probe waits for its payload processor. The
 /// extension bridge has its own, longer-lived timeout; this one ends the
 /// attack so the walk never hangs on a stuck extension.
@@ -2433,6 +2459,139 @@ mod tests {
         assert_eq!(seen.lock()[1], "GET /?t=start HTTP/1.1");
         assert_eq!(seen.lock()[2], "GET /?t=tok1 HTTP/1.1");
         assert_eq!(run.progress(), (4, None));
+    }
+
+    /// #891: rules are saved as data; an entry without `enabled` is on.
+    #[test]
+    fn processing_rules_round_trip_and_read_as_burp_labels() {
+        let rules = vec![
+            intruder::ProcessingRule::new(intruder::Processor::MatchReplace {
+                regex: "(l+)".into(),
+                replacement: "$1x".into(),
+            }),
+            intruder::ProcessingRule {
+                enabled: false,
+                rule: intruder::Processor::Substring { start: 1, end: -1 },
+            },
+        ];
+        let text = serde_json::to_string(&rules).unwrap();
+        let back: Vec<intruder::ProcessingRule> = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, rules);
+        let bare: intruder::ProcessingRule = serde_json::from_str(r#"{"rule":"Md5"}"#).unwrap();
+        assert!(bare.enabled);
+        assert_eq!(rules[0].rule.label(), "Match/replace: (l+) -> $1x");
+        assert_eq!(intruder::Processor::Sha256.label(), "Hash: SHA-256");
+        assert_eq!(
+            intruder::one_for_one(
+                "x1",
+                &[
+                    intruder::Processor::SkipIfMatches { regex: "x".into() },
+                    intruder::Processor::Uppercase
+                ]
+            ),
+            "X1",
+            "one for one: a skip rule does not apply"
+        );
+    }
+
+    /// #891: a set's processing rules decide what goes on the wire.
+    #[test]
+    fn processing_rules_change_the_payloads_sent() {
+        use std::io::{Read, Write};
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = origin.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for conn in origin.incoming() {
+                let Ok(mut s) = conn else { break };
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                seen2.lock().push(head);
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let template = format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(&template).unwrap();
+        let sources = [intruder::PayloadSource::SimpleList {
+            items: vec!["7".into(), "skip-me".into(), "8".into()],
+        }];
+        let mut specs = intruder::resolve_specs(&parsed, AttackType::Sniper, &sources).unwrap();
+        intruder::apply_processing_rules(
+            &mut specs,
+            &[vec![
+                intruder::ProcessingRule::new(intruder::Processor::SkipIfMatches {
+                    regex: "^skip".into(),
+                }),
+                intruder::ProcessingRule::new(intruder::Processor::AddPrefix("PRE-".into())),
+                intruder::ProcessingRule::new(intruder::Processor::AddSuffix("-SUF".into())),
+            ]],
+        );
+        let settings = AttackSettings {
+            retry: RetryConfig {
+                retries: 0,
+                pause_ms: 0,
+            },
+            ..Default::default()
+        };
+        let run = start(
+            net::Shared::new(),
+            &template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+        )
+        .unwrap();
+        for _ in 0..1500 {
+            if !run.is_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut sent = seen.lock().clone();
+        sent.sort();
+        assert_eq!(
+            sent,
+            [
+                "GET /?t=PRE-7-SUF HTTP/1.1",
+                "GET /?t=PRE-8-SUF HTTP/1.1",
+                "GET /?t=x HTTP/1.1",
+            ]
+        );
+    }
+
+    /// #891: a recursive-grep set's rules run on each probe, before its
+    /// extension processor; no rules leave the processor as it was.
+    #[test]
+    fn recursive_probes_run_their_rules_before_the_extension_processor() {
+        let specs = vec![SetSpec::Recursive {
+            initial: "start".into(),
+            extract_index: 0,
+            stop_on_duplicate: true,
+        }];
+        let rules = vec![vec![
+            intruder::ProcessingRule::new(intruder::Processor::Uppercase),
+            intruder::ProcessingRule::new(intruder::Processor::SkipIfMatches {
+                regex: "TOK".into(),
+            }),
+        ]];
+        let ext: RecursiveProcessor = Arc::new(|p, at| Ok(format!("{p}@{at}")));
+        let both = with_processing_rules(Some(ext.clone()), &specs, &rules).unwrap();
+        assert_eq!(both("tok1", 0).unwrap(), "TOK1@0");
+        let own = with_processing_rules(None, &specs, &rules).unwrap();
+        assert_eq!(own("tok1", 0).unwrap(), "TOK1");
+        assert!(with_processing_rules(None, &specs, &[vec![]]).is_none());
+        let kept = with_processing_rules(Some(ext), &specs, &[]).unwrap();
+        assert_eq!(kept("a", 1).unwrap(), "a@1");
     }
 
     /// Issue #42: the probe pool bounds in-flight requests at

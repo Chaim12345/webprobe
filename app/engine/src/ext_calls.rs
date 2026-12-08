@@ -307,6 +307,14 @@ pub fn apply_extension_processors(
                 source_position: src + 1,
             });
         };
+        // The copy's own processing rules ran first (#891).
+        let source = match &specs[position] {
+            SetSpec::Copy {
+                processed: Some(own),
+                ..
+            } => own,
+            _ => source,
+        };
         let done = ext
             .process_payloads(name, source, bases.get(position).map_or("", String::as_str))
             .map_err(PayloadError::Extension)?;

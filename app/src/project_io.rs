@@ -581,6 +581,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             // grep items after the attack must not relabel these rows.
             run_settings: app.intr.x.run.as_ref().map(|s| s.settings.clone()),
             extension_processors: app.intr.ext_proc.clone(),
+            processing_rules: app.intr.rules.clone(),
             update_host: Some(app.intr.update_host),
         },
         decoder: project::ProjectDecoder {
@@ -1361,6 +1362,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.intr.sources = data.intruder.sources.clone();
     app.intr.x.settings = data.intruder.settings.clone().unwrap_or_default();
     app.intr.ext_proc = data.intruder.extension_processors.clone();
+    app.intr.rules = data.intruder.processing_rules.clone();
     app.intr.update_host = data.intruder.update_host.unwrap_or(true);
     // Issue #508: the saved attack's rows come back as a finished attack,
     // shown in the results window. An attack already running keeps its own.

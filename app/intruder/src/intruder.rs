@@ -2279,7 +2279,7 @@ fn format_date(secs: u64, format: &str) -> String {
 // ---------- payload processing (C-04) ----------
 
 /// One rule in an ordered payload-processing pipeline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Processor {
     AddPrefix(String),
     AddSuffix(String),
@@ -2485,6 +2485,119 @@ pub fn process_set(set: &[String], rules: &[Processor]) -> Vec<String> {
         out.push(value);
     }
     out
+}
+
+/// One rule of a payload set's "Payload processing" list (#891): the rule and
+/// whether it is on (Burp's Enabled checkbox).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProcessingRule {
+    #[serde(default = "rule_on")]
+    pub enabled: bool,
+    pub rule: Processor,
+}
+
+fn rule_on() -> bool {
+    true
+}
+
+impl ProcessingRule {
+    pub fn new(rule: Processor) -> Self {
+        ProcessingRule {
+            enabled: true,
+            rule,
+        }
+    }
+}
+
+/// The rules of a list that are on, in order.
+pub fn enabled_rules(rules: &[ProcessingRule]) -> Vec<Processor> {
+    rules
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| r.rule.clone())
+        .collect()
+}
+
+impl Processor {
+    /// The rule as Burp's processing table shows it ("Add prefix: x").
+    pub fn label(&self) -> String {
+        match self {
+            Processor::AddPrefix(p) => format!("Add prefix: {p}"),
+            Processor::AddSuffix(s) => format!("Add suffix: {s}"),
+            Processor::MatchReplace { regex, replacement } => {
+                format!("Match/replace: {regex} -> {replacement}")
+            }
+            Processor::Substring { start, end } => format!("Substring: {start}, {end}"),
+            Processor::Reverse => "Reverse".into(),
+            Processor::Lowercase => "Modify case: lower".into(),
+            Processor::Uppercase => "Modify case: upper".into(),
+            Processor::Base64Encode => "Encode: Base64-encode".into(),
+            Processor::Base64Decode => "Decode: Base64-decode".into(),
+            Processor::UrlEncodeAll => "Encode: URL-encode all characters".into(),
+            Processor::UrlEncodeKey => "Encode: URL-encode key characters".into(),
+            Processor::HtmlEncode => "Encode: HTML-encode key characters".into(),
+            Processor::HexEncode => "Encode: ASCII hex".into(),
+            Processor::Md5 => "Hash: MD5".into(),
+            Processor::Sha1 => "Hash: SHA1".into(),
+            Processor::Sha256 => "Hash: SHA-256".into(),
+            Processor::SkipIfMatches { regex } => format!("Skip if matches regex: {regex}"),
+            Processor::MakeUnique { max } if *max == 0 => "Make unique".into(),
+            Processor::MakeUnique { max } => format!("Make unique (at most {max})"),
+        }
+    }
+}
+
+/// Run each payload set through its own enabled processing rules (#891),
+/// before the attack starts: `rules[i]` is set i's list. Lists (and the
+/// per-position lists of a base-value generator) go through the whole
+/// pipeline, so skip rules drop payloads and Make unique dedupes. A
+/// copy-other set gets its own processed form of each entry of its source
+/// (as placed, after the source's own rules), one for one: skip and Make
+/// unique do not apply to it, since the copy has to stay in step with its
+/// source. Recursive-grep payloads are made while the attack runs; see
+/// [`process`] per probe.
+pub fn apply_processing_rules(specs: &mut [SetSpec], rules: &[Vec<ProcessingRule>]) {
+    let on: Vec<Vec<Processor>> = rules.iter().map(|r| enabled_rules(r)).collect();
+    for (spec, rules) in specs.iter_mut().zip(&on) {
+        if rules.is_empty() {
+            continue;
+        }
+        match spec {
+            SetSpec::List(list) => *list = process_set(list, rules),
+            SetSpec::PerPosition(lists) => {
+                for list in lists.iter_mut() {
+                    *list = process_set(list, rules);
+                }
+            }
+            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
+        }
+    }
+    for position in 0..specs.len() {
+        let Some(rules) = on.get(position).filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        let SetSpec::Copy { src, .. } = &specs[position] else {
+            continue;
+        };
+        let SetSpec::List(source) = &specs[*src] else {
+            continue;
+        };
+        let done: Vec<String> = source.iter().map(|p| one_for_one(p, rules)).collect();
+        if let SetSpec::Copy { processed, .. } = &mut specs[position] {
+            *processed = Some(done);
+        }
+    }
+}
+
+/// `rules` over one payload that has to stay one payload (a copy, or a
+/// recursive-grep probe): a skip rule that matches leaves it unchanged.
+pub fn one_for_one(payload: &str, rules: &[Processor]) -> String {
+    let kept: Vec<Processor> = rules
+        .iter()
+        .filter(|r| !matches!(r, Processor::SkipIfMatches { .. }))
+        .cloned()
+        .collect();
+    process(payload, &kept).unwrap_or_else(|| payload.to_string())
 }
 
 /// Burp's Hash rule hashes one byte per Java `char`, the low byte of each
@@ -3264,6 +3377,67 @@ mod tests {
     #[test]
     fn process_set_without_make_unique_keeps_duplicates() {
         assert_eq!(process_set(&set(&["a", "a", "b"]), &[]), ["a", "a", "b"]);
+    }
+
+    /// #891: each set runs its own enabled rules, in order; a copy gets its
+    /// own processed form of each source entry, one for one.
+    #[test]
+    fn processing_rules_apply_per_set_and_skip_disabled_ones() {
+        let mut specs = vec![
+            SetSpec::List(set(&["7", "8", "x9"])),
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+            SetSpec::PerPosition(vec![set(&["a"]), set(&["b"])]),
+        ];
+        let off = ProcessingRule {
+            enabled: false,
+            rule: Processor::Reverse,
+        };
+        let rules = vec![
+            vec![
+                ProcessingRule::new(Processor::SkipIfMatches { regex: "^x".into() }),
+                ProcessingRule::new(Processor::AddPrefix("PRE-".into())),
+                off.clone(),
+                ProcessingRule::new(Processor::AddSuffix("-SUF".into())),
+            ],
+            vec![
+                ProcessingRule::new(Processor::SkipIfMatches { regex: "7".into() }),
+                ProcessingRule::new(Processor::Uppercase),
+            ],
+            vec![ProcessingRule::new(Processor::Base64Encode)],
+        ];
+        apply_processing_rules(&mut specs, &rules);
+        assert_eq!(specs[0], SetSpec::List(set(&["PRE-7-SUF", "PRE-8-SUF"])));
+        assert_eq!(
+            specs[1],
+            SetSpec::Copy {
+                src: 0,
+                processed: Some(set(&["PRE-7-SUF", "PRE-8-SUF"])),
+            },
+            "the copy keeps one value per source entry; its skip rule does not drop"
+        );
+        assert_eq!(
+            specs[2],
+            SetSpec::PerPosition(vec![set(&["YQ=="]), set(&["Yg=="])])
+        );
+        // No rules (or none on): nothing changes, a copy stays unprocessed.
+        let mut plain = vec![
+            SetSpec::List(set(&["a"])),
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+        ];
+        apply_processing_rules(&mut plain, &[vec![], vec![off]]);
+        assert_eq!(
+            plain[1],
+            SetSpec::Copy {
+                src: 0,
+                processed: None
+            }
+        );
     }
 
     #[test]

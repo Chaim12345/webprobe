@@ -1250,6 +1250,9 @@ pub struct ProjectIntruder {
     /// Extension payload processors applied, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extension_processors: Vec<String>,
+    /// Each payload set's Payload processing rules, in order (#891).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processing_rules: Vec<Vec<webprobe_intruder::intruder::ProcessingRule>>,
     /// "Update Host header to match target". None in older files (on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_host: Option<bool>,
@@ -1269,6 +1272,7 @@ impl Default for ProjectIntruder {
             settings: None,
             run_settings: None,
             extension_processors: Vec::new(),
+            processing_rules: Vec::new(),
             update_host: None,
         }
     }
