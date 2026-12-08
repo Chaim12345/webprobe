@@ -347,7 +347,8 @@ fn parent_loss_watchdog_stops_an_orphaned_looping_jvm() {
             "surrogate parent exited before running Java"
         );
         assert!(
-            start.elapsed() < Duration::from_secs(25),
+            // The surrogate compiles under LIMIT first, then starts the JVM.
+            start.elapsed() < LIMIT + Duration::from_secs(25),
             "JVM marker was not written"
         );
         std::thread::sleep(Duration::from_millis(20));
