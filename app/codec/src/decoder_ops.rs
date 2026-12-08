@@ -177,30 +177,62 @@ fn ascii_hex_encode(input: &str) -> String {
     out
 }
 
-/// Parse `\xNN` escapes; whitespace between them is ignored, anything else errors.
+/// Parse hex bytes written either as bare pairs ("68656c6c6f") or as `\xNN`
+/// escapes; whitespace between items is ignored. The two forms do not mix.
 /// Decoded bytes are shown lossily because a String cannot hold them.
 fn ascii_hex_decode(input: &str) -> Result<String, String> {
     let bytes = input.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len() / 4);
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len() / 2);
+    // False: bare pairs. True: \xNN escapes. Set by the first item.
+    let mut escapes: Option<bool> = None;
+    // In bare mode, the high nibble of an unfinished pair and its offset.
+    let mut pending: Option<(u32, usize)> = None;
+    let hex = |at: usize| {
+        (bytes[at] as char)
+            .to_digit(16)
+            .ok_or_else(|| format!("not a hex digit at byte {at}"))
+    };
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i].is_ascii_whitespace() {
             i += 1;
             continue;
         }
-        if bytes[i] != b'\\' || i + 3 >= bytes.len() || !matches!(bytes[i + 1], b'x' | b'X') {
-            return Err(format!("expected \\xNN at byte {i}"));
+        if bytes[i] == b'\\' && matches!(bytes.get(i + 1), Some(b'x') | Some(b'X')) {
+            if escapes == Some(false) {
+                return Err(format!(
+                    "mixed bare hex pairs and \\xNN escapes at byte {i}"
+                ));
+            }
+            escapes = Some(true);
+            if i + 3 >= bytes.len() {
+                return Err(format!("truncated \\xNN escape at byte {i}"));
+            }
+            out.push((hex(i + 2)? * 16 + hex(i + 3)?) as u8);
+            i += 4;
+            continue;
         }
-        let hex = |at: usize| {
-            (bytes[at] as char)
-                .to_digit(16)
-                .ok_or_else(|| format!("not a hex digit at byte {at}"))
-        };
-        out.push((hex(i + 2)? * 16 + hex(i + 3)?) as u8);
-        i += 4;
+        if escapes == Some(true) {
+            return Err(format!(
+                "mixed bare hex pairs and \\xNN escapes at byte {i}"
+            ));
+        }
+        escapes = Some(false);
+        let digit = hex(i)?;
+        if let Some((high, _)) = pending.take() {
+            out.push((high * 16 + digit) as u8);
+        } else {
+            pending = Some((digit, i));
+        }
+        i += 1;
+    }
+    if let Some((_, at)) = pending {
+        return Err(format!(
+            "odd number of hex digits, unpaired digit at byte {at}"
+        ));
     }
     if out.is_empty() {
-        return Err("no \\xNN escapes found".into());
+        return Err("no hex bytes found".into());
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
@@ -767,7 +799,10 @@ mod tests {
         assert_eq!(apply(Op::AsciiHexDecode, "68656c6c6f").unwrap(), "hello");
         assert_eq!(apply(Op::AsciiHexDecode, "776f726c64").unwrap(), "world");
         let err = apply(Op::AsciiHexDecode, "414").unwrap_err();
-        assert!(err.contains("byte 2"), "odd length reports the offset: {err}");
+        assert!(
+            err.contains("byte 2"),
+            "odd length reports the offset: {err}"
+        );
         let err = apply(Op::AsciiHexDecode, "41zz").unwrap_err();
         assert!(err.contains("byte 2"), "non-hex reports the offset: {err}");
         let err = apply(Op::AsciiHexDecode, "41\\x42").unwrap_err();
