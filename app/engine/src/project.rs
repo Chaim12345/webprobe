@@ -480,7 +480,7 @@ fn strip_private_keys_impl(pem: &str) -> String {
 }
 
 /// Largest key or certificate file read when a project opens.
-pub const SAVED_PEM_MAX: u64 = 1 << 20;
+pub const SAVED_PEM_MAX: u64 = webprobe_support::tls::PEM_FILE_MAX;
 
 /// The text of a key or certificate file a project names (#698 d, e). The
 /// path comes from the project file, which may be someone else's, so:
@@ -489,22 +489,7 @@ pub const SAVED_PEM_MAX: u64 = 1 << 20;
 /// device could block the open for ever), and at most [`SAVED_PEM_MAX`]
 /// bytes. Anything else reads as no file, and the rule has no key.
 fn read_saved_pem(path: &str) -> Option<String> {
-    use std::io::Read;
-    let path = std::path::Path::new(path);
-    if !path.is_absolute() {
-        return None;
-    }
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > SAVED_PEM_MAX {
-        return None;
-    }
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(SAVED_PEM_MAX + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    (text.len() as u64 <= SAVED_PEM_MAX).then_some(text)
+    webprobe_support::tls::read_pem_file(path, SAVED_PEM_MAX)
 }
 
 /// Turn a project's client certificates into rules. A saved key is used as
@@ -605,20 +590,66 @@ pub fn notes_for_client_cert_load(load: &ClientCertLoad) -> Vec<String> {
     if !load.key_missing.is_empty() {
         notes.push(format!(
             "No private key for the client certificate of {}: add it again (Settings > Network).",
-            load.key_missing.join(", ")
+            // #886 item 8: project-controlled text, so no line breaks or
+            // control characters reach the log and the toast.
+            load.key_missing
+                .iter()
+                .map(|h| h.escape_debug().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     for (host, reference) in &load.keychain_missing {
+        let (host, reference) = (host.escape_debug(), reference.escape_debug());
         notes.push(format!(
             "No keychain entry {reference} for the client certificate of {host}: store the key again or add it from a file (Settings > Network)."
         ));
     }
     for (host, reference) in &load.keychain_invalid {
+        let (host, reference) = (host.escape_debug(), reference.escape_debug());
         notes.push(format!(
             "The key in keychain entry {reference} does not match the client certificate of {host}: add the certificate and its key again (Settings > Network)."
         ));
     }
     notes
+}
+
+/// #886 item 6: the notes for the rules in effect. A config-file or
+/// command-line rule that replaced a project entry leaves no note about that
+/// entry's key: only a host that still has a rule without a key is named.
+pub fn notes_for_effective_client_certs(
+    load: &ClientCertLoad,
+    effective: &[crate::net::ClientCertRule],
+) -> Vec<String> {
+    let still_keyless = |host: &str| {
+        effective
+            .iter()
+            // Host patterns compare case-insensitively, and a key carried
+            // in the certificate PEM counts (#1107 review).
+            .any(|r| r.host_pattern.eq_ignore_ascii_case(host) && r.keyless())
+    };
+    notes_for_client_cert_load(&ClientCertLoad {
+        rules: Vec::new(),
+        legacy_embedded: load.legacy_embedded,
+        key_missing: load
+            .key_missing
+            .iter()
+            .filter(|h| still_keyless(h))
+            .cloned()
+            .collect(),
+        keychain_missing: load
+            .keychain_missing
+            .iter()
+            .filter(|(h, _)| still_keyless(h))
+            .cloned()
+            .collect(),
+        keychain_invalid: load
+            .keychain_invalid
+            .iter()
+            .filter(|(h, _)| still_keyless(h))
+            .cloned()
+            .collect(),
+    })
 }
 
 /// The lines to tell the user after opening `data`; empty when there is
