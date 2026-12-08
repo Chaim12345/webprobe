@@ -496,12 +496,22 @@ public class RequestEngineExtension implements BurpExtension {
             rejected = true;
         }
         check(rejected, "second sendAll while a run is active is rejected");
+        // Cancel does not free the engine while a send is on the wire; the
+        // error text says so (#867 review).
+        t1.lifetime().cancel();
+        String busyMsg = "";
+        try {
+            jt.sendAll();
+        } catch (IllegalStateException e) {
+            busyMsg = String.valueOf(e.getMessage());
+        }
+        check(busyMsg.contains("stays busy"), "after cancel the engine is still busy while a send is on the wire: " + busyMsg);
         release("jt0");
         t1.lifetime().awaitCompletion();
         RequestExecutionResult t2res = jt.sendAll().lifetime().awaitCompletion();
         check(count(t2res, RequestStatus.RESPONDED) == 1, "singlej: the queued request runs after the first run ends");
 
-        // 21. Two racing sendAll calls on one engine: exactly one wins
+        // 22. Two racing sendAll calls on one engine: exactly one wins
         //     (#713 t review). The gate keeps the first run active until
         //     both racers returned, so the loser's rejection is forced.
         RequestExecutionEngine jr = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
