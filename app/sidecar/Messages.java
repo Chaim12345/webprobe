@@ -273,6 +273,27 @@ final class Messages {
 
     /** An HttpRequest (or a subtype: InterceptedRequest,
      *  HttpRequestToBeSent) over `raw`; `extra` adds the subtype's methods. */
+    /** HttpRequest.withDefaultHeaders: Burp adds, in this order, every header
+     *  of its browser-like default set and then "Connection: close" (burp.Zbvg
+     *  .withDefaultHeaders over burp.Zijx.Zo(), values read from the running
+     *  build 51467 with re/tools/RuntimeStatics). A header the request already
+     *  has is not replaced: each one is added after the existing headers. */
+    static final String[][] DEFAULT_HEADERS = {
+        { "Cache-Control", "max-age=0" },
+        { "Sec-Ch-Ua", "\"Google Chrome\";v=\"150\", \"Not=A?Brand\";v=\"8\", \"Chromium\";v=\"150\"" },
+        { "Sec-Ch-Ua-Mobile", "?0" },
+        { "Sec-Ch-Ua-Platform", "\"Linux\"" },
+        { "Accept-Language", "en-US;q=0.9,en;q=0.8" },
+        { "User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36" },
+        { "Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7" },
+        { "Sec-Fetch-Site", "none" },
+        { "Sec-Fetch-Mode", "navigate" },
+        { "Sec-Fetch-User", "?1" },
+        { "Sec-Fetch-Dest", "document" },
+        { "Accept-Encoding", "gzip, deflate, br" },
+        { "Connection", "close" },
+    };
+
     static Object request(byte[] raw, Svc svc, Api.Obj extra, Class<?> iface) {
         Raw r = Raw.parse(raw);
         Api.Obj o = Api.obj();
@@ -315,6 +336,7 @@ final class Messages {
          .on("withMethod", a -> withFirst(r, svc, a[0] + " " + target + " " + version(r)))
          .on("withHeader", a -> editReq(r, svc, x -> { String[] h = headerArgs(a); x.set(h[0], h[1], true); }))
          .on("withAddedHeader", a -> editReq(r, svc, x -> x.headers.add(headerArgs(a))))
+         .on("withDefaultHeaders", a -> editReq(r, svc, x -> { for (String[] h : DEFAULT_HEADERS) x.headers.add(new String[] { h[0], h[1] }); }))
          .on("withAddedHeaders", a -> editReq(r, svc, x -> { for (Object h : many(a)) x.headers.add(headerArgs(new Object[] { h })); }))
          .on("withUpdatedHeader", a -> editReq(r, svc, x -> { String[] h = headerArgs(a); x.set(h[0], h[1], false); }))
          .on("withUpdatedHeaders", a -> editReq(r, svc, x -> { for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); x.set(p[0], p[1], false); } }))

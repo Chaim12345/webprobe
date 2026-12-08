@@ -164,8 +164,10 @@ dual-entry and legacy-only extensions get `registerExtenderCallbacks` first,
 with real helpers, then `initialize`, matching real Burp 2026.3.3
 (`docs/specs/legacy-shim-probe.md`). Hackvertor now loads (its legacy
 `registerIntruderPayloadProcessor` and `addSuiteTab` are logged as
-unsupported and do not stop it, #656). InQL gets past the legacy entry and
-then stops on `HttpRequest.withDefaultHeaders` (#657); it is not working. The
+unsupported and do not stop it, #656). InQL got past the legacy entry and
+stopped on `HttpRequest.withDefaultHeaders`; that call is now implemented (#657,
+the build 51467 default set, unit-tested) and InQL has not been re-measured
+since, so it is not claimed to work. The
 shim does not change what the bridge reports as its Burp version; that claim
 belongs to #637. Legacy scan checks (slice 2, #625) now run in real passive and active
 scans, with insertion points; legacy proxy listeners are still logged as "not
