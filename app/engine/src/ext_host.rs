@@ -958,14 +958,10 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
     let sev = v["severity"].as_str().unwrap_or("INFORMATION");
     // Extension text is HTML from outside: only plain formatting reaches the
     // finding (#959).
-    let mut detail =
-        webprobe_support::util::sanitize_issue_html(v["detail"].as_str().unwrap_or_default());
-    if let Some(r) = v["remediation"].as_str().filter(|r| !r.is_empty()) {
-        detail.push_str(&format!(
-            "<p><b>Remediation:</b> {}</p>",
-            webprobe_support::util::sanitize_issue_html(r)
-        ));
-    }
+    let mut detail = webprobe_support::issues::untrusted_detail(
+        v["detail"].as_str().unwrap_or_default(),
+        v["remediation"].as_str().unwrap_or_default(),
+    );
     // S-03: an active Bambda check runs as an extension; what it raises is
     // a Bambda issue, with the script's issue name leading the detail.
     let bambda = extension.starts_with(webprobe_support::issues::BAMBDA_CHECK_EXTENSION_PREFIX);
