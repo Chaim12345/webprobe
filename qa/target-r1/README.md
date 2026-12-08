@@ -1,6 +1,6 @@
 # Target — site map, scope surface and issues parity (part of #605)
 
-Evidence slice for the Target tab, next in tab order after
+Evidence slice for the Target tab, next in series order after
 Proxy match-and-replace (#943). Both tools are driven live on
 the same recorded traffic against the local echo host
 `127.0.0.1:18765` (paths `/mr-probe?case=…`, `/org-probe`,

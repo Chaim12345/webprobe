@@ -1,6 +1,6 @@
 # Dashboard — tasks rail, summary and configuration surfaces (part of #605)
 
-Evidence slice for the Dashboard tab, last in tab order.
+Evidence slice for the Dashboard tab, last in the evidence series.
 Scanner execution itself is excluded from the parity goal;
 this slice evidences the Dashboard shell: the Tasks rail,
 task Summary/Audit items/Issues sub-tabs, and the New scan /
@@ -15,7 +15,7 @@ beyond observed UI text.
 
 | # | Input | Where |
 |---|---|---|
-| A | Scan type `Crawl` selected; URL typed literally `http://127.0.0.1:18765/` (Burp step 2; WebProbe field left at its prefilled `https://example.com/` — typing did not take in this pass, noted in the audit) | New scan dialogs, both tools |
+| A | Scan type `Crawl` selected; the attempted URL `http://127.0.0.1:18765/` did not take in either tool (Burp's step-2 field is empty in `shots/03`; WebProbe kept its prefilled `https://example.com/`) | New scan dialogs, both tools |
 | B | Task `2. Live audit from Proxy (all traffic)` selected in both rails | Both tools |
 
 ## Burp observations
@@ -94,9 +94,9 @@ entries.
 - #1030 — Issues sub-tab surface differs (owner decision).
 - #1031 — Audit items surface differs (owner decision).
 
-Global task counters/log sharing (#578) and the missing
-Live crawl view (UI-DB-03 in the scorecard) are referenced,
-not refiled.
+Global task counters/log sharing (#578) is referenced, not
+refiled. The Live crawl view (UI-DB-03 in the scorecard)
+exists but was not covered by this evidence slice.
 
 ## Evidence index
 
