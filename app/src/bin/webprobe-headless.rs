@@ -462,7 +462,14 @@ fn save_project(
     // AR-02: everything the engine holds, not only history and issues. An
     // opened project keeps the rest of what it had (settings, Repeater tabs).
     let data = project::capture_engine_over(shared, opened.unwrap_or_default());
-    project::save(std::path::Path::new(path), &data).map_err(String::from)
+    project::save(std::path::Path::new(path), &data).map_err(String::from)?;
+    // #886 item 4: the desktop's warning for a file that holds keys.
+    if project::snapshot_holds_client_keys(&data) {
+        eprintln!(
+            "{path} holds client certificate private keys as cleartext. Do not share it or attach it to a report."
+        );
+    }
+    Ok(())
 }
 
 /// `--client-cert HOST=CERT.pem[,KEY.pem]` or `HOST=FILE.p12[,PASSWORD]`
@@ -487,6 +494,23 @@ fn take_client_certs(args: &mut Vec<String>) -> Vec<net::ClientCertRule> {
 fn add_client_certs(shared: &net::Shared, rules: Vec<net::ClientCertRule>) {
     if !rules.is_empty() {
         shared.egress.client_certs.lock().splice(0..0, rules);
+    }
+}
+
+/// --config-file's certificates go in front of the project's, merged the
+/// way the desktop merges them: a project entry with the same host and
+/// certificate is dropped, and each drop is printed (#698 l, #886 item 4).
+fn add_config_certs(shared: &net::Shared, config: Vec<net::ClientCertRule>) {
+    if config.is_empty() {
+        return;
+    }
+    let (merged, notes) = {
+        let certs = shared.egress.client_certs.lock();
+        net::ClientCertRule::merge_config_rules(&config, &certs)
+    };
+    *shared.egress.client_certs.lock() = merged;
+    for note in notes {
+        eprintln!("{note}");
     }
 }
 
@@ -739,7 +763,7 @@ fn proxy(mut args: Vec<String>) {
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
-    add_client_certs(&shared, config_certs);
+    add_config_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -1082,7 +1106,7 @@ fn scan_urls(mut args: Vec<String>) {
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
-    add_client_certs(&shared, config_certs);
+    add_config_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -1352,6 +1376,15 @@ fn decode_cmd(mut args: Vec<String>) {
 fn main() {
     webprobe_core::diagnostics::init_stderr();
     webprobe_core::register_runtime();
+    // #1026 (1): built with the `keychain` feature, a headless run uses the
+    // same OS key store as the desktop, so a project's key references
+    // resolve here too. A default build keeps the in-memory store: a
+    // reference reads as missing and says so, and no key is ever written
+    // into the project in its place.
+    #[cfg(feature = "keychain")]
+    webprobe_core::keystore::set_key_store(std::sync::Arc::new(
+        webprobe_core::keystore::OsKeyStore,
+    ));
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         usage();
@@ -1389,6 +1422,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     /// #985: Decoder operations from the command line, chained left to right.
+    #[test]
+    fn config_file_certificates_replace_the_matching_project_entry() {
+        // #886 item 4: a --config-file certificate drops the project entry
+        // with the same host (any case) and certificate, as the desktop does.
+        let shared = net::Shared::in_memory();
+        let rule = |host: &str, cert: &str| net::ClientCertRule {
+            host_pattern: host.into(),
+            cert_pem: cert.into(),
+            ..Default::default()
+        };
+        shared
+            .egress
+            .client_certs
+            .lock()
+            .extend([rule("h.test", "CERT"), rule("other.test", "CERT2")]);
+        add_config_certs(&shared, vec![rule("H.test", "CERT")]);
+        let rules = shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].host_pattern, "H.test");
+        assert_eq!(rules[1].host_pattern, "other.test");
+    }
+
     #[test]
     fn decode_runs_the_named_operations_in_order() {
         assert_eq!(run_decode("hex-encode", "255"), Ok("ff".into()));

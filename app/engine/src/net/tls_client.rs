@@ -217,7 +217,10 @@ impl ClientCertRule {
         project: &[ClientCertRule],
     ) -> (Vec<ClientCertRule>, Vec<String>) {
         let same = |have: &ClientCertRule, want: &ClientCertRule| {
-            have.host_pattern == want.host_pattern && have.cert_pem == want.cert_pem
+            // Host patterns match case-insensitively, as rule matching
+            // does (#886 item 2).
+            have.host_pattern.eq_ignore_ascii_case(&want.host_pattern)
+                && have.cert_pem == want.cert_pem
         };
         let mut merged = config.to_vec();
         let mut notes = Vec::new();
@@ -569,6 +572,11 @@ mod tests {
         assert!(!notes[0].contains("CONFIGKEY"), "{notes:?}");
         assert!(!notes[0].contains("key.pem"), "{notes:?}");
         assert!(!notes[0].contains("KEEPKEY"), "{notes:?}");
+        // #886 item 2: host patterns compare case-insensitively.
+        let shouting = vec![rule("H.TEST", "CERT", "K", "/p/cert.pem", "/p/key.pem")];
+        let (merged, notes) = ClientCertRule::merge_config_rules(&config, &shouting);
+        assert_eq!(merged.len(), 1, "the project copy is dropped");
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     struct TempDir(std::path::PathBuf);

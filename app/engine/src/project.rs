@@ -111,9 +111,48 @@ use webprobe_upstream::upstream::UpstreamConfig;
 /// First token of the header line that identifies a WebProbe project file.
 pub const PROJECT_MAGIC: &str = "WEBPROBE PROJECT";
 
-/// Current project-file format version. `load` accepts older versions and
-/// rejects anything newer.
-pub const PROJECT_VERSION: u32 = 2;
+/// Newest project-file format version this build reads and writes. `load`
+/// accepts older versions and rejects anything newer.
+///
+/// Version 3 is written only for a project that names a client-certificate
+/// key by keychain reference (#1026): a build from before references would
+/// open it, drop the references without a word and save the project
+/// without them, so it must refuse the file instead. Every other project is
+/// written as [`PROJECT_VERSION_PLAIN`], which those builds still open.
+pub const PROJECT_VERSION: u32 = 3;
+
+/// The version written for a project with no keychain reference.
+pub const PROJECT_VERSION_PLAIN: u32 = 2;
+
+/// The format version `data` is written with: [`PROJECT_VERSION`] when a
+/// client certificate names its key by keychain reference, else
+/// [`PROJECT_VERSION_PLAIN`] (#1026).
+pub fn written_version(data: &ProjectData) -> u32 {
+    if data
+        .proxy
+        .client_certificates
+        .iter()
+        .any(|c| !c.key_keychain.is_empty())
+    {
+        PROJECT_VERSION
+    } else {
+        PROJECT_VERSION_PLAIN
+    }
+}
+
+/// `data` as it is written: its format version, and a floor no lower than
+/// this build's, so a project opened from an older file and saved again
+/// (the headless run does that) still warns an older reader (#886 item 3).
+fn normalized_for_write(data: &ProjectData) -> Option<ProjectData> {
+    let version = written_version(data);
+    let floor = data.version_floor.max(PROJECT_VERSION_FLOOR);
+    (data.version != version || data.version_floor != floor).then(|| {
+        let mut normalized = data.clone();
+        normalized.version = version;
+        normalized.version_floor = floor;
+        normalized
+    })
+}
 
 /// Oldest format version `load` still understands. Version 1 files were bare
 /// JSON without a header.
@@ -1996,18 +2035,18 @@ impl Default for ProjectData {
 }
 
 /// The header line written before the JSON body.
-fn header_line() -> String {
-    format!("{PROJECT_MAGIC} {PROJECT_VERSION}\n")
+fn header_line(version: u32) -> String {
+    format!("{PROJECT_MAGIC} {version}\n")
 }
 
 /// The full document bytes: header, JSON, trailing newline.
 fn document_bytes(data: &ProjectData) -> Result<Vec<u8>, ProjectError> {
-    let mut normalized = data.clone();
-    normalized.version = PROJECT_VERSION;
-    let json = serde_json::to_vec_pretty(&normalized)
+    let normalized = normalized_for_write(data);
+    let normalized = normalized.as_ref().unwrap_or(data);
+    let json = serde_json::to_vec_pretty(normalized)
         .map_err(|source| ProjectError::Serialize { source })?;
 
-    let mut bytes = header_line().into_bytes();
+    let mut bytes = header_line(normalized.version).into_bytes();
     bytes.extend_from_slice(&json);
     bytes.push(b'\n');
     Ok(bytes)
@@ -2347,15 +2386,11 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
     // are written from their handles one history item at a time).
     let written = (|| -> std::io::Result<()> {
         let mut w = std::io::BufWriter::with_capacity(1 << 20, &file);
-        w.write_all(header_line().as_bytes())?;
-        if data.version == PROJECT_VERSION {
-            serde_json::to_writer_pretty(&mut w, data)
-        } else {
-            let mut normalized = data.clone();
-            normalized.version = PROJECT_VERSION;
-            serde_json::to_writer_pretty(&mut w, &normalized)
-        }
-        .map_err(|err| std::io::Error::other(format!("cannot serialize project: {err}")))?;
+        let normalized = normalized_for_write(data);
+        let normalized = normalized.as_ref().unwrap_or(data);
+        w.write_all(header_line(normalized.version).as_bytes())?;
+        serde_json::to_writer_pretty(&mut w, normalized)
+            .map_err(|err| std::io::Error::other(format!("cannot serialize project: {err}")))?;
         w.write_all(b"\n")?;
         w.flush()?;
         drop(w);
@@ -4052,8 +4087,79 @@ mod tests {
 
         let text = std::fs::read_to_string(&path).unwrap();
         let first = text.lines().next().unwrap();
-        assert_eq!(first, format!("{PROJECT_MAGIC} {PROJECT_VERSION}"));
+        assert_eq!(first, format!("{PROJECT_MAGIC} {PROJECT_VERSION_PLAIN}"));
         assert!(text.trim_start_matches(first).trim_start().starts_with('{'));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// #1026 (2): a project that names a key by keychain reference is
+    /// written as format 3, which builds from before references refuse to
+    /// open (they read up to 2); every other project stays format 2. Both
+    /// load here, and the reference survives.
+    #[test]
+    fn a_project_with_a_key_reference_needs_the_newer_format() {
+        let path = temporary_project("keychain-version");
+        let mut data = sample();
+        save(&path, &data).unwrap();
+        let header = |path: &Path| {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(header(&path), format!("{PROJECT_MAGIC} 2"));
+        data.proxy
+            .client_certificates
+            .push(ProjectClientCertificate {
+                host: "kc.test".into(),
+                key_keychain: "keychain:client-cert-key/kc.test/ab/cd".into(),
+                ..Default::default()
+            });
+        save(&path, &data).unwrap();
+        assert_eq!(header(&path), format!("{PROJECT_MAGIC} 3"));
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            body.contains("\"version\": 3"),
+            "the body agrees with the header"
+        );
+        let loaded = load(&path).unwrap();
+        assert_eq!(
+            loaded
+                .proxy
+                .client_certificates
+                .last()
+                .unwrap()
+                .key_keychain,
+            "keychain:client-cert-key/kc.test/ab/cd"
+        );
+        // An older build's check: it reads up to format 2.
+        const { assert!(PROJECT_VERSION > PROJECT_VERSION_PLAIN) };
+        assert!(matches!(
+            check_supported(PROJECT_VERSION + 1, "x"),
+            Err(ProjectError::NewerThanSupported { .. })
+        ));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// #886 item 3: a project opened from a file with no floor (an older
+    /// build's) and saved again carries this build's floor, so an older
+    /// reader still warns before dropping fields.
+    #[test]
+    fn a_resaved_project_carries_this_builds_floor() {
+        let path = temporary_project("floor-resave");
+        let mut data = sample();
+        data.version_floor = 0;
+        save(&path, &data).unwrap();
+        assert_eq!(load(&path).unwrap().version_floor, PROJECT_VERSION_FLOOR);
+        let bytes = document_bytes(&data).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(
+            text.contains(&format!("\"version_floor\": {PROJECT_VERSION_FLOOR}")),
+            "{}",
+            &text[..200.min(text.len())]
+        );
         let _ = std::fs::remove_file(&path);
     }
 
