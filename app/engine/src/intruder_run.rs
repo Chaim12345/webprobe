@@ -994,6 +994,12 @@ impl RunState {
             (true, _, _) if self.stop.load(Ordering::SeqCst) => {
                 format!("Stopping: {done} requests completed; waiting for in-flight work")
             }
+            // The dispatcher ended on a processor failure, but a call that
+            // timed out has not returned yet (#1121 review).
+            (true, _, _) if self.error.lock().is_some() => format!(
+                "Stopping: payload processor failed: {}; waiting for the call to return",
+                self.error.lock().clone().unwrap_or_default()
+            ),
             (true, true, _) => format!(
                 "Paused: {done} of {}",
                 total.map(|t| t.to_string()).unwrap_or_else(|| "?".into())
@@ -1684,7 +1690,13 @@ impl Dispatch<'_> {
         // it are shared, so the copy is a few fields (#708 item 6).
         let mut probe = walk.lock().clone();
         let (template, process) = (template.clone(), process.clone());
+        // Counted until the call returns, not until the wait gives up: a
+        // timed-out call still holds a blocking-pool thread, and the run
+        // stays claimed (is_running) until it is back, so no new attack
+        // can pile more stuck calls on the pool (#1121 review).
+        let busy = BlockingProbe::new(self.state.clone());
         let job = tokio::task::spawn_blocking(move || {
+            let _busy = busy;
             let made = probe.next_attack_with(&template, &mut |p, at| process(p, at));
             (probe, made)
         });
@@ -1704,7 +1716,8 @@ impl Dispatch<'_> {
             Err(_) => Err(intruder::PayloadProcessError(format!(
                 "the payload processor did not answer within {}",
                 if timeout >= Duration::from_secs(1) {
-                    format!("{} s", timeout.as_secs())
+                    // 1.5 s stays 1.5 s; 2 s prints as 2 s.
+                    format!("{} s", timeout.as_secs_f64())
                 } else {
                     format!("{} ms", timeout.as_millis())
                 }
@@ -2854,7 +2867,10 @@ mod tests {
     /// #708 item 5: through the runner, a processor that does not answer in
     /// time ends the attack with that reason; the late call, which cannot be
     /// cancelled, finishes on its own and changes nothing: no further call,
-    /// no further row.
+    /// no further row. Until it returns, the run stays claimed (#1121
+    /// review). The processor waits for the test's go-ahead instead of a
+    /// fixed sleep, so a slow machine cannot let it answer before the
+    /// timeout is seen.
     #[test]
     fn a_recursive_processor_that_times_out_ends_the_attack_and_its_late_answer_is_dropped() {
         let port = {
@@ -2878,11 +2894,13 @@ mod tests {
         settings.grep_extract.items = vec![Default::default()];
         let calls = Arc::new(AtomicUsize::new(0));
         let finished = Arc::new(AtomicBool::new(false));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
         let processor: RecursiveProcessor = {
             let (calls, finished) = (calls.clone(), finished.clone());
             Arc::new(move |p, _| {
                 calls.fetch_add(1, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(1200));
+                let _ = wait.lock().recv_timeout(Duration::from_secs(30));
                 finished.store(true, Ordering::SeqCst);
                 Ok(format!("late-{p}"))
             })
@@ -2897,29 +2915,100 @@ mod tests {
             (Some(processor), Duration::from_millis(150)),
         )
         .unwrap();
-        let until = Instant::now() + Duration::from_secs(5);
-        while run.is_running() {
-            assert!(Instant::now() < until, "the attack ended");
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.running.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the dispatcher ended on the timeout"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(
-            !finished.load(Ordering::SeqCst),
-            "the attack ended on the timeout, not on the answer"
+        assert!(!finished.load(Ordering::SeqCst), "the call is still parked");
+        assert_eq!(
+            run.error.lock().as_deref(),
+            Some("the payload processor did not answer within 150 ms")
         );
+        assert!(
+            run.is_running(),
+            "the parked call still holds its blocking thread, so the run is claimed"
+        );
+        assert_eq!(
+            run.status_text(),
+            "Stopping: payload processor failed: the payload processor did not answer within 150 ms; waiting for the call to return"
+        );
+        // Let the late call finish; nothing follows from it.
+        go.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the late call returned");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(finished.load(Ordering::SeqCst));
         assert_eq!(
             run.status_text(),
             "Stopped: payload processor failed: the payload processor did not answer within 150 ms"
         );
-        // The late call finishes on its own; nothing follows from it.
-        let until = Instant::now() + Duration::from_secs(5);
-        while !finished.load(Ordering::SeqCst) {
-            assert!(Instant::now() < until, "the late call finished");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        std::thread::sleep(Duration::from_millis(200));
         assert_eq!(calls.load(Ordering::SeqCst), 1, "no further call");
         assert_eq!(run.snapshot_rows().len(), 1, "only the baseline row");
         assert_eq!(run.progress().0, 1);
+    }
+
+    /// #1121 review: a whole-second timeout with a fraction keeps it.
+    #[test]
+    fn processor_timeout_message_keeps_the_fraction_of_a_second() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let template = &format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(template).unwrap();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::RecursiveGrep {
+                initial: "i0".into(),
+                extract_index: 0,
+                stop_on_duplicate: true,
+            }],
+        )
+        .unwrap();
+        let mut settings = AttackSettings::default();
+        settings.grep_extract.enabled = true;
+        settings.grep_extract.items = vec![Default::default()];
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        let processor: RecursiveProcessor = Arc::new(move |p, _| {
+            let _ = wait.lock().recv_timeout(Duration::from_secs(30));
+            Ok(p.to_string())
+        });
+        let run = start_with_processor_within(
+            net::Shared::new(),
+            template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+            (Some(processor), Duration::from_millis(1500)),
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.running.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the dispatcher ended on the timeout"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            run.error.lock().as_deref(),
+            Some("the payload processor did not answer within 1.5 s")
+        );
+        go.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the late call returned");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// A recursive-grep payload processor that fails ends the attack before
