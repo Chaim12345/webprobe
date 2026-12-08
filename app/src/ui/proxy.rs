@@ -423,13 +423,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                 .on_hover_text("Open pre-configured browser")
                 .clicked()
             {
-                match crate::browser_launch::launch_preconfigured_browser(&app.shared) {
-                    Ok(name) => feedback::toast(
-                        feedback::Level::Success,
-                        format!("Launched {name} with the proxy preconfigured"),
-                    ),
-                    Err(e) => feedback::toast(feedback::Level::Error, e),
-                }
+                crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
             }
         });
     });
@@ -455,10 +449,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                 }
                 let ob = egui::Button::new(RichText::new("Open browser").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1));
                 if ui.add(ob).clicked() {
-                    match crate::browser_launch::launch_preconfigured_browser(&app.shared) {
-                        Ok(name) => feedback::toast(feedback::Level::Success, format!("Launched {name} with the proxy preconfigured")),
-                        Err(e) => feedback::toast(feedback::Level::Error, e),
-                    }
+                    crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
                 }
             });
         });

@@ -612,10 +612,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.shell.palette.open = true;
                     }
                     if icon_btn(ui, theme::icon::GLOBE, "Open browser") {
-                        match crate::browser_launch::launch_preconfigured_browser(&app.shared) {
-                            Ok(m) => feedback::toast(feedback::Level::Success, m),
-                            Err(e) => feedback::toast(feedback::Level::Error, e),
-                        }
+                        crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
                     }
                 });
             });

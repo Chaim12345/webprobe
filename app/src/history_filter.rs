@@ -75,6 +75,31 @@ impl Default for HistoryFilter {
     }
 }
 
+fn filter_settings_button(ui: &mut Ui, width: f32, label: &str, hover: &str, open: &mut bool) {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width.max(1.0), 20.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Filter settings")
+    });
+    ui.painter().rect(
+        rect,
+        2.0,
+        theme::header_bg(),
+        egui::Stroke::new(1.0, theme::line()),
+        egui::StrokeKind::Outside,
+    );
+    ui.painter().with_clip_rect(rect.shrink(2.0)).text(
+        egui::pos2(rect.left() + 8.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.5),
+        theme::ink_dim(),
+    );
+    if response.on_hover_text(hover).clicked() {
+        *open = !*open;
+    }
+}
+
 #[cfg(test)]
 use webprobe_core::mime::burp_mime;
 
@@ -358,76 +383,161 @@ impl HistoryFilter {
         if self.regex && !self.text.trim().is_empty() {
             broken = regex::Regex::new(self.text.trim()).is_err();
         }
-        ui.horizontal(|ui| {
-            ui.set_height(24.0);
-            // Search box, switch and the visible row count (#700) live on
-            // the right; the settings strip gets what is left, down to a
-            // floor that keeps the controls from colliding when narrow.
-            let right_w = 490.0;
-            let w = (ui.available_width() - right_w).max(160.0);
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::click());
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Filter settings")
-            });
-            ui.painter().rect(
-                rect,
-                2.0,
-                theme::header_bg(),
-                egui::Stroke::new(1.0, theme::line()),
-                egui::StrokeKind::Outside,
-            );
-            // An empty in-scope view can look broken; say why when the
-            // scope itself admits nothing (advanced mode, no enabled
-            // include rule, or the imported never-matching marker: #853,
-            // #915). The caller decided this from the same snapshot the
-            // rows were filtered with (#916).
-            let empty_scope = empty_scope && shown == 0 && total > 0;
-            let mut summary = self.summary();
-            if empty_scope {
-                summary.push_str(", nothing in scope (no enabled include rule)");
-            }
-            let label = format!("\u{25BD}  Filter settings: {}", summary);
-            ui.painter().with_clip_rect(rect.shrink(2.0)).text(
-                egui::pos2(rect.left() + 8.0, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                label,
-                egui::FontId::proportional(12.5),
-                theme::ink_dim(),
-            );
-            let why = if empty_scope {
-                " The scope has no enabled include rule, so nothing is in scope, as in Burp."
-            } else {
-                ""
-            };
-            let resp = resp.on_hover_text(format!(
-                "{shown} of {total} items shown.{why} Click to change the filter."
-            ));
-            if resp.clicked() {
-                self.open = !self.open;
-            }
-            ui.add_space(10.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.text)
-                    .desired_width(240.0)
-                    .hint_text("Search"),
-            );
-            ui.add_space(8.0);
-            ui.add(toggle(&mut self.enabled));
-            ui.label(
-                RichText::new("Filter on")
-                    .size(12.5)
-                    .color(theme::ink_dim()),
-            );
-            ui.add_space(10.0);
-            // Always visible, not only in the strip's hover tooltip (#700):
-            // this updates as traffic arrives and as filters change because
-            // the bar is redrawn every frame from the current counts.
-            ui.label(
-                RichText::new(Self::count_label(shown, total))
-                    .size(12.5)
-                    .color(theme::ink_dim()),
-            );
+        // An empty in-scope view can look broken; say why when the
+        // scope itself admits nothing (advanced mode, no enabled
+        // include rule, or the imported never-matching marker: #853,
+        // #915). The caller decided this from the same snapshot the
+        // rows were filtered with (#916).
+        let empty_scope = empty_scope && shown == 0 && total > 0;
+        let mut summary = self.summary();
+        if empty_scope {
+            summary.push_str(", nothing in scope (no enabled include rule)");
+        }
+        let why = if empty_scope {
+            " The scope has no enabled include rule, so nothing is in scope, as in Burp."
+        } else {
+            ""
+        };
+        let settings_hover =
+            format!("{shown} of {total} items shown.{why} Click to change the filter.");
+        let count = format!("{shown} shown of {total} captured");
+        let count_width = ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    count.clone(),
+                    egui::FontId::proportional(11.0),
+                    theme::ink_faint(),
+                )
+                .size()
+                .x
+        }) + 4.0;
+        let filter_label_width = ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    "Filter on".to_owned(),
+                    egui::FontId::proportional(12.5),
+                    theme::ink_dim(),
+                )
+                .size()
+                .x
         });
+        // The themed clear button's hitbox is wider than its 22 pt target.
+        let clear_width = if self.text.is_empty() { 0.0 } else { 24.0 };
+        let available_width = ui.available_width();
+        let settings_label = format!("\u{25BD}  Filter settings: {}", summary);
+        let min_search_width = 60.0;
+        let min_settings_width = 80.0;
+        let fixed_width =
+            10.0 + if clear_width > 0.0 {
+                4.0 + clear_width
+            } else {
+                0.0
+            } + 8.0
+                + 24.0
+                + 6.0
+                + filter_label_width
+                + 10.0
+                + count_width;
+        // Both conditional layouts share one editor ID so a width switch keeps focus.
+        let search_id = ui.make_persistent_id("proxy-history-search");
+        let compact_layout = available_width < fixed_width + min_search_width + min_settings_width;
+        let draw_count = |ui: &mut Ui| {
+            let count_response = ui.label(
+                RichText::new(count.clone())
+                    .size(11.0)
+                    .color(theme::ink_faint()),
+            );
+            count_response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, &count)
+            });
+            let _ = count_response
+                .on_hover_text("Visible HTTP history rows / total captured requests.");
+        };
+        if compact_layout {
+            ui.horizontal(|ui| {
+                ui.set_height(24.0);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let width = ui.available_width();
+                filter_settings_button(ui, width, &settings_label, &settings_hover, &mut self.open);
+            });
+            ui.horizontal(|ui| {
+                ui.set_height(24.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let clear_button_width = if self.text.is_empty() {
+                    0.0
+                } else {
+                    clear_width + 4.0
+                };
+                let search_width = (ui.available_width() - clear_button_width).max(60.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.text)
+                        .id(search_id)
+                        .desired_width(search_width)
+                        .hint_text("Search"),
+                );
+                if !self.text.is_empty() {
+                    let clear = ui
+                        .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("×"))
+                        .on_hover_text("Clear search");
+                    if clear.clicked() {
+                        self.text.clear();
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.set_height(24.0);
+                ui.add(toggle(&mut self.enabled));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Filter on")
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                );
+            });
+            ui.horizontal(|ui| draw_count(ui));
+        } else {
+            ui.horizontal(|ui| {
+                ui.set_height(24.0);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let available = ui.available_width();
+                let search_width = 240.0_f32
+                    .min((available - fixed_width - min_settings_width).max(min_search_width));
+                let settings_width =
+                    (available - fixed_width - search_width).max(min_settings_width);
+                filter_settings_button(
+                    ui,
+                    settings_width,
+                    &settings_label,
+                    &settings_hover,
+                    &mut self.open,
+                );
+                ui.add_space(10.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.text)
+                        .id(search_id)
+                        .desired_width(search_width)
+                        .hint_text("Search"),
+                );
+                if !self.text.is_empty() {
+                    let clear = ui
+                        .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("×"))
+                        .on_hover_text("Clear search");
+                    if clear.clicked() {
+                        self.text.clear();
+                    }
+                }
+                ui.add_space(8.0);
+                ui.add(toggle(&mut self.enabled));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Filter on")
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                );
+                ui.add_space(10.0);
+                draw_count(ui);
+            });
+        }
         if self.open {
             let mut open = self.open;
             egui::Window::new("HTTP history filter")
@@ -962,6 +1072,468 @@ mod tests {
         assert!(f.enabled && f.show_css && f.show_images);
         assert!(!f.hide_specific);
         assert!(f.open, "resetting from the popup must not close it");
+    }
+
+    #[test]
+    fn filter_bar_paints_the_live_result_count_without_hover() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let shared = net::Shared::in_memory();
+        let mut filter = HistoryFilter::default();
+        let mut painted_text = Vec::new();
+
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, 3, 17, false);
+                    });
+                },
+            );
+            painted_text.extend(out.shapes.iter().filter_map(|clipped| {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    Some(text.galley.job.text.clone())
+                } else {
+                    None
+                }
+            }));
+            out.drop_without_applying_deltas();
+        }
+
+        assert!(
+            painted_text
+                .iter()
+                .any(|text| text == "3 shown of 17 captured"),
+            "result count should be painted without hover, got {painted_text:?}"
+        );
+    }
+
+    #[test]
+    fn narrow_filter_bar_places_the_count_below_the_controls() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(320.0, 600.0));
+        let shared = net::Shared::in_memory();
+        let mut filter = HistoryFilter {
+            text: "admin".into(),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    filter.ui(ui, &shared, 3, 17, false);
+                });
+            },
+        );
+        let positions: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((text.galley.job.text.clone(), text.pos.y)),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+
+        assert!(
+            positions.iter().any(|(text, _)| text == "×"),
+            "the narrow search field should retain its clear-search control: {positions:?}"
+        );
+        let filter_on_y = positions
+            .iter()
+            .find(|(text, _)| text == "Filter on")
+            .map(|(_, y)| *y)
+            .expect("filter toggle label should be painted");
+        let count_y = positions
+            .iter()
+            .find(|(text, _)| text == "3 shown of 17 captured")
+            .map(|(_, y)| *y)
+            .expect("the live count should be painted");
+        assert!(
+            count_y > filter_on_y + 4.0,
+            "narrow layouts should put the count on its own line: {positions:?}"
+        );
+    }
+
+    #[test]
+    fn longer_result_count_uses_a_separate_row_when_inline_controls_wont_fit() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 600.0));
+        let shared = net::Shared::in_memory();
+        let positions = |shown: usize, total: usize| {
+            let mut filter = HistoryFilter {
+                text: "admin".into(),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, shown, total, false);
+                    });
+                },
+            );
+            let positions: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((text.galley.job.text.clone(), text.pos.y)),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+            let filter_on_y = positions
+                .iter()
+                .find(|(text, _)| text == "Filter on")
+                .map(|(_, y)| *y)
+                .expect("filter toggle label should be painted");
+            let count = format!("{shown} shown of {total} captured");
+            let count_y = positions
+                .iter()
+                .find(|(text, _)| text == &count)
+                .map(|(_, y)| *y)
+                .expect("the live count should be painted");
+            (filter_on_y, count_y)
+        };
+
+        let modest_count = positions(3, 17);
+        let long_count = positions(usize::MAX, usize::MAX);
+
+        assert!(
+            (modest_count.1 - modest_count.0).abs() <= 4.0,
+            "a short count should remain inline when there is room: {modest_count:?}"
+        );
+        assert!(
+            long_count.1 > long_count.0 + 4.0,
+            "a long count should move below the controls when measured widths do not fit: {long_count:?}"
+        );
+    }
+
+    #[test]
+    fn long_count_at_360pt_keeps_settings_usable_and_count_below() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(376.0, 240.0));
+        let shared = net::Shared::in_memory();
+        let count = format!("{} shown of {} captured", usize::MAX, usize::MAX);
+        let mut filter = HistoryFilter {
+            text: "admin".into(),
+            ..Default::default()
+        };
+        let mut filter_on_y = None;
+        let mut count_y = None;
+        let mut settings_bounds = None;
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, usize::MAX, usize::MAX, false);
+                    });
+                },
+            );
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    match text.galley.job.text.as_str() {
+                        "Filter on" => filter_on_y = Some(text.pos.y),
+                        value if value == count => count_y = Some(text.pos.y),
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(update) = &out.platform_output.accesskit_update {
+                for (_, node) in &update.nodes {
+                    if node.role() == egui::accesskit::Role::Button
+                        && node.label().is_some_and(|label| label == "Filter settings")
+                    {
+                        settings_bounds = node.bounds();
+                    }
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+
+        let filter_on_y = filter_on_y.expect("filter toggle label should be painted");
+        let count_y = count_y.expect("the long count should be painted");
+        assert!(
+            count_y > filter_on_y + 4.0,
+            "the long count belongs below controls"
+        );
+        let bounds = settings_bounds.expect("filter settings should be accessible");
+        assert!(bounds.x1 <= f64::from(screen.right()) - 7.5);
+        assert!(
+            bounds.x1 - bounds.x0 >= 80.0,
+            "settings must retain a usable hitbox: {bounds:?}"
+        );
+
+        let center = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let run = |filter: &mut HistoryFilter, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, usize::MAX, usize::MAX, false);
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let click = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run(&mut filter, vec![egui::Event::PointerMoved(center)]);
+        run(&mut filter, vec![click(true)]);
+        run(&mut filter, vec![click(false)]);
+        assert!(
+            filter.open,
+            "the settings action stays clickable with a long count"
+        );
+    }
+
+    #[test]
+    fn filter_clear_button_stays_inside_compact_and_wide_toolbars() {
+        for width in [180.0, 800.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 240.0));
+            let shared = net::Shared::in_memory();
+            let mut filter = HistoryFilter {
+                text: "admin".into(),
+                ..Default::default()
+            };
+            let mut clear_button_bounds = None;
+
+            for _ in 0..2 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            filter.ui(ui, &shared, 3, 17, false);
+                        });
+                    },
+                );
+                if let Some(update) = &out.platform_output.accesskit_update {
+                    for (_, node) in &update.nodes {
+                        if node.role() == egui::accesskit::Role::Button
+                            && node.label().is_some_and(|label| label == "×")
+                        {
+                            clear_button_bounds = node.bounds();
+                        }
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+
+            let bounds = clear_button_bounds.expect("clear-search button should be accessible");
+            assert!(
+                bounds.x1 <= f64::from(screen.right()) - 7.5,
+                "clear-search control should fit the {width}px toolbar: {bounds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_focus_survives_switch_to_compact_filter_layout() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(380.0, 240.0));
+        let shared = net::Shared::in_memory();
+        let mut filter = HistoryFilter::default();
+        let search_bounds = |filter: &mut HistoryFilter, events| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, 3, 17, false);
+                    });
+                },
+            );
+            let bounds = out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .and_then(|update| {
+                    update.nodes.iter().find_map(|(_, node)| {
+                        if node.role() == egui::accesskit::Role::TextInput {
+                            node.bounds()
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .map(|bounds| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    )
+                });
+            out.drop_without_applying_deltas();
+            bounds
+        };
+
+        let wide_bounds =
+            search_bounds(&mut filter, vec![]).expect("wide search input is accessible");
+        let search_center = wide_bounds.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos: search_center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        search_bounds(&mut filter, vec![egui::Event::PointerMoved(search_center)]);
+        search_bounds(&mut filter, vec![click(true)]);
+        search_bounds(&mut filter, vec![click(false)]);
+
+        search_bounds(&mut filter, vec![egui::Event::Text("a".into())]);
+        assert_eq!(
+            filter.text, "a",
+            "the focused search field accepts its first character"
+        );
+        let compact_bounds =
+            search_bounds(&mut filter, vec![]).expect("compact search input is accessible");
+        assert_ne!(
+            compact_bounds.min.y, wide_bounds.min.y,
+            "typing the first character should exercise the wide-to-compact layout switch"
+        );
+
+        search_bounds(&mut filter, vec![egui::Event::Text("b".into())]);
+        assert_eq!(
+            filter.text, "ab",
+            "keyboard focus must stay on the search field after the layout switch"
+        );
+    }
+
+    #[test]
+    fn narrow_filter_settings_remain_clickable_when_the_toolbar_is_tiny() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(180.0, 600.0));
+        let shared = net::Shared::in_memory();
+        let mut filter = HistoryFilter::default();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: egui::pos2(40.0, 18.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let run = |filter: &mut HistoryFilter, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        filter.ui(ui, &shared, 0, 0, false);
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+
+        run(&mut filter, vec![]);
+        run(
+            &mut filter,
+            vec![egui::Event::PointerMoved(egui::pos2(40.0, 18.0))],
+        );
+        run(&mut filter, vec![button(true)]);
+        run(&mut filter, vec![button(false)]);
+
+        assert!(
+            filter.open,
+            "tiny toolbars must retain a clickable settings target"
+        );
+    }
+
+    #[test]
+    fn show_all_clears_every_filter_while_preserving_the_popup_state() {
+        let mut filter = HistoryFilter {
+            text: "admin".into(),
+            regex: true,
+            method: "POST".into(),
+            status: "500".into(),
+            mime: "json".into(),
+            in_scope_only: true,
+            enabled: false,
+            show_html: false,
+            show_script: false,
+            show_xml: false,
+            show_css: false,
+            show_other_text: false,
+            show_images: false,
+            show_flash: false,
+            show_other_binary: false,
+            show_status: [false; 4],
+            hide_specific: true,
+            hide_items: "tmp".into(),
+            hide_without_response: true,
+            only_parameterized: true,
+            open: true,
+        };
+
+        filter.show_all();
+
+        assert_eq!(filter.summary(), "Showing all items");
+        assert!(
+            filter.open,
+            "resetting filters must not close the settings popup"
+        );
+        assert!(filter.method.is_empty() && filter.status.is_empty() && filter.mime.is_empty());
+        assert!(!filter.regex && !filter.in_scope_only);
+        assert!(!filter.hide_without_response && !filter.only_parameterized);
+        assert!(filter.show_html && filter.show_script && filter.show_xml);
+        assert!(filter.show_css && filter.show_other_text && filter.show_images);
+        assert!(filter.show_flash && filter.show_other_binary);
+        assert_eq!(filter.show_status, [true; 4]);
+        assert!(!filter.hide_specific);
+    }
+
+    #[test]
+    fn show_all_keeps_a_closed_settings_popup_closed() {
+        let mut filter = HistoryFilter {
+            text: "admin".into(),
+            method: "POST".into(),
+            open: false,
+            ..Default::default()
+        };
+
+        filter.show_all();
+
+        assert!(
+            !filter.open,
+            "showing all should not open the settings popup"
+        );
+        assert!(filter.method.is_empty());
     }
 
     #[test]
