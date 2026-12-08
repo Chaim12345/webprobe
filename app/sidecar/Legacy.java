@@ -583,6 +583,41 @@ final class Legacy {
         return Messages.requestResponse(req, resp, Messages.annotations("", HighlightColor.NONE));
     }
 
+    /** The span of the payload in a request built with it, found by diffing
+     *  against the same request built with an empty payload. A payload in the
+     *  body also changes Content-Length, which sits before the body: when the
+     *  two requests have the same headers apart from Content-Length, only the
+     *  bodies are compared, so the span does not stretch back into the
+     *  header (#968). Anything else (a payload in the URL or a header) is
+     *  compared over the whole request. */
+    static int[] payloadSpan(byte[] built, byte[] empty) {
+        int bb = bodyStart(built), eb = bodyStart(empty);
+        int from = 0, emptyFrom = 0;
+        if (bb >= 0 && eb >= 0
+                && stripLength(new String(built, 0, bb, java.nio.charset.StandardCharsets.ISO_8859_1))
+                        .equals(stripLength(new String(empty, 0, eb, java.nio.charset.StandardCharsets.ISO_8859_1)))) {
+            from = bb;
+            emptyFrom = eb;
+        }
+        int max = Math.min(built.length - from, empty.length - emptyFrom), pre = 0;
+        while (pre < max && built[from + pre] == empty[emptyFrom + pre]) pre++;
+        int suf = 0;
+        while (suf < max - pre && built[built.length - 1 - suf] == empty[empty.length - 1 - suf]) suf++;
+        return new int[] { from + pre, built.length - suf };
+    }
+
+    /** The offset just after the blank line that ends the headers, or -1. */
+    private static int bodyStart(byte[] raw) {
+        for (int i = 0; i + 3 < raw.length; i++) {
+            if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n') return i + 4;
+        }
+        return -1;
+    }
+
+    private static String stripLength(String headers) {
+        return headers.replaceAll("(?im)^content-length:[^\r\n]*", "");
+    }
+
     private static final java.util.Set<String> WARNED_POINT_TYPES = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** IScannerInsertionPoint over a Montoya insertion point. */
@@ -603,11 +638,7 @@ final class Legacy {
                     // request cannot be mistaken for it.
                     byte[] built = Messages.rawOf(p.buildHttpRequestWithPayload(bytes));
                     byte[] empty = Messages.rawOf(p.buildHttpRequestWithPayload(burp.api.montoya.core.ByteArray.byteArray(new byte[0])));
-                    int max = Math.min(built.length, empty.length), pre = 0;
-                    while (pre < max && built[pre] == empty[pre]) pre++;
-                    int suf = 0;
-                    while (suf < max - pre && built[built.length - 1 - suf] == empty[empty.length - 1 - suf]) suf++;
-                    return new int[] { pre, built.length - suf };
+                    return payloadSpan(built, empty);
                 })
                 .on("getInsertionPointType", a -> {
                     String t = p.type().name();

@@ -2292,6 +2292,78 @@ mod tests {
         );
     }
 
+    /// #968: payload offsets of a body insertion point cover the payload
+    /// only: the request built with the payload differs from the one built
+    /// with an empty payload in Content-Length too, and that difference must
+    /// not stretch the span back into the headers.
+    #[test]
+    fn legacy_payload_offsets_of_a_body_point_cover_only_the_payload() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
+            .expect("legacy scan extension compiles");
+        let shared = crate::net::Shared::new();
+        let port = echo_responder();
+        let opts = SidecarOptions {
+            headless: true,
+            startup: true,
+            data: None,
+            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan-body")),
+        };
+        let sc = Arc::new(
+            JavaSidecar::spawn_opts(
+                dir.0.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+                opts,
+            )
+            .expect("legacy scan extension loads"),
+        );
+        eventually(|| {
+            sc.ui()
+                .filter(|u| u.active_checks == 1 && u.passive_checks == 1)
+        });
+        crate::ext_host::with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+            });
+        });
+        let entry = crate::net::HistEntry {
+            id: 1,
+            method: "POST".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/s".into(),
+            status: "200".into(),
+            req_raw: format!(
+                "POST /s HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\na=1&b=2"
+            )
+            .into_bytes()
+            .into(),
+            ..Default::default()
+        };
+        crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
+        let issue = eventually_for(240, || {
+            shared
+                .issues
+                .lock()
+                .iter()
+                .find(|i| i.name == "Legacy active b")
+                .cloned()
+        });
+        assert!(
+            issue.detail.contains("found=lgcy7 "),
+            "the span is the payload, not the Content-Length change before it: {}",
+            issue.detail
+        );
+        sc.unload();
+    }
+
     /// #959: an extension's issue detail and remediation are HTML, but only
     /// plain formatting reaches the finding: script, event handlers, links
     /// and other markup are encoded, in both fields.
