@@ -54,6 +54,9 @@ mcp = ["dep:egui-mcp-client", "dep:tokio", "eframe/inspection"]
 # `cargo test --features test-ca` keeps every test CA in memory, core
 # integration binaries included (see scripts/ci.sh and tests/ca_isolation.rs).
 test-ca = ["webprobe-core/test-ca"]
+# #690: the desktop offers the OS keychain for client-certificate keys. Off
+# by default; the headless binary never enables it.
+keychain = ["webprobe-core/keychain"]
 
 [dev-dependencies]
 # Unit tests in this crate build webprobe-core without cfg(test); this feature

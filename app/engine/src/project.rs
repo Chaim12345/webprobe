@@ -351,6 +351,11 @@ pub struct ProjectClientCertificate {
     /// The private key file, when it was a separate one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key_path: String,
+    /// #690: the keychain reference holding the private key. The project
+    /// never holds the secret: opening resolves the reference through the
+    /// machine's key store.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key_keychain: String,
 }
 
 /// What opening a project's client certificates produced.
@@ -364,6 +369,10 @@ pub struct ClientCertLoad {
     /// moved, or the key was inside a PKCS#12 archive (its password is never
     /// saved). The user supplies the key again.
     pub key_missing: Vec<String>,
+    /// #690: (host, keychain reference) pairs whose reference resolved to
+    /// no secret: the store has no entry, or no store is installed (a
+    /// headless run). The note names the reference, never a secret.
+    pub keychain_missing: Vec<(String, String)>,
 }
 
 // The test lives with the rule type (net), which also needs it; a call
@@ -432,6 +441,7 @@ fn read_saved_pem(path: &str) -> Option<String> {
 pub fn load_client_certificates(
     certs: &[ProjectClientCertificate],
     embed_keys: bool,
+    key_store: &dyn crate::keystore::KeyStore,
 ) -> ClientCertLoad {
     let mut out = ClientCertLoad::default();
     for c in certs {
@@ -456,10 +466,27 @@ pub fn load_client_certificates(
                 from_path = true;
             }
         }
+        // #690: still no key, and the entry names a keychain reference:
+        // resolve it through the machine's store. Only the reference this
+        // host's own entry would carry resolves (CTO review of #879):
+        // anything else could point this host at another host's key, so
+        // it reads as unresolvable and takes the keychain-missing note.
+        if key_pem.is_empty()
+            && !has_private_key(&cert_pem)
+            && !c.key_keychain.is_empty()
+            && c.key_keychain == crate::keystore::client_cert_key_reference(&c.host)
+        {
+            key_pem = key_store.get(&c.key_keychain).unwrap_or_default();
+        }
         if webprobe_support::tls::client_identity(&cert_pem, &key_pem).is_err() {
             // Not a working identity: do not keep half a key.
             key_pem.clear();
-            out.key_missing.push(c.host.clone());
+            if !c.key_keychain.is_empty() {
+                out.keychain_missing
+                    .push((c.host.clone(), c.key_keychain.clone()));
+            } else {
+                out.key_missing.push(c.host.clone());
+            }
         }
         out.rules.push(crate::net::ClientCertRule {
             host_pattern: c.host.clone(),
@@ -468,6 +495,7 @@ pub fn load_client_certificates(
             cert_path: c.cert_path.clone(),
             key_path: c.key_path.clone(),
             key_from_project_path: from_path,
+            key_keychain: c.key_keychain.clone(),
         });
     }
     out
@@ -502,6 +530,11 @@ pub fn notes_for_client_cert_load(load: &ClientCertLoad) -> Vec<String> {
             load.key_missing.join(", ")
         ));
     }
+    for (host, reference) in &load.keychain_missing {
+        notes.push(format!(
+            "No keychain entry {reference} for the client certificate of {host}: store the key again or add it from a file (Settings > Network)."
+        ));
+    }
     notes
 }
 
@@ -510,9 +543,15 @@ pub fn notes_for_client_cert_load(load: &ClientCertLoad) -> Vec<String> {
 /// the project's settings have the one read and should use
 /// [`notes_for_client_cert_load`] instead (#698 i).
 pub fn client_certificate_notes(data: &ProjectData) -> Vec<String> {
+    // No store here: a keychain reference resolves to nothing and its
+    // note says so, which is the truth for a caller without the machine's
+    // store. Callers with a `Shared` should use apply_engine_settings' one
+    // read instead (#698 i).
+    let empty = crate::keystore::InMemoryKeyStore::default();
     notes_for_client_cert_load(&load_client_certificates(
         &data.proxy.client_certificates,
         data.proxy.embed_client_keys,
+        &empty,
     ))
 }
 
@@ -2632,9 +2671,11 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         .store(data.proxy.embed_client_keys, Ordering::SeqCst);
     // #698 i: the one read of the project's key files serves the rules and
     // the open notes alike, so the two can never disagree.
+    let key_store = crate::keystore::key_store();
     let client_certs = load_client_certificates(
         &data.proxy.client_certificates,
         data.proxy.embed_client_keys,
+        &*key_store,
     );
     *shared.egress.client_certs.lock() = client_certs.rules.clone();
     shared
@@ -3050,6 +3091,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let key_file = dir.join("client.key");
         std::fs::write(&key_file, &key_pem).unwrap();
+        let empty_store = crate::keystore::InMemoryKeyStore::default();
         let load = load_client_certificates(
             &[
                 ProjectClientCertificate {
@@ -3072,12 +3114,86 @@ mod tests {
                 },
             ],
             true,
+            &empty_store,
         );
         assert!(load.rules[0].key_from_project_path);
         assert!(!load.rules[1].key_from_project_path);
         // Nothing was read: no material to mark.
         assert!(!load.rules[2].key_from_project_path);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #690: a project entry's keychain reference resolves through the key
+    /// store; an unresolvable reference gets its own note naming the
+    /// reference, never a secret.
+    #[test]
+    fn a_keychain_reference_resolves_through_the_store() {
+        use crate::keystore::KeyStore;
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let store = crate::keystore::InMemoryKeyStore::default();
+        let reference = crate::keystore::client_cert_key_reference("kc.test");
+        store.set(&reference, &key_pem).unwrap();
+        let entry = |host: &str, keychain: &str| ProjectClientCertificate {
+            host: host.into(),
+            certificate_pem: cert_pem.clone(),
+            key_keychain: keychain.into(),
+            ..Default::default()
+        };
+        let load = load_client_certificates(
+            &[
+                entry("kc.test", &reference),
+                entry("gone.test", "keychain:client-cert-key/absent"),
+            ],
+            false,
+            &store,
+        );
+        assert_eq!(load.rules[0].key_pem, key_pem);
+        assert_eq!(load.rules[0].key_keychain, reference);
+        assert!(!load.rules[0].key_from_project_path);
+        assert!(load.rules[1].key_pem.is_empty());
+        assert!(load.key_missing.is_empty());
+        assert_eq!(load.keychain_missing.len(), 1);
+        assert_eq!(load.keychain_missing[0].0, "gone.test");
+        let notes = notes_for_client_cert_load(&load);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("keychain:client-cert-key/absent"),
+            "{notes:?}"
+        );
+        assert!(!notes[0].contains(&key_pem));
+    }
+
+    /// #690, CTO review of #879: an entry whose keychain reference is not
+    /// the one its own host would carry reads as unresolvable - a crafted
+    /// project cannot point a host at another host's key.
+    #[test]
+    fn a_keychain_reference_for_another_host_does_not_resolve() {
+        use crate::keystore::KeyStore;
+        let shared = crate::net::Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let store = crate::keystore::InMemoryKeyStore::default();
+        // The store holds victim.test's key; a crafted entry for evil.test
+        // names victim.test's reference.
+        let victim = crate::keystore::client_cert_key_reference("victim.test");
+        store.set(&victim, &key_pem).unwrap();
+        let entry = |host: &str, keychain: &str| ProjectClientCertificate {
+            host: host.into(),
+            certificate_pem: cert_pem.clone(),
+            key_keychain: keychain.into(),
+            ..Default::default()
+        };
+        let load = load_client_certificates(&[entry("evil.test", &victim)], false, &store);
+        assert!(load.rules[0].key_pem.is_empty());
+        assert_eq!(load.keychain_missing.len(), 1);
+        assert_eq!(load.keychain_missing[0].0, "evil.test");
+        assert_eq!(load.keychain_missing[0].1, victim);
+        // The reference this host would carry still resolves.
+        let own = crate::keystore::client_cert_key_reference("evil.test");
+        store.set(&own, &key_pem).unwrap();
+        let load = load_client_certificates(&[entry("evil.test", &own)], false, &store);
+        assert_eq!(load.rules[0].key_pem, key_pem);
+        assert!(load.keychain_missing.is_empty());
     }
 
     /// Advanced scope rules and the mode survive a save and a load, reach
@@ -4810,6 +4926,7 @@ mod engine_restore_tests {
             key_pem: key_pem.clone(),
             cert_path: "/c/cert.pem".into(),
             key_path: "/k/key.pem".into(),
+            key_keychain: String::new(),
         }];
         let saved = capture_engine_over(&shared, base.clone());
         let entry = &saved.proxy.client_certificates[0];

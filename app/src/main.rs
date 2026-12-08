@@ -1000,6 +1000,14 @@ fn main() {
     // the browser crawl driver.
     webprobe_core::register_runtime();
     let shared = net::Shared::new();
+    // #690: built with the `keychain` feature, the desktop keeps
+    // client-certificate keys in the OS keychain (project files carry the
+    // reference). Default builds and the headless binary keep the
+    // in-memory store: a restart takes the "supply the key again" path.
+    #[cfg(feature = "keychain")]
+    webprobe_core::keystore::set_key_store(std::sync::Arc::new(
+        webprobe_core::keystore::OsKeyStore,
+    ));
     if let Some(p) = std::env::var("WEBPROBE_PORT")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok())

@@ -11,6 +11,26 @@ use crate::project;
 use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
+/// #690: the desktop add-certificate flow's keychain option. Moves the
+/// rule's private key into the active key store, marks the rule with the
+/// reference (saved projects carry the reference, not the key) and drops
+/// the key's file path. The in-memory copy stays for the run. Compiled
+/// for feature builds and tests: the checkbox that calls it is a
+/// `keychain`-feature UI element.
+#[cfg(any(feature = "keychain", test))]
+pub(crate) fn move_rule_key_to_key_store(
+    rule: &mut net::ClientCertRule,
+) -> Result<(), webprobe_core::keystore::KeyStoreError> {
+    if rule.key_pem.is_empty() {
+        return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
+    }
+    let reference = webprobe_core::keystore::client_cert_key_reference(&rule.host_pattern);
+    webprobe_core::keystore::key_store().set(&reference, &rule.key_pem)?;
+    rule.key_keychain = reference;
+    rule.key_path.clear();
+    Ok(())
+}
+
 /// A stored history row back as a live entry (derived columns filled in).
 pub(crate) fn attack_name(a: crate::intruder::AttackType) -> &'static str {
     match a {
@@ -355,8 +375,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 // never re-embedded; the saved entry keeps the path and
                 // the key loads again on the machine that has the file.
                 // Fail closed: only material from outside a project file
-                // is embedded.
-                let embed = embed_client_keys && !r.key_from_project_path;
+                // is embedded. #690: a keychain-backed rule writes the
+                // reference, never the secret, opt-in or not.
+                let embed =
+                    embed_client_keys && !r.key_from_project_path && r.key_keychain.is_empty();
                 project::ProjectClientCertificate {
                     host: r.host_pattern.clone(),
                     // A certificate file may carry the key too: without the
@@ -375,6 +397,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                     },
                     cert_path: r.cert_path.clone(),
                     key_path: r.key_path.clone(),
+                    key_keychain: r.key_keychain.clone(),
                 }
             })
             .collect(),

@@ -352,6 +352,23 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
     let form_id = ui.scope_id().with("client_cert_form");
     let (mut host, mut cert_path, mut key_path, mut password): (String, String, String, String) =
         ui.data_mut(|d| d.get_temp(form_id).unwrap_or_default());
+    // #690: the keychain choice is one checkbox above the form, feature
+    // builds only; the state lives in its own temp slot.
+    #[cfg(feature = "keychain")]
+    let keychain_pick: bool = {
+        let keychain_id = ui.scope_id().with("client_cert_keychain");
+        let mut pick = ui.data_mut(|d| d.get_temp(keychain_id).unwrap_or(false));
+        if ui
+            .checkbox(
+                &mut pick,
+                "Keep private keys in the OS keychain (the project stores only a reference)",
+            )
+            .changed()
+        {
+            ui.data_mut(|d| d.insert_temp(keychain_id, pick));
+        }
+        pick
+    };
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut host)
@@ -378,6 +395,24 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
         if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
             match net::ClientCertRule::from_files(&host, &cert_path, &key_path, &password) {
                 Ok(rule) => {
+                    // #690: with the keychain feature the user can keep the
+                    // private key in the OS keychain; the project then
+                    // carries only the reference.
+                    #[cfg(feature = "keychain")]
+                    let mut rule = rule;
+                    #[cfg(feature = "keychain")]
+                    if keychain_pick {
+                        match crate::project_io::move_rule_key_to_key_store(&mut rule) {
+                            Ok(()) => crate::feedback::toast(
+                                crate::feedback::Level::Success,
+                                "Private key kept in the OS keychain; the project stores only its reference",
+                            ),
+                            Err(reason) => crate::feedback::toast(
+                                crate::feedback::Level::Error,
+                                format!("OS keychain not written, the file path is used: {reason}"),
+                            ),
+                        }
+                    }
                     // An entry for this host that lost its key is replaced:
                     // the first matching rule wins (#698 h).
                     let replaced = net::ClientCertRule::add_to(
@@ -1882,6 +1917,7 @@ mod save_restore_tests {
             cert_path: "/somewhere/client.pem".into(),
             key_path: key_path.clone(),
             key_from_project_path: false,
+            key_keychain: String::new(),
         }];
 
         // Default: no key in the saved text, the paths are there.
@@ -1970,6 +2006,7 @@ mod save_restore_tests {
                 key_pem: String::new(),
                 cert_path: String::new(),
                 key_path: key_path.clone(),
+                key_keychain: String::new(),
             },
             project::ProjectClientCertificate {
                 host: "own.test".into(),
@@ -1977,6 +2014,7 @@ mod save_restore_tests {
                 key_pem: key_pem.clone(),
                 cert_path: String::new(),
                 key_path: String::new(),
+                key_keychain: String::new(),
             },
         ];
         let mut opened = crate::App::new(net::Shared::in_memory());
@@ -2058,6 +2096,45 @@ mod save_restore_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #690: a keychain-backed rule saves the keychain reference, never
+    /// the secret, opt-in or not; opening the project resolves the
+    /// reference through the machine's key store.
+    #[test]
+    fn a_keychain_backed_key_saves_the_reference_not_the_secret() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let reference = webprobe_core::keystore::client_cert_key_reference("kc.test");
+        webprobe_core::keystore::key_store()
+            .set(&reference, &key_pem)
+            .unwrap();
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(true, Ordering::SeqCst);
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "kc.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                key_keychain: reference.clone(),
+                ..Default::default()
+            });
+        let data = project_snapshot(&mut app);
+        let entry = &data.proxy.client_certificates[0];
+        assert_eq!(entry.key_keychain, reference);
+        assert!(entry.key_pem.is_empty(), "keychain-backed key embedded");
+        assert!(!project::has_private_key(&entry.certificate_pem));
+        let text = serde_json::to_string(&data).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
+        // Opening resolves the reference through the store again.
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        assert_eq!(fresh.shared.egress.client_certs.lock()[0].key_pem, key_pem);
+    }
+
     /// Issue #571, the combined file: a certificate file that also holds the
     /// key. Without the opt-in the saved project has no private key block,
     /// and reopening reads the key back from the certificate path. Throwaway
@@ -2127,6 +2204,38 @@ mod save_restore_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #690: the add-certificate keychain option moves the key into the
+    /// key store, marks the rule with the reference and drops the file
+    /// path; the saved project then carries the reference, not the secret.
+    #[test]
+    fn add_certificate_keychain_option_moves_the_key_to_the_store() {
+        let app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let mut rule = net::ClientCertRule {
+            host_pattern: "mtls.test".into(),
+            cert_pem,
+            key_pem: key_pem.clone(),
+            cert_path: "/c/cert.pem".into(),
+            key_path: "/c/key.pem".into(),
+            key_from_project_path: false,
+            key_keychain: String::new(),
+        };
+        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
+        assert!(rule.key_path.is_empty());
+        assert_eq!(
+            rule.key_keychain,
+            webprobe_core::keystore::client_cert_key_reference("mtls.test")
+        );
+        // The store holds the secret; the in-memory rule keeps its copy.
+        assert_eq!(
+            webprobe_core::keystore::key_store()
+                .get(&rule.key_keychain)
+                .as_deref(),
+            Some(key_pem.as_str())
+        );
+        assert_eq!(rule.key_pem, key_pem);
+    }
+
     /// #698 c: Restore defaults keeps the in-memory client-certificate keys
     /// that have no file to come back from (PKCS#12 archives, legacy
     /// file-less entries); keys that reload from a file are not kept.
@@ -2141,6 +2250,7 @@ mod save_restore_tests {
             cert_path: cert_path.into(),
             key_path: key_path.into(),
             key_from_project_path: false,
+            key_keychain: String::new(),
         };
         {
             let mut rules = app.shared.egress.client_certs.lock();
