@@ -1720,7 +1720,7 @@ impl PointCheck for ReflectedXss {
                     &cx.entry,
                     ip,
                     format!(
-                        "Payload {:?} broke out of reflection context {} and executed.",
+                        "Payload {:?} was reflected unencoded in the response, in reflection context {}. A browser that renders the response as markup would run it; the response type may stop it from rendering.",
                         hit.payload, hit.context
                     ),
                 )
