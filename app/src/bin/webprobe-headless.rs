@@ -64,7 +64,7 @@ use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -258,6 +258,67 @@ fn take_scan_concurrency(args: &mut Vec<String>) -> Option<usize> {
     match value.parse::<usize>() {
         Ok(n) if (1..=net::MAX_SCAN_CONCURRENCY).contains(&n) => Some(n),
         _ => usage_because("--scan-concurrency takes a number from 1 to 999"),
+    }
+}
+
+/// #964: the extensions a run asks for, and how long to wait for them.
+struct ExtensionArgs {
+    request: webprobe_core::ext_store::HeadlessExtensions,
+    timeout: Duration,
+}
+
+const EXTENSION_TIMEOUT_DEFAULT: u64 = 60;
+
+/// `--extension PATH` (repeatable), `--installed-extensions`,
+/// `--disable-extensions` (wins over both) and `--extension-timeout SECONDS`.
+/// `env_jar` (WEBPROBE_EXT_JAR) counts as one more `--extension`.
+fn take_extension_args(args: &mut Vec<String>, env_jar: Option<String>) -> ExtensionArgs {
+    let mut jars = Vec::new();
+    while let Some(path) = take_opt(args, "--extension") {
+        jars.push(path);
+    }
+    jars.extend(env_jar.filter(|j| !j.trim().is_empty()));
+    let installed = take_flag(args, "--installed-extensions");
+    let disabled = take_flag(args, "--disable-extensions");
+    let seconds = take_opt(args, "--extension-timeout").map_or(EXTENSION_TIMEOUT_DEFAULT, |v| {
+        match v.parse::<u64>() {
+            Ok(n) if (1..=3600).contains(&n) => n,
+            _ => usage_because("--extension-timeout takes a number of seconds from 1 to 3600"),
+        }
+    });
+    ExtensionArgs {
+        request: webprobe_core::ext_store::HeadlessExtensions {
+            jars,
+            installed,
+            disabled,
+        },
+        timeout: Duration::from_secs(seconds),
+    }
+}
+
+/// Load the requested extensions before any traffic: print the egress note,
+/// wait, and exit 1 with every reason if one did not load. A run that asked
+/// for checks it did not get must not scan without them.
+fn load_extensions_or_exit(shared: &Arc<net::Shared>, ext: &ExtensionArgs) {
+    use webprobe_core::ext_store;
+    if !ext.request.is_requested() {
+        return;
+    }
+    if let Some(note) = ext.request.egress_note(if ext.request.installed {
+        ext_store::load()
+    } else {
+        Vec::new()
+    }) {
+        eprint!("{note}");
+    }
+    match ext_store::load_headless(shared, &ext.request, ext.timeout) {
+        Ok(names) => eprintln!("extensions loaded: {}", names.join(", ")),
+        Err(failures) => {
+            for failure in failures {
+                eprintln!("webprobe-headless: extension failed to load: {failure}");
+            }
+            std::process::exit(1);
+        }
     }
 }
 
@@ -635,12 +696,14 @@ fn proxy(mut args: Vec<String>) {
     let scan_concurrency = take_scan_concurrency(&mut args);
     let static_js = take_static_js(&mut args);
     let client_certs = take_client_certs(&mut args);
+    let extensions = take_extension_args(&mut args, std::env::var("WEBPROBE_EXT_JAR").ok());
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let opened = open_project(&shared, project_file.as_deref());
+    load_extensions_or_exit(&shared, &extensions);
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
@@ -939,6 +1002,7 @@ fn scan_urls(mut args: Vec<String>) {
     }
     let request_https = take_flag(&mut args, "--https");
     let client_certs = take_client_certs(&mut args);
+    let extensions = take_extension_args(&mut args, std::env::var("WEBPROBE_EXT_JAR").ok());
     if let Some(problem) = leftover_problem(&args, request_files.is_empty()) {
         usage_because(&problem);
     }
@@ -954,6 +1018,7 @@ fn scan_urls(mut args: Vec<String>) {
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let opened = open_project(&shared, project_file.as_deref());
+    load_extensions_or_exit(&shared, &extensions);
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.

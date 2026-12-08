@@ -272,6 +272,109 @@ pub fn load_all(shared: &Arc<Shared>) {
     });
 }
 
+/// What a batch run (`webprobe-headless`) asked to load before it starts
+/// (#964): extension jars named on the command line, the installed list, and
+/// Burp's `--disable-extensions`, which wins over both.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeadlessExtensions {
+    pub jars: Vec<String>,
+    pub installed: bool,
+    pub disabled: bool,
+}
+
+impl HeadlessExtensions {
+    /// Whether any extension is to be loaded at all.
+    pub fn is_requested(&self) -> bool {
+        !self.disabled && (!self.jars.is_empty() || self.installed)
+    }
+
+    /// The extensions to load, in order: the jars given, then the installed
+    /// list (with its saved enabled flags) when asked for.
+    fn items(&self, installed: Vec<Installed>) -> Vec<Installed> {
+        if !self.is_requested() {
+            return Vec::new();
+        }
+        let mut items: Vec<Installed> = self
+            .jars
+            .iter()
+            .map(|jar| Installed {
+                kind: Kind::Java,
+                source: jar.clone(),
+                enabled: true,
+            })
+            .collect();
+        if self.installed {
+            items.extend(installed);
+        }
+        items
+    }
+
+    /// The note printed before the run starts: extension code can send
+    /// requests of its own, so loading one is a visible choice. `None` when
+    /// nothing is requested.
+    pub fn egress_note(&self, installed: Vec<Installed>) -> Option<String> {
+        let items = self.items(installed);
+        if items.is_empty() {
+            return None;
+        }
+        let mut note = String::from(
+            "Loading extensions for this run. Extension code can send requests of its own; \
+             they go through the same scope and upstream proxy rules as the run.\n",
+        );
+        for item in &items {
+            note.push_str(&format!("  {} {}\n", item.kind.label(), item.source));
+        }
+        Some(note)
+    }
+}
+
+/// Load what a batch run asked for and wait for it: each extension is loaded
+/// in turn, all within `timeout`. `Ok` lists the names that loaded; `Err`
+/// lists every extension that did not (a missing file, a load error, a
+/// timeout), so the caller can stop before any traffic is sent.
+pub fn load_headless(
+    shared: &Arc<Shared>,
+    request: &HeadlessExtensions,
+    timeout: Duration,
+) -> Result<Vec<String>, Vec<String>> {
+    let items = request.items(if request.installed {
+        load()
+    } else {
+        Vec::new()
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let mut names = Vec::new();
+    let mut failures = Vec::new();
+    for item in items {
+        let what = format!("{} {}", item.kind.label(), item.source);
+        if item.kind == Kind::Java && !std::path::Path::new(item.source.trim()).is_file() {
+            failures.push(format!("{what}: not a file"));
+            continue;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (sh, it) = (Arc::clone(shared), item.clone());
+        crate::util::spawn_contained("ext_load", move || {
+            let _ = tx.send(start(&it, &sh, true).map_err(|e| e.to_string()));
+        });
+        match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Ok(ext)) => {
+                names.push(ext.hooks.extension_name().to_string());
+                crate::ext_host::with_host(shared, |h| h.extensions.push(ext));
+            }
+            Ok(Err(e)) => failures.push(format!("{what}: {e}")),
+            Err(_) => failures.push(format!(
+                "{what}: did not load within {} s",
+                timeout.as_secs()
+            )),
+        }
+    }
+    if failures.is_empty() {
+        Ok(names)
+    } else {
+        Err(failures)
+    }
+}
+
 /// All extension startup paths share this gate, including development hooks:
 /// the desktop app and `webprobe-headless` both load their extensions here
 /// (#964). The injected environment reader keeps the disabled-path test free
@@ -408,6 +511,87 @@ pub fn runtime_of(item: &Installed) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn jar_request(jars: &[&str]) -> HeadlessExtensions {
+        HeadlessExtensions {
+            jars: jars.iter().map(|j| j.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// #964: a default run requests nothing, prints no note and loads nothing.
+    #[test]
+    fn a_default_headless_run_requests_no_extension() {
+        let none = HeadlessExtensions::default();
+        assert!(!none.is_requested());
+        assert_eq!(none.egress_note(Vec::new()), None);
+        let shared = Shared::in_memory();
+        assert_eq!(
+            load_headless(&shared, &none, Duration::from_secs(1)),
+            Ok(Vec::new())
+        );
+    }
+
+    /// `--disable-extensions` wins over both sources.
+    #[test]
+    fn disabling_extensions_beats_a_requested_jar_and_the_installed_list() {
+        let mut request = jar_request(&["/x/a.jar"]);
+        request.installed = true;
+        request.disabled = true;
+        assert!(!request.is_requested());
+        let installed = vec![Installed {
+            kind: Kind::Java,
+            source: "/x/b.jar".into(),
+            enabled: true,
+        }];
+        assert_eq!(request.egress_note(installed), None);
+        let shared = Shared::in_memory();
+        assert_eq!(
+            load_headless(&shared, &request, Duration::from_secs(1)),
+            Ok(Vec::new())
+        );
+    }
+
+    /// The note names every extension that will load, installed ones too.
+    #[test]
+    fn the_egress_note_names_every_requested_extension() {
+        let mut request = jar_request(&["/x/a.jar", "/x/b.jar"]);
+        request.installed = true;
+        let installed = vec![Installed {
+            kind: Kind::Process,
+            source: "python3 ext.py".into(),
+            enabled: false,
+        }];
+        let note = request.egress_note(installed).expect("a note");
+        for needle in [
+            "/x/a.jar",
+            "/x/b.jar",
+            "python3 ext.py",
+            "requests of its own",
+        ] {
+            assert!(note.contains(needle), "{needle}: {note}");
+        }
+    }
+
+    /// A path that is not a file fails loudly and names itself; nothing loads.
+    #[test]
+    fn a_missing_or_broken_extension_is_reported_not_skipped() {
+        let shared = Shared::in_memory();
+        let dir = std::env::temp_dir().join(format!("wp-hl-ext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = dir.join("not-a-jar.jar");
+        std::fs::write(&text, "this is not a jar").unwrap();
+        let request = jar_request(&["/no/such/ext.jar", text.to_str().unwrap()]);
+        let failures = load_headless(&shared, &request, Duration::from_secs(30)).unwrap_err();
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert!(
+            failures[0].contains("/no/such/ext.jar: not a file"),
+            "{failures:?}"
+        );
+        assert!(failures[1].contains("not-a-jar.jar"), "{failures:?}");
+        crate::ext_host::with_host(&shared, |h| assert!(h.extensions.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn disable_extensions_blocks_all_startup_sources() {
