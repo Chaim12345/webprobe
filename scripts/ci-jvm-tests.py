@@ -21,6 +21,7 @@ EXPECTED_TESTS = {
     "ext_host::tests::stage7_legacy_entry_runs_before_initialize_with_a_stand_in",
     "ext_host::tests::stage7_failing_legacy_entry_does_not_stop_initialize_with_a_stand_in",
     "ext_host::tests::stage7_shim_entry_names_are_the_real_burp_names",
+    "ext_host::tests::stage8_listener_interface_reports_the_listener_name",
 }
 
 # Tests that need the user-supplied Burp jar (its legacy burp.* interfaces).

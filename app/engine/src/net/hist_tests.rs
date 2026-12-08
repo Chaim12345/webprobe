@@ -121,6 +121,7 @@ fn annotations_join_notes_and_set_highlight() {
         &Annotations {
             notes: "first".into(),
             highlight: Some(2),
+            ..Default::default()
         },
     );
     assert_eq!((e.note.as_deref(), e.highlight), (Some("first"), Some(2)));
@@ -129,6 +130,7 @@ fn annotations_join_notes_and_set_highlight() {
         &Annotations {
             notes: "second".into(),
             highlight: None,
+            ..Default::default()
         },
     );
     assert_eq!(e.note.as_deref(), Some("first; second"));
@@ -139,6 +141,7 @@ fn annotations_join_notes_and_set_highlight() {
         &Annotations {
             notes: "x".into(),
             highlight: None,
+            ..Default::default()
         },
     );
     assert_eq!(
@@ -154,6 +157,7 @@ fn record_stores_the_exchange_with_derived_fields_and_increasing_ids() {
     let ann = Annotations {
         notes: "n".into(),
         highlight: Some(0),
+        ..Default::default()
     };
     record(
         &shared,

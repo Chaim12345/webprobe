@@ -4934,3 +4934,45 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
     assert_eq!(connection("/a").as_deref(), Some("Connection: keep-alive"));
     assert_eq!(connection("/c").as_deref(), Some("Connection: close"));
 }
+
+/// A stream with no socket of its own, like an HTTP/2 stream.
+struct NoSocket;
+impl std::io::Read for NoSocket {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+impl std::io::Write for NoSocket {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl webprobe_support::io_traits::ProxyIo for NoSocket {
+    fn set_nonblocking_io(&self, _nonblocking: bool) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn listener_name_is_the_accepted_sockets_local_addr() {
+    // The accepted socket's local address IS the listener's bind address,
+    // so the name matches the Proxy Listeners UI format ("127.0.0.1:8080")
+    // (#880).
+    let shared = Shared::in_memory();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = std::net::TcpStream::connect(addr).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    assert_eq!(engine::listener_name(&accepted, &shared), addr.to_string());
+    drop(client);
+    // A stream with no socket of its own (an HTTP/2 stream) falls back to
+    // this thread's listener port on loopback, where the primary listener
+    // binds.
+    assert_eq!(
+        engine::listener_name(&NoSocket, &shared),
+        format!("127.0.0.1:{}", listener_port(&shared))
+    );
+}

@@ -868,6 +868,7 @@ impl JavaSidecar {
             "port": svc.port,
             "secure": svc.secure,
             "tool": tool,
+            "listener": ann.listener,
             "notes": ann.notes,
             "highlight": ann.colour_name(),
         });
@@ -3257,7 +3258,8 @@ mod tests {
             ann,
             Annotations {
                 notes: "seen by stage2".into(),
-                highlight: Some(4)
+                highlight: Some(4),
+                ..Default::default()
             },
             "CYAN"
         );
@@ -4418,6 +4420,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #880: an intercepted message's listenerInterface is the name of the
+    /// proxy listener processing it ("ip:port", the Proxy Listeners UI
+    /// format), carried to the extension on the exchange's annotations.
+    #[test]
+    fn stage8_listener_interface_reports_the_listener_name() {
+        let Some(dir) = stage_extension("ProxyListenerExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("listener stage loads"),
+        );
+        let exts: Vec<Arc<dyn ProxyHooks>> = vec![sc.clone()];
+        // Plain and post-CONNECT (TLS) exchanges share this path:
+        // upstream_and_deliver sets the listener on the annotations once.
+        for (svc, path) in [
+            (HttpService::new("qa.test", 80, false), "/a"),
+            (HttpService::new("qa.test", 443, true), "/b"),
+        ] {
+            let mut ann = Annotations {
+                listener: "127.0.0.1:18080".into(),
+                ..Default::default()
+            };
+            let mut req = format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes();
+            assert!(run_request_hooks_annotated(
+                &exts, &svc, "GET", path, &mut req, &mut ann
+            ));
+            let text = String::from_utf8_lossy(&req).into_owned();
+            assert!(
+                text.contains("\r\nX-Listener-Interface: 127.0.0.1:18080\r\n"),
+                "{text}"
+            );
+            let mut resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
+            assert!(run_response_hooks_annotated(
+                &exts, &svc, "GET", path, &req, &mut resp, &mut ann
+            ));
+            let text = String::from_utf8_lossy(&resp).into_owned();
+            assert!(
+                text.contains("\r\nX-Listener-Interface: 127.0.0.1:18080\r\n"),
+                "{text}"
+            );
+        }
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn eventually_for<T>(secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
         for _ in 0..secs * 10 {
             if let Some(v) = f() {
@@ -4602,6 +4655,7 @@ mod hardening_hook_tests {
         let mut annotations = Annotations {
             notes: "before:".into(),
             highlight: Some(2),
+            ..Default::default()
         };
         assert!(run_response_hooks_annotated(
             &hooks,
@@ -4659,6 +4713,7 @@ mod hardening_hook_tests {
         let mut annotations = Annotations {
             notes: "keep".into(),
             highlight: Some(1),
+            ..Default::default()
         };
         let before = annotations.clone();
         assert!(run_request_hooks_annotated(
