@@ -414,10 +414,12 @@ mod tests {
         );
         let (started_tx, started_rx) = mpsc::channel::<()>();
         let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
         let (seen_tx, seen_rx) = mpsc::channel::<usize>();
         assert!(pool.submit_sid(1, move |_| {
             started_tx.send(()).unwrap();
             gate_rx.recv().unwrap();
+            done_tx.send(()).unwrap();
         }));
         started_rx.recv_timeout(WAIT).unwrap();
         let seen = seen_tx.clone();
@@ -429,6 +431,10 @@ mod tests {
         assert!(!pool.abort(1), "running sends are not aborted");
         assert!(!pool.abort(0), "sid 0 cannot be aborted");
         gate_tx.send(()).unwrap();
+        assert!(
+            done_rx.recv_timeout(WAIT).is_ok(),
+            "the running send is not interrupted: it completes"
+        );
         assert!(
             seen_rx.recv_timeout(Duration::from_millis(200)).is_err(),
             "the aborted send ran"

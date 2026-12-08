@@ -29,6 +29,9 @@
 //   <= same as for a request
 //   <= {"type":"send","sid":K,"raw":b64,"host","port","secure"}   (Http.sendRequest)
 //   -> {"type":"sent","sid":K,"raw":b64}  or  {"type":"sent","sid":K,"error":".."}
+//   <= {"type":"abort","sid":K}                 (the bridge's 120 s wait for
+//       "sent" ran out; WebProbe drops sid if it is still queued and sends
+//       no reply - nobody is listening)
 //   <= {"type":"event","level":"info"|..,"message":..}             (raise*Event)
 //   -> {"type":"shutdown"}  (unloading handlers run, bridge exits 0)
 //   <= {"type":"ui","tabs":[..],"headless","visible","menus","requestEditors","responseEditors"}

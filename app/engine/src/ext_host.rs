@@ -561,10 +561,10 @@ impl JavaSidecar {
                     let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
                     match msg.get("type").and_then(|t| t.as_str()) {
                         Some("send") => serve_send(&sends, &msg, link.clone(), back.clone()),
-                        // The bridge stopped waiting for this sid's answer
-                        // (its 120 s wire wait ran out): drop the send if it
-                        // is still queued. No reply: nobody is listening
-                        // (#713 q).
+                        // {"type":"abort","sid":K}: the bridge stopped
+                        // waiting for this sid's answer (its 120 s wire wait
+                        // ran out): drop the send if it is still queued. No
+                        // reply: nobody is listening (#713 q).
                         Some("abort") => {
                             sends.abort(msg["sid"].as_u64().unwrap_or(0));
                         }
