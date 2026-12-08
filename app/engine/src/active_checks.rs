@@ -992,10 +992,10 @@ mod tests {
 
     /// #762, as captured from the demo target: the stored value is HTML-escaped
     /// up to its first NUL byte and written as it is after it. Only the
-    /// NUL-prefixed variant gets markup through. Served as text/html the
-    /// stored check reports it, with the NUL in the payload. Served as
-    /// text/plain (the capture's Content-Type) it is not reported, by the
-    /// markup rule (#510, #775), not by the NUL handling.
+    /// NUL-prefixed variant gets markup through. Served as text/html or as
+    /// text/plain (the capture's Content-Type, which Burp reports on: #510,
+    /// #775) the stored check reports it, with the NUL in the payload. Served
+    /// as JSON it is not reported: the markup rule, not the NUL handling.
     #[test]
     fn stored_xss_behind_a_nul_byte() {
         fn escape(s: &str) -> String {
@@ -1024,10 +1024,13 @@ mod tests {
             };
             run_stored_xss_check("qa", 1, send, page)
         };
-        let hit = run("text/html; charset=utf-8").expect("markup after the NUL is stored XSS");
-        assert!(hit.payload.contains('\0'), "{:?}", hit.payload);
+        for served_as in ["text/html; charset=utf-8", "text/plain; charset=utf-8"] {
+            let hit =
+                run(served_as).unwrap_or_else(|| panic!("markup after the NUL, as {served_as}"));
+            assert!(hit.payload.contains('\0'), "{:?}", hit.payload);
+        }
         assert!(
-            run("text/plain; charset=utf-8").is_none(),
+            run("application/json").is_none(),
             "the markup rule, not the NUL"
         );
     }
