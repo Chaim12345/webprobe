@@ -47,6 +47,9 @@ pub fn start_with_token(
     token: &str,
 ) -> Result<Pump, PumpError> {
     let (host, _) = crate::interactsh::parse_server(server)?;
+    // #887: refuse a token with a control character before it is stored,
+    // not only before it is sent.
+    crate::interactsh::check_token(token.trim()).map_err(PumpError::Register)?;
     let route = shared.upstream_for(&host);
     let mut state = CollaboratorState::new();
     state.remote_token = token.to_string();
@@ -103,6 +106,18 @@ impl Pump {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #887: a token with a control character is refused before it is
+    /// stored or sent.
+    #[test]
+    fn a_token_with_a_control_character_is_refused_before_it_is_stored() {
+        let shared = Shared::new();
+        match start_with_token(&shared, "127.0.0.1:1", "t\r\nX-Evil: 1") {
+            Err(PumpError::Register(crate::interactsh::RegisterError::BadToken(_))) => {}
+            Err(other) => panic!("wrong error: {other}"),
+            Ok(_) => panic!("a bad token started the pump"),
+        }
+    }
 
     #[test]
     fn a_bad_or_unreachable_server_is_an_error_and_leaves_no_supplier() {
