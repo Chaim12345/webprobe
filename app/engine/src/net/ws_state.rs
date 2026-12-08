@@ -77,7 +77,7 @@ pub struct ClosedServices {
 }
 
 impl ClosedServices {
-    fn insert(&mut self, socket: u64, tls: bool, port: u16) {
+    pub(crate) fn insert(&mut self, socket: u64, tls: bool, port: u16) {
         self.insert_with_upgrade(socket, tls, port, None);
     }
 
@@ -177,13 +177,25 @@ impl WsState {
     /// keeps 0. Without this, a socket that was
     /// open when the project was opened, or one opened since, could share an
     /// id with a loaded row and lend it its TLS flag and port.
-    pub fn replace_history(&self, mut rows: Vec<webprobe_session::ws_history::WsEntry>) {
+    pub fn replace_history(&self, rows: Vec<webprobe_session::ws_history::WsEntry>) {
+        self.replace_history_with(rows, &[]);
+    }
+
+    /// [`WsState::replace_history`] with the TLS flag and port of the saved
+    /// connections, `(saved socket, tls, port)`, kept under their new ids so
+    /// the rows of a reopened project keep their service (#650 item 6).
+    pub fn replace_history_with(
+        &self,
+        mut rows: Vec<webprobe_session::ws_history::WsEntry>,
+        services: &[(u64, bool, u16)],
+    ) {
         // Distinct saved ids, in order, renumbered densely: the block reserved
         // is as long as the number of connections, not the largest saved id,
         // so a file with a huge id cannot make the counter wrap.
         let mut saved: Vec<u64> = rows.iter().map(|r| r.socket).filter(|&s| s != 0).collect();
         saved.sort_unstable();
         saved.dedup();
+        let mut renamed = HashMap::new();
         if !saved.is_empty() {
             let base = self
                 .next_socket
@@ -193,8 +205,21 @@ impl WsState {
                     r.socket = base + rank as u64;
                 }
             }
+            renamed.extend(
+                saved
+                    .iter()
+                    .enumerate()
+                    .map(|(rank, &old)| (old, base + rank as u64)),
+            );
         }
-        self.closed.lock().clear();
+        let mut closed = self.closed.lock();
+        closed.clear();
+        for &(old, tls, port) in services {
+            if let Some(&socket) = renamed.get(&old) {
+                closed.insert(socket, tls, port);
+            }
+        }
+        drop(closed);
         self.history.set_all(rows);
     }
 
