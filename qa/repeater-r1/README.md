@@ -1,6 +1,6 @@
 # Repeater — send cycle, tabs and send-groups parity (part of #605)
 
-Evidence slice for the Repeater tab, next in tab order after
+Evidence slice for the Repeater tab, next in series order after
 Target (#957). Both tools are driven live against the local
 echo server on `127.0.0.1:18765`, which records every request
 it receives (committed under `captures/`): Send cycles on

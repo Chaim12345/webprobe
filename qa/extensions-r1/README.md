@@ -1,6 +1,6 @@
 # Extensions — installed, add dialog, store and settings parity (part of #605)
 
-Evidence slice for the Extensions tab, next in tab order
+Evidence slice for the Extensions tab, next in series order
 after Comparer (#993). The same demo extension jar
 (`/tmp/wq-ext/app/sidecar/demo-ext/demo-ext.jar`, the
 repository's bundled Montoya demo) is loaded in both tools
