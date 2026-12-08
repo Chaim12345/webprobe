@@ -824,59 +824,100 @@ final class Bridge {
     /** Start the queue on worker threads and return at once; the caller
      *  watches the execution (stats, lifetime). */
     static Run sendAll(EngineState st, java.time.Duration deadline) {
+        synchronized (st) {
+            // #713 t: one execution at a time per engine, as Montoya's
+            // single-use contract implies; unverified against Burp, chosen
+            // for safety (recorded on the issue). Check and claim in one
+            // critical section, so two racing sendAll calls cannot both
+            // pass (#713 t review).
+            if (st.activeRuns > 0)
+                throw new IllegalStateException(
+                        "sendAll: this request engine already has an active run; wait for it to finish. Cancelling stops the requests not yet sent, but the engine stays busy until a send already on the wire completes");
+            st.activeRuns++;
+        }
         List<HttpRequest> todo;
         List<String> labels;
-        synchronized (st.queued) {
-            todo = new ArrayList<>(st.queued);
-            labels = new ArrayList<>(st.labels);
-            st.queued.clear();
-            st.labels.clear();
+        Run run;
+        try {
+            // Copy both lists before clearing either, under the queue lock,
+            // so a failure here leaves the queue exactly as the caller left
+            // it; only the Run construction can fail after the clear.
+            List<HttpRequest> reqs;
+            List<String> labs;
+            synchronized (st.queued) {
+                reqs = new ArrayList<>(st.queued);
+                labs = new ArrayList<>(st.labels);
+                st.queued.clear();
+                st.labels.clear();
+            }
+            todo = reqs;
+            labels = labs;
+            try {
+                run = new Run(st, todo, labels, deadline);
+            } catch (Throwable t) {
+                // Both lists were taken: give the caller's batch back.
+                synchronized (st.queued) {
+                    st.queued.addAll(0, todo);
+                    st.labels.addAll(0, labels);
+                }
+                throw t;
+            }
+        } catch (Throwable t) {
+            // Startup failed before a run owned the claim: hand it back, so
+            // the engine is not refused for good (#867 review).
+            st.runEnded();
+            throw t;
         }
-        Run run = new Run(st, todo, labels, deadline);
         if (todo.isEmpty()) {
+            // completeLocked hands the claim back via runEnded.
             List<burp.api.montoya.http.execution.CompletionHandler> none;
-            synchronized (st) { st.activeRuns++; }
             synchronized (run) { none = run.completeLocked(); }
             run.fireHandlers(none);
             return run;
         }
-        boolean startedDuringUnload;
-        synchronized (RUNS) {
-            RUNS.add(run);
-            startedDuringUnload = unloading;
-        }
-        // #713 h: a run registered after stopEngines took its snapshot (an
-        // unloading handler that calls sendAll) is stopped here, before its
-        // workers start: claimed, then ended with no submit, so the pool
-        // accounting matches a normal run and no pool is created for a
-        // finished run. Outside the RUNS lock: stop takes the run's lock,
-        // and completeLocked takes RUNS while holding it.
-        if (startedDuringUnload) {
-            synchronized (st) { st.activeRuns++; }
-            run.stop();
-            return run;
-        }
-        // #713 j review: the claim and every submit happen under the engine
-        // monitor, and runEnded takes the same monitor, so a fast first
-        // worker cannot end the run and shut the pool before the remaining
-        // submits (which would fail them with RejectedExecutionException).
-        int threads = Math.min(st.workers, todo.size());
-        run.runningWorkers = threads;
-        synchronized (st) {
-            st.activeRuns++;
-            for (int k = 0; k < threads; k++) st.poolLocked().execute(() -> work(run));
-        }
-        if (run.deadlineNanos != Long.MAX_VALUE) {
-            long delay = Math.max(1, run.deadlineNanos - System.nanoTime());
-            // Cancelled when the run ends early (completeLocked), so a
-            // finished run does not sit in the scheduler until its
-            // deadline. Assigned under the run lock, as is every read; a
-            // run that already finished schedules no timer at all.
-            synchronized (run) {
-                if (!run.finished) {
-                    run.sweepFuture = DEADLINES.schedule(run::sweepDeadline, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
+        try {
+            boolean startedDuringUnload;
+            synchronized (RUNS) {
+                RUNS.add(run);
+                startedDuringUnload = unloading;
+            }
+            // #713 h: a run registered after stopEngines took its snapshot (an
+            // unloading handler that calls sendAll) is stopped here, before its
+            // workers start: it holds the claim taken at the top of sendAll and
+            // ends with no submit, so the pool accounting matches a normal run
+            // and no pool is created for a finished run. Outside the RUNS lock:
+            // stop takes the run's lock, and completeLocked takes RUNS while
+            // holding it.
+            if (startedDuringUnload) {
+                run.stop();
+                return run;
+            }
+            // #713 j review: every submit happens under the engine monitor, and
+            // runEnded takes the same monitor, so a fast first worker cannot end
+            // the run and shut the pool before the remaining submits (which would
+            // fail them with RejectedExecutionException). The claim was taken at
+            // the top of sendAll (#713 t).
+            int threads = Math.min(st.workers, todo.size());
+            run.runningWorkers = threads;
+            synchronized (st) {
+                for (int k = 0; k < threads; k++) st.poolLocked().execute(() -> work(run));
+            }
+            if (run.deadlineNanos != Long.MAX_VALUE) {
+                long delay = Math.max(1, run.deadlineNanos - System.nanoTime());
+                // Cancelled when the run ends early (completeLocked), so a
+                // finished run does not sit in the scheduler until its
+                // deadline. Assigned under the run lock, as is every read; a
+                // run that already finished schedules no timer at all.
+                synchronized (run) {
+                    if (!run.finished) {
+                        run.sweepFuture = DEADLINES.schedule(run::sweepDeadline, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
+                    }
                 }
             }
+        } catch (Throwable t) {
+            // The start failed: ending the run hands the claim back (#713 t).
+            run.cancel();
+            throw t;
         }
         return run;
     }
