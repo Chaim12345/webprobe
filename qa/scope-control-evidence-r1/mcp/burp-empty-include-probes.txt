@@ -11,3 +11,4 @@ http://127.0.0.1:18765/in-scope/secret -> in_scope=false (include and exclude bo
 http://127.0.0.1:18765/in-scope/secret?x=1 -> in_scope=false
 http://127.0.0.1:18765/out/no -> in_scope=false
 rule restored after probe: exclude=[], in-scope/yes in_scope=true
+raw output: mcp/burp-exclude-probe-output.txt

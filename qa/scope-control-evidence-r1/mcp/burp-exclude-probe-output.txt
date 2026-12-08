@@ -1,0 +1,10 @@
+BACKUP SCOPE: {"advanced_mode": true, "exclude": [], "include": [{"enabled": true, "file": "/in-scope/.*", "host": "127\\.0\\.0\\.1", "port": "18765", "protocol": "http"}]}
+SET test scope -> Project configuration has been applied
+SCOPE NOW: {"advanced_mode": true, "exclude": [{"enabled": true, "file": "secret", "host": "127\\.0\\.0\\.1", "port": "18765", "protocol": "http"}], "include": [{"enabled": true, "file": "/in-scope/.*", "host": "127\\.0\\.0\\.1", "port": "18765", "protocol": "http"}]}
+http://127.0.0.1:18765/in-scope/yes -> in_scope=true
+http://127.0.0.1:18765/in-scope/secret -> in_scope=false
+http://127.0.0.1:18765/in-scope/secret?x=1 -> in_scope=false
+http://127.0.0.1:18765/out/no -> in_scope=false
+RESTORE -> Project configuration has been applied
+RESTORED SCOPE: {"advanced_mode": true, "exclude": [], "include": [{"enabled": true, "file": "/in-scope/.*", "host": "127\\.0\\.0\\.1", "port": "18765", "protocol": "http"}]}
+restored check in-scope/yes -> in_scope=true
