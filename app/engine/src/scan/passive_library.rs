@@ -947,7 +947,7 @@ pub struct Misstated {
 /// path (burp.Zin1.Zh).
 /// The request target as burp.Zmac.Zt gives it: cut at the start of the
 /// query, or, when there is none, at a '#'.
-fn path_without_query(path: &str) -> &str {
+pub fn path_without_query(path: &str) -> &str {
     match path.find('?') {
         Some(q) => &path[..q],
         None => path.split('#').next().unwrap_or(path),

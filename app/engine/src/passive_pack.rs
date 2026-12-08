@@ -1893,7 +1893,9 @@ pub fn content_type_misstated(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         t.push_str("<br><br>All browsers may interpret the response as HTML.");
     } else {
         t.push_str("<br><br>");
-        html_browsers_text(&mut t, all, html, &cx.e.path);
+        // The same path the classification used (without the query), so the
+        // text and the browser sets agree.
+        html_browsers_text(&mut t, all, html, path_without_query(&cx.e.path));
     }
     v.push(issue(c, cx, c.sev, c.confidence, String::new(), t));
 }
