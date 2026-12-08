@@ -171,8 +171,12 @@ since, so it is not claimed to work. The
 shim does not change what the bridge reports as its Burp version; that claim
 belongs to #637. Legacy scan checks (slice 2, #625) now run in real passive and active
 scans, with insertion points; legacy proxy listeners are still logged as "not
-run" (#658). `makeScannerInsertionPoint`, `doActiveScan` and `addScanIssue`
-callbacks are not supported and are logged. The insertion point type names
+run" (#658). `addScanIssue` records the issue (#1001). `doActiveScan` and
+`doPassiveScan` start a WebProbe audit of the request and return the legacy
+scan queue item; `helpers.makeScannerInsertionPoint` builds an
+extension-provided point and fixes Content-Length for body points (#837,
+#838). The stage test covers `makeScannerInsertionPoint` and
+`doPassiveScan`; `doActiveScan` is not stage-tested because it sends requests. The insertion point type names
 (`INS_*`) are mapped by name and the mapping is inferred. Lane run log: `docs/specs/legacy-shim-lane-gate.md`
 (CI does not run those tests).
 
