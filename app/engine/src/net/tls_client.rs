@@ -225,20 +225,37 @@ impl ClientCertRule {
         };
         let mut merged = config.to_vec();
         let mut notes = Vec::new();
-        // A key fits a certificate when it makes a working identity with
-        // it: two keys that both fit one certificate are one key pair, in
-        // whatever PEM encoding each file used.
-        let fits = |r: &ClientCertRule| {
-            webprobe_support::tls::client_identity(&r.cert_pem, &r.key_pem).is_ok()
+        // A rule's key is its key PEM, or the key its certificate PEM
+        // carries when it has none (as `client_identity` reads it).
+        let key_text = |r: &ClientCertRule| {
+            if r.key_pem.trim().is_empty() {
+                r.cert_pem.clone()
+            } else {
+                r.key_pem.clone()
+            }
         };
         for have in project {
             if let Some(want) = config.iter().find(|want| same(have, want)) {
-                let keys = if have.key_pem.is_empty() {
-                    "The project entry's key was not loaded, so the keys were not compared."
-                } else if have.key_pem.trim() == want.key_pem.trim() || (fits(have) && fits(want)) {
-                    "Both keys are the same."
+                let (mine, theirs) = (key_text(have), key_text(want));
+                // Two keys are one key pair when their public halves are
+                // equal: an affirmative check, in whatever PEM encoding
+                // each file used (#1108 review). Opening the project
+                // already dropped a key that does not belong to the
+                // certificate, so "no working key" covers both a missing
+                // key and one that does not fit; the open-time notes say
+                // which.
+                let public = webprobe_support::tls::private_key_public_half;
+                let keys = if !mine.contains("PRIVATE KEY-----") {
+                    "The project entry has no working key for this certificate (none was found, or it does not belong to the certificate); the config file's key is used."
                 } else {
-                    "The project entry's key differs from the config file's; the config file's key is used."
+                    match (public(&mine), public(&theirs)) {
+                        (Some(a), Some(b)) if a == b => "Both keys are the same.",
+                        (Some(_), Some(_)) => {
+                            "The project entry's key differs from the config file's; the config file's key is used."
+                        }
+                        _ if mine.trim() == theirs.trim() => "Both keys are the same.",
+                        _ => "The keys could not be compared; the config file's key is used.",
+                    }
                 };
                 // The host and path come from the project file: escaped, so
                 // control characters cannot forge log or terminal output
@@ -589,7 +606,8 @@ mod tests {
         assert!(!notes[0].contains("CONFIGKEY"), "{notes:?}");
         assert!(!notes[0].contains("key.pem"), "{notes:?}");
         assert!(!notes[0].contains("KEEPKEY"), "{notes:?}");
-        assert!(notes[0].contains("key differs"), "{notes:?}");
+        // Placeholder text is no key: the config file's key is used.
+        assert!(notes[0].contains("config file's key is used"), "{notes:?}");
         // #845: with real keys the note says whether they are one key pair.
         let shared = crate::net::Shared::in_memory();
         let (cert, key) = shared.mitm.client_certificate("client").unwrap();
@@ -603,8 +621,27 @@ mod tests {
         };
         assert!(note_for(&key).contains("Both keys are the same"));
         assert!(note_for(&other_key).contains("key differs"));
-        assert!(note_for("").contains("not compared"));
-        assert!(!note_for(&other_key).contains("PRIVATE KEY"));
+        assert!(note_for("").contains("no working key"));
+        // A key carried in the certificate PEM is compared too.
+        let with_key = |project_key: &str| {
+            let config = vec![rule("k.test", &cert, &key, "/c/cert.pem", "")];
+            let bundle = format!("{cert}\n{project_key}");
+            let project = vec![rule("k.test", &bundle, "", "/p/cert.pem", "")];
+            let mut config = config;
+            config[0].cert_pem = bundle.clone();
+            ClientCertRule::merge_config_rules(&config, &project)
+                .1
+                .remove(0)
+        };
+        assert!(with_key(&key).contains("Both keys are the same"));
+        let different = note_for(&other_key);
+        assert!(!different.contains("PRIVATE KEY"));
+        // No line of either key's base64 body is in the note.
+        for body in key.lines().chain(other_key.lines()) {
+            if !body.contains("-----") && body.len() > 8 {
+                assert!(!different.contains(body), "{different}");
+            }
+        }
         // #886 item 2: host patterns compare case-insensitively; the same
         // certificate for another host is a different rule and stays.
         let shouting = vec![

@@ -12,4 +12,4 @@ Older projects: a project saved before this change holds cleartext keys. It open
 
 Fixed: a connection that presented a client certificate checked the server against the public CA list, so every host behind a private CA failed with "UnknownIssuer". The server is now accepted on the same terms as any other upstream connection.
 
-Duplicates: when a project is opened, a saved entry with the same host and the same certificate as a `--config-file` rule counts as that rule, even if its key differs; the config-file one stays in front and the saved one is dropped.
+Duplicates: when a project is opened, a saved entry with the same host and the same certificate as a `--config-file` rule counts as that rule, even if its key differs; the config-file one stays in front and the saved one is dropped. The note says whether the two keys are one key pair (their public halves are compared), differ, or could not be compared, and says so when the saved entry has no working key.
