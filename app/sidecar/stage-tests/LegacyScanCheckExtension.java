@@ -47,6 +47,8 @@ public class LegacyScanCheckExtension implements BurpExtension, IBurpExtender, I
         byte[] built = point.buildRequest(payload);
         int[] offsets = point.getPayloadOffsets(payload);
         String where = offsets == null ? "no-offsets" : helpers.bytesToString(built).substring(offsets[0], offsets[1]);
+        // #968: the offsets bound exactly the payload, for every point type.
+        boolean exact = "lgcy7".equals(where);
         // A payload equal to text earlier in the request, and one the point encodes.
         byte[] same = helpers.stringToBytes("abc");
         int[] o2 = point.getPayloadOffsets(same);
@@ -59,7 +61,7 @@ public class LegacyScanCheckExtension implements BurpExtension, IBurpExtender, I
         return List.of(
                 issue(base, "Legacy active " + point.getInsertionPointName(),
                         "base=" + point.getBaseValue() + " found=" + where + " type=" + point.getInsertionPointType()
-                                + " dupright=" + right + " enc=" + encoded, "Medium"),
+                                + " exact=" + exact + " dupright=" + right + " enc=" + encoded, "Medium"),
                 issue(base, "Legacy dup", "dup " + point.getInsertionPointName(), "Medium"));
     }
 

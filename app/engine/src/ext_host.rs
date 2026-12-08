@@ -2218,6 +2218,34 @@ mod tests {
             "payload offsets point at the payload in the built request: {}",
             issue.detail
         );
+        // #968: every point the scan gave the check (URL parameters, path,
+        // headers, ...) has offsets that bound exactly the payload.
+        let actives: Vec<String> = shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.name.starts_with("Legacy active "))
+            .map(|i| format!("{}: {}", i.name, i.detail))
+            .collect();
+        assert!(
+            actives.iter().all(|d| d.contains(" exact=true ")),
+            "a point's offsets do not bound exactly the payload: {actives:#?}"
+        );
+        // The header point (Referer, added when absent) is among them, typed
+        // INS_HEADER (32), and so is the URL path filename (37).
+        assert!(
+            actives
+                .iter()
+                .any(|d| d.starts_with("Legacy active Referer:") && d.contains(" type=32 ")),
+            "{actives:#?}"
+        );
+        assert!(
+            actives
+                .iter()
+                .any(|d| d.starts_with("Legacy active URL path filename:")
+                    && d.contains(" type=37 ")),
+            "{actives:#?}"
+        );
         // #968: WebProbe's own points carry their type, here a URL
         // parameter (INS_PARAM_URL = 0), not INS_EXTENSION_PROVIDED (65).
         assert!(
