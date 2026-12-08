@@ -207,9 +207,10 @@ impl ClientCertRule {
     /// Merge `--config-file` certificate rules in front of a project's
     /// (#698 l). A project entry with the same host pattern and certificate
     /// as a config-file rule is dropped: the config file is the explicit
-    /// later source and the first matching rule wins. The key is not
-    /// compared (a project no longer saves keys, so its copy has none until
-    /// its file is read) and the project's key file is not read here.
+    /// later source and the first matching rule wins. The project's key
+    /// file is not read here: its key is the one opening the project
+    /// already read. The note says whether the two keys are the same, differ,
+    /// or could not be compared (#845); the config-file rule wins either way.
     /// Every drop is noted with the host and the certificate path - never
     /// key material or the key path.
     pub fn merge_config_rules(
@@ -224,13 +225,26 @@ impl ClientCertRule {
         };
         let mut merged = config.to_vec();
         let mut notes = Vec::new();
+        // A key fits a certificate when it makes a working identity with
+        // it: two keys that both fit one certificate are one key pair, in
+        // whatever PEM encoding each file used.
+        let fits = |r: &ClientCertRule| {
+            webprobe_support::tls::client_identity(&r.cert_pem, &r.key_pem).is_ok()
+        };
         for have in project {
-            if config.iter().any(|want| same(have, want)) {
+            if let Some(want) = config.iter().find(|want| same(have, want)) {
+                let keys = if have.key_pem.is_empty() {
+                    "The project entry's key was not loaded, so the keys were not compared."
+                } else if have.key_pem.trim() == want.key_pem.trim() || (fits(have) && fits(want)) {
+                    "Both keys are the same."
+                } else {
+                    "The project entry's key differs from the config file's; the config file's key is used."
+                };
                 // The host and path come from the project file: escaped, so
                 // control characters cannot forge log or terminal output
                 // (#886 item 8, #1099 review).
                 notes.push(format!(
-                    "Client certificate for {} ({}): the --config-file rule wins over the project entry with the same host and certificate.",
+                    "Client certificate for {} ({}): the --config-file rule wins over the project entry with the same host and certificate. {keys}",
                     have.host_pattern.escape_debug(),
                     if have.cert_path.is_empty() {
                         "no certificate file recorded".to_string()
@@ -575,6 +589,22 @@ mod tests {
         assert!(!notes[0].contains("CONFIGKEY"), "{notes:?}");
         assert!(!notes[0].contains("key.pem"), "{notes:?}");
         assert!(!notes[0].contains("KEEPKEY"), "{notes:?}");
+        assert!(notes[0].contains("key differs"), "{notes:?}");
+        // #845: with real keys the note says whether they are one key pair.
+        let shared = crate::net::Shared::in_memory();
+        let (cert, key) = shared.mitm.client_certificate("client").unwrap();
+        let (_, other_key) = shared.mitm.client_certificate("other").unwrap();
+        let note_for = |project_key: &str| {
+            let config = vec![rule("k.test", &cert, &key, "/c/cert.pem", "")];
+            let project = vec![rule("k.test", &cert, project_key, "/p/cert.pem", "")];
+            ClientCertRule::merge_config_rules(&config, &project)
+                .1
+                .remove(0)
+        };
+        assert!(note_for(&key).contains("Both keys are the same"));
+        assert!(note_for(&other_key).contains("key differs"));
+        assert!(note_for("").contains("not compared"));
+        assert!(!note_for(&other_key).contains("PRIVATE KEY"));
         // #886 item 2: host patterns compare case-insensitively; the same
         // certificate for another host is a different rule and stays.
         let shouting = vec![
