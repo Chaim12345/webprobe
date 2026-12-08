@@ -1524,6 +1524,10 @@ pub struct ProjectScanTask {
     /// project is opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<crate::scan_config::ProjectScanner>,
+    /// The scan configuration the task was started with (#830). Absent in
+    /// older files: the Dashboard then says it was not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_name: Option<String>,
 }
 
 impl ProjectScanTask {
@@ -1556,6 +1560,7 @@ impl ProjectScanTask {
                         audit_only: true,
                         paused,
                         settings: None,
+                        config_name: t.config_name.clone(),
                     },
                     crate::tasks::TaskKind::Single { entry, .. } => ProjectScanTask {
                         name: t.name.clone(),
@@ -1564,6 +1569,7 @@ impl ProjectScanTask {
                         audit_only: true,
                         paused,
                         settings: None,
+                        config_name: t.config_name.clone(),
                     },
                     crate::tasks::TaskKind::CrawlAudit { urls, audit_only } => ProjectScanTask {
                         name: t.name.clone(),
@@ -1572,6 +1578,7 @@ impl ProjectScanTask {
                         audit_only: *audit_only,
                         paused,
                         settings: None,
+                        config_name: t.config_name.clone(),
                     },
                 }
             })
@@ -1600,6 +1607,7 @@ impl ProjectScanTask {
                 ),
                 None => crate::tasks::enqueue(shared, s.name.clone(), kind),
             };
+            crate::tasks::set_config_name(shared, id, s.config_name.clone());
             if s.paused {
                 crate::tasks::pause(shared, id);
             }
@@ -3957,6 +3965,7 @@ mod tests {
                     audit_only: true,
                     paused: true,
                     settings: None,
+                    config_name: Some("Audit checks - critical issues only".into()),
                 }],
             },
             layout: ProjectLayout {
@@ -4060,6 +4069,48 @@ mod tests {
             Ok(_) => panic!("expected project load to fail"),
             Err(err) => err.to_string(),
         }
+    }
+
+    #[test]
+    fn scan_task_keeps_its_configuration_name() {
+        // #830: saved from the task, given back to the task on open; an
+        // older file without the field loads with none recorded.
+        let task = crate::tasks::ScanTask {
+            id: 7,
+            name: "Crawl and audit of http://127.0.0.1:9/".into(),
+            kind: crate::tasks::TaskKind::CrawlAudit {
+                urls: vec!["http://127.0.0.1:9/".into()],
+                audit_only: true,
+            },
+            state: crate::tasks::TaskState::Paused,
+            done: 0,
+            total: None,
+            issues_found: 0,
+            errors: 0,
+            created: 0,
+            finished: None,
+            config_name: Some("Audit checks - light active".into()),
+        };
+        let saved = ProjectScanTask::save_tasks(std::slice::from_ref(&task));
+        assert_eq!(
+            saved[0].config_name.as_deref(),
+            Some("Audit checks - light active")
+        );
+        let shared = crate::net::Shared::in_memory();
+        ProjectScanTask::restore_all(&saved, &shared);
+        let restored = shared
+            .tasks
+            .lock()
+            .iter()
+            .find(|t| t.name == task.name)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            restored.config_name.as_deref(),
+            Some("Audit checks - light active")
+        );
+        let old: ProjectScanTask = serde_json::from_str(r#"{"name":"t"}"#).unwrap();
+        assert!(old.config_name.is_none());
     }
 
     #[test]

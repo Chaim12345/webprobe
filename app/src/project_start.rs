@@ -333,6 +333,7 @@ mod tests {
             ws: None,
         });
         app.shared.tasks.lock().push(crate::tasks::ScanTask {
+            config_name: None,
             id: 80,
             name: "previous scan".into(),
             kind: crate::tasks::TaskKind::Audit(Vec::new()),

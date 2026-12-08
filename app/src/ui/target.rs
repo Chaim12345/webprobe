@@ -982,7 +982,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                 let cfg = crate::dash_view::task_configuration(
                     app.dash.task,
                     selected.as_ref(),
-                    selected.as_ref().and_then(|t| app.dash.task_configs.get(&t.id)).map(String::as_str),
+                    selected.as_ref().and_then(|t| t.config_name.as_deref()),
                 );
                 card(ui, "Task configuration", theme::icon::GEAR, &mut |ui| {
                     egui::Grid::new("dash_cfg").num_columns(2).spacing([40.0, 8.0]).show(ui, |ui| {
@@ -1183,7 +1183,7 @@ pub(crate) fn start_url_scan(
     } else {
         config.join(", ")
     };
-    app.dash.task_configs.insert(id, label);
+    crate::tasks::set_config_name(&app.shared, id, Some(label));
 }
 
 /// One node of the site map tree.
@@ -1741,6 +1741,7 @@ mod dashboard_missing_task_tests {
 
     fn task(id: u64, kind: crate::tasks::TaskKind) -> crate::tasks::ScanTask {
         crate::tasks::ScanTask {
+            config_name: None,
             id,
             name: "t".into(),
             kind,

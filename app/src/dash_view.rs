@@ -19,10 +19,6 @@ pub struct DashView {
     /// Shared table state for the scanner issue list.
     pub scan_table: table::TableState,
     pub scan_sel: Option<u64>,
-    /// The scan configuration each task from the New scan dialog was started
-    /// with, by task id. Kept for this session only: the project file does not
-    /// record it, so a reopened project shows no name (see `task_configuration`).
-    pub task_configs: std::collections::HashMap<u64, String>,
 }
 
 impl Default for DashView {
@@ -38,7 +34,6 @@ impl Default for DashView {
             scan_lib: Default::default(),
             scan_table: table::TableState::sorted(),
             scan_sel: None,
-            task_configs: std::collections::HashMap::new(),
         }
     }
 }
@@ -54,8 +49,8 @@ pub struct TaskConfiguration {
     pub show_capturing: bool,
 }
 
-/// `config` is the scan configuration name recorded for a queued task this
-/// session (`DashView::task_configs`), if any.
+/// `config` is the scan configuration name recorded on the task
+/// (`ScanTask::config_name`, kept in the project file since #830), if any.
 pub fn task_configuration(
     card: usize,
     task: Option<&crate::tasks::ScanTask>,
@@ -236,6 +231,7 @@ mod tests {
         assert!(!direct.show_capturing);
 
         let queued = crate::tasks::ScanTask {
+            config_name: None,
             id: 4,
             name: "Crawl and audit of http://app.test".into(),
             kind: crate::tasks::TaskKind::CrawlAudit {

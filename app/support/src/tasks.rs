@@ -77,4 +77,8 @@ pub struct ScanTask {
     pub errors: usize,
     pub created: u64,
     pub finished: Option<u64>,
+    /// The scan configuration the task was started with, as the Dashboard
+    /// names it ("Current scan settings" or the library configurations);
+    /// None when it was not recorded, as for tasks from older projects (#830).
+    pub config_name: Option<String>,
 }
