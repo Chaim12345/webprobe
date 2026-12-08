@@ -223,6 +223,11 @@ fn key(ctx: &MenuContext) -> String {
     for m in &ctx.messages {
         m.request.hash(&mut h);
         m.response.hash(&mut h);
+        // The target too: the same bytes sent to another host, port or
+        // scheme are another menu (#997).
+        m.service.host.hash(&mut h);
+        m.service.port.hash(&mut h);
+        m.service.secure.hash(&mut h);
     }
     format!(
         "{}|{}|{:?}|{}",
@@ -510,6 +515,27 @@ mod tests {
             ws_menu_service(None, "h.test"),
             ("h.test".to_string(), 80, false)
         );
+    }
+
+    /// #997: the same message to another host, port or TLS setting is another
+    /// menu, so the cache does not hand one target's items to another.
+    #[test]
+    fn menu_key_tells_targets_apart() {
+        let ctx = |host: &str, port: u16, secure: bool| MenuContext {
+            tool: "Proxy".into(),
+            invocation: "WEBSOCKET_HISTORY:client".into(),
+            messages: vec![MenuMessage {
+                request: b"GET /chat HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"hi".to_vec()),
+                service: webprobe_core::ext_host::HttpService::new(host, port, secure),
+            }],
+            editor: None,
+        };
+        let base = key(&ctx("a.test", 80, false));
+        assert_eq!(base, key(&ctx("a.test", 80, false)));
+        assert_ne!(base, key(&ctx("b.test", 80, false)), "host");
+        assert_ne!(base, key(&ctx("a.test", 8080, false)), "port");
+        assert_ne!(base, key(&ctx("a.test", 80, true)), "TLS");
     }
 
     struct Gate {
