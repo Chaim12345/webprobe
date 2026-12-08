@@ -89,9 +89,9 @@ pub fn apply(op: Op, input: &str) -> Result<String, String> {
         Op::GzipDecode => gzip_decode(input),
         Op::Rot13 => Ok(rot13(input)),
         Op::Hash(spec) => hash_list::digest_hex(spec, input.as_bytes()),
-        Op::Md5 => Ok(md5_hex(input)),
-        Op::Sha1 => Ok(sha1_hex(input)),
-        Op::Sha256 => Ok(sha256_hex(input)),
+        Op::Md5 => Ok(md5_hex(input.as_bytes().to_vec())),
+        Op::Sha1 => Ok(sha1_hex(input.as_bytes().to_vec())),
+        Op::Sha256 => Ok(sha256_hex(input.as_bytes().to_vec())),
         Op::Sha512 => Ok(sha512_hex(input)),
         Op::SmartDecode => smart_decode(input),
     }
@@ -472,24 +472,40 @@ fn rot13(input: &str) -> String {
 
 /// 0x80 terminator, zeros to `block - len_bytes`, then the `len_bytes`-byte
 /// big-endian bit length (8 for SHA-1/256, 16 for SHA-512; MD5 pads itself).
-fn pad_be(msg: &[u8], block: usize, len_bytes: usize) -> Vec<u8> {
-    let mut data = msg.to_vec();
+/// Pads `data` in place: a caller that owns its bytes hands them over, so
+/// hashing makes no second full-size copy (review of #1092).
+fn pad_be(mut data: Vec<u8>, block: usize, len_bytes: usize) -> Vec<u8> {
+    let len = data.len();
     data.push(0x80);
     while data.len() % block != block - len_bytes {
         data.push(0);
     }
-    let bits = (msg.len() as u128).wrapping_mul(8).to_be_bytes();
+    let bits = (len as u128).wrapping_mul(8).to_be_bytes();
     data.extend_from_slice(&bits[16 - len_bytes..]);
     data
 }
 
-fn md5_hex(input: &str) -> String {
-    let mut data = input.as_bytes().to_vec();
+/// The lowercase hex digest of `data` for a hash op (MD5, SHA-1, SHA-256);
+/// None for any other op. For a caller that hashes bytes rather than the
+/// UTF-8 of a string: Intruder's Hash rule hashes one byte per character
+/// (#907).
+pub fn hash_bytes_hex(op: Op, data: Vec<u8>) -> Option<String> {
+    match op {
+        Op::Md5 => Some(md5_hex(data)),
+        Op::Sha1 => Some(sha1_hex(data)),
+        Op::Sha256 => Some(sha256_hex(data)),
+        _ => None,
+    }
+}
+
+fn md5_hex(input: Vec<u8>) -> String {
+    let len = input.len();
+    let mut data = input;
     data.push(0x80);
     while data.len() % 64 != 56 {
         data.push(0);
     }
-    data.extend_from_slice(&(input.len() as u64).wrapping_mul(8).to_le_bytes());
+    data.extend_from_slice(&(len as u64).wrapping_mul(8).to_le_bytes());
     // K[i] = floor(|sin(i+1)| * 2^32): derived rather than tabulated.
     let k: Vec<u32> = (0..64)
         .map(|i| ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32)
@@ -530,8 +546,8 @@ fn md5_hex(input: &str) -> String {
         .collect()
 }
 
-fn sha1_hex(input: &str) -> String {
-    let data = pad_be(input.as_bytes(), 64, 8);
+fn sha1_hex(input: Vec<u8>) -> String {
+    let data = pad_be(input, 64, 8);
     let mut h: [u32; 5] = [
         0x6745_2301,
         0xefcd_ab89,
@@ -589,8 +605,8 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn sha256_hex(input: &str) -> String {
-    let data = pad_be(input.as_bytes(), 64, 8);
+fn sha256_hex(input: Vec<u8>) -> String {
+    let data = pad_be(input, 64, 8);
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
@@ -726,7 +742,7 @@ const K512: [u64; 80] = [
 ];
 
 fn sha512_hex(input: &str) -> String {
-    let data = pad_be(input.as_bytes(), 128, 16);
+    let data = pad_be(input.as_bytes().to_vec(), 128, 16);
     let mut h: [u64; 8] = [
         0x6a09e667f3bcc908,
         0xbb67ae8584caa73b,

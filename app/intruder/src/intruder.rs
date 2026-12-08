@@ -2478,8 +2478,13 @@ pub fn process_set(set: &[String], rules: &[Processor]) -> Vec<String> {
     out
 }
 
+/// Burp's Hash rule hashes one byte per Java `char`, the low byte of each
+/// UTF-16 code unit, not the UTF-8 (qa/intruder-hash-r1: `é` hashes as E9,
+/// `日本` as E5 2C) (#907). A character outside the BMP is two code units
+/// in Java, so it gives two bytes.
 fn digest(op: Op, input: &str) -> String {
-    decoder_ops::apply(op, input).unwrap_or_else(|_| input.to_string())
+    let bytes: Vec<u8> = input.encode_utf16().map(|u| u as u8).collect();
+    decoder_ops::hash_bytes_hex(op, bytes).unwrap_or_else(|| input.to_string())
 }
 
 fn url_encode_all(input: &str) -> String {
@@ -2665,6 +2670,31 @@ mod tests {
 
     fn reqs(attacks: &[Attack]) -> Vec<&str> {
         attacks.iter().map(|a| a.request.as_str()).collect()
+    }
+
+    #[test]
+    fn hash_rules_hash_the_low_byte_of_each_character() {
+        // Recorded from Burp in qa/intruder-hash-r1 (#907).
+        let sha1 = |p: &str| process(p, &[Processor::Sha1]).unwrap();
+        assert_eq!(sha1("é"), "1599e9fa41ec68c80230491902786bee889f5bcb");
+        assert_eq!(sha1("日本"), "79de7b9d160ecc3ded72f9eba9d33b438271bd4e");
+        assert_eq!(sha1(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        assert_eq!(
+            process("é", &[Processor::Md5]).unwrap(),
+            "3406877694691ddd1dfb0aca54681407"
+        );
+        assert_eq!(
+            process("日本", &[Processor::Sha256]).unwrap(),
+            "fc992e047d1d2e25eec1631a62a6bcbc45b5b69eaae71556e24f20e747bffbfc"
+        );
+        // ASCII is unchanged by the byte mapping.
+        assert_eq!(sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        // Outside the BMP: U+1F600 is the Java chars D83D DE00, so the
+        // bytes 3D 00.
+        assert_eq!(
+            sha1("\u{1F600}"),
+            "1fa13ca565dc9b5105d70a528d26a6fc7a57049e"
+        );
     }
 
     #[test]
