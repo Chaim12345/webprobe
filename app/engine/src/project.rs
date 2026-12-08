@@ -3176,7 +3176,8 @@ mod tests {
         let shared = crate::net::Shared::in_memory();
         let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
         let store = crate::keystore::InMemoryKeyStore::default();
-        let reference = crate::keystore::client_cert_key_reference("kc.test");
+        let reference =
+            crate::keystore::new_client_cert_key_reference("kc.test", &cert_pem).unwrap();
         store.set(&reference, &key_pem).unwrap();
         let entry = |host: &str, keychain: &str| ProjectClientCertificate {
             host: host.into(),
@@ -3192,7 +3193,8 @@ mod tests {
                 // the host check before any lookup).
                 entry(
                     "gone.test",
-                    &crate::keystore::client_cert_key_reference("gone.test"),
+                    &crate::keystore::new_client_cert_key_reference("gone.test", &cert_pem)
+                        .unwrap(),
                 ),
             ],
             false,
@@ -3220,13 +3222,13 @@ mod tests {
     /// not matching, not as missing.
     #[test]
     fn per_rule_keychain_references_resolve_and_a_wrong_key_is_not_missing() {
-        use crate::keystore::{KeyStore, client_cert_key_reference_for};
+        use crate::keystore::{KeyStore, new_client_cert_key_reference};
         let shared = crate::net::Shared::in_memory();
         let (cert_a, key_a) = shared.mitm.client_certificate("a").unwrap();
         let (cert_b, key_b) = shared.mitm.client_certificate("b").unwrap();
         let store = crate::keystore::InMemoryKeyStore::default();
-        let ref_a = client_cert_key_reference_for("two.test", &cert_a);
-        let ref_b = client_cert_key_reference_for("two.test", &cert_b);
+        let ref_a = new_client_cert_key_reference("two.test", &cert_a).unwrap();
+        let ref_b = new_client_cert_key_reference("two.test", &cert_b).unwrap();
         assert_ne!(ref_a, ref_b);
         store.set(&ref_a, &key_a).unwrap();
         store.set(&ref_b, &key_b).unwrap();
@@ -3294,7 +3296,8 @@ mod tests {
         let store = crate::keystore::InMemoryKeyStore::default();
         // The store holds victim.test's key; a crafted entry for evil.test
         // names victim.test's reference.
-        let victim = crate::keystore::client_cert_key_reference("victim.test");
+        let victim =
+            crate::keystore::new_client_cert_key_reference("victim.test", &cert_pem).unwrap();
         store.set(&victim, &key_pem).unwrap();
         let entry = |host: &str, keychain: &str| ProjectClientCertificate {
             host: host.into(),
@@ -3308,11 +3311,18 @@ mod tests {
         assert_eq!(load.keychain_missing[0].0, "evil.test");
         assert_eq!(load.keychain_missing[0].1, victim);
         // The reference this host would carry still resolves.
-        let own = crate::keystore::client_cert_key_reference("evil.test");
+        let own = crate::keystore::new_client_cert_key_reference("evil.test", &cert_pem).unwrap();
         store.set(&own, &key_pem).unwrap();
         let load = load_client_certificates(&[entry("evil.test", &own)], false, &store);
         assert_eq!(load.rules[0].key_pem, key_pem);
         assert!(load.keychain_missing.is_empty());
+        // Review of #1096: the host-only form older builds wrote can be
+        // named by anyone, so it does not resolve even when the store has it.
+        let legacy = crate::keystore::client_cert_key_reference("evil.test");
+        store.set(&legacy, &key_pem).unwrap();
+        let load = load_client_certificates(&[entry("evil.test", &legacy)], false, &store);
+        assert!(load.rules[0].key_pem.is_empty());
+        assert_eq!(load.keychain_missing.len(), 1);
     }
 
     /// Advanced scope rules and the mode survive a save and a load, reach

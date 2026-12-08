@@ -890,6 +890,18 @@ pub fn client_identity(
     };
     let key = PrivateKeyDer::from_pem_slice(key_text.as_bytes())
         .map_err(|e| format!("private key: {e} (a PEM PKCS#8, RSA or EC private key is needed)"))?;
+    // The key must be the leaf certificate's: one that parses but belongs
+    // to another certificate fails every handshake with no word why
+    // (review of #1096). A key whose public half cannot be worked out is
+    // left to the handshake.
+    let signing = rustls::crypto::ring::default_provider()
+        .key_provider
+        .load_private_key(key.clone_key())
+        .map_err(|e| format!("private key: {e}"))?;
+    match rustls::sign::CertifiedKey::new(chain.clone(), signing).keys_match() {
+        Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
+        Err(_) => return Err("private key: it does not belong to the certificate".into()),
+    }
     Ok((chain, key))
 }
 
@@ -1333,6 +1345,21 @@ mod tests {
                 .unwrap_err()
                 .starts_with("private key")
         );
+    }
+
+    /// Review of #1096: a key that parses but is another certificate's is
+    /// refused, separate or combined, so a wrong stored key is reported.
+    #[test]
+    fn a_key_from_another_certificate_is_refused() {
+        let (cert, _) = client_pair();
+        let (_, other_key) = client_pair();
+        let err = super::client_identity(&cert, &other_key).unwrap_err();
+        assert!(err.contains("does not belong"), "{err}");
+        assert!(super::client_identity(&format!("{other_key}{cert}"), "").is_err());
+        let (leaf, key) = client_pair();
+        let (issuer, _) = client_pair();
+        // Only the leaf has to match.
+        assert!(super::client_identity(&format!("{leaf}{issuer}"), &key).is_ok());
     }
 
     #[test]

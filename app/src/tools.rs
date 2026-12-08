@@ -350,10 +350,12 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
             // #1022: the rule's keychain entry goes with it.
             if let Err(e) = removed.release_key_reference(&certs) {
                 drop(certs);
-                app.shared.log(&format!(
-                    "Client certificate for {}: {e}; remove keychain entry {} by hand",
-                    removed.host_pattern, removed.key_keychain
-                ));
+                crate::project_io::log_orphaned_key(
+                    app,
+                    &removed.host_pattern,
+                    &removed.key_keychain,
+                    e,
+                );
             }
         }
     }
@@ -423,10 +425,14 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     }
                     // An entry for this host that lost its key is replaced:
                     // the first matching rule wins (#698 h).
-                    let replaced = net::ClientCertRule::add_to(
+                    let added = net::ClientCertRule::add_to(
                         &mut app.shared.egress.client_certs.lock(),
                         rule,
                     );
+                    if let Some((reference, e)) = &added.orphaned {
+                        crate::project_io::log_orphaned_key(app, host.trim(), reference, *e);
+                    }
+                    let replaced = added.replaced;
                     crate::feedback::toast(
                         crate::feedback::Level::Success,
                         if replaced {
@@ -2111,7 +2117,8 @@ mod save_restore_tests {
     fn a_keychain_backed_key_saves_the_reference_not_the_secret() {
         let mut app = crate::App::new(net::Shared::in_memory());
         let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
-        let reference = webprobe_core::keystore::client_cert_key_reference("kc.test");
+        let reference =
+            webprobe_core::keystore::new_client_cert_key_reference("kc.test", &cert_pem).unwrap();
         webprobe_core::keystore::key_store()
             .set(&reference, &key_pem)
             .unwrap();
@@ -2236,10 +2243,11 @@ mod save_restore_tests {
         };
         crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
         assert!(rule.key_path.is_empty());
-        assert_eq!(
-            rule.key_keychain,
-            webprobe_core::keystore::client_cert_key_reference_for("mtls.test", &rule.cert_pem)
-        );
+        assert!(webprobe_core::keystore::client_cert_key_reference_matches(
+            &rule.key_keychain,
+            "mtls.test",
+            &rule.cert_pem
+        ));
         // The store holds the secret; the in-memory rule keeps its copy.
         assert_eq!(
             webprobe_core::keystore::key_store()

@@ -114,6 +114,16 @@ fn absolute_path(path: &str) -> Result<String, ClientCertError> {
         })
 }
 
+/// What [`ClientCertRule::add_to`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AddOutcome {
+    /// A keyless entry for the host was replaced in place.
+    pub replaced: bool,
+    /// The replaced entry's keychain reference the store could not delete,
+    /// and why: the secret is still in the store.
+    pub orphaned: Option<(String, crate::keystore::KeyStoreError)>,
+}
+
 impl ClientCertRule {
     /// This rule has no private key (a project opened without its key
     /// file): it matches its hosts and presents nothing.
@@ -127,33 +137,50 @@ impl ClientCertRule {
     /// entry was replaced.
     ///
     /// A replaced rule's keychain entry is deleted when no rule uses it any
-    /// more (#1022); a store that cannot delete leaves it, as a removal does.
-    pub fn add_to(rules: &mut Vec<ClientCertRule>, rule: ClientCertRule) -> bool {
+    /// more (#1022); a store that cannot delete leaves it, and the outcome
+    /// names it so the caller can say so (review of #1096).
+    pub fn add_to(rules: &mut Vec<ClientCertRule>, rule: ClientCertRule) -> AddOutcome {
         let stale = rules
             .iter()
             .position(|r| r.keyless() && r.host_pattern.eq_ignore_ascii_case(&rule.host_pattern));
         match stale {
             Some(i) => {
                 let old = std::mem::replace(&mut rules[i], rule);
-                let _ = old.release_key_reference(rules);
-                true
+                let orphaned = old
+                    .release_key_reference(rules)
+                    .err()
+                    .map(|e| (old.key_keychain.clone(), e));
+                AddOutcome {
+                    replaced: true,
+                    orphaned,
+                }
             }
             None => {
                 rules.push(rule);
-                false
+                AddOutcome::default()
             }
         }
     }
 
     /// #1022: delete this rule's keychain entry once the rule is gone
     /// (removed or replaced), unless a rule in `remaining` still names the
-    /// same reference (two rules saved by an older build share a host-only
-    /// reference). Ok when there is nothing to delete.
+    /// same reference. Only a reference this rule's own host and certificate
+    /// would carry is deleted (review of #1096): a project that names
+    /// another credential's reference, or the shared host-only form older
+    /// builds wrote, never deletes it. Every stored key has its own random
+    /// reference, so only copies of one saved project share an entry; the
+    /// other copy then asks for the key again, as after a moved key file.
+    /// Ok when there is nothing to delete.
     pub fn release_key_reference(
         &self,
         remaining: &[ClientCertRule],
     ) -> Result<(), crate::keystore::KeyStoreError> {
         if self.key_keychain.is_empty()
+            || !crate::keystore::client_cert_key_reference_matches(
+                &self.key_keychain,
+                &self.host_pattern,
+                &self.cert_pem,
+            )
             || remaining
                 .iter()
                 .any(|r| r.key_keychain == self.key_keychain)
@@ -724,54 +751,73 @@ mod tests {
             ..Default::default()
         };
         let mut rules = vec![other.clone(), keyless];
-        assert!(ClientCertRule::add_to(&mut rules, pem.clone()), "replaced");
+        assert!(
+            ClientCertRule::add_to(&mut rules, pem.clone()).replaced,
+            "replaced"
+        );
         assert_eq!(rules.len(), 2);
         assert!(!rules[1].keyless() && rules[1].host_pattern == "mtls.test");
         assert!(rules[0].keyless(), "another host's entry is untouched");
         // A working entry for the host is not replaced: the new one is added.
-        assert!(!ClientCertRule::add_to(&mut rules, pem.clone()));
+        assert!(!ClientCertRule::add_to(&mut rules, pem.clone()).replaced);
         assert_eq!(rules.len(), 3);
     }
 
-    /// #1022: a removed or replaced rule's keychain entry is deleted, unless
-    /// another rule still names the same reference.
+    /// #1022, review of #1096: a removed or replaced rule's keychain entry
+    /// is deleted, unless another rule still names the same reference or
+    /// the reference is not the rule's own.
     #[test]
     fn a_rule_that_goes_releases_its_keychain_entry() {
-        use crate::keystore::key_store;
+        use crate::keystore::{
+            client_cert_key_reference, key_store, new_client_cert_key_reference,
+        };
+        let shared = crate::net::Shared::in_memory();
+        let (cert, _) = shared.mitm.client_certificate("release").unwrap();
         let rule = |host: &str, reference: &str| ClientCertRule {
             host_pattern: host.into(),
+            cert_pem: cert.clone(),
             key_keychain: reference.into(),
             ..Default::default()
         };
-        let (own, shared_ref) = (
-            "keychain:client-cert-key/release-a.test/aa",
-            "keychain:client-cert-key/release-b.test",
-        );
         let store = key_store();
-        store.set(own, "SECRET-A").unwrap();
-        store.set(shared_ref, "SECRET-B").unwrap();
         // Removed, nobody else uses it: deleted.
-        rule("release-a.test", own)
+        let own = new_client_cert_key_reference("release-a.test", &cert).unwrap();
+        store.set(&own, "SECRET-A").unwrap();
+        rule("release-a.test", &own)
             .release_key_reference(&[])
             .unwrap();
-        assert_eq!(store.get(own), None);
-        // Another rule (an older build's host-only reference) still uses it.
-        let other = rule("release-b.test", shared_ref);
-        rule("release-b.test", shared_ref)
+        assert_eq!(store.get(&own), None);
+        // Another rule still uses it: kept.
+        let kept = new_client_cert_key_reference("release-b.test", &cert).unwrap();
+        store.set(&kept, "SECRET-B").unwrap();
+        let other = rule("release-b.test", &kept);
+        rule("release-b.test", &kept)
             .release_key_reference(std::slice::from_ref(&other))
             .unwrap();
-        assert_eq!(store.get(shared_ref).as_deref(), Some("SECRET-B"));
+        assert_eq!(store.get(&kept).as_deref(), Some("SECRET-B"));
+        // A project that names another host's reference, or the host-only
+        // form, deletes nothing.
+        rule("evil.test", &kept).release_key_reference(&[]).unwrap();
+        assert_eq!(store.get(&kept).as_deref(), Some("SECRET-B"));
+        let legacy = client_cert_key_reference("release-c.test");
+        store.set(&legacy, "SECRET-C").unwrap();
+        rule("release-c.test", &legacy)
+            .release_key_reference(&[])
+            .unwrap();
+        assert_eq!(store.get(&legacy).as_deref(), Some("SECRET-C"));
         // A rule with no reference has nothing to delete.
         rule("none.test", "").release_key_reference(&[]).unwrap();
-        // Replacing a keyless entry that named a reference releases it.
-        let mut rules = vec![rule("release-b.test", shared_ref)];
+        // Replacing a keyless entry that named its own reference releases it.
+        let mut rules = vec![rule("release-b.test", &kept)];
         let fresh = ClientCertRule {
             host_pattern: "release-b.test".into(),
             ..Default::default()
         };
         // `fresh` is keyless too, which add_to still treats as a new entry
         // for the host; the old entry is replaced and its secret deleted.
-        assert!(ClientCertRule::add_to(&mut rules, fresh));
-        assert_eq!(store.get(shared_ref), None);
+        let added = ClientCertRule::add_to(&mut rules, fresh);
+        assert!(added.replaced && added.orphaned.is_none());
+        assert_eq!(store.get(&kept), None);
+        let _ = store.delete(&legacy);
     }
 }
