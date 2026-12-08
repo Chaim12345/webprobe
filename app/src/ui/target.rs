@@ -1678,12 +1678,23 @@ mod site_selection_tests {
     /// #952: Burp's Contents columns, Notes and Time requested included.
     #[test]
     fn contents_columns_match_burp() {
-        let names: Vec<_> = site_contents_columns().iter().map(|c| c.label.clone()).collect();
+        let names: Vec<_> = site_contents_columns()
+            .iter()
+            .map(|c| c.label.clone())
+            .collect();
         assert_eq!(
             names,
             [
-                "Host", "Method", "URL", "Params", "Status code", "Length", "MIME type", "Title",
-                "Notes", "Time requested",
+                "Host",
+                "Method",
+                "URL",
+                "Params",
+                "Status code",
+                "Length",
+                "MIME type",
+                "Title",
+                "Notes",
+                "Time requested",
             ]
         );
     }
@@ -1692,10 +1703,16 @@ mod site_selection_tests {
     /// can read "smaller" as text).
     #[test]
     fn time_requested_sorts_by_time() {
-        let at = |ts| net::HistEntry { ts, ..Default::default() };
+        let at = |ts| net::HistEntry {
+            ts,
+            ..Default::default()
+        };
         let (early, late) = (at(9), at(1_794_000_000));
         assert!(site_sort_key(&early, 9) < site_sort_key(&late, 9));
-        let noted = net::HistEntry { note: Some("b".into()), ..Default::default() };
+        let noted = net::HistEntry {
+            note: Some("b".into()),
+            ..Default::default()
+        };
         assert_eq!(site_sort_key(&noted, 8), "b");
     }
 
