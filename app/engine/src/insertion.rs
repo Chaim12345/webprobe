@@ -1101,8 +1101,20 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
 }
 
 /// The marker [`inject_payload_bytes`] places first: letters and digits
-/// only, so every point encoder leaves it as it is.
+/// only, so every point encoder leaves it as it is. A request that already
+/// contains it gets a numbered variant instead.
 const BYTES_MARKER: &str = "wpPayloadMarker7Q3xK9";
+
+/// A marker that does not occur in `req`.
+fn bytes_marker(req: &str) -> String {
+    let mut marker = BYTES_MARKER.to_string();
+    let mut n = 0u32;
+    while req.contains(&marker) {
+        n += 1;
+        marker = format!("{BYTES_MARKER}n{n}");
+    }
+    marker
+}
 
 /// [`inject_payload`] for a payload given as bytes (an extension's
 /// `buildRequest`, #968). The payload is not decoded as UTF-8: the request
@@ -1113,16 +1125,16 @@ const BYTES_MARKER: &str = "wpPayloadMarker7Q3xK9";
 /// sent unchanged, also when it is not valid UTF-8.
 ///
 /// A nested point composes its content into the parent with the parent's
-/// encoder (Base64, for one), which rewrites the marker; such a point, and a
-/// request that already contains the marker, take the text path with the
-/// payload decoded lossily, as before.
+/// encoder (Base64, for one), which rewrites the marker; such a point takes
+/// the text path with the payload decoded lossily, as before.
 pub fn inject_payload_bytes(req: &str, ip: &InsertionPoint, payload: &[u8]) -> Vec<u8> {
     let lossy = || inject_payload(req, ip, &String::from_utf8_lossy(payload)).into_bytes();
-    if ip.parent.is_some() || req.contains(BYTES_MARKER) {
+    if ip.parent.is_some() {
         return lossy();
     }
-    let built = inject_payload(req, ip, BYTES_MARKER);
-    let mut parts = built.split(BYTES_MARKER);
+    let marker = bytes_marker(req);
+    let built = inject_payload(req, ip, &marker);
+    let mut parts = built.split(marker.as_str());
     let (Some(before), Some(after), None) = (parts.next(), parts.next(), parts.next()) else {
         return lossy();
     };
@@ -1130,8 +1142,8 @@ pub fn inject_payload_bytes(req: &str, ip: &InsertionPoint, payload: &[u8]) -> V
     // The text path set Content-Length for the marker; a point in the body
     // moves it by the difference between the payload and the marker.
     let before = match before.find("\r\n\r\n") {
-        Some(head_end) if encoded.len() != BYTES_MARKER.len() => {
-            let delta = encoded.len() as i64 - BYTES_MARKER.len() as i64;
+        Some(head_end) if encoded.len() != marker.len() => {
+            let delta = encoded.len() as i64 - marker.len() as i64;
             let (head, rest) = before.split_at(head_end);
             let mut lines: Vec<String> = head.split("\r\n").map(str::to_string).collect();
             for line in lines.iter_mut().skip(1) {
@@ -1156,11 +1168,37 @@ pub fn inject_payload_bytes(req: &str, ip: &InsertionPoint, payload: &[u8]) -> V
     out
 }
 
-/// A top-level point's encoder over bytes, matching [`inject_payload`] for
-/// ASCII. The percent encoders work per byte (Burp's ISO-8859-1 view of the
-/// payload); the escaping encoders touch only ASCII, so a run of valid
-/// UTF-8 goes through them and any other byte is kept as it is.
+/// A top-level point's encoder over bytes, matching [`inject_payload`] and
+/// [`inject`] together for ASCII. Each run of ASCII bytes goes through the
+/// same encoders as the text path (the point encoder, then what `inject`
+/// adds for the cookie, header or path segment); each other byte is sent the
+/// way Burp sends the ISO-8859-1 character of that byte: percent-encoded
+/// where the point percent-encodes, as it is where the point sends text
+/// as written. The escaping encoders (JSON, XML, multipart names) touch only
+/// ASCII, so a run of valid UTF-8 goes through them whole.
 fn encode_payload_bytes(kind: &IpKind, payload: &[u8]) -> Vec<u8> {
+    /// What a byte that is not ASCII becomes.
+    enum High {
+        Percent,
+        Raw,
+    }
+    let by_runs = |f: &dyn Fn(&str) -> String, high: High| {
+        let mut out = Vec::with_capacity(payload.len());
+        for run in payload.chunk_by(|a, b| a.is_ascii() == b.is_ascii()) {
+            if run[0].is_ascii() {
+                // ASCII is valid UTF-8.
+                out.extend_from_slice(f(std::str::from_utf8(run).unwrap_or_default()).as_bytes());
+                continue;
+            }
+            for &b in run {
+                match high {
+                    High::Percent => out.extend_from_slice(format!("%{b:02X}").as_bytes()),
+                    High::Raw => out.push(b),
+                }
+            }
+        }
+        out
+    };
     let escape_text = |f: fn(&str) -> String| {
         let mut out = Vec::with_capacity(payload.len());
         for chunk in payload.utf8_chunks() {
@@ -1170,39 +1208,29 @@ fn encode_payload_bytes(kind: &IpKind, payload: &[u8]) -> Vec<u8> {
         out
     };
     match kind {
-        IpKind::Query | IpKind::Body | IpKind::Cookie | IpKind::Header => {
-            let mut out = Vec::with_capacity(payload.len());
-            for &b in payload {
-                if b <= 0x20 || b >= 0x7f || b == b'&' || b == b'#' {
-                    out.extend_from_slice(format!("%{b:02X}").as_bytes());
-                } else {
-                    out.push(b);
-                }
-            }
-            out
-        }
+        IpKind::Query | IpKind::Body => by_runs(&encode_query_payload, High::Percent),
+        IpKind::Cookie => by_runs(&|s| cookie_value(&encode_query_payload(s)), High::Percent),
+        // header_value decodes the query encoding back; a byte above ASCII
+        // is sent as that byte, as Burp sends a header's ISO-8859-1 text.
+        IpKind::Header => by_runs(&|s| header_value(&encode_query_payload(s)), High::Raw),
+        // with_path_segment: the query encoding plus `/` and `?`, so the
+        // payload stays inside its segment.
+        IpKind::PathFolder(_) | IpKind::PathFilename(_) => by_runs(
+            &|s| {
+                encode_query_payload(s)
+                    .replace('/', "%2F")
+                    .replace('?', "%3F")
+            },
+            High::Percent,
+        ),
         IpKind::ParamName(NameSite::Url | NameSite::Body | NameSite::PhpPathInfo) => {
-            // encode_url_param already works on bytes; feed it one at a time
-            // so a byte that is not UTF-8 is encoded rather than replaced.
-            let mut out = Vec::with_capacity(payload.len());
-            for &b in payload {
-                if b.is_ascii() {
-                    out.extend_from_slice(encode_url_param(&(b as char).to_string()).as_bytes());
-                } else {
-                    out.extend_from_slice(format!("%{b:02X}").as_bytes());
-                }
-            }
-            out
+            by_runs(&encode_url_param, High::Percent)
         }
         IpKind::Json(_) => escape_text(json_escape),
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => escape_text(xml_text_escape),
         IpKind::XmlAttr { .. } => escape_text(xml_attr_escape),
         IpKind::ParamName(NameSite::Multipart) => escape_text(multipart_name_escape),
-        IpKind::Multipart { .. }
-        | IpKind::PathFolder(_)
-        | IpKind::PathFilename(_)
-        | IpKind::EntireBody
-        | IpKind::Base64 { .. } => payload.to_vec(),
+        IpKind::Multipart { .. } | IpKind::EntireBody | IpKind::Base64 { .. } => payload.to_vec(),
     }
 }
 
@@ -2144,10 +2172,18 @@ mod tests {
         let payload: &[u8] = &[b'x', 0xa0, 0xff, b'"', b'&'];
         let contains = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
 
+        // A path segment percent-encodes like the text path, so `/`, `?`
+        // and spaces cannot leave the segment.
         let file = find(&|k| matches!(k, IpKind::PathFilename(_)));
         let out = inject_payload_bytes(req, file, payload);
         assert!(
-            contains(&out, b"/a/x\xa0\xff\"&"),
+            contains(&out, b"/a/x%A0%FF\"%26?q=1 "),
+            "{:?}",
+            String::from_utf8_lossy(&out)
+        );
+        let out = inject_payload_bytes(req, file, b"../x?y z\xe9");
+        assert!(
+            contains(&out, b"/a/..%2Fx%3Fy%20z%E9?q=1 "),
             "{:?}",
             String::from_utf8_lossy(&out)
         );
@@ -2171,26 +2207,67 @@ mod tests {
         // With a binary payload, Content-Length still matches the body.
         for p in points.iter() {
             let out = inject_payload_bytes(req, p, &[0xa0, 0xff, b'z']);
-            let Some(split) = out.windows(4).position(|w| w == b"\r\n\r\n") else {
-                continue;
-            };
+            let split = out
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .unwrap_or_else(|| panic!("{}: no end of headers", p.name));
             let head = String::from_utf8_lossy(&out[..split]).to_ascii_lowercase();
-            if let Some(cl) = head
+            let cl = head
                 .lines()
                 .find_map(|l| l.strip_prefix("content-length:"))
                 .and_then(|v| v.trim().parse::<usize>().ok())
-            {
-                assert_eq!(cl, out.len() - split - 4, "{}", p.name);
+                .unwrap_or_else(|| panic!("{}: no Content-Length", p.name));
+            assert_eq!(cl, out.len() - split - 4, "{}", p.name);
+        }
+        // An ASCII payload builds the same request as the text path, also
+        // with every delimiter a point encoder or inject() treats specially.
+        for ascii in ["ab<c", "a b&c;d,e/f?g%41h#\"<>'=\\\t\r\n"] {
+            for p in points.iter() {
+                assert_eq!(
+                    String::from_utf8_lossy(&inject_payload_bytes(req, p, ascii.as_bytes())),
+                    inject_payload(req, p, ascii),
+                    "{}: {ascii:?}",
+                    p.name
+                );
             }
         }
-        // An ASCII payload builds the same request as the text path.
-        for p in points.iter() {
-            assert_eq!(
-                inject_payload_bytes(req, p, b"ab<c"),
-                inject_payload(req, p, "ab<c").into_bytes(),
-                "{}",
-                p.name
-            );
-        }
+    }
+
+    /// #968 review: cookie and header points escape a byte payload as the
+    /// text path does, and a request that holds the marker still gets the
+    /// payload bytes exactly.
+    #[test]
+    fn extension_payload_bytes_keep_cookie_header_and_marker_rules() {
+        let req = "GET /p?wpPayloadMarker7Q3xK9=1 HTTP/1.1\r\nHost: h\r\nCookie: s=1; t=2\r\nX-A: b\r\n\r\n";
+        let points = insertion_points(req);
+        let contains = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+        let show = |out: &[u8]| String::from_utf8_lossy(out).into_owned();
+
+        let cookie = points
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::Cookie) && p.name == "s")
+            .expect("cookie point");
+        let out = inject_payload_bytes(req, cookie, b"a;b,c\xe9");
+        assert!(contains(&out, b"s=a%3Bb%2Cc%E9; t=2"), "{}", show(&out));
+
+        let header = points
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::Header))
+            .expect("header point");
+        let out = inject_payload_bytes(req, header, b"a b%c\r\n\xe9");
+        let mut want = format!("{}: a b%c%0D%0A", header.name).into_bytes();
+        want.push(0xe9);
+        assert!(contains(&out, &want), "{}", show(&out));
+
+        let query = points
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::Query))
+            .expect("query point");
+        let out = inject_payload_bytes(req, query, &[0xff, 0xfe]);
+        assert!(
+            contains(&out, b"?wpPayloadMarker7Q3xK9=%FF%FE "),
+            "{}",
+            show(&out)
+        );
     }
 }
