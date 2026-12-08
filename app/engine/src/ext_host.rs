@@ -2359,6 +2359,46 @@ mod tests {
         }
     }
 
+    /// #1001: IBurpExtenderCallbacks.addScanIssue records the issue, as a
+    /// Montoya extension's siteMap().add(AuditIssue) does.
+    #[test]
+    fn legacy_add_scan_issue_records_the_issue() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyAddScanIssueExtension", &legacy)
+            .expect("add scan issue extension compiles");
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.0.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter().any(|l| l == "[out] issue reported"),
+            "addScanIssue did not return: {log:#?}"
+        );
+        let issues = shared.issues.lock();
+        let issue = issues
+            .iter()
+            .find(|i| i.name == "Legacy extension issue")
+            .unwrap_or_else(|| panic!("no issue recorded: {log:#?}"));
+        assert_eq!(
+            (
+                issue.host.as_str(),
+                issue.path.as_str(),
+                issue.sev.as_str(),
+                issue.confidence.as_str()
+            ),
+            ("legacy.test", "/p", "high", "Certain")
+        );
+    }
+
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
         let Some(legacy) = legacy_burp_jar() else {

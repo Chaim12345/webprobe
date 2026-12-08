@@ -220,6 +220,12 @@ final class Legacy {
          })
          .on("getHeaders", a -> headerLines((byte[]) a[0]).toArray(new String[0]))
          .on("saveConfigAsJson", a -> configJson((String[]) a[0]))
+         .on("addScanIssue", a -> {
+             // The old API's issue goes to the same sink as a Montoya extension's
+             // siteMap().add(AuditIssue) (#1001).
+             Engine.siteMap().add(auditIssue(a[0]));
+             return null;
+         })
          .on("registerMenuItem", a -> {
              Logs.error("[bridge] registerMenuItem (the pre-2015 menu API) is not bridged");
              throw Api.unsupported("IBurpExtenderCallbacks", "registerMenuItem");
