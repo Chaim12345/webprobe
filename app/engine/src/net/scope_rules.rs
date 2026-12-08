@@ -509,6 +509,20 @@ impl ScopeRules {
         true
     }
 
+    /// Whether the scope narrows what is shown as in scope. Advanced mode
+    /// always narrows: an advanced scope with no enabled include rule holds
+    /// nothing (#853). Simple mode narrows only once an enabled include
+    /// rule exists; with none, everything is in scope (the Burp default).
+    pub fn narrows(&self) -> bool {
+        self.advanced_mode || self.has_includes()
+    }
+
+    /// The site-map tree's depth-0 shading: a host shows in scope unless
+    /// the scope narrows and leaves it out (#853 tree shading).
+    pub fn tree_host_in_scope(&self, url: &str) -> bool {
+        !self.narrows() || self.in_scope(url)
+    }
+
     /// An enabled include rule exists in the list that decides.
     pub fn has_includes(&self) -> bool {
         if self.advanced_mode {
@@ -914,6 +928,35 @@ mod tests {
         assert!(!s.in_scope("https://other.test/a"));
         // Simple mode is unchanged by #853: no includes, everything in scope.
         assert!(ScopeRules::default().in_scope("https://example.com/"));
+    }
+
+    #[test]
+    fn the_tree_shades_an_advanced_empty_scope_as_out_of_scope() {
+        // #853 tree shading: the site map used to mark every host in scope
+        // under an advanced scope with no enabled include, shading by
+        // has_includes() alone, while History showed zero rows.
+        let empty = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        assert!(!empty.has_includes(), "no enabled include rule exists");
+        assert!(empty.narrows(), "an advanced scope always narrows");
+        assert!(!empty.tree_host_in_scope("https://example.com/"));
+        let exclude_only = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(false, ScopeProtocol::Any, "example", "", "")],
+            true,
+        );
+        assert!(!exclude_only.tree_host_in_scope("https://example.com/"));
+        // Advanced with an enabled include: matching hosts show in scope.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, "example", "", "")],
+            true,
+        );
+        assert!(s.tree_host_in_scope("https://example.com/"));
+        assert!(!s.tree_host_in_scope("https://other.test/"));
+        // Simple mode is unchanged: no includes, everything shows in scope.
+        let simple = ScopeRules::default();
+        assert!(!simple.narrows());
+        assert!(simple.tree_host_in_scope("https://example.com/"));
     }
 
     #[test]
