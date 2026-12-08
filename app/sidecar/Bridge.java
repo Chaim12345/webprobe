@@ -41,6 +41,13 @@ final class Bridge {
 
     /** The annotations of the exchange the current thread is handling. */
     private static final ThreadLocal<Annotations> CURRENT = new ThreadLocal<>();
+    /** True on a handler's thread and on the threads it starts: a handler that
+     *  creates a WebSocket from a worker thread would otherwise send it through
+     *  the proxy, which calls the waiting handler again (#996). Inherited at
+     *  thread creation only; `CURRENT` itself stays per thread. */
+    private static final InheritableThreadLocal<Boolean> HANDLER_SCOPE = new InheritableThreadLocal<>() {
+        @Override protected Boolean initialValue() { return false; }
+    };
     /** Completion handlers run off the engine worker pools: a handler may
      *  queue and wait on a follow-on run of the same engine, and with one
      *  bounded worker pool per engine (#713 j) an inline handler can starve
@@ -71,10 +78,13 @@ final class Bridge {
         return a != null ? a : Messages.annotations("", HighlightColor.NONE);
     }
 
-    static void setCurrent(Annotations a) { CURRENT.set(a); }
+    static void setCurrent(Annotations a) {
+        CURRENT.set(a);
+        HANDLER_SCOPE.set(a != null);
+    }
 
     /** True on a thread that is inside an extension's handler call. */
-    static boolean inHandler() { return CURRENT.get() != null; }
+    static boolean inHandler() { return CURRENT.get() != null || HANDLER_SCOPE.get(); }
 
     static <T> Object register(List<T> list, T item) {
         list.add(item);
