@@ -798,13 +798,10 @@ mod tests {
         assert_eq!(apply(Op::AsciiHexDecode, "41").unwrap(), "A");
         assert_eq!(apply(Op::AsciiHexDecode, "68656c6c6f").unwrap(), "hello");
         assert_eq!(apply(Op::AsciiHexDecode, "776f726c64").unwrap(), "world");
-        let err = apply(Op::AsciiHexDecode, "414").unwrap_err();
-        assert!(
-            err.contains("byte 2"),
-            "odd length reports the offset: {err}"
-        );
-        let err = apply(Op::AsciiHexDecode, "41zz").unwrap_err();
-        assert!(err.contains("byte 2"), "non-hex reports the offset: {err}");
+        // qa/decoder-r1c probes C-E: an odd trailing digit and non-hex
+        // text pass through instead of erroring.
+        assert_eq!(apply(Op::AsciiHexDecode, "414").unwrap(), "A4");
+        assert_eq!(apply(Op::AsciiHexDecode, "41zz").unwrap(), "Azz");
         let err = apply(Op::AsciiHexDecode, "41\\x42").unwrap_err();
         assert!(err.contains("mixed"), "bare then escape is rejected: {err}");
         let err = apply(Op::AsciiHexDecode, "\\x4141").unwrap_err();
@@ -812,6 +809,24 @@ mod tests {
         assert!(apply(Op::AsciiHexDecode, "\\x4").is_err(), "truncated");
         assert!(apply(Op::AsciiHexDecode, "\\xzz").is_err(), "not hex");
         assert_eq!(apply(Op::HexEncode, "AB").unwrap(), "4142");
+    }
+
+    #[test]
+    fn ascii_hex_bare_pairs_scan_and_pass_the_rest_through() {
+        // qa/decoder-r1c: bare input scans for hex pairs and passes
+        // everything else through byte-for-byte, with no error.
+        // Probe A: separated lone digits are not a pair.
+        assert_eq!(apply(Op::AsciiHexDecode, "4 1").unwrap(), "4 1");
+        // Probe F: a trailing space passes through as byte 0x20.
+        assert_eq!(apply(Op::AsciiHexDecode, "41 ").unwrap(), "A ");
+        // Probes G and H: pairing re-aligns after any non-hex byte
+        // (greedy rescan, not fixed positions).
+        assert_eq!(apply(Op::AsciiHexDecode, "4z41").unwrap(), "4zA");
+        assert_eq!(apply(Op::AsciiHexDecode, "z41").unwrap(), "zA");
+        // Probe B: U+00A0 passes through as the raw byte 0xa0. A String
+        // cannot hold that lone byte, so the existing lossy path carries
+        // it as U+FFFD; byte-exactness is not claimed.
+        assert_eq!(apply(Op::AsciiHexDecode, "41\u{a0}42").unwrap(), "A\u{fffd}B");
         assert_eq!(apply(Op::HexDecode, "4142").unwrap(), "AB");
         assert_eq!(apply(Op::HexDecode, "41 42").unwrap(), "AB");
         assert!(apply(Op::HexDecode, "414").is_err(), "odd digit count");
