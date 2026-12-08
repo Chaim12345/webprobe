@@ -394,6 +394,102 @@ public class RequestEngineExtension implements BurpExtension {
         check(dhits == 4, "the default pool is shared, server saw " + dhits);
         check(MAX.get() <= 4, "default pool holds 4, saw " + MAX.get());
         for (int i = 0; i < 4; i++) { release("d1" + i); release("d2" + i); }
+        // (numbered 16-18 so #858's 14/15 and the other request-engine PRs
+        //  merge without renumbering)
+
+        // 16. One bounded worker pool per engine (#713 j): two overlapping
+        //     runs of 4 gated requests reuse 4 worker threads, not 8, and
+        //     when the last run ends the pool shuts down and its threads
+        //     exit instead of idling for the JVM's life.
+        RequestExecutionEngine jp = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("poolj"));
+        for (int i = 0; i < 4; i++) jp.queue(reqGate(svc, "j1_" + i));
+        jp.sendAll();
+        for (int i = 0; i < 4; i++) jp.queue(reqGate(svc, "j2_" + i));
+        jp.sendAll();
+        check(until(() -> hits("j1_0") + hits("j1_1") + hits("j1_2") + hits("j1_3") == 4), "poolj: first run on the wire");
+        Thread.sleep(300);
+        long jThreads = Thread.getAllStackTraces().keySet().stream()
+                .map(Thread::getName).filter(n -> n.startsWith("webprobe-poolj-worker-")).count();
+        check(jThreads == 4, "one pool per engine, saw " + jThreads + " poolj worker threads");
+        for (int i = 0; i < 4; i++) { release("j1_" + i); release("j2_" + i); }
+        check(until(() -> {
+            int n = 0;
+            for (int i = 0; i < 4; i++) n += hits("j1_" + i) + hits("j2_" + i);
+            return n == 8;
+        }), "poolj: all eight sent");
+        check(until(() -> Thread.getAllStackTraces().keySet().stream()
+                        .map(Thread::getName).noneMatch(n -> n.startsWith("webprobe-poolj-worker-"))),
+                "poolj: the worker pool shuts down when the last run ends");
+
+        // 17. A run ends at its deadline even when no worker is free
+        //     (#713 j review): run 1 occupies all 4 workers on gated sends,
+        //     so run 2's task never starts; the deadline sweeper ends it.
+        RequestExecutionEngine jd = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("sweepj"));
+        for (int i = 0; i < 4; i++) jd.queue(reqGate(svc, "jd" + i));
+        jd.sendAll();
+        check(until(() -> hits("jd0") + hits("jd1") + hits("jd2") + hits("jd3") == 4), "sweepj: run 1 holds every worker");
+        jd.queue(req(svc, 10, "jd_late"), "LATE");
+        RequestExecution swept = jd.sendAll(Duration.ofMillis(300));
+        Thread.sleep(1200);
+        check(swept.lifetime().finished(), "sweepj: run 2 ended at its deadline with no worker free");
+        RequestExecutionResult lateRes = swept.lifetime().awaitCompletion();
+        check(count(lateRes, RequestStatus.TIMED_OUT) == 1, "sweepj: run 2's request timed out: " + lateRes.results().get(0).status());
+        for (int i = 0; i < 4; i++) release("jd" + i);
+
+        // 18. awaitCompletion returns only after the completion handlers
+        //     have run (#713 j review): the handler sleeps before counting,
+        //     so an early return is caught.
+        RequestExecutionEngine jh = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("handj"));
+        jh.queue(reqGate(svc, "jh0"));
+        RequestExecution hx = jh.sendAll();
+        AtomicInteger settled = new AtomicInteger();
+        hx.lifetime().onComplete(r -> {
+            try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            settled.incrementAndGet();
+        });
+        check(until(() -> hits("jh0") == 1), "handj: send on the wire");
+        release("jh0");
+        hx.lifetime().awaitCompletion();
+        check(settled.get() == 1, "awaitCompletion returned before the handler ran");
+
+        // 19. A completion handler that calls awaitCompletion on its own
+        //     run returns instead of waiting on itself (#713 j review).
+        RequestExecutionEngine js = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("selfj"));
+        js.queue(req(svc, 10, "js0"));
+        RequestExecution sx = js.sendAll();
+        AtomicInteger selfReturned = new AtomicInteger();
+        sx.lifetime().onComplete(r -> {
+            sx.lifetime().awaitCompletion();
+            selfReturned.incrementAndGet();
+        });
+        sx.lifetime().awaitCompletion();
+        check(until(() -> selfReturned.get() == 1), "a handler's own awaitCompletion returns at once");
+
+        // 20. A paused run holds no pool threads (#713 j review): run 1 is
+        //     paused with sends on the wire and two requests unstarted; as
+        //     each send finishes its worker leaves the run, so run 2 on the
+        //     same engine starts, and resume() submits replacement workers.
+        RequestExecutionEngine pej = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("pausej"));
+        for (int i = 0; i < 6; i++) pej.queue(reqGate(svc, "pj" + i));
+        RequestExecution pjr1 = pej.sendAll();
+        check(until(() -> hits("pj0") + hits("pj1") + hits("pj2") + hits("pj3") == 4), "pausej: four sends on the wire");
+        pjr1.lifetime().pause();
+        pej.queue(req(svc, 10, "pj_fast"));
+        RequestExecution pjr2 = pej.sendAll();
+        for (int i = 0; i < 4; i++) release("pj" + i);
+        check(until(() -> hits("pj_fast") == 1), "pausej: run 2 starts while run 1 is paused");
+        check(until(() -> pjr2.lifetime().finished()), "pausej: run 2 finished");
+        check(!pjr1.lifetime().finished(), "pausej: run 1 paused with two requests unstarted");
+        pjr1.lifetime().resume();
+        for (int i = 4; i < 6; i++) release("pj" + i);
+        check(until(() -> pjr1.lifetime().finished()), "pausej: run 1 finishes after resume");
+        RequestExecutionResult pjrr = pjr1.lifetime().awaitCompletion();
+        check(count(pjrr, RequestStatus.RESPONDED) == 6, "pausej: all six sent");
 
         api.logging().logToOutput("request engine regression passed");
     }
