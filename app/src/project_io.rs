@@ -17,15 +17,35 @@ use crate::tools::{burp_options_json, hint};
 /// the key's file path. The in-memory copy stays for the run. Compiled
 /// for feature builds and tests: the checkbox that calls it is a
 /// `keychain`-feature UI element.
+///
+/// A combined PEM (certificate and key in one file) is split first: the key
+/// blocks move to the store and the rule keeps only the certificate (#1021).
+/// The reference is per rule, from the host and the certificate's SHA-256,
+/// so two rules for one host keep separate entries (#1023).
 #[cfg(any(feature = "keychain", test))]
 pub(crate) fn move_rule_key_to_key_store(
     rule: &mut net::ClientCertRule,
 ) -> Result<(), webprobe_core::keystore::KeyStoreError> {
-    if rule.key_pem.is_empty() {
+    let combined = rule.key_pem.is_empty() && project::has_private_key(&rule.cert_pem);
+    let key_pem = if combined {
+        project::private_key_blocks(&rule.cert_pem)
+    } else {
+        rule.key_pem.clone()
+    };
+    if key_pem.is_empty() {
         return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
     }
-    let reference = webprobe_core::keystore::client_cert_key_reference(&rule.host_pattern);
-    webprobe_core::keystore::key_store().set(&reference, &rule.key_pem)?;
+    let cert_pem = if combined {
+        project::strip_private_keys(&rule.cert_pem)
+    } else {
+        rule.cert_pem.clone()
+    };
+    let reference =
+        webprobe_core::keystore::new_client_cert_key_reference(&rule.host_pattern, &cert_pem)
+            .ok_or(webprobe_core::keystore::KeyStoreError::NoCertificate)?;
+    webprobe_core::keystore::key_store().set(&reference, &key_pem)?;
+    rule.cert_pem = cert_pem;
+    rule.key_pem = key_pem;
     rule.key_keychain = reference;
     rule.key_path.clear();
     Ok(())
@@ -982,6 +1002,23 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     app.target.map_cache_len = usize::MAX;
 }
 
+/// Logs a client-certificate keychain entry the store could not delete.
+/// The host and the reference can come from a project file, so control
+/// characters are escaped and cannot forge extra event-log lines (review of
+/// #1096).
+pub(crate) fn log_orphaned_key(
+    app: &App,
+    host: &str,
+    reference: &str,
+    e: webprobe_core::keystore::KeyStoreError,
+) {
+    app.shared.log(&format!(
+        "Client certificate for {}: {e}; remove keychain entry {} by hand",
+        host.escape_debug(),
+        reference.escape_debug()
+    ));
+}
+
 /// #698 c: the in-memory client-certificate keys a settings reset would
 /// lose for good (a PKCS#12 archive whose password is never saved, or an
 /// entry that names no file). Take them before the reset, give them back
@@ -1002,8 +1039,16 @@ pub(crate) fn keep_unrecoverable_client_keys(app: &App) -> Vec<net::ClientCertRu
 pub(crate) fn restore_kept_client_keys(app: &App, kept: Vec<net::ClientCertRule>) -> usize {
     let mut rules = app.shared.egress.client_certs.lock();
     let n = kept.len();
+    let mut orphaned = Vec::new();
     for rule in kept {
-        net::ClientCertRule::add_to(&mut rules, rule);
+        let host = rule.host_pattern.clone();
+        if let Some((reference, e)) = net::ClientCertRule::add_to(&mut rules, rule).orphaned {
+            orphaned.push((host, reference, e));
+        }
+    }
+    drop(rules);
+    for (host, reference, e) in orphaned {
+        log_orphaned_key(app, &host, &reference, e);
     }
     n
 }

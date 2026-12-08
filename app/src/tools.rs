@@ -346,7 +346,17 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
     if let Some(i) = remove {
         let mut certs = app.shared.egress.client_certs.lock();
         if i < certs.len() {
-            certs.remove(i);
+            let removed = certs.remove(i);
+            // #1022: the rule's keychain entry goes with it.
+            if let Err(e) = removed.release_key_reference(&certs) {
+                drop(certs);
+                crate::project_io::log_orphaned_key(
+                    app,
+                    &removed.host_pattern,
+                    &removed.key_keychain,
+                    e,
+                );
+            }
         }
     }
     let form_id = ui.scope_id().with("client_cert_form");
@@ -415,10 +425,14 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     }
                     // An entry for this host that lost its key is replaced:
                     // the first matching rule wins (#698 h).
-                    let replaced = net::ClientCertRule::add_to(
+                    let added = net::ClientCertRule::add_to(
                         &mut app.shared.egress.client_certs.lock(),
                         rule,
                     );
+                    if let Some((reference, e)) = &added.orphaned {
+                        crate::project_io::log_orphaned_key(app, host.trim(), reference, *e);
+                    }
+                    let replaced = added.replaced;
                     crate::feedback::toast(
                         crate::feedback::Level::Success,
                         if replaced {
@@ -2103,7 +2117,8 @@ mod save_restore_tests {
     fn a_keychain_backed_key_saves_the_reference_not_the_secret() {
         let mut app = crate::App::new(net::Shared::in_memory());
         let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
-        let reference = webprobe_core::keystore::client_cert_key_reference("kc.test");
+        let reference =
+            webprobe_core::keystore::new_client_cert_key_reference("kc.test", &cert_pem).unwrap();
         webprobe_core::keystore::key_store()
             .set(&reference, &key_pem)
             .unwrap();
@@ -2129,9 +2144,15 @@ mod save_restore_tests {
         assert!(!project::has_private_key(&entry.certificate_pem));
         let text = serde_json::to_string(&data).unwrap();
         assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
-        // Opening resolves the reference through the store again.
+        // Opening the saved text resolves the reference through the store
+        // again (#1025: the text, re-parsed, not the in-memory snapshot).
+        let reparsed: project::ProjectData = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            reparsed.proxy.client_certificates[0].key_keychain,
+            reference
+        );
         let mut fresh = crate::App::new(net::Shared::in_memory());
-        apply_project(&mut fresh, &data, true);
+        apply_project(&mut fresh, &reparsed, true);
         assert_eq!(fresh.shared.egress.client_certs.lock()[0].key_pem, key_pem);
     }
 
@@ -2222,10 +2243,11 @@ mod save_restore_tests {
         };
         crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
         assert!(rule.key_path.is_empty());
-        assert_eq!(
-            rule.key_keychain,
-            webprobe_core::keystore::client_cert_key_reference("mtls.test")
-        );
+        assert!(webprobe_core::keystore::client_cert_key_reference_matches(
+            &rule.key_keychain,
+            "mtls.test",
+            &rule.cert_pem
+        ));
         // The store holds the secret; the in-memory rule keeps its copy.
         assert_eq!(
             webprobe_core::keystore::key_store()
@@ -2234,6 +2256,47 @@ mod save_restore_tests {
             Some(key_pem.as_str())
         );
         assert_eq!(rule.key_pem, key_pem);
+    }
+
+    /// #1021: a combined PEM (certificate and key in one file) is split:
+    /// the key goes to the store, the rule keeps only the certificate, and
+    /// a saved project carries neither key block nor secret.
+    #[test]
+    fn a_combined_pem_moves_its_key_to_the_store() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let mut rule = net::ClientCertRule {
+            host_pattern: "combined.test".into(),
+            cert_pem: format!("{cert_pem}\n{key_pem}"),
+            cert_path: "/c/combined.pem".into(),
+            ..Default::default()
+        };
+        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
+        assert!(!project::has_private_key(&rule.cert_pem));
+        assert!(project::has_private_key(&rule.key_pem));
+        let stored = webprobe_core::keystore::key_store()
+            .get(&rule.key_keychain)
+            .expect("key stored");
+        assert!(crate::tls::client_identity(&rule.cert_pem, &stored).is_ok());
+        app.shared.egress.client_certs.lock().push(rule.clone());
+        let data = project_snapshot(&mut app);
+        let text = serde_json::to_string(&data).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
+        let reparsed: project::ProjectData = serde_json::from_str(&text).unwrap();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &reparsed, false);
+        let back = fresh.shared.egress.client_certs.lock()[0].clone();
+        assert!(crate::tls::client_identity(&back.cert_pem, &back.key_pem).is_ok());
+        // An entry with no key at all is refused.
+        let mut keyless = net::ClientCertRule {
+            host_pattern: "nokey.test".into(),
+            cert_pem,
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::project_io::move_rule_key_to_key_store(&mut keyless),
+            Err(webprobe_core::keystore::KeyStoreError::NoSecret)
+        );
     }
 
     /// #698 c: Restore defaults keeps the in-memory client-certificate keys

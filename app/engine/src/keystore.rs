@@ -38,6 +38,8 @@ pub enum KeyStoreError {
     Undeletable,
     /// There is no secret to store.
     NoSecret,
+    /// The certificate cannot be read, so the key has no reference.
+    NoCertificate,
 }
 
 impl std::fmt::Display for KeyStoreError {
@@ -46,6 +48,7 @@ impl std::fmt::Display for KeyStoreError {
             KeyStoreError::Unwritable => "the key store is not writable",
             KeyStoreError::Undeletable => "the key store entry could not be deleted",
             KeyStoreError::NoSecret => "the entry has no private key to store",
+            KeyStoreError::NoCertificate => "the entry's certificate could not be read",
         })
     }
 }
@@ -84,10 +87,56 @@ pub fn set_key_store(store: std::sync::Arc<dyn KeyStore>) {
     }
 }
 
-/// The reference a project entry carries for a client certificate's
-/// private key.
+/// The host-only reference older builds wrote for a client certificate's
+/// private key. Anyone can name it, so it no longer resolves (review of
+/// #1096): an entry that carries it reads as missing and the key is added
+/// again, which stores it under a [`new_client_cert_key_reference`].
 pub fn client_cert_key_reference(host: &str) -> String {
     format!("keychain:client-cert-key/{host}")
+}
+
+/// The SHA-256 of the certificate (its leaf), as lowercase hex.
+fn cert_sha256_hex(cert_pem: &str) -> Option<String> {
+    webprobe_support::tls::describe_certificate(cert_pem)
+        .map(|(_, fingerprint)| fingerprint.replace(':', "").to_ascii_lowercase())
+}
+
+/// Random hex digits at the end of a stored key's reference.
+const REFERENCE_TOKEN_HEX: usize = 32;
+
+/// The reference a newly stored client-certificate key gets: the host, the
+/// SHA-256 of the rule's certificate and 128 random bits. Two rules for one
+/// host never share a slot (#1023), and the random part is what keeps the
+/// reference unguessable: the host and the certificate are public, so
+/// without it a project file from someone else could name the reference of
+/// a key this machine holds and have it presented (review of #1096). None
+/// when the certificate cannot be read.
+pub fn new_client_cert_key_reference(host: &str, cert_pem: &str) -> Option<String> {
+    let fingerprint = cert_sha256_hex(cert_pem)?;
+    let token: [u8; REFERENCE_TOKEN_HEX / 2] = rand::random();
+    let token: String = token.iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!(
+        "keychain:client-cert-key/{host}/{fingerprint}/{token}"
+    ))
+}
+
+/// True when `reference` has the shape [`new_client_cert_key_reference`]
+/// gives the entry for `host` with `cert_pem`: that host, that
+/// certificate's SHA-256 and a random token. Anything else could point the
+/// host at another host's or another certificate's key (CTO review of
+/// #879), and the host-only form older builds wrote is guessable (review of
+/// #1096), so neither resolves nor is deleted.
+pub fn client_cert_key_reference_matches(reference: &str, host: &str, cert_pem: &str) -> bool {
+    let Some(fingerprint) = cert_sha256_hex(cert_pem) else {
+        return false;
+    };
+    let prefix = format!("keychain:client-cert-key/{host}/{fingerprint}/");
+    reference.strip_prefix(&prefix).is_some_and(|token| {
+        token.len() == REFERENCE_TOKEN_HEX
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// The reference for a PKCS#12 archive's password (the password is never
@@ -200,6 +249,57 @@ mod tests {
         assert_eq!(store.get(&reference), None);
         // Deleting what was never there is not an error.
         store.delete(&reference).unwrap();
+    }
+
+    /// #1023, review of #1096: two certificates for one host get two
+    /// references, each matching only its own certificate; every stored key
+    /// gets a fresh random token, and the host-only form older builds wrote
+    /// no longer matches.
+    #[test]
+    fn per_rule_references_keep_two_certificates_for_one_host_apart() {
+        let shared = crate::net::Shared::in_memory();
+        let (a, _) = shared.mitm.client_certificate("a").unwrap();
+        let (b, _) = shared.mitm.client_certificate("b").unwrap();
+        let ra = new_client_cert_key_reference("mtls.test", &a).unwrap();
+        let rb = new_client_cert_key_reference("mtls.test", &b).unwrap();
+        assert_ne!(ra, rb);
+        assert!(ra.starts_with("keychain:client-cert-key/mtls.test/"));
+        assert!(client_cert_key_reference_matches(&ra, "mtls.test", &a));
+        assert!(!client_cert_key_reference_matches(&rb, "mtls.test", &a));
+        assert!(!client_cert_key_reference_matches(&ra, "other.test", &a));
+        // The same certificate stored twice gets two references.
+        let again = new_client_cert_key_reference("mtls.test", &a).unwrap();
+        assert_ne!(ra, again);
+        assert!(client_cert_key_reference_matches(&again, "mtls.test", &a));
+        // Guessable forms do not match: host only, host and fingerprint
+        // with no token, a token of the wrong length or alphabet.
+        let legacy = client_cert_key_reference("mtls.test");
+        assert!(!client_cert_key_reference_matches(&legacy, "mtls.test", &a));
+        let (stem, token) = ra.rsplit_once('/').unwrap();
+        assert!(!client_cert_key_reference_matches(stem, "mtls.test", &a));
+        assert!(!client_cert_key_reference_matches(
+            &format!("{stem}/"),
+            "mtls.test",
+            &a
+        ));
+        assert!(!client_cert_key_reference_matches(
+            &format!("{stem}/{}", &token[1..]),
+            "mtls.test",
+            &a
+        ));
+        assert!(!client_cert_key_reference_matches(
+            &format!(
+                "{stem}/{}",
+                token
+                    .to_ascii_uppercase()
+                    .replace(|c: char| c.is_ascii_digit(), "A")
+            ),
+            "mtls.test",
+            &a
+        ));
+        // No certificate to fingerprint: no reference.
+        assert_eq!(new_client_cert_key_reference("mtls.test", "junk"), None);
+        assert!(!client_cert_key_reference_matches(&ra, "mtls.test", "junk"));
     }
 
     /// #690: references name their purpose and host, never the secret.
