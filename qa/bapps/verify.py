@@ -30,6 +30,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -177,11 +178,54 @@ def seed_traffic(paths=("/reflect?input=hello", "/pm", "/")):
             pass
     # through the proxy so the app's history fills
     for p in paths:
-        sh("curl", "-s", "-o", "/dev/null", "--max-time", "5",
-           "--noproxy", "",
-           "-x", f"http://127.0.0.1:{PROXY}", TARGET + p,
-           env={"NO_PROXY": "", "no_proxy": ""})
+        r = sh("curl", "-s", "--fail", "-o", "/dev/null", "--max-time", "5",
+               "--noproxy", "",
+               "-x", f"http://127.0.0.1:{PROXY}", TARGET + p,
+               env={"NO_PROXY": "", "no_proxy": ""})
+        # A dead proxy seeds no history row; a later step would fail
+        # opaquely or be satisfied by a stale row (#706 item 3).
+        if r.returncode != 0:
+            raise Harness(f"seed through the proxy on :{PROXY} failed for "
+                          f"{p}: curl exit {r.returncode}")
     return sent
+
+
+def best_effort_shot(name, tag):
+    """Failure-path evidence. shot() raises Harness on any MCP failure; on
+    the failure path that must not escape the handler and end the sweep
+    (#706 item 2)."""
+    try:
+        shot(name, tag)
+    except Exception as e:
+        print(f"[{name}] no {tag} screenshot: {type(e).__name__}: {e}",
+              file=sys.stderr)
+
+
+def env_flag(name):
+    """An on/off environment variable: unset, empty, 0, false, no and off
+    are off ("0" is a non-empty string, so a truthiness test is wrong:
+    #706 item 8)."""
+    return os.environ.get(name, "").strip().lower() not in (
+        "", "0", "false", "no", "off")
+
+
+def open_lock(path):
+    """The harness lock file, opened safely (#706 item 1): a symlink is not
+    followed, a FIFO does not block the open, and the file must be a regular
+    file owned by this user that no one else can write. Anything else stops
+    the run, since another user could hold or swap the lock."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
+                     | os.O_NONBLOCK, 0o600)
+    except OSError as e:
+        sys.exit(f"cannot open the harness lock {path}: {e}")
+    st = os.fstat(fd)
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+            or st.st_mode & 0o022):
+        os.close(fd)
+        sys.exit(f"the harness lock {path} is not a regular file owned by "
+                 "this user that only they can write: refusing to use it")
+    return os.fdopen(fd, "w")
 
 
 def verify_jar(name):
@@ -766,10 +810,10 @@ def run_bapp(name):
             pass
         return None, str(e), tag
     except Harness as e:
-        shot(name, "fail")
+        best_effort_shot(name, "fail")
         return False, str(e), tag
     except Exception as e:  # keep the sweep going
-        shot(name, "error")
+        best_effort_shot(name, "error")
         return False, f"HARNESS: {type(e).__name__}: {e}", tag
     finally:
         down()
@@ -792,19 +836,21 @@ def main():
     unknown = [n for n in names if n not in BAPPS]
     if unknown:
         sys.exit(f"unknown BApp(s): {unknown}; known: {sorted(BAPPS)}")
-    if (os.path.isdir(RESULTS) and os.listdir(RESULTS)
-            and not os.environ.get("BAPP_RESULTS_ALLOW_REUSE")):
-        sys.exit(f"BAPP_RESULTS {RESULTS} is not empty; stale records can "
-                 "satisfy a later run. Use a fresh directory, or set "
-                 "BAPP_RESULTS_ALLOW_REUSE=1 to override.")
-    os.makedirs(RESULTS, exist_ok=True)
     # One harness run at a time: concurrent runs would share the display,
     # the proxy port and qa.sh's pid/wid files.
-    lock = open(LOCK_PATH, "w")
+    lock = open_lock(LOCK_PATH)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         sys.exit(f"another harness run holds {LOCK_PATH}")
+    # Checked while holding the lock: a run that finished between a check
+    # and the lock would otherwise leave its results in this run's directory.
+    if (os.path.isdir(RESULTS) and os.listdir(RESULTS)
+            and not env_flag("BAPP_RESULTS_ALLOW_REUSE")):
+        sys.exit(f"BAPP_RESULTS {RESULTS} is not empty; stale records can "
+                 "satisfy a later run. Use a fresh directory, or set "
+                 "BAPP_RESULTS_ALLOW_REUSE=1 to override.")
+    os.makedirs(RESULTS, exist_ok=True)
     start_dbus()
     # Kill only THIS clone's leftover plants (absolute path match): the QA
     # box is single-lane, but a pkill on the bare script name could still
