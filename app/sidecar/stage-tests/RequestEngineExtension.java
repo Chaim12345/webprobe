@@ -474,6 +474,10 @@ public class RequestEngineExtension implements BurpExtension {
         pjr1.lifetime().pause();
         for (int i = 0; i < 4; i++) release("pj" + i);
         check(!pjr1.lifetime().finished(), "pausej: run 1 paused with two requests unstarted");
+        // A no-op pause would let a finished send's worker start pj4/pj5 at
+        // once; give it a moment and require that nothing more was sent.
+        try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        check(hits("pj4") == 0 && hits("pj5") == 0, "pausej: a paused run sends nothing (pause is not a no-op)");
         pjr1.lifetime().resume();
         for (int i = 4; i < 6; i++) release("pj" + i);
         check(until(() -> pjr1.lifetime().finished()), "pausej: run 1 finishes after resume");
@@ -510,6 +514,9 @@ public class RequestEngineExtension implements BurpExtension {
         t1.lifetime().awaitCompletion();
         RequestExecutionResult t2res = jt.sendAll().lifetime().awaitCompletion();
         check(count(t2res, RequestStatus.RESPONDED) == 1, "singlej: the queued request runs after the first run ends");
+        check(t2res.results().stream().anyMatch(x -> x.status() == RequestStatus.RESPONDED
+                && x.requestResponse().request().path().contains("/jt1")),
+                "singlej: the responded request is jt1, not a replay of jt0");
 
         // 22. Two racing sendAll calls on one engine: exactly one wins
         //     (#713 t review). The gate keeps the first run active until
