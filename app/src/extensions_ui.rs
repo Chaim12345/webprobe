@@ -407,7 +407,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         }
     });
     match action {
-        Some("Add") => app.ext.add_open = true,
+        Some("Add") => app.ext.open_add_dialog(),
         Some("Remove") => {
             if let Some(i) = app.ext.sel.take() {
                 let removed = webprobe_core::ext_host::with_host(&app.shared, |host| {
@@ -692,6 +692,8 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                             match res {
                                 Ok(name) => {
                                     done.store(true, O::SeqCst);
+                                    // The dialog closes; its field is emptied when it
+                                    // opens again (ExtView::open_add_dialog).
                                     if let Err(e) = ext_store::save(&ext_store::current(&shared)) {
                                         shared.log(&format!(
                                             "Could not save the extension list: {e}"
