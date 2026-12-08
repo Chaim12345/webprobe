@@ -177,11 +177,35 @@ def seed_traffic(paths=("/reflect?input=hello", "/pm", "/")):
             pass
     # through the proxy so the app's history fills
     for p in paths:
-        sh("curl", "-s", "-o", "/dev/null", "--max-time", "5",
-           "--noproxy", "",
-           "-x", f"http://127.0.0.1:{PROXY}", TARGET + p,
-           env={"NO_PROXY": "", "no_proxy": ""})
+        r = sh("curl", "-s", "-o", "/dev/null", "--max-time", "5",
+               "--noproxy", "",
+               "-x", f"http://127.0.0.1:{PROXY}", TARGET + p,
+               env={"NO_PROXY": "", "no_proxy": ""})
+        # A dead proxy seeds no history row; a later step would fail
+        # opaquely or be satisfied by a stale row (#706 item 3).
+        if r.returncode != 0:
+            raise Harness(f"seed through the proxy on :{PROXY} failed for "
+                          f"{p}: curl exit {r.returncode}")
     return sent
+
+
+def best_effort_shot(name, tag):
+    """Failure-path evidence. shot() raises Harness on any MCP failure; on
+    the failure path that must not escape the handler and end the sweep
+    (#706 item 2)."""
+    try:
+        shot(name, tag)
+    except Exception as e:
+        print(f"[{name}] no {tag} screenshot: {type(e).__name__}: {e}",
+              file=sys.stderr)
+
+
+def env_flag(name):
+    """An on/off environment variable: unset, empty, 0, false, no and off
+    are off ("0" is a non-empty string, so a truthiness test is wrong:
+    #706 item 8)."""
+    return os.environ.get(name, "").strip().lower() not in (
+        "", "0", "false", "no", "off")
 
 
 def verify_jar(name):
@@ -766,10 +790,10 @@ def run_bapp(name):
             pass
         return None, str(e), tag
     except Harness as e:
-        shot(name, "fail")
+        best_effort_shot(name, "fail")
         return False, str(e), tag
     except Exception as e:  # keep the sweep going
-        shot(name, "error")
+        best_effort_shot(name, "error")
         return False, f"HARNESS: {type(e).__name__}: {e}", tag
     finally:
         down()
@@ -793,14 +817,21 @@ def main():
     if unknown:
         sys.exit(f"unknown BApp(s): {unknown}; known: {sorted(BAPPS)}")
     if (os.path.isdir(RESULTS) and os.listdir(RESULTS)
-            and not os.environ.get("BAPP_RESULTS_ALLOW_REUSE")):
+            and not env_flag("BAPP_RESULTS_ALLOW_REUSE")):
         sys.exit(f"BAPP_RESULTS {RESULTS} is not empty; stale records can "
                  "satisfy a later run. Use a fresh directory, or set "
                  "BAPP_RESULTS_ALLOW_REUSE=1 to override.")
     os.makedirs(RESULTS, exist_ok=True)
     # One harness run at a time: concurrent runs would share the display,
     # the proxy port and qa.sh's pid/wid files.
-    lock = open(LOCK_PATH, "w")
+    # O_NOFOLLOW: a symlink planted at the lock path in /tmp is not
+    # followed (#706 item 1); 0600 so no one else writes it.
+    try:
+        lock_fd = os.open(LOCK_PATH, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW,
+                          0o600)
+    except OSError as e:
+        sys.exit(f"cannot open the harness lock {LOCK_PATH}: {e}")
+    lock = os.fdopen(lock_fd, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
