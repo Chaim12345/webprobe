@@ -160,6 +160,8 @@ final class Legacy {
          .on("registerExtensionStateListener", a -> { addUnique(STATE_LISTENERS, a[0]); registerState(a[0]); return null; })
          .on("getExtensionStateListeners", a -> new ArrayList<>(STATE_LISTENERS))
          .on("removeExtensionStateListener", a -> { STATE_LISTENERS.remove(a[0]); dereg(a[0]); return null; })
+         .on("registerIntruderPayloadProcessor", a -> { registerPayloadProcessor(a[0]); return null; })
+         .on("removeIntruderPayloadProcessor", a -> { dereg(a[0]); return null; })
          .on("registerHttpListener", a -> { addUnique(HTTP_LISTENERS, a[0]); registerHttp(a[0]); return null; })
          .on("getHttpListeners", a -> new ArrayList<>(HTTP_LISTENERS))
          .on("removeHttpListener", a -> { HTTP_LISTENERS.remove(a[0]); dereg(a[0]); return null; })
@@ -327,6 +329,37 @@ final class Legacy {
     }
 
     private static void addUnique(List<Object> l, Object x) { if (!l.contains(x)) l.add(x); }
+
+    /** A legacy IIntruderPayloadProcessor as a Montoya PayloadProcessor, so
+     *  it shows in the Intruder payload processing rules and runs in attacks
+     *  (#656). The old method gets the current payload, the original payload
+     *  and the insertion point's base value; a null answer leaves the
+     *  payload as it was. */
+    private static void registerPayloadProcessor(Object processor) {
+        Method name;
+        Method process;
+        try {
+            Class<?> iface = cls("burp.IIntruderPayloadProcessor");
+            name = iface.getMethod("getProcessorName");
+            process = iface.getMethod("processPayload", byte[].class, byte[].class, byte[].class);
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
+        burp.api.montoya.intruder.PayloadProcessor p = Api.obj()
+                .on("displayName", a -> String.valueOf(call(name, processor)))
+                .on("processPayload", a -> {
+                    burp.api.montoya.intruder.PayloadData d = (burp.api.montoya.intruder.PayloadData) a[0];
+                    byte[] current = d.currentPayload().getBytes();
+                    byte[] original = d.originalPayload().getBytes();
+                    byte[] base = d.insertionPoint().baseValue().getBytes();
+                    byte[] out = (byte[]) call(process, processor, current, original, base);
+                    return Engine.processed(
+                            burp.api.montoya.core.ByteArray.byteArray(out == null ? current : out),
+                            burp.api.montoya.intruder.PayloadProcessingAction.USE_PAYLOAD);
+                })
+                .as(burp.api.montoya.intruder.PayloadProcessor.class);
+        REGISTRATIONS.put(processor, Engine.intruder().registerPayloadProcessor(p));
+    }
 
     private static void dereg(Object legacy) {
         Object reg = REGISTRATIONS.remove(legacy);
