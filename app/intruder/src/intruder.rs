@@ -2316,10 +2316,8 @@ pub enum Processor {
 /// dialog refuses an invalid regex ("Invalid regex", OK disabled; #919 c). The
 /// engine still skips a rule that does not compile, so a saved invalid rule
 /// never changes what is sent.
-pub fn check_regex(pattern: &str) -> Result<(), String> {
-    regex::Regex::new(pattern)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+pub fn check_regex(pattern: &str) -> Result<(), regex::Error> {
+    regex::Regex::new(pattern).map(|_| ())
 }
 
 /// `Matcher.replaceAll` semantics over `re`, which Burp's Match/replace uses
