@@ -97,9 +97,12 @@ From the REPL, call them as `tools.mcp__gortex__<domain>({...})`.
    Use `git show REF:path`, `git grep -n` (no `-A/-B`), `sed -n`, or copy the
    file to `/tmp` and read it there. For worktree work that the graph cannot
    see, this is the practical path.
-7. **Mutations go through `edit`/`refactor`** when the graph covers the file;
-   for files it does not cover (most of parity), write the file and run the
-   build and tests, which are the real check.
+7. **Do not use graph-backed edits across checkouts.** `edit` and
+   `refactor` act on the copy of the file the graph covers, which is the main
+   checkout. Run from a worktree, they would change the main checkout and leave
+   your worktree alone. Edit the active worktree's files directly (the REPL
+   `edit()` helper or a shell write to the worktree path) and let the build
+   and tests be the check.
 
 ## A workable loop for this repo
 
@@ -107,8 +110,12 @@ From the REPL, call them as `tools.mcp__gortex__<domain>({...})`.
    (full body, not `compress_bodies`, for behaviour-critical code).
 2. `relations.usages` / `change.impact` to see who depends on it. If the file
    is new or moved on parity, fall back to `git grep -n` and say so.
-3. Edit, then the project's own build, `cargo clippy` and tests, and
-   `python3 scripts/arch-gate.py`.
+3. Edit in the worktree, then verify (the working directory matters):
+   - from `app/`: `cargo fmt --all`, then CI's lint,
+     `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`,
+     and the tests of the crates you touched (`cargo test -p <crate>`);
+   - from the repository root: `python3 scripts/arch-gate.py` (from `app/` it
+     is `python3 ../scripts/arch-gate.py`).
 4. `remember.memory` for a durable decision or gotcha (the note above about
    stale worktree graphs is one), `recall.surface` before revisiting an area.
 
@@ -117,10 +124,64 @@ From the REPL, call them as `tools.mcp__gortex__<domain>({...})`.
 - `pr.conflicts` and `pr.triage`: with many open PRs, which ones will collide
   and in what order to merge.
 - `analyze.untested` with `min_fan_in`: high-fan-in functions no test reaches
-  (it found `bcheck::parse` and `Parser.expect` with 163 and 205 callers).
+  through the call graph. It is a lead, not a verdict: it listed
+  `bcheck::parse` and `Parser.expect`, which have tests that reach them by
+  another route or sit in files the graph has stale. Confirm with `git grep`.
 - `analyze.sast` / `unsafe_patterns`: Bandit-style findings across Rust, Python,
   Java and more, tagged with CWE; use it on scripts and the sidecar.
 - `analyze.co_change` and `churn`: what changes together, before touching a
   file with hidden coupling.
 - `review.run` and `review.pack`: a graph-grounded review of a changeset
   before opening the PR.
+
+## Making worktrees effective (research, 2026-12-08)
+
+A read-only survey of Gortex's own docs and this machine's config. Sources: the
+upstream repo's `docs/agents.md` (agents do not track linked worktrees; overlay
+data wins only for duplicate identities; a session takes its view from the
+working directory), upstream issue #937 (families, primary, recovery
+commands), the multi-workspace/worktree article on zzet.org, and `gortex
+--help`, `gortex repos --help`, `gortex track --help`.
+
+**Model.** A *family* is every checkout that shares one git common dir. It has
+one *primary* corpus, which should be the trunk checkout. Other worktrees are
+*automatic* checkouts: a thin overlay composed over the primary, with no
+`track` needed. `gortex track` on a linked worktree makes a *dedicated*, full
+duplicate index instead.
+
+**Why it is weak here.**
+- The primary is the main checkout on `qa/uat-definitions-...`, an older branch
+  than the branches the work lands on, so symbols that moved or are new on
+  parity exist only in overlays.
+- A worktree answers symbol and text queries only when it has a live route:
+  `gortex repos families` shows `coordinator=true ready=true` for those.
+  Others show `coordinator=false` or `ready=false` and fail with the
+  `projection not published` and `nothing indexes its working copy` errors.
+- `~/.gortex/config.yaml` tracks the main repo with `exclude: [.worktrees]`, and
+  the daemon (v0.64.12) already held about 5.5 GB across 103 checkouts.
+
+**Ranked options.**
+1. *Safe, read-only:* start the session in a worktree that has a ready route
+   (check with `gortex repos families`), and use `git grep`/`git show` for
+   everything else. Selectors: `view:{kind:"worktree",checkout_id:"..."}` (ids from
+   `workspace.checkouts`) or `view:{kind:"worktree",path:"/abs/path"}`.
+2. *Needs the user's approval:* move the primary to the branch the work is on
+   (`gortex repos set-primary <worktree>` previews, `--confirm` applies), or
+   check the trunk branch out in the main checkout (a git change in a checkout
+   that has uncommitted work). This fixes the root cause.
+3. *Needs the user's approval:* give the one worktree edited most a dedicated
+   graph with `gortex track <path> --as-worktree`. The docs advise against
+   tracking ordinary worktrees; each dedicated graph is a full index, so do not
+   do this for a hundred of them.
+4. Keep the `core` instruction profile; profiles change guidance, not routing.
+
+Anything that tracks, untracks, forgets, sets the primary, reconciles or
+restarts the daemon changes shared state: preview first, and get explicit
+approval. Known upstream issues to expect: a stale mutation view clears only in
+a new session (#931), a stale `repo_prefix` can block untrack (#898), and the CLI
+can print a failure after `set-primary` or `untrack` actually succeeded (#936).
+
+**Not known.** No documented config key sets a per-worktree coordinator or
+watcher, and it is unconfirmed whether the `superseded` errors clear once a
+route is ready. The memory cost of one dedicated copy of this repo has not been
+measured.
