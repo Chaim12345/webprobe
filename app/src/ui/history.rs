@@ -31,17 +31,21 @@ pub(crate) fn history_cache_key(
 
 /// Drop rows the cached view already holds, so a row that arrived while a
 /// rebuild was scanning the history is not listed twice (#913).
+///
+/// `cached_ids` holds the ids of the cached rows, so the test costs the size
+/// of `fresh`, not of the history (#1063). Ids are not a watermark: a row is
+/// numbered when its exchange starts and appended when it ends, so a row with
+/// a lower id can be appended after a higher one and must still be kept.
 pub(crate) fn history_drop_cached(
-    old: &[net::HistEntry],
+    cached_ids: &std::collections::HashSet<u64>,
     fresh: Vec<net::HistEntry>,
 ) -> Vec<net::HistEntry> {
-    if old.is_empty() || fresh.is_empty() {
+    if cached_ids.is_empty() {
         return fresh;
     }
-    let cached: std::collections::HashSet<u64> = old.iter().map(|e| e.id).collect();
     fresh
         .into_iter()
-        .filter(|e| !cached.contains(&e.id))
+        .filter(|e| !cached_ids.contains(&e.id))
         .collect()
 }
 
@@ -601,6 +605,7 @@ fn proxy_history_with_browser_launcher(
                 (rows, truncated, scanned)
             })
         };
+        app.hist.cache_ids = rows.iter().map(|e| e.id).collect();
         app.hist.cache = std::sync::Arc::new(rows);
         app.hist.cache_truncated = truncated;
         app.hist.cache_key = key;
@@ -619,7 +624,8 @@ fn proxy_history_with_browser_launcher(
         let old = std::mem::take(std::sync::Arc::make_mut(&mut app.hist.cache));
         // A row the cached view already holds is never added again, whatever
         // the two lengths say (#913).
-        let fresh = history_drop_cached(&old, fresh);
+        let fresh = history_drop_cached(&app.hist.cache_ids, fresh);
+        app.hist.cache_ids.extend(fresh.iter().map(|e| e.id));
         // Newest first: on top. A sorted table takes each new row at its
         // place instead of being rebuilt for it (AR-07).
         let bambda_column = app.bambdas.tables.history.column_run();
