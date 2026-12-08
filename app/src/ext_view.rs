@@ -26,6 +26,20 @@ pub struct ExtView {
     pub bcheck_ui_cache: crate::extensions_ui::BcheckUiCache,
 }
 
+impl ExtView {
+    /// Open the Add-extension dialog with an empty path field. The field kept
+    /// the path of the last add, so after removing an extension and adding it
+    /// again the new text was typed after the old one and made a doubled path
+    /// that failed to load (#1033).
+    pub fn open_add_dialog(&mut self) {
+        // A click while the dialog is already open keeps what was typed.
+        if !self.add_open {
+            self.add_path.clear();
+        }
+        self.add_open = true;
+    }
+}
+
 impl Default for ExtView {
     fn default() -> Self {
         ExtView {
@@ -47,5 +61,27 @@ impl Default for ExtView {
             bcheck_load_path: String::new(),
             bcheck_ui_cache: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1033: opening the Add dialog after an earlier add starts with an
+    /// empty path, so a re-add after Remove cannot become "old" + "new".
+    #[test]
+    fn the_add_dialog_opens_with_an_empty_path() {
+        let mut ext = ExtView {
+            add_path: "/tmp/demo/demo-ext.jar".into(),
+            ..Default::default()
+        };
+        ext.open_add_dialog();
+        assert!(ext.add_open);
+        assert_eq!(ext.add_path, "");
+        // Already open: the draft is not erased.
+        ext.add_path = "/tmp/x.jar".into();
+        ext.open_add_dialog();
+        assert_eq!(ext.add_path, "/tmp/x.jar");
     }
 }
