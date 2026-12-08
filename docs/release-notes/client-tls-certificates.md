@@ -6,7 +6,7 @@ Headless: `--client-cert HOST=CERT.pem[,KEY.pem]` or `HOST=FILE.p12[,PASSWORD]` 
 
 Files: a PEM certificate (a chain is sent whole, leaf first) and a PKCS#8, RSA ("BEGIN RSA PRIVATE KEY") or EC private key, which may be in the certificate file. A `.p12` or `.pfx` file needs its password, which may be blank.
 
-Storing keys in the project: the "Store private keys in the project file" checkbox embeds the keys as cleartext PEM, as a Burp project does. It is off by default and warns on every save while it is on. Project files are shared and attached to reports, so anyone who has the file has the keys.
+Storing keys in the project: the "Store private keys in the project file" checkbox embeds the keys as cleartext PEM, as a Burp project does. It is off by default and warns on every save while it is on. Project files are shared and attached to reports, so anyone who has the file has the keys. A key that was read again from a file path the project named is never embedded, even with the checkbox on: the save keeps the path, and the key loads again on a machine that has the file. Only keys added from outside a project file are embedded.
 
 Older projects: a project saved before this change holds cleartext keys. It opens and works, with a one-time warning; the next save leaves the keys out unless the checkbox is on. An entry with no key file path loses its key on that save, so add it again from its files first. Not planned in this change: an OS keychain reference instead of a path.
 

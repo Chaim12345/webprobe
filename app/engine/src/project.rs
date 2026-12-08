@@ -3160,11 +3160,26 @@ mod tests {
     }
 
     /// #698 i: apply_engine_settings returns the one read of the project's
-    /// key files, and the open notes come from that same read.
+    /// key files, and the open notes come from that same read. A key file
+    /// that is there when the project opens and gone straight after shows
+    /// it (#886): a second read would report the key missing, the notes
+    /// from the open do not.
     #[test]
     fn apply_engine_settings_returns_the_client_cert_load_for_the_notes() {
         let shared = crate::net::Shared::in_memory();
         let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let (present_cert, present_key) = shared.mitm.client_certificate("client3").unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "wp-698i-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_file = dir.join("client.key");
+        std::fs::write(&key_file, &present_key).unwrap();
         let mut data = ProjectData::default();
         data.proxy.client_certificates = vec![
             // A pre-#571 project: a cleartext key, no opt-in.
@@ -3181,14 +3196,33 @@ mod tests {
                 key_path: "/definitely/not/there/key.pem".into(),
                 ..Default::default()
             },
+            // A key file that is there when the project opens.
+            ProjectClientCertificate {
+                host: "present.test".into(),
+                certificate_pem: present_cert,
+                key_path: key_file.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
         ];
         let load = apply_engine_settings(&shared, &data);
+        let notes_before = client_certificate_notes(&data);
+        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(load.legacy_embedded, 1);
         assert_eq!(load.key_missing, vec!["moved.test".to_string()]);
-        assert_eq!(shared.egress.client_certs.lock().len(), 2);
+        let rules = shared.egress.client_certs.lock().clone();
+        assert_eq!(rules.len(), 3);
+        assert!(!rules[2].key_pem.is_empty(), "the open read the key file");
         let notes = notes_for_client_cert_load(&load);
         assert_eq!(notes.len(), 2, "{notes:?}");
-        assert_eq!(notes, client_certificate_notes(&data));
+        assert_eq!(notes, notes_before);
+        // A second read now finds the key file gone; the notes of the open
+        // still describe the rules the open installed.
+        let reread = client_certificate_notes(&data);
+        assert_ne!(reread, notes, "a re-read sees the deleted key file");
+        assert!(
+            !notes.iter().any(|n| n.contains("present.test")),
+            "{notes:?}"
+        );
     }
 
     /// #698 b: a key re-read from a path the project file named is marked,
