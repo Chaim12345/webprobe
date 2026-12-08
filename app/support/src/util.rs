@@ -1204,6 +1204,41 @@ fn body_start(raw: &[u8]) -> Option<usize> {
     raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
+/// Write `bytes` to `path` so that a failure leaves the old file as it was
+/// and nothing is exposed: the data goes to a new file in the same folder
+/// (mode 0600, created with `create_new`, so an existing file or symlink is
+/// never opened), then replaces `path` by rename (a symlink at `path` is
+/// replaced, not followed). For files that hold session tokens or other
+/// secrets, such as the Sequencer's exports.
+pub fn write_private_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?
+        .to_string_lossy()
+        .into_owned();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// The body of raw request bytes when it is binary (its text view would
 /// lose bytes), else `None`. Used where the exact wire bytes are at hand,
 /// so a saved entry keeps its own body instead of a lookup by text.
@@ -1317,4 +1352,62 @@ pub fn encode_url_param(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod private_write_tests {
+    use super::write_private_atomic;
+
+    /// Session tokens are saved privately, atomically, and never through a
+    /// symlink.
+    #[test]
+    fn a_private_write_is_0600_replaces_symlinks_and_keeps_the_old_file_on_failure() {
+        let dir = std::env::temp_dir().join(format!("wp-private-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tokens.txt");
+        write_private_atomic(&file, b"one\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"one\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        // Replacing an existing file works.
+        write_private_atomic(&file, b"two\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"two\n");
+        // A symlink at the path is replaced; its target is not written.
+        #[cfg(unix)]
+        {
+            let victim = dir.join("victim");
+            std::fs::write(&victim, b"keep").unwrap();
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+            write_private_atomic(&link, b"secret\n").unwrap();
+            assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+            assert_eq!(std::fs::read(&link).unwrap(), b"secret\n");
+            assert!(
+                !std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
+        // A failure (the destination is a directory) leaves the old data
+        // and no temp file behind.
+        let target = dir.join("is-a-dir");
+        std::fs::create_dir(&target).unwrap();
+        assert!(write_private_atomic(&target, b"x").is_err());
+        assert!(target.is_dir());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

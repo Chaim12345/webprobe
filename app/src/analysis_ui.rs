@@ -185,7 +185,12 @@ pub fn show_bit_report(
                 crate::feedback::toast(crate::feedback::Level::Warn, "Enter a file path first");
                 return;
             }
-            match std::fs::write(path.trim(), bytes) {
+            // Tokens and analyses hold session material: private, atomic,
+            // and never through a symlink (webprobe_core::util).
+            match webprobe_core::util::write_private_atomic(
+                std::path::Path::new(path.trim()),
+                &bytes,
+            ) {
                 Ok(()) => crate::feedback::toast(
                     crate::feedback::Level::Success,
                     format!("{what} saved to {}", path.trim()),
@@ -196,6 +201,14 @@ pub fn show_bit_report(
                 ),
             }
         };
+        if ui.button("Copy tokens").clicked() {
+            ui.ctx()
+                .copy_text(String::from_utf8_lossy(&sb::tokens_text(samples)).into_owned());
+            crate::feedback::toast(
+                crate::feedback::Level::Success,
+                format!("{} token(s) copied", samples.len()),
+            );
+        }
         if ui.button("Save tokens").clicked() {
             write("Tokens", sb::tokens_text(samples), export_path);
         }
