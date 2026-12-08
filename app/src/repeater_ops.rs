@@ -1249,6 +1249,8 @@ pub enum CloseWhich {
     Others,
     Left,
     Right,
+    /// Every tab ("Close all tabs" on the "+" menu, #973).
+    All,
 }
 
 /// Close tabs relative to `idx`; returns the new selection. The closed tabs
@@ -1269,6 +1271,7 @@ pub fn close_tabs(
         CloseWhich::Others => i == idx,
         CloseWhich::Left => i >= idx,
         CloseWhich::Right => i <= idx,
+        CloseWhich::All => false,
     };
     let selected_id = reps[idx].id;
     let mut kept = Vec::with_capacity(reps.len());
@@ -1495,11 +1498,82 @@ pub struct State {
     /// WebSockets history column chooser (#269): which built-in columns
     /// are shown.
     pub ws_cols: crate::table::TableState,
+    /// "New WebSocket tab" (#973): the URL being typed, while its dialog is open.
+    pub new_ws_url: Option<String>,
+}
+
+/// A `ws://` or `wss://` URL as a WebSocket Repeater target: (host, port,
+/// TLS, path with query). None for any other scheme or no host.
+pub fn ws_target(url: &str) -> Option<(String, u16, bool, String)> {
+    let url = url.trim();
+    let (tls, rest) = if let Some(r) = url.strip_prefix("wss://") {
+        (true, r)
+    } else {
+        (false, url.strip_prefix("ws://")?)
+    };
+    let (authority, path) = match rest.find(['/', '?']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let path = if path.starts_with('?') {
+        format!("/{path}")
+    } else {
+        path.to_string()
+    };
+    let default = if tls { 443 } else { 80 };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.ends_with(']') || authority.starts_with('[') => match p.parse::<u16>() {
+            Ok(p) => (h.to_string(), p),
+            Err(_) => return None,
+        },
+        _ => (authority.to_string(), default),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port, tls, path))
+}
+
+/// "New WebSocket tab" (#973): a WebSocket Repeater tab for `url`, not yet
+/// connected, with an upgrade request the user can edit before Connect.
+/// Returns the new tab's index.
+pub fn open_ws_tab(shared: &net::Shared, url: &str) -> Result<usize, String> {
+    let (host, port, tls, path) =
+        ws_target(url).ok_or_else(|| "Enter a ws:// or wss:// URL with a host".to_string())?;
+    let default = if tls { 443 } else { 80 };
+    let host_header = if port == default {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    let handshake = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    let session =
+        webprobe_core::ws_repeater::new_session(shared, &host, port, tls, &handshake, None);
+    let id = shared.rep.new_tab_id();
+    let mut reps = shared.repeaters.lock();
+    reps.push(net::RepTab {
+        id,
+        name: format!("WS {id}"),
+        host,
+        port,
+        https: tls,
+        request: String::new(),
+        response: None,
+        result_line: String::new(),
+        history: Vec::new(),
+        response_sources: Vec::new(),
+        hist_pos: 0,
+        ws: Some(session.id),
+    });
+    Ok(reps.len() - 1)
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
+            new_ws_url: None,
             follow: FollowMode::Never,
             process_cookies: false,
             h2_alpn_override: false,
@@ -1811,6 +1885,105 @@ pub fn apply_tab_command(
 /// The Repeater tab strip: click selects, double-click renames in place,
 /// drag reorders, the cross closes, right-click opens Burp's tab menu, "+"
 /// adds a tab.
+/// The Repeater "+" menu (#973): New HTTP tab, New WebSocket tab, New tab
+/// group, Reopen closed tab, Close all tabs.
+fn plus_menu(app: &mut crate::App, ui: &mut Ui) {
+    let item = |ui: &mut Ui, label: &str, enabled: bool| -> bool {
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(RichText::new(label).size(13.0))
+                .wrap_mode(egui::TextWrapMode::Extend),
+        )
+        .clicked()
+    };
+    ui.set_min_width(180.0);
+    if item(ui, "New HTTP tab", true) {
+        ui.close();
+        let id = app.shared.rep.new_tab_id();
+        let mut reps = app.shared.repeaters.lock();
+        reps.push(new_tab(id, "", 80, false, String::new()));
+        app.repeater.sel = reps.len() - 1;
+    }
+    if item(ui, "New WebSocket tab...", true) {
+        ui.close();
+        app.rops.new_ws_url = Some("wss://".into());
+    }
+    let current = {
+        let reps = app.shared.repeaters.lock();
+        selected(app.repeater.sel, reps.len()).map(|i| reps[i].id)
+    };
+    let grouped =
+        current.is_some_and(|t| webprobe_core::send_group::group_of(&app.rep_groups, t).is_some());
+    if item(ui, "New tab group...", current.is_some() && !grouped) {
+        ui.close();
+        if let Some(tab) = current {
+            let colour = webprobe_core::send_group::next_colour(&app.rep_groups);
+            app.rep_group_dialog = Some(crate::repeater_groups::GroupDialog {
+                group: None,
+                tab,
+                name: String::new(),
+                colour,
+            });
+        }
+    }
+    ui.separator();
+    let can_reopen = !app.rops.closed.is_empty();
+    if item(ui, "Reopen closed tab", can_reopen) {
+        ui.close();
+        let sel = app.repeater.sel;
+        app.repeater.sel =
+            apply_tab_command(&app.shared, &mut app.rops, sel, sel, TabCommand::Reopen);
+    }
+    let any = !app.shared.repeaters.lock().is_empty();
+    if item(ui, "Close all tabs", any) {
+        ui.close();
+        app.repeater.sel = apply_tab_command(
+            &app.shared,
+            &mut app.rops,
+            0,
+            0,
+            TabCommand::Close(CloseWhich::All),
+        );
+    }
+}
+
+/// The "New WebSocket tab" dialog: a ws:// or wss:// URL, then OK opens
+/// the tab (not connected yet).
+fn new_ws_dialog(app: &mut crate::App, ctx: &egui::Context) {
+    let Some(mut url) = app.rops.new_ws_url.take() else {
+        return;
+    };
+    let mut keep = true;
+    let mut ok = false;
+    egui::Window::new("New WebSocket tab")
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.label("WebSocket URL (ws:// or wss://)");
+            let r = ui.add(egui::TextEdit::singleline(&mut url).desired_width(320.0));
+            let valid = ws_target(&url).is_some();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(valid, egui::Button::new("OK")).clicked()
+                    || (valid && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    ok = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    keep = false;
+                }
+            });
+        });
+    if ok {
+        match open_ws_tab(&app.shared, &url) {
+            Ok(i) => app.repeater.sel = i,
+            Err(e) => crate::feedback::toast(crate::feedback::Level::Error, e),
+        }
+        app.shared.wake();
+    } else if keep {
+        app.rops.new_ws_url = Some(url);
+    }
+}
+
 /// The index of the selected Repeater tab among `len` tabs: the selection
 /// clamped into the list, `None` when there are no tabs.
 pub(crate) fn selected(sel: usize, len: usize) -> Option<usize> {
@@ -1939,17 +2112,14 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
             });
             rects.push(inner.response.rect);
         }
-        if ui
-            .add(egui::Button::new(RichText::new("+").size(14.0)).frame(false))
-            .on_hover_text("New tab")
-            .clicked()
-        {
-            let id = app.shared.rep.new_tab_id();
-            let mut reps = app.shared.repeaters.lock();
-            reps.push(new_tab(id, "", 80, false, String::new()));
-            app.repeater.sel = reps.len() - 1;
-        }
+        // Burp's "+" opens a menu of tab actions (#973).
+        ui.menu_button(RichText::new("+").size(14.0), |ui| {
+            plus_menu(app, ui);
+        })
+        .response
+        .on_hover_text("New tab and tab actions");
     });
+    new_ws_dialog(app, ui.ctx());
     if cancel_rename {
         app.rops.renaming = None;
     } else if let Some((id, name)) = commit {
@@ -4071,6 +4241,31 @@ mod tests {
 
     fn ids(v: &[net::RepTab]) -> Vec<u64> {
         v.iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn plus_menu_close_all_and_ws_target() {
+        // #973: Close all tabs leaves one fresh tab and every tab reopens.
+        let mut v = tabs(3);
+        let mut closed = Vec::new();
+        assert_eq!(
+            close_tabs(&mut v, 0, CloseWhich::All, &mut closed, || 99),
+            0
+        );
+        assert_eq!(ids(&v), [99]);
+        assert_eq!(closed.len(), 3);
+        // New WebSocket tab: the URL gives host, port, TLS and path.
+        assert_eq!(
+            ws_target("wss://h.test/chat?x=1"),
+            Some(("h.test".into(), 443, true, "/chat?x=1".into()))
+        );
+        assert_eq!(
+            ws_target("ws://127.0.0.1:8080"),
+            Some(("127.0.0.1".into(), 8080, false, "/".into()))
+        );
+        assert_eq!(ws_target("https://h.test/"), None);
+        assert_eq!(ws_target("wss://"), None);
+        assert_eq!(ws_target("ws://h:notaport/"), None);
     }
 
     #[test]
