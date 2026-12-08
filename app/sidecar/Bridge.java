@@ -973,6 +973,17 @@ final class Bridge {
         }
     }
 
+    /** How long an engine send waits for response data when the caller gave
+     *  no timeout: the bridge's own 120 s wire wait, so a host that stops
+     *  answering frees the worker instead of holding it (#868). */
+    static final long ENGINE_SEND_TIMEOUT_MS = 120_000;
+
+    static ReqOpts engineSendOpts() {
+        ReqOpts o = new ReqOpts();
+        o.timeoutMs = ENGINE_SEND_TIMEOUT_MS;
+        return o;
+    }
+
     private static void workOne(Run run,
             java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fire) {
         int i = run.take(fire);
@@ -985,7 +996,7 @@ final class Bridge {
         // send goes on the wire, not when it was queued.
         HttpRequestResponse rr;
         try {
-            rr = sendWith(run.reqs.get(i), new ReqOpts());
+            rr = sendWith(run.reqs.get(i), engineSendOpts());
         } catch (Throwable t) {
             Logs.error("request engine send failed: " + Logs.trace(t));
             rr = Messages.requestResponse(run.reqs.get(i), null, Messages.annotations("", HighlightColor.NONE));
