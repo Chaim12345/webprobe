@@ -44,7 +44,16 @@ final class Bridge {
     /** True on a handler's thread and on the threads it starts: a handler that
      *  creates a WebSocket from a worker thread would otherwise send it through
      *  the proxy, which calls the waiting handler again (#996). Inherited at
-     *  thread creation only; `CURRENT` itself stays per thread. */
+     *  thread creation only; `CURRENT` itself stays per thread.
+     *
+     *  Limit: a pooled worker that already exists when the handler runs does
+     *  not see the flag (it was created before), and a worker the handler
+     *  itself creates keeps it after the handler returns. A handler that hands
+     *  the WebSocket creation to a long-lived pool therefore may still go
+     *  through the proxy (and stall until the proxy's wait ends), and a pool
+     *  thread created inside a handler later creates its sockets directly. The
+     *  extension API gives no hook to follow a task onto a pool thread, so
+     *  this covers plain and handler-started threads only. */
     private static final InheritableThreadLocal<Boolean> HANDLER_SCOPE = new InheritableThreadLocal<>() {
         @Override protected Boolean initialValue() { return false; }
     };

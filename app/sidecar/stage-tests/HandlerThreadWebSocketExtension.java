@@ -46,7 +46,7 @@ public class HandlerThreadWebSocketExtension implements BurpExtension {
             @Override
             public RequestToBeSentAction handleHttpRequestToBeSent(HttpRequestToBeSent r) {
                 try {
-                    ServerSocket server = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+                    ServerSocket server = new ServerSocket(0, 1, java.net.InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 }));
                     Thread t = new Thread(() -> serve(server), "ws-hs");
                     t.setDaemon(true);
                     t.start();
