@@ -334,9 +334,13 @@ fn to_scan_issue(
     );
     // Distinct BChecks can report the same name for the same host/path;
     // key the merge identity on the finding's text so different findings
-    // do not collapse into the first (FNV-1a over the detail).
+    // do not collapse into the first (FNV-1a). The hash runs over the
+    // script's own words, as stored projects have always hashed them, not
+    // over the sanitized markup: a change to the sanitizer must not give a
+    // finding in an older project a new identity (a rescan would add a
+    // duplicate row).
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in detail.bytes() {
+    for b in finding_identity_text(&i).bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -356,6 +360,22 @@ fn to_scan_issue(
         evidence,
         ident: format!("bcheck-{h:016x}"),
     }
+}
+
+/// What a finding's merge identity is computed from: the name, detail and
+/// remediation exactly as the BCheck wrote them, in the layout the issue
+/// detail had before extension text was sanitized.
+fn finding_identity_text(i: &webprobe_bcheck::bcheck::runner::Issue) -> String {
+    format!(
+        "<b>{}</b> (BCheck)<br><br>{}{}",
+        i.name,
+        i.detail,
+        if i.remediation.is_empty() {
+            String::new()
+        } else {
+            format!("<br><br><b>Remediation:</b> {}", i.remediation)
+        }
+    )
 }
 
 /// The bcheck insertion-point kinds a definition wants, mapped onto the
@@ -1253,5 +1273,35 @@ mod tests {
             "{}",
             out.detail
         );
+    }
+
+    /// A finding's merge identity hashes what the script wrote, as stored
+    /// projects always did, so a sanitizer change cannot make a rescan add a
+    /// duplicate row for a finding an older project already holds.
+    #[test]
+    fn bcheck_identity_does_not_depend_on_the_sanitizer() {
+        let issue = |detail: &str| webprobe_bcheck::bcheck::runner::Issue {
+            name: "n".into(),
+            severity: "low".into(),
+            confidence: "firm".into(),
+            detail: detail.into(),
+            remediation: "fix it".into(),
+        };
+        let e = crate::net::HistEntry {
+            host: "h".into(),
+            path: "/p".into(),
+            ..Default::default()
+        };
+        // The FNV-1a of "<b>n</b> (BCheck)<br><br>a &Aacute; b<br><br><b>Remediation:</b> fix it".
+        let mut expected: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in "<b>n</b> (BCheck)<br><br>a &Aacute; b<br><br><b>Remediation:</b> fix it".bytes() {
+            expected ^= u64::from(b);
+            expected = expected.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let out = to_scan_issue(issue("a &Aacute; b"), &e, Vec::new());
+        assert_eq!(out.ident, format!("bcheck-{expected:016x}"));
+        // Different words are still different findings.
+        let other = to_scan_issue(issue("a &Aacute; c"), &e, Vec::new());
+        assert_ne!(out.ident, other.ident);
     }
 }
