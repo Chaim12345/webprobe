@@ -1006,7 +1006,10 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
             backoff.reset();
         }
     }
-    shared.ws.live.lock().remove(&socket);
+    let ended = shared.ws.live.lock().remove(&socket);
+    if let Some(live) = ended {
+        shared.ws.remember_closed(socket, live.tls, live.port);
+    }
 }
 
 /// The client stream is borrowed: the caller keeps the concrete TLS

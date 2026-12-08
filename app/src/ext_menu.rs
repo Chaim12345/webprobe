@@ -160,8 +160,9 @@ pub fn message_of(e: &HistEntry) -> MenuMessage {
 /// or `:server` for the message's direction; the one message carries the
 /// connection's upgrade request as `request` and the message payload as
 /// `response`.
-/// Host, port and TLS flag of a WebSockets history row. A live connection
-/// knows its TLS flag and port; a row whose connection is gone has only
+/// Host, port and TLS flag of a WebSockets history row. A connection the
+/// proxy has seen, live or closed since this session began, knows its TLS flag
+/// and port; a row with no record of one (loaded from a project) has only
 /// "host:port", where port 443 is taken to mean TLS (a guess, plain ws://
 /// on 443 is rare) and no port means 80.
 fn ws_menu_service(live: Option<(bool, u16)>, row_host: &str) -> (String, u16, bool) {
@@ -176,12 +177,8 @@ fn ws_menu_service(live: Option<(bool, u16)>, row_host: &str) -> (String, u16, b
 }
 
 pub fn ws_menu_context(shared: &Shared, e: &webprobe_core::net::WsEntry) -> MenuContext {
-    let live = shared
-        .ws
-        .live
-        .lock()
-        .get(&e.socket)
-        .map(|l| (l.tls, l.port));
+    // Live or closed: a closed socket keeps its TLS flag and port (#998).
+    let live = shared.ws.service_of(e.socket);
     let (host, port, tls) = ws_menu_service(live, &e.host);
     let upgrade = shared.ws.history.with_rows(|rows| {
         rows.iter()
