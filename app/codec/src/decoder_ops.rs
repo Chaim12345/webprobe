@@ -763,7 +763,17 @@ mod tests {
         assert_eq!(apply(Op::AsciiHexEncode, "AB").unwrap(), "\\x41\\x42");
         assert_eq!(apply(Op::AsciiHexDecode, "\\x41\\x42").unwrap(), "AB");
         assert_eq!(apply(Op::AsciiHexDecode, "\\x41 \\x42").unwrap(), "AB");
-        assert!(apply(Op::AsciiHexDecode, "41").is_err(), "no escapes");
+        assert_eq!(apply(Op::AsciiHexDecode, "41").unwrap(), "A");
+        assert_eq!(apply(Op::AsciiHexDecode, "68656c6c6f").unwrap(), "hello");
+        assert_eq!(apply(Op::AsciiHexDecode, "776f726c64").unwrap(), "world");
+        let err = apply(Op::AsciiHexDecode, "414").unwrap_err();
+        assert!(err.contains("byte 2"), "odd length reports the offset: {err}");
+        let err = apply(Op::AsciiHexDecode, "41zz").unwrap_err();
+        assert!(err.contains("byte 2"), "non-hex reports the offset: {err}");
+        let err = apply(Op::AsciiHexDecode, "41\\x42").unwrap_err();
+        assert!(err.contains("mixed"), "bare then escape is rejected: {err}");
+        let err = apply(Op::AsciiHexDecode, "\\x4141").unwrap_err();
+        assert!(err.contains("mixed"), "escape then bare is rejected: {err}");
         assert!(apply(Op::AsciiHexDecode, "\\x4").is_err(), "truncated");
         assert!(apply(Op::AsciiHexDecode, "\\xzz").is_err(), "not hex");
         assert_eq!(apply(Op::HexEncode, "AB").unwrap(), "4142");
