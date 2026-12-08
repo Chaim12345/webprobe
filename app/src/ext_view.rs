@@ -32,7 +32,10 @@ impl ExtView {
     /// again the new text was typed after the old one and made a doubled path
     /// that failed to load (#1033).
     pub fn open_add_dialog(&mut self) {
-        self.add_path.clear();
+        // A click while the dialog is already open keeps what was typed.
+        if !self.add_open {
+            self.add_path.clear();
+        }
         self.add_open = true;
     }
 }
@@ -76,5 +79,9 @@ mod tests {
         ext.open_add_dialog();
         assert!(ext.add_open);
         assert_eq!(ext.add_path, "");
+        // Already open: the draft is not erased.
+        ext.add_path = "/tmp/x.jar".into();
+        ext.open_add_dialog();
+        assert_eq!(ext.add_path, "/tmp/x.jar");
     }
 }
