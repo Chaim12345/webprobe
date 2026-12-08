@@ -296,10 +296,7 @@ impl HistoryFilter {
     /// Compile the filter once, outside the history lock: the UI rebuilds it
     /// per cache refresh, then matches thousands of rows with no regex
     /// compilation and no history lock held.
-    pub fn compile<'a>(
-        &'a self,
-        shared: &std::sync::Arc<net::Shared>,
-    ) -> CompiledHistoryFilter<'a> {
+    pub fn compile<'a>(&'a self, scope: Option<&net::ScopeRules>) -> CompiledHistoryFilter<'a> {
         let build = |pattern: &str| {
             regex::RegexBuilder::new(pattern)
                 .case_insensitive(true)
@@ -313,7 +310,7 @@ impl HistoryFilter {
             .then(|| build(self.mime.trim()))
             .flatten();
         let scope = if self.in_scope_only {
-            shared.scope.lock().clone()
+            scope.cloned().unwrap_or_default()
         } else {
             net::ScopeRules::default()
         };
@@ -327,7 +324,23 @@ impl HistoryFilter {
 
     /// Convenience for tests and one-off checks; the UI uses [`compile`].
     pub fn matches(&self, entry: &HistEntry, shared: &std::sync::Arc<net::Shared>) -> bool {
-        self.compile(shared).matches(entry)
+        let scope = self.in_scope_only.then(|| shared.scope.lock().clone());
+        self.compile(scope.as_ref()).matches(entry)
+    }
+
+    /// True when the empty in-scope table needs the reason: the scope cannot
+    /// admit anything (#915). The caller passes the same snapshot it filtered
+    /// with, so the explanation cannot disagree with the rows (#916).
+    pub fn explains_empty(
+        &self,
+        scope: Option<&net::ScopeRules>,
+        shown: usize,
+        total: usize,
+    ) -> bool {
+        self.in_scope_only
+            && shown == 0
+            && total > 0
+            && scope.is_some_and(net::ScopeRules::admits_nothing)
     }
 
     /// Burp's filter bar: one clickable "Filter settings: ..." strip, the
@@ -339,6 +352,7 @@ impl HistoryFilter {
         shared: &std::sync::Arc<net::Shared>,
         shown: usize,
         total: usize,
+        empty_scope: bool,
     ) -> bool {
         let mut broken = false;
         if self.regex && !self.text.trim().is_empty() {
@@ -363,12 +377,11 @@ impl HistoryFilter {
                 egui::StrokeKind::Outside,
             );
             // An empty in-scope view can look broken; say why when the
-            // scope itself holds nothing (advanced mode, no enabled
-            // include rule, as in Burp: #853).
-            let empty_scope = self.in_scope_only && shown == 0 && total > 0 && {
-                let scope = shared.scope.lock();
-                scope.advanced_mode() && !scope.has_includes()
-            };
+            // scope itself admits nothing (advanced mode, no enabled
+            // include rule, or the imported never-matching marker: #853,
+            // #915). The caller decided this from the same snapshot the
+            // rows were filtered with (#916).
+            let empty_scope = empty_scope && shown == 0 && total > 0;
             let mut summary = self.summary();
             if empty_scope {
                 summary.push_str(", nothing in scope (no enabled include rule)");
@@ -811,7 +824,8 @@ mod tests {
             in_scope_only: true,
             ..Default::default()
         };
-        let compiled = f.compile(&shared);
+        let before = shared.scope.lock().clone();
+        let compiled = f.compile(Some(&before));
         let inside = entry("GET", "api.example.com", "/v1/users", "200", None);
         let outside = entry("GET", "other.test", "/v1/users", "200", None);
         assert!(compiled.matches(&inside));
@@ -825,7 +839,52 @@ mod tests {
             is_regex: true,
         });
         assert!(!compiled.matches(&outside));
-        assert!(f.compile(&shared).matches(&outside));
+        let after = shared.scope.lock().clone();
+        assert!(f.compile(Some(&after)).matches(&outside));
+    }
+
+    #[test]
+    fn empty_scope_explanation_uses_the_snapshot_and_the_import_marker() {
+        let shared = shared();
+        *shared.scope.lock() = net::ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        let snapshot = shared.scope.lock().clone();
+        let f = HistoryFilter {
+            in_scope_only: true,
+            ..Default::default()
+        };
+        assert!(f.explains_empty(Some(&snapshot), 0, 5));
+        // The live scope gaining an include does not change the decision for
+        // the snapshot the rows were filtered with (#916).
+        shared.scope.lock().push_advanced(net::AdvancedScopeRule {
+            enabled: true,
+            include: true,
+            protocol: net::ScopeProtocol::Any,
+            host: "api".into(),
+            port: String::new(),
+            file: String::new(),
+        });
+        assert!(f.explains_empty(Some(&snapshot), 0, 5));
+        let after = shared.scope.lock().clone();
+        assert!(!f.explains_empty(Some(&after), 0, 5));
+        // The imported never-matching include reads as nothing in scope (#915).
+        let marker = net::ScopeRules::with_advanced(
+            Vec::new(),
+            vec![net::AdvancedScopeRule {
+                enabled: true,
+                include: true,
+                protocol: net::ScopeProtocol::Any,
+                host: net::NEVER_MATCHING.into(),
+                port: String::new(),
+                file: String::new(),
+            }],
+            true,
+        );
+        assert!(f.explains_empty(Some(&marker), 0, 5));
+        // Rows on screen, or no capture at all: no reason needed.
+        assert!(!f.explains_empty(Some(&marker), 3, 5));
+        assert!(!f.explains_empty(Some(&marker), 0, 0));
+        // The filter is off: the scope is not an input.
+        assert!(!HistoryFilter::default().explains_empty(Some(&marker), 0, 5));
     }
 
     #[test]

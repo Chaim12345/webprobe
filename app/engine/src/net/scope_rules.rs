@@ -1,6 +1,12 @@
 // Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
+/// The include pattern that matches nothing, added where a scope read from a
+/// Burp options file has no enabled include (#751 J2). [`ScopeRules::admits_nothing`]
+/// treats it as the absence of an include, so the in-scope history can say why
+/// it is empty instead of showing a blank table (#915).
+pub const NEVER_MATCHING: &str = "[^\\s\\S]";
+
 /// Target scope entry. Include=false excludes a matching location.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ScopeRule {
@@ -532,6 +538,28 @@ impl ScopeRules {
         }
     }
 
+    /// Nothing can be in scope: advanced mode with no enabled include, or a
+    /// scope whose only enabled include is [`NEVER_MATCHING`] (#751 J2). A
+    /// simple scope with no include at all is not this: it admits everything.
+    /// The in-scope history uses this to explain an empty table (#915).
+    pub fn admits_nothing(&self) -> bool {
+        let never = |pattern: &str| pattern == NEVER_MATCHING;
+        if self.advanced_mode {
+            !self
+                .advanced
+                .iter()
+                .any(|r| r.enabled && r.include && !never(&r.host))
+        } else {
+            let mut includes = self.rules.iter().filter(|r| r.enabled && r.include);
+            let Some(first) = includes.next() else {
+                return false;
+            };
+            first.is_regex
+                && never(&first.pattern)
+                && !includes.any(|r| !(r.is_regex && never(&r.pattern)))
+        }
+    }
+
     /// Enabled rules in the list that decides.
     pub fn enabled_count(&self) -> usize {
         if self.advanced_mode {
@@ -641,19 +669,34 @@ impl ScopeRules {
     }
 
     /// Text that changes whenever the scope does: a cache that depends on
-    /// the scope keys on it.
+    /// the scope keys on it. Every component is length-prefixed, so a `|` or
+    /// a rule boundary inside a pattern cannot make two different scopes
+    /// share a key (#911).
     pub fn cache_key(&self) -> String {
-        let simple: Vec<String> = self
-            .rules
-            .iter()
-            .map(|r| format!("{}{}{}{}", r.enabled, r.include, r.is_regex, r.pattern))
-            .collect();
-        format!(
-            "{}|{}|{:?}",
-            self.advanced_mode,
-            simple.join("|"),
-            self.advanced
-        )
+        fn push(key: &mut String, part: &str) {
+            key.push_str(&part.len().to_string());
+            key.push(':');
+            key.push_str(part);
+        }
+        let mut key = String::new();
+        push(&mut key, if self.advanced_mode { "1" } else { "0" });
+        push(&mut key, &self.rules.len().to_string());
+        for r in &self.rules {
+            push(&mut key, if r.enabled { "1" } else { "0" });
+            push(&mut key, if r.include { "1" } else { "0" });
+            push(&mut key, if r.is_regex { "1" } else { "0" });
+            push(&mut key, &r.pattern);
+        }
+        push(&mut key, &self.advanced.len().to_string());
+        for r in &self.advanced {
+            push(&mut key, if r.enabled { "1" } else { "0" });
+            push(&mut key, if r.include { "1" } else { "0" });
+            push(&mut key, r.protocol.key());
+            push(&mut key, &r.host);
+            push(&mut key, &r.port);
+            push(&mut key, &r.file);
+        }
+        key
     }
 
     /// True when the URL is in target scope. In simple mode no include
@@ -1096,5 +1139,57 @@ mod tests {
             rules.in_scope("https://a.test/x"),
             "no include, all in scope"
         );
+    }
+
+    /// #911: a `|` inside a pattern must not make two different rule lists
+    /// share a cache key.
+    #[test]
+    fn cache_key_keeps_pipe_separated_lists_apart() {
+        let one = ScopeRules::new(vec![ScopeRule {
+            enabled: true,
+            include: true,
+            pattern: "a|truetruefalseb".to_string(),
+            is_regex: false,
+        }]);
+        let two = ScopeRules::new(vec![
+            ScopeRule::include("a", false),
+            ScopeRule::include("b", false),
+        ]);
+        assert_ne!(one.cache_key(), two.cache_key());
+    }
+
+    /// #915: the marker include cannot match, so the history can explain an
+    /// empty in-scope table instead of showing a blank one.
+    #[test]
+    fn admits_nothing_sees_through_the_never_matching_marker() {
+        let advanced_marker = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, NEVER_MATCHING, "", "")],
+            true,
+        );
+        assert!(advanced_marker.has_includes());
+        assert!(advanced_marker.admits_nothing());
+        let simple_marker = ScopeRules::new(vec![ScopeRule {
+            enabled: true,
+            include: true,
+            pattern: NEVER_MATCHING.to_string(),
+            is_regex: true,
+        }]);
+        assert!(simple_marker.has_includes());
+        assert!(simple_marker.admits_nothing());
+        // A real include beside the marker means something can match.
+        let mixed = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![
+                advanced(true, ScopeProtocol::Any, NEVER_MATCHING, "", ""),
+                advanced(true, ScopeProtocol::Any, "example", "", ""),
+            ],
+            true,
+        );
+        assert!(!mixed.admits_nothing());
+        // A simple scope with no includes admits everything.
+        assert!(!ScopeRules::default().admits_nothing());
+        // Advanced mode with no include admits nothing (#853).
+        assert!(ScopeRules::with_advanced(Vec::new(), Vec::new(), true).admits_nothing());
     }
 }

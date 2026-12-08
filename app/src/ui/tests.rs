@@ -358,7 +358,7 @@ mod repeater_fix_tests {
 
 #[cfg(test)]
 mod suite {
-    use super::{history_new_rows, history_view};
+    use super::{history_cache_key, history_drop_cached, history_new_rows, history_view};
     use crate::net::HistEntry;
     use crate::table::TableState;
 
@@ -439,6 +439,47 @@ mod suite {
             [1504, 1502, 1]
         );
         assert!(history_new_rows(&history, 9999, keep).is_empty());
+    }
+
+    /// #914: the scope is a cache input only while "in scope only" is on.
+    #[test]
+    fn history_cache_key_takes_the_scope_only_when_in_scope_only() {
+        use crate::history_filter::HistoryFilter;
+        use crate::net::{ScopeRule, ScopeRules};
+        let a = ScopeRules::new(vec![ScopeRule::include("a.test", false)]);
+        let b = ScopeRules::new(vec![ScopeRule::include("b.test", false)]);
+        let on = HistoryFilter {
+            in_scope_only: true,
+            ..Default::default()
+        };
+        assert_ne!(
+            history_cache_key(&on, 0, false, 0, 0, Some(&a)),
+            history_cache_key(&on, 0, false, 0, 0, Some(&b))
+        );
+        let off = HistoryFilter::default();
+        assert_eq!(
+            history_cache_key(&off, 0, false, 0, 0, Some(&a)),
+            history_cache_key(&off, 0, false, 0, 0, Some(&b)),
+            "a scope edit must not invalidate the view while the filter is off"
+        );
+    }
+
+    /// #913: a row that arrived during a rebuild is in both lists; the
+    /// cached copy is kept and the fresh copy is dropped.
+    #[test]
+    fn a_row_in_the_cached_view_is_not_merged_twice() {
+        let old = vec![entry(1, "a.test"), entry(2, "a.test")];
+        let fresh = vec![entry(2, "a.test"), entry(3, "a.test")];
+        let ids: Vec<u64> = history_drop_cached(&old, fresh)
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, [3]);
+        let ids: Vec<u64> = history_drop_cached(&[], vec![entry(4, "a.test")])
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, [4]);
     }
 
     #[test]
