@@ -40,10 +40,18 @@ pub fn issue(entry: &HistEntry, found: &CheckIssue) -> ScanIssue {
     };
     let mut detail = format!("<p><b>{}</b></p>", escape(&found.name));
     if !found.detail.is_empty() {
-        detail.push_str(&format!("<p>{}</p>", found.detail));
+        // The script's own words are untrusted: only plain formatting survives
+        // (#959, #980).
+        detail.push_str(&format!(
+            "<p>{}</p>",
+            webprobe_support::util::sanitize_issue_html(&found.detail)
+        ));
     }
     if !found.remediation.is_empty() {
-        detail.push_str(&format!("<p>Remediation: {}</p>", found.remediation));
+        detail.push_str(&format!(
+            "<p>Remediation: {}</p>",
+            webprobe_support::util::sanitize_issue_html(&found.remediation)
+        ));
     }
     let mut out =
         crate::scan::mk(sev, ISSUE_NAME, entry, detail).with_evidence(vec![ScanEvidence::new(
@@ -195,5 +203,30 @@ mod tests {
         assert_eq!(got.ident, "Debug header");
         assert!(got.detail.starts_with("<p><b>Debug header</b></p>"));
         assert_eq!(crate::scan::issue_type_id(&got.name), 0x0900_8000);
+    }
+
+    /// #959, #980: a Bambda check is user code, so its detail and remediation
+    /// are untrusted like an extension's: markup other than plain formatting
+    /// comes out encoded, in both fields.
+    #[test]
+    fn a_scripts_markup_in_detail_and_remediation_is_encoded() {
+        let rows = vec![row(
+            1,
+            r#""value":{"issues":[{"name":"x","detail":"<b>ok</b><script>alert(1)</script>","remediation":"<img src=x onerror=alert(2)>fix","severity":"LOW","confidence":"FIRM"}]}"#,
+        )];
+        let out = Outcome::interpret(Kind::PassiveCheck, rows, Vec::new());
+        let entry = HistEntry {
+            id: 1,
+            host: "h.test".into(),
+            path: "/p".into(),
+            ..Default::default()
+        };
+        let got = issue(&entry, &out.issues[0].1[0]);
+        assert!(got.detail.contains("<b>ok</b>"), "{}", got.detail);
+        for raw in ["<script", "<img", "onerror=alert(2)>"] {
+            assert!(!got.detail.contains(raw), "{raw} survived: {}", got.detail);
+        }
+        assert!(got.detail.contains("&lt;script&gt;"), "{}", got.detail);
+        assert!(got.detail.contains("&lt;img"), "{}", got.detail);
     }
 }
