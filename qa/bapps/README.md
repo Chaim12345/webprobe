@@ -33,7 +33,11 @@ Verdicts:
 
 - Scan-type BApps (Backslash, Smuggler) run their driver twice per sweep:
   once with the jar and once without (the control pass), and the gate
-  compares the two. PASS only on an extension-attributable difference
+  compares the two. Each pass runs with its own empty `WEBPROBE_DATA_DIR`
+  (the app keeps its project there), removed afterwards, so scan state never
+  carries from one pass to the next and the QA project is never moved. A
+  `WEBPROBE_EXT_JAR` in the harness's own environment is dropped for every
+  pass; only the jar the pass names is loaded. PASS only on an extension-attributable difference
   (probe shapes or findings the control never produced), FAIL when the
   jar pass shows nothing, INCONCLUSIVE when the two are identical or the
   baseline itself voids attribution (#666, #706 items 6-7).

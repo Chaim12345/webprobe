@@ -296,7 +296,9 @@ pub fn load_startup_extensions(
     }
     // Path B: load a real Montoya .jar extension through the sidecar JVM,
     // e.g. WEBPROBE_EXT_JAR=app/sidecar/demo-ext/demo-ext.jar
-    if let Some(ext_jar) = env("WEBPROBE_EXT_JAR") {
+    // An empty value is "no jar", not a jar named "" (a harness that clears
+    // the variable for a control run sets it that way).
+    if let Some(ext_jar) = env("WEBPROBE_EXT_JAR").filter(|jar| !jar.trim().is_empty()) {
         let opts = crate::ext_host::SidecarOptions {
             startup: true,
             ..crate::ext_host::SidecarOptions::for_this_session()
@@ -417,6 +419,19 @@ mod tests {
         });
         crate::ext_host::with_host(&shared, |host| assert!(host.extensions.is_empty()));
         assert!(!shared.events.lock().iter().any(|e| e.contains("extension")));
+    }
+
+    /// #1071: an empty WEBPROBE_EXT_JAR starts no sidecar and logs no failure.
+    #[test]
+    fn an_empty_extension_jar_variable_loads_nothing() {
+        let shared = Shared::in_memory();
+        load_startup_extensions(&shared, false, |key| match key {
+            "WEBPROBE_EXT_JAR" => Some("  ".into()),
+            "WEBPROBE_NO_EXTENSIONS" => Some("1".into()),
+            _ => None,
+        });
+        crate::ext_host::with_host(&shared, |host| assert!(host.extensions.is_empty()));
+        assert!(!shared.events.lock().iter().any(|e| e.contains("Sidecar")));
     }
 
     #[test]

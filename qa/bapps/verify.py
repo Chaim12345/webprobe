@@ -29,10 +29,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -101,8 +103,10 @@ BAPPS = {
 UNSUPPORTED = "is not supported by WebProbe"
 
 
-def sh(*args, env=None, timeout=120, check=False):
+def sh(*args, env=None, timeout=120, check=False, drop_env=()):
     e = dict(os.environ, DISPLAY=DISPLAY)
+    for name in drop_env:
+        e.pop(name, None)
     if env:
         e.update(env)
     r = subprocess.run(args, capture_output=True, text=True, env=e, timeout=timeout)
@@ -258,14 +262,22 @@ def verify_jar(name):
     return path
 
 
-def up(name, jar_path, tab="proxy"):
+def up(name, jar_path, tab="proxy", data_dir=None):
     args = ["bash", QA_SH, "up", f"WEBPROBE_TAB={tab}", "WEBPROBE_PROXY_SUB=1",
             f"WEBPROBE_JAVA={JAVA}"]
     if jar_path is not None:  # None = no-jar control run (scan-type gate)
         args.append(f"WEBPROBE_EXT_JAR={jar_path}")
+    if data_dir is not None:
+        # The app keeps its project (and the sidecar it unpacks) in this
+        # directory, so a pass with its own directory starts from nothing and
+        # never touches the QA project (#1071 items 1, 3, 4).
+        args.append(f"WEBPROBE_DATA_DIR={data_dir}")
+    # An extension jar the harness's own environment names is not part of
+    # the run: the jar pass passes its jar above, and the control pass must
+    # load none (#1071 item 2).
     sh(*args,
        env={"QA_PORT": PROXY, "QA_WM": WM, "QA_DISPLAY": DISPLAY},
-       timeout=120, check=True)
+       timeout=120, check=True, drop_env=("WEBPROBE_EXT_JAR",))
 
 
 def down():
@@ -885,24 +897,25 @@ SCAN_TYPE = {
 # DEDUPLICATES across scans of one project: a second pass over the same
 # seed audits nothing, so a control pass run after the jar pass measures
 # an empty baseline and the gate reports a false PASS (observed
-# 2026-12-08: '26 shapes the control never sent'). Each gate pass gets a
-# fresh project; the QA project is stashed for the gate and restored
-# after.
-PROJECT = os.path.expanduser(
-    "~/.local/share/webprobe/webprobe-project.json")
+# 2026-12-08: '26 shapes the control never sent'). Each gate pass therefore
+# runs with its own empty WEBPROBE_DATA_DIR (the app keeps its project
+# there), created for the pass and removed after it. The QA project is never
+# moved, so there is nothing to restore if the harness dies (#1071).
 
 
 def run_scan_type(name):
     tag = {"bapp": name, "jar": BAPPS[name][0], "loaded": "no"}
     collect, gate = SCAN_TYPE[name]
-    stash = PROJECT + f".stash-{name}-{int(time.time())}"
-    stashed = False
+    pass_dirs = []
+
+    def fresh_data_dir(label):
+        path = tempfile.mkdtemp(prefix=f"bapps-{name}-{label}-")
+        pass_dirs.append(path)
+        return path
+
     try:
         jar = verify_jar(name)  # a bad jar fails THIS case, not the sweep
-        if os.path.exists(PROJECT):
-            os.replace(PROJECT, stash)
-            stashed = True
-        up(name, jar)
+        up(name, jar, data_dir=fresh_data_dir("jar"))
         time.sleep(8)  # sidecar + extension settle
         load_check(name)
         tag["loaded"] = "yes"
@@ -910,9 +923,7 @@ def run_scan_type(name):
         jar_ev = collect(name)
         shot(name, "final")
         down()
-        if os.path.exists(PROJECT):
-            os.remove(PROJECT)  # the jar pass's own writes, not the stash
-        up(name, None)  # control pass: same driver, no jar
+        up(name, None, data_dir=fresh_data_dir("control"))  # same driver, no jar
         time.sleep(8)
         ctl_ev = collect(name, control=True)
         shot(name, "control-final")
@@ -937,11 +948,11 @@ def run_scan_type(name):
             pass
         return False, f"HARNESS: {type(e).__name__}: {e}", tag
     finally:
-        down()
-        if stashed and os.path.exists(stash):
-            if os.path.exists(PROJECT):
-                os.remove(PROJECT)  # the control pass's fresh project
-            os.replace(stash, PROJECT)
+        try:
+            down()  # the app saves into its data dir on the way out
+        finally:
+            for path in pass_dirs:
+                shutil.rmtree(path, ignore_errors=True)
 
 
 def run_bapp(name):
