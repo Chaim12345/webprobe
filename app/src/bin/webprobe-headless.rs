@@ -519,6 +519,32 @@ fn add_config_certs(shared: &net::Shared, config: Vec<net::ClientCertRule>) {
 /// adds to it. A file that cannot be read as a project ends the run, so it
 /// is never overwritten.
 fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::ProjectData> {
+    let mut certs = None;
+    let data = open_project_with(shared, path, &mut certs);
+    print_client_cert_notes(shared, certs.as_ref());
+    data
+}
+
+/// The client-certificate notes for the rules in effect (#698 a, i;
+/// #886 item 6): printed once the config-file and command-line rules are in,
+/// so a project entry they replaced gets no note about its key.
+fn print_client_cert_notes(shared: &net::Shared, load: Option<&project::ClientCertLoad>) {
+    let Some(load) = load else {
+        return;
+    };
+    let rules = shared.egress.client_certs.lock().clone();
+    for note in project::notes_for_effective_client_certs(load, &rules) {
+        eprintln!("{note}");
+    }
+}
+
+/// [`open_project`] that hands back the client-certificate load in `certs`
+/// instead of printing its notes.
+fn open_project_with(
+    shared: &net::Shared,
+    path: Option<&str>,
+    certs: &mut Option<project::ClientCertLoad>,
+) -> Option<project::ProjectData> {
     let path = path?;
     let file = std::path::Path::new(path);
     if !file.exists() {
@@ -529,13 +555,11 @@ fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::Pro
             // The port is --port, a headless proxy never holds a message,
             // and unfinished tasks stay in the file: listeners, interception
             // and those tasks are not restored.
-            let client_cert_load = project::apply_engine_settings(shared, &data);
+            // #698 a, i: the desktop shows the certificate notes on open; a
+            // headless run prints them, from the same one read of the key
+            // files, once the rules in effect are known.
+            *certs = Some(project::apply_engine_settings(shared, &data));
             project::apply_engine_content(shared, &data);
-            // #698 a, i: the desktop shows these on open; a headless run
-            // prints them, from the same one read of the key files.
-            for note in project::notes_for_client_cert_load(&client_cert_load) {
-                eprintln!("{note}");
-            }
             // #698 g: a project written by a newer build says so on load.
             if let Some(warning) = project::version_floor_warning(&data) {
                 eprintln!("{warning}");
@@ -759,12 +783,14 @@ fn proxy(mut args: Vec<String>) {
     }
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
-    let opened = open_project(&shared, project_file.as_deref());
+    let mut cert_load = None;
+    let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
     add_config_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
+    print_client_cert_notes(&shared, cert_load.as_ref());
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
@@ -1102,12 +1128,14 @@ fn scan_urls(mut args: Vec<String>) {
         .collect();
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
-    let opened = open_project(&shared, project_file.as_deref());
+    let mut cert_load = None;
+    let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
     add_config_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
+    print_client_cert_notes(&shared, cert_load.as_ref());
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
@@ -1450,6 +1478,41 @@ mod tests {
         );
         let notes = project::notes_for_client_cert_load(&load);
         assert!(notes.iter().any(|n| n.contains(&reference)), "{notes:?}");
+    }
+
+    /// #886 item 6: a project entry a config-file rule replaced gets no
+    /// missing-key note; one still in effect does.
+    #[test]
+    fn notes_describe_only_the_rules_in_effect() {
+        let shared = net::Shared::in_memory();
+        let (cert, key) = shared.mitm.client_certificate("client").unwrap();
+        let mut data = project::ProjectData::default();
+        data.proxy.client_certificates = ["gone.test", "kept.test"]
+            .iter()
+            .map(|h| project::ProjectClientCertificate {
+                host: (*h).into(),
+                certificate_pem: cert.clone(),
+                key_path: "/definitely/not/there/key.pem".into(),
+                ..Default::default()
+            })
+            .collect();
+        let load = project::apply_engine_settings(&shared, &data);
+        add_config_certs(
+            &shared,
+            vec![net::ClientCertRule {
+                host_pattern: "GONE.test".into(),
+                cert_pem: cert.clone(),
+                key_pem: key,
+                ..Default::default()
+            }],
+        );
+        let rules = shared.egress.client_certs.lock().clone();
+        let notes = project::notes_for_effective_client_certs(&load, &rules);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("kept.test") && !notes[0].contains("gone.test"),
+            "{notes:?}"
+        );
     }
 
     #[test]

@@ -605,20 +605,64 @@ pub fn notes_for_client_cert_load(load: &ClientCertLoad) -> Vec<String> {
     if !load.key_missing.is_empty() {
         notes.push(format!(
             "No private key for the client certificate of {}: add it again (Settings > Network).",
-            load.key_missing.join(", ")
+            // #886 item 8: project-controlled text, so no line breaks or
+            // control characters reach the log and the toast.
+            load.key_missing
+                .iter()
+                .map(|h| h.escape_debug().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     for (host, reference) in &load.keychain_missing {
+        let (host, reference) = (host.escape_debug(), reference.escape_debug());
         notes.push(format!(
             "No keychain entry {reference} for the client certificate of {host}: store the key again or add it from a file (Settings > Network)."
         ));
     }
     for (host, reference) in &load.keychain_invalid {
+        let (host, reference) = (host.escape_debug(), reference.escape_debug());
         notes.push(format!(
             "The key in keychain entry {reference} does not match the client certificate of {host}: add the certificate and its key again (Settings > Network)."
         ));
     }
     notes
+}
+
+/// #886 item 6: the notes for the rules in effect. A config-file or
+/// command-line rule that replaced a project entry leaves no note about that
+/// entry's key: only a host that still has a rule without a key is named.
+pub fn notes_for_effective_client_certs(
+    load: &ClientCertLoad,
+    effective: &[crate::net::ClientCertRule],
+) -> Vec<String> {
+    let still_keyless = |host: &str| {
+        effective
+            .iter()
+            .any(|r| r.host_pattern == host && r.key_pem.is_empty())
+    };
+    notes_for_client_cert_load(&ClientCertLoad {
+        rules: Vec::new(),
+        legacy_embedded: load.legacy_embedded,
+        key_missing: load
+            .key_missing
+            .iter()
+            .filter(|h| still_keyless(h))
+            .cloned()
+            .collect(),
+        keychain_missing: load
+            .keychain_missing
+            .iter()
+            .filter(|(h, _)| still_keyless(h))
+            .cloned()
+            .collect(),
+        keychain_invalid: load
+            .keychain_invalid
+            .iter()
+            .filter(|(h, _)| still_keyless(h))
+            .cloned()
+            .collect(),
+    })
 }
 
 /// The lines to tell the user after opening `data`; empty when there is

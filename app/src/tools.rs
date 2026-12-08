@@ -2299,6 +2299,47 @@ mod save_restore_tests {
         );
     }
 
+    /// #886 items 5 and 7: a reset that left the rules in place (another
+    /// page's) adds no copy of a kept rule, and a key the user picked stays
+    /// user-picked after the reset re-read it.
+    #[test]
+    fn restoring_kept_keys_adds_no_copy_and_keeps_the_key_source() {
+        let app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        {
+            let mut rules = app.shared.egress.client_certs.lock();
+            rules.push(net::ClientCertRule {
+                host_pattern: "p12.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                cert_path: "/c/client.p12".into(),
+                ..Default::default()
+            });
+            rules.push(net::ClientCertRule {
+                host_pattern: "picked.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                key_path: "/c/picked-key.pem".into(),
+                key_from_project_path: false,
+                ..Default::default()
+            });
+        }
+        let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
+        // The reset re-read the picked key through the project path.
+        app.shared.egress.client_certs.lock()[1].key_from_project_path = true;
+        for _ in 0..2 {
+            let again = crate::project_io::keep_unrecoverable_client_keys(&app);
+            assert_eq!(crate::project_io::restore_kept_client_keys(&app, again), 0);
+        }
+        assert_eq!(crate::project_io::restore_kept_client_keys(&app, kept), 0);
+        let rules = app.shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 2, "no copies after repeated resets");
+        assert!(
+            !rules[1].key_from_project_path,
+            "the picked key stays user-picked"
+        );
+    }
+
     /// #698 c: Restore defaults keeps the in-memory client-certificate keys
     /// that have no file to come back from (PKCS#12 archives, legacy
     /// file-less entries); keys that reload from a file are not kept.
@@ -2318,7 +2359,12 @@ mod save_restore_tests {
         {
             let mut rules = app.shared.egress.client_certs.lock();
             rules.push(rule("p12.test", "/c/client.p12", ""));
-            rules.push(rule("file.test", "/c/cert.pem", "/c/key.pem"));
+            // #886 item 1: a key file that is there and holds the key.
+            let dir = std::env::temp_dir().join(format!("wp-reset-keys-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let key_file = dir.join("key.pem");
+            std::fs::write(&key_file, &key_pem).unwrap();
+            rules.push(rule("file.test", "/c/cert.pem", key_file.to_str().unwrap()));
         }
         let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
         assert_eq!(kept.len(), 1);

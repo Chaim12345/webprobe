@@ -866,8 +866,14 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     }
     // Issue #571: a project from before keys stayed out of the file may hold
     // cleartext keys, and a moved key file leaves a certificate without one.
-    // The notes come from the one read of the key files above (#698 i).
-    for note in project::notes_for_client_cert_load(&client_cert_load) {
+    // The notes come from the one read of the key files above (#698 i),
+    // about the rules in effect after the config-file ones went in front
+    // (#886 item 6).
+    let notes = {
+        let rules = app.shared.egress.client_certs.lock();
+        project::notes_for_effective_client_certs(&client_cert_load, &rules)
+    };
+    for note in notes {
         app.shared.log(&note);
         crate::feedback::toast(crate::feedback::Level::Warn, note);
     }
@@ -1019,28 +1025,70 @@ pub(crate) fn log_orphaned_key(
     ));
 }
 
-/// #698 c: the in-memory client-certificate keys a settings reset would
-/// lose for good (a PKCS#12 archive whose password is never saved, or an
-/// entry that names no file). Take them before the reset, give them back
-/// after with [`restore_kept_client_keys`].
-pub(crate) fn keep_unrecoverable_client_keys(app: &App) -> Vec<net::ClientCertRule> {
-    app.shared
-        .egress
-        .client_certs
-        .lock()
-        .iter()
-        .filter(|r| net::ClientCertRule::key_has_no_way_back(r))
-        .cloned()
-        .collect()
+/// What a settings reset must not lose (#698 c): the client-certificate
+/// keys with no way back (a PKCS#12 archive whose password is never saved,
+/// an entry whose file is gone or holds no key, a keychain key, #1024), and
+/// which loaded keys the user picked, so re-reading them through the reset
+/// does not mark them as named by a project (#886 item 5).
+pub(crate) struct KeptClientKeys {
+    rules: Vec<net::ClientCertRule>,
+    user_picked: Vec<(String, String)>,
+}
+
+impl KeptClientKeys {
+    /// How many rules are kept.
+    pub(crate) fn len(&self) -> usize {
+        self.rules.len()
+    }
+}
+
+/// Take what a reset would lose; give it back after with
+/// [`restore_kept_client_keys`].
+pub(crate) fn keep_unrecoverable_client_keys(app: &App) -> KeptClientKeys {
+    let rules = app.shared.egress.client_certs.lock();
+    KeptClientKeys {
+        rules: rules
+            .iter()
+            .filter(|r| net::ClientCertRule::key_has_no_way_back(r))
+            .cloned()
+            .collect(),
+        user_picked: rules
+            .iter()
+            .filter(|r| !r.key_from_project_path && !r.key_path.is_empty())
+            .map(|r| (r.host_pattern.clone(), r.key_path.clone()))
+            .collect(),
+    }
 }
 
 /// Put back what [`keep_unrecoverable_client_keys`] took; returns how many
-/// rules were kept.
-pub(crate) fn restore_kept_client_keys(app: &App, kept: Vec<net::ClientCertRule>) -> usize {
+/// rules were put back. A rule the reset left in place (a reset of another
+/// page) is not added again (#886 item 7); a keyless copy of it is replaced.
+pub(crate) fn restore_kept_client_keys(app: &App, kept: KeptClientKeys) -> usize {
     let mut rules = app.shared.egress.client_certs.lock();
-    let n = kept.len();
+    for r in rules.iter_mut() {
+        if r.key_from_project_path
+            && kept
+                .user_picked
+                .iter()
+                .any(|(h, p)| h.eq_ignore_ascii_case(&r.host_pattern) && *p == r.key_path)
+        {
+            r.key_from_project_path = false;
+        }
+    }
+    let mut n = 0;
     let mut orphaned = Vec::new();
-    for rule in kept {
+    for rule in kept.rules {
+        let same = |r: &net::ClientCertRule| {
+            r.host_pattern.eq_ignore_ascii_case(&rule.host_pattern) && r.cert_pem == rule.cert_pem
+        };
+        if rules.iter().any(|r| same(r) && !r.key_pem.is_empty()) {
+            continue;
+        }
+        n += 1;
+        if let Some(i) = rules.iter().position(|r| same(r)) {
+            rules[i] = rule;
+            continue;
+        }
         let host = rule.host_pattern.clone();
         if let Some((reference, e)) = net::ClientCertRule::add_to(&mut rules, rule).orphaned {
             orphaned.push((host, reference, e));
