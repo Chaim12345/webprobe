@@ -1296,9 +1296,11 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // The site contents are rebuilt only when the history, the crawl, the
     // scope or the filter changed, not on every frame.
     let (hist_len, crawl_len) = (app.shared.history.len(), app.shared.crawl.items.len());
+    // Edits in place (a note, #952 review) keep the length: count them too.
+    let edits = (app.shared.history.edits(), app.shared.crawl.items.edits());
     let scope_key = app.shared.scope.lock().cache_key();
     let key = format!(
-        "{hist_len}|{crawl_len}|{}|{}|{}|{scope_key}",
+        "{hist_len}|{crawl_len}|{edits:?}|{}|{}|{}|{scope_key}",
         app.target.site_filter.text,
         app.target.site_filter.in_scope_only,
         app.target.site_filter.hide_unrequested
@@ -1646,7 +1648,7 @@ pub(crate) fn site_sort_key(e: &net::HistEntry, col: usize) -> String {
         0 => history_host(e),
         1 => e.method.clone(),
         2 => e.path.clone(),
-        3 => e.path.contains('?').to_string(),
+        3 => e.params.to_string(),
         4 => e.status.clone(),
         5 => format!("{:020}", e.resp_len),
         6 => crate::history_filter::HistoryFilter::burp_mime_of(e).to_string(),
@@ -1714,6 +1716,13 @@ mod site_selection_tests {
             ..Default::default()
         };
         assert_eq!(site_sort_key(&noted, 8), "b");
+        // Params sorts by what the column shows (body parameters count).
+        let body = net::HistEntry {
+            path: "/login".into(),
+            params: true,
+            ..Default::default()
+        };
+        assert_eq!(site_sort_key(&body, 3), "true");
     }
 
     #[test]
