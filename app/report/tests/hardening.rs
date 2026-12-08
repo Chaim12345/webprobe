@@ -1,5 +1,8 @@
 use webprobe_core::scan::{ScanEvidence, ScanIssue};
-use webprobe_report::report::{KnowledgeBase, ReportOptions, build_report_issues, select_issues};
+use webprobe_report::report::{
+    KnowledgeBase, ReportOptions, build_report_issues, html_report, select_issues, xml_report,
+};
+use webprobe_report::sarif::sarif_report;
 
 #[test]
 fn hardening_report_boundary_keeps_probe_order_and_missing_response() {
@@ -60,4 +63,91 @@ fn hardening_report_filter_preserves_order_and_shares_evidence_bytes() {
         &evidence.request
     ));
     assert_eq!(issues.len(), 3);
+}
+/// #959, #960: issue text that reached the store without passing an entry
+/// sanitizer (an older project file, a hand-edited one) is still encoded
+/// where it is rendered. One check per export that writes the detail.
+fn issue_with_markup() -> ScanIssue {
+    ScanIssue {
+        name: "Stored <script>alert(0)</script> name".into(),
+        host: "example.test".into(),
+        path: "/<img src=x onerror=alert(3)>".into(),
+        sev: "high".into(),
+        confidence: "Firm".into(),
+        // An extension's remediation reaches the store appended to the
+        // detail (`untrusted_detail`); ScanIssue has no field of its own
+        // for it, and the reports' remediation section is the knowledge
+        // base's text, not the extension's.
+        detail: "<b>kept</b><script>alert(1)</script><img src=x onerror=alert(2)>\
+                 <p><b>Remediation:</b> <script>alert(4)</script></p>"
+            .into(),
+        ..Default::default()
+    }
+}
+
+const RAW: [&str; 5] = [
+    "<script>alert(0)",
+    "<script>alert(1)",
+    "<img src=x onerror=alert(2)",
+    "<img src=x onerror=alert(3)",
+    "<script>alert(4)",
+];
+
+#[test]
+fn the_html_report_encodes_markup_in_issue_text() {
+    let issues = build_report_issues(&[issue_with_markup()], &[], &KnowledgeBase::default());
+    let out = html_report(&issues, &ReportOptions::default(), "now");
+    for raw in RAW {
+        assert!(
+            !out.contains(raw),
+            "{raw} reached the HTML report as markup"
+        );
+    }
+    // The name, path, detail and remediation are all there, as text.
+    for shown in [
+        "Stored &lt;script&gt;alert(0)",
+        "&lt;img src=x onerror=alert(3)",
+        "&lt;script&gt;alert(1)",
+        "&lt;script&gt;alert(4)",
+    ] {
+        assert!(out.contains(shown), "{shown} missing from the HTML report");
+    }
+}
+
+#[test]
+fn the_xml_report_encodes_markup_in_issue_text() {
+    let issues = build_report_issues(&[issue_with_markup()], &[], &KnowledgeBase::default());
+    let out = xml_report(&issues, &ReportOptions::default(), "now");
+    // issueDetail holds HTML (as in Burp's XML), so it is encoded inside CDATA.
+    for raw in [RAW[1], RAW[2], RAW[4]] {
+        assert!(!out.contains(raw), "{raw} reached issueDetail as markup");
+    }
+    // issueDetail is written, encoded, with the remediation in it.
+    let detail = out
+        .split("<issueDetail>")
+        .nth(1)
+        .and_then(|s| s.split("</issueDetail>").next())
+        .expect("issueDetail is written");
+    assert!(detail.contains("&lt;script&gt;alert(1)"), "{detail}");
+    assert!(detail.contains("&lt;script&gt;alert(4)"), "{detail}");
+    // The name and path are plain text in CDATA, as Burp writes them: text
+    // for an XML reader, not markup.
+    assert!(
+        out.contains("<![CDATA[Stored <script>alert(0)</script> name]]>"),
+        "{out}"
+    );
+}
+
+/// SARIF carries the detail as message.text, which the format defines as
+/// plain text; nothing is offered as markdown for a viewer to render.
+#[test]
+fn the_sarif_report_carries_issue_text_as_plain_text_only() {
+    let issues = build_report_issues(&[issue_with_markup()], &[], &KnowledgeBase::default());
+    let out = sarif_report(&issues, &ReportOptions::default());
+    assert!(!out.contains("\"markdown\""), "no markdown message: {out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("SARIF is JSON");
+    let text = doc["runs"][0]["results"][0]["message"]["text"]
+        .as_str()
+        .expect("message text");
+    assert!(text.contains("<script>alert(1)</script>"), "{text}");
 }
