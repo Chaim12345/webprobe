@@ -1264,6 +1264,17 @@ mod save_restore_tests {
             app.proj.path = path;
             app.intr.sets = vec![String::new()];
             app.intr.sources = vec![PayloadSource::NullPayloads { count: 7 }];
+            // #891: the set's processing rules, one of them off.
+            app.intr.rules = vec![vec![
+                webprobe_core::intruder::ProcessingRule {
+                    enabled: false,
+                    rule: webprobe_core::intruder::Processor::AddPrefix("p".into()),
+                },
+                webprobe_core::intruder::ProcessingRule::new(
+                    webprobe_core::intruder::Processor::Md5,
+                ),
+            ]];
+            let rules = app.intr.rules.clone();
             app.intr.x.settings.pool.max_concurrent = 2;
             app.intr.x.settings.grep_match.enabled = true;
             app.intr.update_host = false;
@@ -1277,6 +1288,7 @@ mod save_restore_tests {
             let mut fresh = crate::App::new(net::Shared::in_memory());
             fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
+            assert_eq!(fresh.intr.rules, rules, "processing rules saved");
             let scope = fresh
                 .shared
                 .mr_request

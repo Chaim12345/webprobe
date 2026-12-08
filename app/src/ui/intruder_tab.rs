@@ -252,7 +252,10 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                     }
                                 });
                                 ui.end_row();
-                                let count = sets.get(set_n).map(Vec::len).unwrap_or(0);
+                                // #891 review: after skip rules and Make unique.
+                                let count = crate::intruder_ui::processed_counts(app)
+                                    .and_then(|(n, _)| n.get(set_n).copied().flatten())
+                                    .unwrap_or_else(|| sets.get(set_n).map(Vec::len).unwrap_or(0));
                                 let reqs = crate::intruder_ui::request_count_text(app);
                                 ui.label(RichText::new("Payload count:").size(12.5).color(theme::ink()));
                                 ui.label(RichText::new(count.to_string()).size(12.5).color(theme::ink_dim()));
@@ -367,6 +370,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                 ui.add(egui::TextEdit::singleline(&mut app.intr.load_path).hint_text("File to load (Load ...)").desired_width(ui.available_width() - 8.0));
                             });
                             }
+                            crate::intruder_ui::processing_rules_panel(ui, app, set_n);
                         });
                         if app.intr.paste_pending {
                             app.intr.paste_pending = false;

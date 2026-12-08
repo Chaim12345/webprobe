@@ -249,6 +249,18 @@ pub fn apply_extension_processors(
     specs: &mut [webprobe_intruder::intruder::SetSpec],
     processors: &[String],
 ) -> Result<(), PayloadError> {
+    apply_extension_list_processors(shared, template, specs, processors)?;
+    apply_extension_copy_processors(shared, template, specs, processors)
+}
+
+/// The list half of [`apply_extension_processors`]: lists and per-position
+/// lists.
+pub fn apply_extension_list_processors(
+    shared: &Shared,
+    template: &webprobe_intruder::intruder::Template,
+    specs: &mut [webprobe_intruder::intruder::SetSpec],
+    processors: &[String],
+) -> Result<(), PayloadError> {
     use webprobe_intruder::intruder::SetSpec;
     if processors.iter().all(String::is_empty) {
         return Ok(());
@@ -282,9 +294,26 @@ pub fn apply_extension_processors(
             SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
         }
     }
-    // Copy-other sets run after their sources, on the sources' processed
-    // lists. The batch is one call per copy position, exactly like a list
-    // (no deduplication), and the whole map is built before any request.
+    Ok(())
+}
+
+/// The copy half of [`apply_extension_processors`]: copy-other sets run
+/// after their sources, on the sources' processed lists (or on the copy's
+/// own processed values when its processing rules ran first, #891). The
+/// batch is one call per copy position, exactly like a list (no
+/// deduplication), and the whole map is built before any request.
+pub fn apply_extension_copy_processors(
+    shared: &Shared,
+    template: &webprobe_intruder::intruder::Template,
+    specs: &mut [webprobe_intruder::intruder::SetSpec],
+    processors: &[String],
+) -> Result<(), PayloadError> {
+    use webprobe_intruder::intruder::SetSpec;
+    if processors.iter().all(String::is_empty) {
+        return Ok(());
+    }
+    let exts = crate::ext_host::active_hooks(shared);
+    let bases = template.position_values().to_vec();
     for position in 0..specs.len() {
         let Some(name) = processors.get(position).filter(|n| !n.is_empty()) else {
             continue;
@@ -306,6 +335,14 @@ pub fn apply_extension_processors(
                 position: position + 1,
                 source_position: src + 1,
             });
+        };
+        // The copy's own processing rules ran first (#891).
+        let source = match &specs[position] {
+            SetSpec::Copy {
+                processed: Some(own),
+                ..
+            } => own,
+            _ => source,
         };
         let done = ext
             .process_payloads(name, source, bases.get(position).map_or("", String::as_str))

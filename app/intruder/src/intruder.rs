@@ -2024,6 +2024,12 @@ pub fn requests_specs(
     Ok(out)
 }
 
+/// Why a set's processing rules cannot run (#891): the message names the
+/// set and the rule.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct RuleError(pub String);
+
 /// A payload processor failed on a recursive-grep payload (its text).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -2279,7 +2285,7 @@ fn format_date(secs: u64, format: &str) -> String {
 // ---------- payload processing (C-04) ----------
 
 /// One rule in an ordered payload-processing pipeline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Processor {
     AddPrefix(String),
     AddSuffix(String),
@@ -2459,32 +2465,279 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
     Some(current)
 }
 
-/// Apply the pipeline to a whole set: skip rules drop payloads, and any
-/// `MakeUnique` rule dedupes the result (capped by its `max`, 0 = unlimited).
+/// Apply the pipeline to a whole set: skip rules drop payloads, and a
+/// `MakeUnique` rule dedupes what reached it (capped by its `max`, 0 =
+/// unlimited) at its place in the order, so rules after it see the deduped
+/// set (#891 review). A regex that does not compile leaves the payload
+/// unchanged, as in [`process`]; [`CompiledRules::new`] refuses it instead.
 pub fn process_set(set: &[String], rules: &[Processor]) -> Vec<String> {
-    let unique = rules.iter().find_map(|rule| match rule {
-        Processor::MakeUnique { max } => Some(*max),
-        _ => None,
-    });
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(set.len());
-    for payload in set {
-        let Some(value) = process(payload, rules) else {
-            continue;
-        };
-        if unique.is_some() {
-            if !seen.insert(value.clone()) {
-                continue;
-            }
-            if let Some(max) = unique.filter(|max| *max > 0)
-                && out.len() >= max
-            {
-                continue;
+    CompiledRules::lenient(rules).run_set(set)
+}
+
+/// One step of a compiled pipeline: regexes compiled once per set, not once
+/// per payload.
+enum Step {
+    Map(Processor),
+    Replace(regex::Regex, String),
+    Skip(regex::Regex),
+    Unique(usize),
+    /// A rule whose regex did not compile (lenient mode): no effect.
+    Nothing,
+}
+
+/// A processing pipeline ready to run over a set.
+pub struct CompiledRules(Vec<Step>);
+
+impl CompiledRules {
+    /// The rules compiled, or the first rule whose regex does not compile.
+    pub fn new(rules: &[Processor]) -> Result<Self, (usize, regex::Error)> {
+        let mut steps = Vec::with_capacity(rules.len());
+        for (i, rule) in rules.iter().enumerate() {
+            steps.push(match rule {
+                Processor::MatchReplace { regex, replacement } => Step::Replace(
+                    regex::Regex::new(regex).map_err(|e| (i, e))?,
+                    replacement.clone(),
+                ),
+                Processor::SkipIfMatches { regex } => {
+                    Step::Skip(regex::Regex::new(regex).map_err(|e| (i, e))?)
+                }
+                Processor::MakeUnique { max } => Step::Unique(*max),
+                other => Step::Map(other.clone()),
+            });
+        }
+        Ok(CompiledRules(steps))
+    }
+
+    /// As [`CompiledRules::new`], with a rule that does not compile kept as
+    /// a rule that does nothing.
+    fn lenient(rules: &[Processor]) -> Self {
+        CompiledRules(
+            rules
+                .iter()
+                .map(|rule| {
+                    CompiledRules::new(std::slice::from_ref(rule))
+                        .ok()
+                        .and_then(|mut c| c.0.pop())
+                        .unwrap_or(Step::Nothing)
+                })
+                .collect(),
+        )
+    }
+
+    /// One payload through `steps` (no `Unique` among them); `None` when a
+    /// skip rule matched.
+    fn one(steps: &[Step], payload: &str) -> Option<String> {
+        let mut current = payload.to_string();
+        for step in steps {
+            match step {
+                Step::Map(rule) => current = process(&current, std::slice::from_ref(rule))?,
+                Step::Replace(re, replacement) => {
+                    if let Some(replaced) = java_replace_all(re, &current, replacement) {
+                        current = replaced;
+                    }
+                }
+                Step::Skip(re) => {
+                    if re.is_match(&current) {
+                        return None;
+                    }
+                }
+                Step::Unique(_) | Step::Nothing => {}
             }
         }
-        out.push(value);
+        Some(current)
     }
-    out
+
+    /// The whole set through the pipeline, Make unique at its place.
+    pub fn run_set(&self, set: &[String]) -> Vec<String> {
+        let mut current: Vec<String> = set.to_vec();
+        let mut start = 0;
+        for (i, step) in self.0.iter().enumerate() {
+            let Step::Unique(max) = step else { continue };
+            let stage = &self.0[start..i];
+            current = current.iter().filter_map(|p| Self::one(stage, p)).collect();
+            let mut seen = HashSet::new();
+            current.retain(|p| seen.insert(p.clone()));
+            if *max > 0 {
+                current.truncate(*max);
+            }
+            start = i + 1;
+        }
+        let stage = &self.0[start..];
+        current.iter().filter_map(|p| Self::one(stage, p)).collect()
+    }
+
+    /// One payload that has to stay one payload: skip rules and Make
+    /// unique do not apply.
+    pub fn run_one(&self, payload: &str) -> String {
+        let mut current = payload.to_string();
+        for step in &self.0 {
+            if !matches!(step, Step::Skip(_)) {
+                current = Self::one(std::slice::from_ref(step), &current).unwrap_or(current);
+            }
+        }
+        current
+    }
+}
+
+/// One rule of a payload set's "Payload processing" list (#891): the rule and
+/// whether it is on (Burp's Enabled checkbox).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProcessingRule {
+    #[serde(default = "rule_on")]
+    pub enabled: bool,
+    pub rule: Processor,
+}
+
+fn rule_on() -> bool {
+    true
+}
+
+impl ProcessingRule {
+    pub fn new(rule: Processor) -> Self {
+        ProcessingRule {
+            enabled: true,
+            rule,
+        }
+    }
+}
+
+/// The rules of a list that are on, in order.
+pub fn enabled_rules(rules: &[ProcessingRule]) -> Vec<Processor> {
+    rules
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| r.rule.clone())
+        .collect()
+}
+
+impl Processor {
+    /// The rule as Burp's processing table shows it ("Add prefix: x").
+    pub fn label(&self) -> String {
+        match self {
+            Processor::AddPrefix(p) => format!("Add prefix: {p}"),
+            Processor::AddSuffix(s) => format!("Add suffix: {s}"),
+            Processor::MatchReplace { regex, replacement } => {
+                format!("Match/replace: {regex} -> {replacement}")
+            }
+            Processor::Substring { start, end } => format!("Substring: {start}, {end}"),
+            Processor::Reverse => "Reverse".into(),
+            Processor::Lowercase => "Modify case: lower".into(),
+            Processor::Uppercase => "Modify case: upper".into(),
+            Processor::Base64Encode => "Encode: Base64-encode".into(),
+            Processor::Base64Decode => "Decode: Base64-decode".into(),
+            Processor::UrlEncodeAll => "Encode: URL-encode all characters".into(),
+            Processor::UrlEncodeKey => "Encode: URL-encode key characters".into(),
+            Processor::HtmlEncode => "Encode: HTML-encode key characters".into(),
+            Processor::HexEncode => "Encode: ASCII hex".into(),
+            Processor::Md5 => "Hash: MD5".into(),
+            Processor::Sha1 => "Hash: SHA1".into(),
+            Processor::Sha256 => "Hash: SHA-256".into(),
+            Processor::SkipIfMatches { regex } => format!("Skip if matches regex: {regex}"),
+            Processor::MakeUnique { max } if *max == 0 => "Make unique".into(),
+            Processor::MakeUnique { max } => format!("Make unique (at most {max})"),
+        }
+    }
+}
+
+/// Run each payload list through its own enabled processing rules (#891),
+/// before the attack starts: `rules[i]` is set i's list. Lists (and the
+/// per-position lists of a base-value generator) go through the whole
+/// pipeline, so skip rules drop payloads and Make unique dedupes. Copies
+/// are processed later, by [`apply_copy_rules`], once their sources are
+/// final; recursive-grep payloads per probe. Refused, before anything is
+/// processed: an enabled rule whose regex does not compile (a hand-edited
+/// or older saved rule), a list too long to process, and rules on a copy of
+/// a set that is not a list (they could not run).
+pub fn apply_processing_rules(
+    specs: &mut [SetSpec],
+    rules: &[Vec<ProcessingRule>],
+) -> Result<(), RuleError> {
+    let mut compiled = Vec::with_capacity(specs.len());
+    for (i, set_rules) in rules.iter().enumerate().take(specs.len()) {
+        let on = enabled_rules(set_rules);
+        let c = CompiledRules::new(&on).map_err(|(k, e)| {
+            RuleError(format!(
+                "Payload set {}: the rule \"{}\" has an invalid regex: {e}",
+                i + 1,
+                on[k].label()
+            ))
+        })?;
+        compiled.push((!on.is_empty()).then_some(c));
+    }
+    for (i, (spec, c)) in specs.iter().zip(&compiled).enumerate() {
+        let Some(_) = c else { continue };
+        let too_long = match spec {
+            SetSpec::List(list) => list.len() > REQUEST_LIMIT,
+            SetSpec::PerPosition(lists) => lists.iter().any(|l| l.len() > REQUEST_LIMIT),
+            SetSpec::Copy { src, .. } => match specs.get(*src) {
+                Some(SetSpec::List(_)) => false,
+                _ => {
+                    return Err(RuleError(format!(
+                        "Payload set {}: its processing rules cannot run, because the set it copies (set {}) is not a list",
+                        i + 1,
+                        src + 1
+                    )));
+                }
+            },
+            SetSpec::Recursive { .. } => false,
+        };
+        if too_long {
+            return Err(RuleError(format!(
+                "Payload set {}: processing rules run on at most {REQUEST_LIMIT} payloads",
+                i + 1
+            )));
+        }
+    }
+    for (spec, c) in specs.iter_mut().zip(&compiled) {
+        let Some(c) = c else { continue };
+        match spec {
+            SetSpec::List(list) => *list = c.run_set(list),
+            SetSpec::PerPosition(lists) => {
+                for list in lists.iter_mut() {
+                    *list = c.run_set(list);
+                }
+            }
+            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// The copies' own processing rules (#891), run after their sources are
+/// final (their own rules and extension processor): each copy gets its own
+/// processed form of each source entry, one for one (skip and Make unique
+/// do not apply, since the copy has to stay in step with its source). A
+/// copy's extension processor runs after this, on the copy's values.
+/// [`apply_processing_rules`] has checked the rules.
+pub fn apply_copy_rules(specs: &mut [SetSpec], rules: &[Vec<ProcessingRule>]) {
+    for position in 0..specs.len() {
+        let on = rules
+            .get(position)
+            .map(|r| enabled_rules(r))
+            .unwrap_or_default();
+        if on.is_empty() {
+            continue;
+        }
+        let SetSpec::Copy { src, .. } = &specs[position] else {
+            continue;
+        };
+        let SetSpec::List(source) = &specs[*src] else {
+            continue;
+        };
+        let Ok(c) = CompiledRules::new(&on) else {
+            continue;
+        };
+        let done: Vec<String> = source.iter().map(|p| c.run_one(p)).collect();
+        if let SetSpec::Copy { processed, .. } = &mut specs[position] {
+            *processed = Some(done);
+        }
+    }
+}
+
+/// `rules` over one payload that has to stay one payload (a copy, or a
+/// recursive-grep probe): skip rules and Make unique do not apply.
+pub fn one_for_one(payload: &str, rules: &[Processor]) -> String {
+    CompiledRules::lenient(rules).run_one(payload)
 }
 
 /// Burp's Hash rule hashes one byte per Java `char`, the low byte of each
@@ -2632,6 +2885,56 @@ pub fn request_count_resolved(
             .unwrap_or_else(|| "too many".into()),
         Err(_) => "-".into(),
     }
+}
+
+/// Whether a set's enabled rules can change how many payloads it has (a
+/// skip rule or Make unique, #891): only then do the counts need the
+/// processed lists.
+pub fn rules_change_count(rules: &[ProcessingRule]) -> bool {
+    rules.iter().any(|r| {
+        r.enabled
+            && matches!(
+                r.rule,
+                Processor::SkipIfMatches { .. } | Processor::MakeUnique { .. }
+            )
+    })
+}
+
+/// The Payloads panel's counts after each set's processing rules (#891
+/// review): each set's processed payload count (`None` for a copy or a
+/// recursive set, whose count is not its own) and the "Request count:"
+/// text. "-" when the sets or the rules cannot run.
+pub fn processed_counts(
+    request: &str,
+    kind: AttackType,
+    sources: &[PayloadSource],
+    rules: &[Vec<ProcessingRule>],
+) -> (Vec<Option<usize>>, String) {
+    let Ok(template) = Template::parse(request) else {
+        return (Vec::new(), "0".into());
+    };
+    let Ok(mut specs) = resolve_specs(&template, kind, sources) else {
+        return (Vec::new(), "-".into());
+    };
+    if apply_processing_rules(&mut specs, rules).is_err() {
+        return (Vec::new(), "-".into());
+    }
+    let sets = specs
+        .iter()
+        .map(|s| match s {
+            SetSpec::List(l) => Some(l.len()),
+            SetSpec::PerPosition(lists) => Some(lists.iter().map(Vec::len).sum()),
+            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => None,
+        })
+        .collect();
+    let text = if specs.iter().any(|s| matches!(s, SetSpec::Recursive { .. })) {
+        "unknown".into()
+    } else {
+        count_specs(kind, template.positions(), &specs)
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "too many".into())
+    };
+    (sets, text)
 }
 
 /// What the results table does with its row order when it is drawn
@@ -3264,6 +3567,191 @@ mod tests {
     #[test]
     fn process_set_without_make_unique_keeps_duplicates() {
         assert_eq!(process_set(&set(&["a", "a", "b"]), &[]), ["a", "a", "b"]);
+    }
+
+    /// #891: each set runs its own enabled rules, in order; a copy gets its
+    /// own processed form of each final source entry, one for one.
+    #[test]
+    fn processing_rules_apply_per_set_and_skip_disabled_ones() {
+        let mut specs = vec![
+            SetSpec::List(set(&["7", "8", "x9"])),
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+            SetSpec::PerPosition(vec![set(&["a"]), set(&["b"])]),
+        ];
+        let off = ProcessingRule {
+            enabled: false,
+            rule: Processor::Reverse,
+        };
+        let rules = vec![
+            vec![
+                ProcessingRule::new(Processor::SkipIfMatches { regex: "^x".into() }),
+                ProcessingRule::new(Processor::AddPrefix("PRE-".into())),
+                off.clone(),
+                ProcessingRule::new(Processor::AddSuffix("-SUF".into())),
+            ],
+            vec![
+                ProcessingRule::new(Processor::SkipIfMatches { regex: "7".into() }),
+                ProcessingRule::new(Processor::Reverse),
+                ProcessingRule::new(Processor::Lowercase),
+            ],
+            vec![ProcessingRule::new(Processor::Base64Encode)],
+        ];
+        apply_processing_rules(&mut specs, &rules).unwrap();
+        assert_eq!(specs[0], SetSpec::List(set(&["PRE-7-SUF", "PRE-8-SUF"])));
+        assert_eq!(
+            specs[1],
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+            "copies wait until their source is final"
+        );
+        apply_copy_rules(&mut specs, &rules);
+        assert_eq!(
+            specs[1],
+            SetSpec::Copy {
+                src: 0,
+                processed: Some(set(&["fus-7-erp", "fus-8-erp"])),
+            },
+            "the copy runs its own rules on the processed source, one value per \
+             entry; its skip rule does not drop"
+        );
+        assert_eq!(
+            specs[2],
+            SetSpec::PerPosition(vec![set(&["YQ=="]), set(&["Yg=="])])
+        );
+        // No rules (or none on): nothing changes, a copy stays unprocessed.
+        let mut plain = vec![
+            SetSpec::List(set(&["a"])),
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+        ];
+        let none_on = [vec![], vec![off]];
+        apply_processing_rules(&mut plain, &none_on).unwrap();
+        apply_copy_rules(&mut plain, &none_on);
+        assert_eq!(
+            plain[1],
+            SetSpec::Copy {
+                src: 0,
+                processed: None
+            }
+        );
+    }
+
+    /// #891 review: Make unique dedupes the values it sees at its place in
+    /// the list, so a rule after it can merge entries again, and one before
+    /// it can make them distinct first.
+    #[test]
+    fn make_unique_dedupes_at_its_position_in_the_list() {
+        let run = |rules: Vec<Processor>| {
+            let mut specs = vec![SetSpec::List(set(&["a", "A", "b"]))];
+            let rules = vec![rules.into_iter().map(ProcessingRule::new).collect()];
+            apply_processing_rules(&mut specs, &rules).unwrap();
+            specs.remove(0)
+        };
+        assert_eq!(
+            run(vec![Processor::Lowercase, Processor::MakeUnique { max: 0 }]),
+            SetSpec::List(set(&["a", "b"]))
+        );
+        assert_eq!(
+            run(vec![Processor::MakeUnique { max: 0 }, Processor::Lowercase]),
+            SetSpec::List(set(&["a", "a", "b"])),
+            "deduped before the case change, so both a and A survive it"
+        );
+        assert_eq!(
+            run(vec![Processor::MakeUnique { max: 2 }]),
+            SetSpec::List(set(&["a", "A"]))
+        );
+    }
+
+    /// #891 review: a saved rule with a bad regex, or rules that could not
+    /// run, refuse the attack instead of being skipped quietly.
+    #[test]
+    fn rules_that_cannot_run_refuse_the_attack() {
+        let mut specs = vec![SetSpec::List(set(&["a"]))];
+        let bad = vec![vec![ProcessingRule::new(Processor::SkipIfMatches {
+            regex: "(".into(),
+        })]];
+        let err = apply_processing_rules(&mut specs, &bad)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("Payload set 1: the rule \"Skip if matches regex: (\""),
+            "{err}"
+        );
+        assert_eq!(
+            specs[0],
+            SetSpec::List(set(&["a"])),
+            "nothing was processed"
+        );
+        // A disabled bad rule is not checked.
+        let off = vec![vec![ProcessingRule {
+            enabled: false,
+            rule: Processor::SkipIfMatches { regex: "(".into() },
+        }]];
+        apply_processing_rules(&mut specs, &off).unwrap();
+
+        let mut copy_of_copy = vec![
+            SetSpec::PerPosition(vec![set(&["a"])]),
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+        ];
+        let err = apply_processing_rules(
+            &mut copy_of_copy,
+            &[vec![], vec![ProcessingRule::new(Processor::Reverse)]],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("set 1) is not a list"), "{err}");
+
+        let mut long = vec![SetSpec::List(vec!["x".to_string(); REQUEST_LIMIT + 1])];
+        let err =
+            apply_processing_rules(&mut long, &[vec![ProcessingRule::new(Processor::Reverse)]])
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("at most"), "{err}");
+    }
+
+    /// #891 review: the counts follow skip rules and Make unique; other
+    /// rules leave them to the raw lists.
+    #[test]
+    fn counts_follow_rules_that_change_how_many_payloads_there_are() {
+        let request = "GET /?a=§1§&b=§2§ HTTP/1.1\r\nHost: x\r\n\r\n";
+        let sources = [
+            PayloadSource::SimpleList {
+                items: set(&["a", "a", "b", "skip"]),
+            },
+            PayloadSource::SimpleList {
+                items: set(&["1", "2"]),
+            },
+        ];
+        let rules = vec![
+            vec![
+                ProcessingRule::new(Processor::SkipIfMatches {
+                    regex: "^skip$".into(),
+                }),
+                ProcessingRule::new(Processor::MakeUnique { max: 0 }),
+            ],
+            vec![ProcessingRule::new(Processor::Reverse)],
+        ];
+        assert!(rules_change_count(&rules[0]) && !rules_change_count(&rules[1]));
+        let (sets, text) = processed_counts(request, AttackType::ClusterBomb, &sources, &rules);
+        assert_eq!(sets, [Some(2), Some(2)]);
+        assert_eq!(text, "4");
+        let bad = vec![vec![ProcessingRule::new(Processor::SkipIfMatches {
+            regex: "(".into(),
+        })]];
+        assert_eq!(
+            processed_counts(request, AttackType::ClusterBomb, &sources, &bad).1,
+            "-"
+        );
     }
 
     #[test]

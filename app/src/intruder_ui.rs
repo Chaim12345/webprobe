@@ -49,6 +49,285 @@ pub struct IntruderExtra {
     /// (generator / processor calls into the sidecar): its result, and the
     /// flag Stop sets so it never starts.
     preparing: Option<Preparing>,
+    /// The Payload processing "Add" row (#891).
+    pub rule_draft: RuleDraft,
+    /// The Payloads panel's counts after the processing rules, keyed by a
+    /// hash of the request, sets and rules ([`processed_counts`]).
+    counts_cache: std::cell::RefCell<Option<(u64, ProcessedCounts)>>,
+}
+
+/// The rule the Payload processing "Add" row is making (#891): its type
+/// (an index into [`RULE_KINDS`]) and up to two fields.
+#[derive(Default)]
+pub struct RuleDraft {
+    pub kind: usize,
+    pub a: String,
+    pub b: String,
+    /// Why the last Add was refused (an invalid regex, a bad number).
+    pub error: Option<String>,
+    /// The rule (set, index) the row is editing; `None` adds a new one.
+    pub editing: Option<(usize, usize)>,
+}
+
+/// The draft that makes `rule` again (the inverse of [`draft_rule`]): what
+/// Edit loads into the row.
+pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
+    use intruder::Processor as P;
+    let (kind, a, b) = match rule {
+        P::AddPrefix(t) => (0, t.clone(), String::new()),
+        P::AddSuffix(t) => (1, t.clone(), String::new()),
+        P::MatchReplace { regex, replacement } => (2, regex.clone(), replacement.clone()),
+        P::Substring { start, end } => (3, start.to_string(), end.to_string()),
+        P::Reverse => (4, String::new(), String::new()),
+        P::Lowercase => (5, String::new(), String::new()),
+        P::Uppercase => (6, String::new(), String::new()),
+        P::Base64Encode => (7, String::new(), String::new()),
+        P::Base64Decode => (8, String::new(), String::new()),
+        P::UrlEncodeAll => (9, String::new(), String::new()),
+        P::UrlEncodeKey => (10, String::new(), String::new()),
+        P::HtmlEncode => (11, String::new(), String::new()),
+        P::HexEncode => (12, String::new(), String::new()),
+        P::Md5 => (13, String::new(), String::new()),
+        P::Sha1 => (14, String::new(), String::new()),
+        P::Sha256 => (15, String::new(), String::new()),
+        P::SkipIfMatches { regex } => (16, regex.clone(), String::new()),
+        P::MakeUnique { max } => (17, max.to_string(), String::new()),
+    };
+    RuleDraft {
+        kind,
+        a,
+        b,
+        ..RuleDraft::default()
+    }
+}
+
+/// The rule types of Burp's "Add payload processing rule" dialog that
+/// WebProbe runs, in its order.
+pub const RULE_KINDS: [&str; 18] = [
+    "Add prefix",
+    "Add suffix",
+    "Match/replace",
+    "Substring",
+    "Reverse",
+    "Modify case: lower",
+    "Modify case: upper",
+    "Encode: Base64-encode",
+    "Decode: Base64-decode",
+    "Encode: URL-encode all characters",
+    "Encode: URL-encode key characters",
+    "Encode: HTML-encode key characters",
+    "Encode: ASCII hex",
+    "Hash: MD5",
+    "Hash: SHA1",
+    "Hash: SHA-256",
+    "Skip if matches regex",
+    "Make unique",
+];
+
+/// The labels of the fields a rule type takes ("" for none).
+fn rule_fields(kind: usize) -> (&'static str, &'static str) {
+    match kind {
+        0 | 1 => ("Text", ""),
+        2 => ("Match regex", "Replace with"),
+        3 => ("From (offset)", "To (offset, exclusive)"),
+        16 => ("Regex", ""),
+        17 => ("At most (0: no limit)", ""),
+        _ => ("", ""),
+    }
+}
+
+/// The rule the draft describes, or why it cannot be added: an invalid regex
+/// is refused here, as Burp's dialog refuses it (#919 c).
+pub fn draft_rule(d: &RuleDraft) -> Result<intruder::Processor, String> {
+    use intruder::Processor as P;
+    let regex = |r: &str| {
+        intruder::check_regex(r)
+            .map(|_| r.to_string())
+            .map_err(|e| format!("Invalid regex: {e}"))
+    };
+    let number = |t: &str, what: &str| {
+        t.trim()
+            .parse::<i64>()
+            .map_err(|_| format!("{what} must be a whole number"))
+    };
+    Ok(match d.kind {
+        0 => P::AddPrefix(d.a.clone()),
+        1 => P::AddSuffix(d.a.clone()),
+        2 => P::MatchReplace {
+            regex: regex(&d.a)?,
+            replacement: d.b.clone(),
+        },
+        3 => P::Substring {
+            start: number(&d.a, "From")?,
+            end: number(&d.b, "To")?,
+        },
+        4 => P::Reverse,
+        5 => P::Lowercase,
+        6 => P::Uppercase,
+        7 => P::Base64Encode,
+        8 => P::Base64Decode,
+        9 => P::UrlEncodeAll,
+        10 => P::UrlEncodeKey,
+        11 => P::HtmlEncode,
+        12 => P::HexEncode,
+        13 => P::Md5,
+        14 => P::Sha1,
+        15 => P::Sha256,
+        16 => P::SkipIfMatches {
+            regex: regex(&d.a)?,
+        },
+        17 => P::MakeUnique {
+            max: if d.a.trim().is_empty() {
+                0
+            } else {
+                usize::try_from(number(&d.a, "At most")?)
+                    .map_err(|_| "At most must be 0 or more".to_string())?
+            },
+        },
+        _ => return Err("Choose a rule type".into()),
+    })
+}
+
+/// Payloads tab, "Payload processing" for set `set_n` (#891): the set's
+/// ordered rules, each with Enabled, Edit, Up, Down and Remove, and an Add
+/// row (Update while a rule is being edited).
+pub fn processing_rules_panel(ui: &mut Ui, app: &mut App, set_n: usize) {
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new("Payload processing")
+            .strong()
+            .size(13.0)
+            .color(theme::ink()),
+    );
+    ui.label(
+        RichText::new(
+            "You can define rules to perform various processing tasks on each payload before it is used.",
+        )
+        .size(12.0)
+        .color(theme::ink_dim()),
+    );
+    if app.intr.rules.len() <= set_n {
+        app.intr.rules.resize(set_n + 1, Vec::new());
+    }
+    let rules = &mut app.intr.rules[set_n];
+    let d = &mut app.intr.x.rule_draft;
+    enum Act {
+        Edit(usize),
+        Up(usize),
+        Down(usize),
+        Remove(usize),
+    }
+    let mut act = None;
+    let count = rules.len();
+    for (k, rule) in rules.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut rule.enabled, "").on_hover_text("Enabled");
+            ui.label(RichText::new(rule.rule.label()).size(12.0));
+            if ui.small_button("Edit").clicked() {
+                act = Some(Act::Edit(k));
+            }
+            if ui
+                .add_enabled(k > 0, egui::Button::new("Up").small())
+                .clicked()
+            {
+                act = Some(Act::Up(k));
+            }
+            if ui
+                .add_enabled(k + 1 < count, egui::Button::new("Down").small())
+                .clicked()
+            {
+                act = Some(Act::Down(k));
+            }
+            if ui.small_button("Remove").clicked() {
+                act = Some(Act::Remove(k));
+            }
+        });
+    }
+    // The row being edited follows its rule when the list moves.
+    let editing = d.editing.filter(|(s, _)| *s == set_n).map(|(_, k)| k);
+    let moved = |from: usize, to: usize| match editing {
+        Some(e) if e == from => Some(to),
+        Some(e) if e == to => Some(from),
+        other => other,
+    };
+    match act {
+        Some(Act::Edit(k)) => {
+            *d = rule_draft_of(&rules[k].rule);
+            d.editing = Some((set_n, k));
+        }
+        Some(Act::Up(k)) => {
+            rules.swap(k, k - 1);
+            d.editing = moved(k, k - 1).map(|e| (set_n, e)).or(d.editing);
+        }
+        Some(Act::Down(k)) => {
+            rules.swap(k, k + 1);
+            d.editing = moved(k, k + 1).map(|e| (set_n, e)).or(d.editing);
+        }
+        Some(Act::Remove(k)) => {
+            rules.remove(k);
+            if let Some(e) = editing {
+                d.editing = match e.cmp(&k) {
+                    std::cmp::Ordering::Equal => None,
+                    std::cmp::Ordering::Greater => Some((set_n, e - 1)),
+                    std::cmp::Ordering::Less => Some((set_n, e)),
+                };
+            }
+        }
+        None => {}
+    }
+    let editing = d
+        .editing
+        .filter(|(s, k)| *s == set_n && *k < rules.len())
+        .map(|(_, k)| k);
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("intr_rule_kind")
+            .selected_text(RULE_KINDS[d.kind.min(RULE_KINDS.len() - 1)])
+            .show_ui(ui, |ui| {
+                for (i, name) in RULE_KINDS.iter().enumerate() {
+                    ui.selectable_value(&mut d.kind, i, *name);
+                }
+            });
+        let (fa, fb) = rule_fields(d.kind);
+        if !fa.is_empty() {
+            ui.add(
+                egui::TextEdit::singleline(&mut d.a)
+                    .hint_text(fa)
+                    .desired_width(140.0),
+            );
+        }
+        if !fb.is_empty() {
+            ui.add(
+                egui::TextEdit::singleline(&mut d.b)
+                    .hint_text(fb)
+                    .desired_width(140.0),
+            );
+        }
+        if ui
+            .button(if editing.is_some() { "Update" } else { "Add" })
+            .clicked()
+        {
+            match draft_rule(d) {
+                // Update keeps the rule's place and its Enabled box.
+                Ok(rule) => {
+                    match editing {
+                        Some(k) => rules[k].rule = rule,
+                        None => rules.push(intruder::ProcessingRule::new(rule)),
+                    }
+                    *d = RuleDraft {
+                        kind: d.kind,
+                        ..RuleDraft::default()
+                    };
+                }
+                Err(e) => d.error = Some(e),
+            }
+        }
+        if editing.is_some() && ui.button("Cancel").clicked() {
+            *d = RuleDraft::default();
+        }
+    });
+    if let Some(e) = &d.error {
+        ui.label(RichText::new(e).size(12.0).color(theme::c(theme::BAD)));
+    }
 }
 
 impl Default for IntruderExtra {
@@ -68,6 +347,8 @@ impl Default for IntruderExtra {
             order_at: None,
             order_dirty: false,
             preparing: None,
+            rule_draft: RuleDraft::default(),
+            counts_cache: std::cell::RefCell::new(None),
         }
     }
 }
@@ -514,6 +795,9 @@ pub fn effective_sources(app: &App) -> Vec<PayloadSource> {
 /// "Request count:" for the Payloads dock (`intruder::request_count_fast`
 /// / `request_count_resolved`).
 pub fn request_count_text(app: &App) -> String {
+    if let Some((_, text)) = processed_counts(app) {
+        return text;
+    }
     let sources = effective_sources(app);
     // Fast path (runs every frame): plain lists count from `len()`.
     if let Some(text) = intruder::request_count_fast(&app.intr.req, app.intr.attack, &sources) {
@@ -545,6 +829,40 @@ pub fn request_count_text(app: &App) -> String {
     text
 }
 
+/// Each set's processed payload count and the "Request count:" text
+/// ([`intruder::processed_counts`]).
+pub type ProcessedCounts = (Vec<Option<usize>>, String);
+
+/// The counts after the processing rules (#891 review), when a set's
+/// enabled rules can change how many payloads it has; `None` otherwise (the
+/// raw counts are right). Kept until the request, sets or rules change.
+pub fn processed_counts(app: &App) -> Option<ProcessedCounts> {
+    if !app
+        .intr
+        .rules
+        .iter()
+        .any(|r| intruder::rules_change_count(r))
+    {
+        return None;
+    }
+    let sources = effective_sources(app);
+    let kind = app.intr.attack;
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        app.intr.req.hash(&mut h);
+        format!("{kind:?}{sources:?}{:?}", app.intr.rules).hash(&mut h);
+        h.finish()
+    };
+    let cache = &app.intr.x.counts_cache;
+    if let Some((_, hit)) = cache.borrow().as_ref().filter(|(k, _)| *k == key) {
+        return Some(hit.clone());
+    }
+    let counts = intruder::processed_counts(&app.intr.req, kind, &sources, &app.intr.rules);
+    *cache.borrow_mut() = Some((key, counts.clone()));
+    Some(counts)
+}
+
 pub fn is_running(app: &App) -> bool {
     app.intr.x.preparing.is_some() || app.intr.x.run.as_ref().is_some_and(|r| r.is_running())
 }
@@ -568,11 +886,12 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
     let sources = effective_sources(app);
     let target = run::parse_target(&app.intr.target)
         .ok_or_else(|| "Enter a target such as https://example.com".to_string())?;
-    let (shared, kind, settings, procs) = (
+    let (shared, kind, settings, procs, rules) = (
         app.shared.clone(),
         app.intr.attack,
         app.intr.x.settings.clone(),
         app.intr.ext_proc.clone(),
+        app.intr.rules.clone(),
     );
     let request = request.to_string();
     let prepare = move || -> Result<(Arc<RunState>, Vec<PayloadSource>), String> {
@@ -592,11 +911,20 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         webprobe_core::ext_calls::apply_extension_generators(
             &shared, &request, &template, kind, &sources, &mut specs,
         )?;
-        webprobe_core::ext_calls::apply_extension_processors(
+        // #891: each set's own processing rules first, then its extension
+        // processor (an "Invoke Burp extension" rule placed last); copies
+        // after their sources are final.
+        intruder::apply_processing_rules(&mut specs, &rules).map_err(|e| e.to_string())?;
+        webprobe_core::ext_calls::apply_extension_list_processors(
+            &shared, &template, &mut specs, &procs,
+        )?;
+        intruder::apply_copy_rules(&mut specs, &rules);
+        webprobe_core::ext_calls::apply_extension_copy_processors(
             &shared, &template, &mut specs, &procs,
         )?;
         let recursive =
             webprobe_core::ext_calls::recursive_processor(&shared, &template, &specs, &procs)?;
+        let recursive = run::with_processing_rules(recursive, &specs, &rules);
         let state =
             run::start_with_processor(shared, &request, kind, specs, target, settings, recursive)
                 .map_err(|e| e.to_string())?;
@@ -609,7 +937,9 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
             s,
             PayloadSource::Extension { .. } | PayloadSource::CollaboratorPayloads { .. }
         )
-    }) || app.intr.ext_proc.iter().any(|p| !p.is_empty());
+    }) || app.intr.ext_proc.iter().any(|p| !p.is_empty())
+        // #891 review: processing a long list is not done on the UI thread.
+        || app.intr.rules.iter().flatten().any(|r| r.enabled);
     if !uses_extension {
         let (state, fetched) = prepare()?;
         intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
@@ -1320,6 +1650,7 @@ pub mod attack_config {
                 settings: Some(app.intr.x.settings.clone()),
                 run_settings: None,
                 extension_processors: app.intr.ext_proc.clone(),
+                processing_rules: app.intr.rules.clone(),
                 update_host: Some(app.intr.update_host),
             },
         }
@@ -1349,6 +1680,7 @@ pub mod attack_config {
         app.intr.sources = cfg.sources.clone();
         app.intr.x.settings = cfg.settings.clone().unwrap_or_default();
         app.intr.ext_proc = cfg.extension_processors.clone();
+        app.intr.rules = cfg.processing_rules.clone();
         app.intr.update_host = cfg.update_host.unwrap_or(true);
     }
 
@@ -1560,6 +1892,74 @@ pub mod attack_config {
             std::fs::write(path, "{\"webprobe_intruder_attack_config\":2}").unwrap();
             assert!(load(&mut app, path, true).is_err(), "not this format");
             let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod processing_rule_tests {
+    use super::*;
+
+    /// #891, #919 c: the Add row refuses an invalid regex and a bad number,
+    /// as Burp's rule dialog does, and makes the rule otherwise.
+    #[test]
+    fn the_add_row_refuses_invalid_input() {
+        let draft = |kind: usize, a: &str, b: &str| RuleDraft {
+            kind,
+            a: a.into(),
+            b: b.into(),
+            ..RuleDraft::default()
+        };
+        assert!(
+            draft_rule(&draft(2, "(", "x"))
+                .unwrap_err()
+                .starts_with("Invalid regex")
+        );
+        assert!(draft_rule(&draft(16, "[", "")).is_err());
+        assert!(draft_rule(&draft(3, "one", "2")).is_err());
+        assert_eq!(
+            draft_rule(&draft(3, "1", "-1")).unwrap(),
+            intruder::Processor::Substring { start: 1, end: -1 }
+        );
+        assert_eq!(
+            draft_rule(&draft(17, "", "")).unwrap(),
+            intruder::Processor::MakeUnique { max: 0 }
+        );
+        assert_eq!(
+            draft_rule(&draft(0, "PRE-", "")).unwrap(),
+            intruder::Processor::AddPrefix("PRE-".into())
+        );
+        // Every listed type makes a rule from sensible input.
+        for (kind, name) in RULE_KINDS.iter().enumerate() {
+            let (a, b) = match kind {
+                3 => ("0", "1"),
+                17 => ("2", ""),
+                _ => ("x", "y"),
+            };
+            assert!(draft_rule(&draft(kind, a, b)).is_ok(), "{name}");
+        }
+    }
+
+    /// #891 review: Edit loads a rule into the row, and Update makes the
+    /// same rule again, for every type.
+    #[test]
+    fn edit_loads_every_rule_type_back_into_the_row() {
+        for (kind, name) in RULE_KINDS.iter().enumerate() {
+            let (a, b) = match kind {
+                3 => ("2", "-1"),
+                17 => ("5", ""),
+                _ => ("a+", "z"),
+            };
+            let rule = draft_rule(&RuleDraft {
+                kind,
+                a: a.into(),
+                b: b.into(),
+                ..RuleDraft::default()
+            })
+            .unwrap();
+            let back = rule_draft_of(&rule);
+            assert_eq!(back.kind, kind, "{name}");
+            assert_eq!(draft_rule(&back).unwrap(), rule, "{name}");
         }
     }
 }
