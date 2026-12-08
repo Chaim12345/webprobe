@@ -282,16 +282,17 @@ fn ascii_hex_decode(input: &str) -> Result<String, String> {
 /// ASCII decimal digits as an integer and show it as lowercase hex
 /// with no `0x` prefix and no leading zeros; everything after the run
 /// passes through unchanged. With no leading digits the input is
-/// unchanged. This never errors. A run beyond u128 is left unchanged:
-/// the reference behavior past 64 bits is unpinned, so overflowing
-/// input keeps the existing octal/binary convention.
+/// unchanged. This never errors. A run beyond u64 is left unchanged:
+/// Hex decode reads at most u64 (#948), so a larger run, which could not be
+/// decoded back, keeps the octal/binary convention of overflowing input
+/// (#986; the reference behavior past 64 bits is unpinned).
 fn hex_encode_number(input: &str) -> String {
     let digits = input.len() - input.trim_start_matches(|b: char| b.is_ascii_digit()).len();
     let (run, rest) = input.split_at(digits);
     if run.is_empty() {
         return input.to_string();
     }
-    match run.parse::<u128>() {
+    match run.parse::<u64>() {
         Ok(value) => format!("{value:x}{rest}"),
         Err(_) => input.to_string(),
     }
@@ -798,6 +799,25 @@ fn smart_decode(input: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// #986: Hex encode only converts runs that Hex decode can read back.
+    #[test]
+    fn hex_encode_leaves_runs_above_u64_unchanged() {
+        assert_eq!(hex_encode_number("255abc"), "ffabc");
+        // u64::MAX round trips through decode; one more is left as typed.
+        assert_eq!(
+            hex_encode_number("18446744073709551615"),
+            "ffffffffffffffff"
+        );
+        assert_eq!(
+            hex_encode_number("18446744073709551616 x"),
+            "18446744073709551616 x"
+        );
+        assert_eq!(
+            hex_encode_number("340282366920938463463374607431768211455"),
+            "340282366920938463463374607431768211455"
+        );
+    }
+
     use super::*;
 
     #[test]
