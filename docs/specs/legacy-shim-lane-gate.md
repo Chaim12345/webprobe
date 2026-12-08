@@ -115,3 +115,9 @@ magic "PNG"/"GIF", empty or binary ""), while the shim returns the stated
 mime for both. Param Miner keeps a response body in its fingerprint only for
 text-like types, so a response without Content-Type is fingerprinted by
 headers alone. Separate branch and PR, part of #631.
+
+Lane gate on this branch (base parity b9cb8529, JDK 21.0.13): `cargo fmt --all -- --check` ok;
+`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` clean;
+`python3 scripts/arch-gate.py` ok; `WEBPROBE_BURP_JAR=<montoya 2026.7> WEBPROBE_REQUIRE_JAVA=1 python3 scripts/ci-jvm-tests.py`
+exit 0 (11 stage tests + demo test); with `WEBPROBE_BURP_LEGACY_JAR=<burp jar>`,
+`ext_host::tests::legacy_` is 4 passed, 0 failed. Lane-run, not hosted CI.
