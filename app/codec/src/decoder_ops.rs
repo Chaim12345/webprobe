@@ -59,7 +59,28 @@ pub fn apply(op: Op, input: &str) -> Result<String, String> {
         Op::AsciiHexEncode => Ok(ascii_hex_encode(input)),
         Op::AsciiHexDecode => ascii_hex_decode(input),
         Op::HexEncode => Ok(util::hex_encode(input.as_bytes())),
-        Op::HexDecode => util::hex_decode(input).map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Op::HexDecode => {
+            // The reference Decoder's Hex decode reads its input as one
+            // hexadecimal integer and shows the decimal value:
+            // `68656c6c6f` -> `448378203247`. Whitespace around the digits
+            // is ignored; a non-hex byte reports its offset, and a value
+            // above u64::MAX is a clear inline error. Decoding pairs as
+            // bytes lives in ascii_hex_decode.
+            let digits = input.trim();
+            if digits.is_empty() {
+                return Err("no hex digits found".into());
+            }
+            // Offsets count the original input, not the trimmed slice.
+            let start = input.len() - input.trim_start().len();
+            for (at, b) in digits.bytes().enumerate() {
+                if !b.is_ascii_hexdigit() {
+                    return Err(format!("not a hex digit at byte {}", start + at));
+                }
+            }
+            u64::from_str_radix(digits, 16)
+                .map(|value| value.to_string())
+                .map_err(|_| "hex value exceeds the 64-bit range".to_string())
+        }
         Op::OctalEncode => Ok(octal_encode(input)),
         Op::OctalDecode => octal_decode(input),
         Op::BinaryEncode => Ok(binary_encode(input)),
@@ -812,10 +833,26 @@ mod tests {
         assert!(apply(Op::AsciiHexDecode, "\\x4").is_err(), "truncated");
         assert!(apply(Op::AsciiHexDecode, "\\xzz").is_err(), "not hex");
         assert_eq!(apply(Op::HexEncode, "AB").unwrap(), "4142");
-        assert_eq!(apply(Op::HexDecode, "4142").unwrap(), "AB");
-        assert_eq!(apply(Op::HexDecode, "41 42").unwrap(), "AB");
-        assert!(apply(Op::HexDecode, "414").is_err(), "odd digit count");
+        // Hex decode reads one hexadecimal integer and shows its decimal
+        // value; pairs-as-bytes lives in ASCII hex decode.
+        assert_eq!(apply(Op::HexDecode, "4142").unwrap(), "16706");
+        assert_eq!(apply(Op::HexDecode, "68656c6c6f").unwrap(), "448378203247");
+        assert_eq!(apply(Op::HexDecode, "776f726c64").unwrap(), "512970878052");
+        assert_eq!(
+            apply(Op::HexDecode, "ffffffffffffffff").unwrap(),
+            "18446744073709551615"
+        );
+        assert!(
+            apply(Op::HexDecode, "10000000000000000").is_err(),
+            "above u64"
+        );
+        assert!(apply(Op::HexDecode, "41 42").is_err(), "not one integer");
         assert!(apply(Op::HexDecode, "zz").is_err(), "not hex");
+        let err = apply(Op::HexDecode, "  zz").unwrap_err();
+        assert!(
+            err.contains("byte 2"),
+            "offsets count the original input, not the trimmed slice: {err}"
+        );
     }
 
     #[test]
