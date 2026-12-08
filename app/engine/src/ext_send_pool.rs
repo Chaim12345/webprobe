@@ -159,7 +159,13 @@ impl SendPool {
         let mut s = self.0.lock();
         let before = s.queue.len();
         s.queue.retain(|(id, _, _)| *id != sid);
-        before != s.queue.len()
+        let removed = before != s.queue.len();
+        // An emptied backlog is over, as when a worker drains it: the next
+        // one is noted again (#871 review).
+        if removed && s.queue.is_empty() {
+            s.noted = false;
+        }
+        removed
     }
 
     /// Stop: queued jobs are dropped, running ones finish, workers end.
@@ -366,6 +372,31 @@ mod tests {
         // The queue has room again.
         assert!(pool.submit(move |expired| seen_tx.send((9, expired)).unwrap()));
         assert_eq!(seen_rx.recv_timeout(WAIT).unwrap(), (9, false));
+    }
+
+    /// An abort that empties a noted queue lets the next backlog be noted
+    /// again, like a worker draining it does (#871 review).
+    #[test]
+    fn aborting_the_last_queued_send_rearms_the_backlog_note() {
+        let (lines, note) = notes();
+        let pool = SendPool::new(limits(1), note);
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        assert!(pool.submit_sid(1, move |_| {
+            started_tx.send(()).unwrap();
+            gate_rx.recv().unwrap();
+        }));
+        started_rx.recv_timeout(WAIT).unwrap();
+        assert!(pool.submit_sid(7, |_| {}));
+        assert_eq!(lines.lock().unwrap().len(), 1, "the first backlog is noted");
+        assert!(pool.abort(7));
+        assert!(pool.submit_sid(8, |_| {}));
+        assert_eq!(
+            lines.lock().unwrap().len(),
+            2,
+            "a new backlog after the abort is noted again"
+        );
+        gate_tx.send(()).unwrap();
     }
 
     /// An aborted queued send never runs; a running send is not
