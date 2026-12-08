@@ -36,6 +36,8 @@ public class RequestEngineExtension implements BurpExtension {
     private static final AtomicInteger MAX = new AtomicInteger();
     private static final Map<String, AtomicInteger> HITS = new ConcurrentHashMap<>();
     private static final Map<String, CountDownLatch> GATES = new ConcurrentHashMap<>();
+    /** When each tag's request reached the server (System.nanoTime). */
+    private static final Map<String, Long> ARRIVED = new ConcurrentHashMap<>();
 
     private static CountDownLatch gate(String tag) {
         return GATES.computeIfAbsent(tag, k -> new CountDownLatch(1));
@@ -91,6 +93,7 @@ public class RequestEngineExtension implements BurpExtension {
             boolean gated = parts.length > 2 && parts[1].equals("g");
             long ms = !gated && parts.length > 2 ? Long.parseLong(parts[2]) : 0;
             String tag = gated ? parts[2] : parts.length > 3 ? parts[3] : "";
+            ARRIVED.putIfAbsent(tag, System.nanoTime());
             HITS.computeIfAbsent(tag, k -> new AtomicInteger()).incrementAndGet();
             int now = CURRENT.incrementAndGet();
             MAX.accumulateAndGet(now, Math::max);
@@ -209,12 +212,15 @@ public class RequestEngineExtension implements BurpExtension {
         // 4. Cancel: no new send starts; those on the wire finish.
         RequestExecutionEngine ce = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("cancel").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
-        for (int i = 0; i < 6; i++) ce.queue(req(svc, 400, "c" + i), "C" + i);
+        //    The two sends are held on gates, so "on the wire" does not
+        //    depend on how fast the workers start (#713 c).
+        for (int i = 0; i < 6; i++) ce.queue(reqGate(svc, "c" + i), "C" + i);
         RequestExecution cexec = ce.sendAll();
         // Not a sleep: cancel only once both sends are on the wire, so a
         // slow start cannot turn this into zero in flight (#713 c).
         check(until(() -> hits("c0") == 1 && hits("c1") == 1), "the first two sends reached the server");
         cexec.lifetime().cancel();
+        for (int i = 0; i < 6; i++) release("c" + i);
         RequestExecutionResult cancelled = cexec.lifetime().awaitCompletion();
         check(cancelled.cancelled(), "cancelled flag");
         check(count(cancelled, RequestStatus.RESPONDED) == 2 && count(cancelled, RequestStatus.DROPPED) == 4,
@@ -226,12 +232,34 @@ public class RequestEngineExtension implements BurpExtension {
         check(hits == 2, "no send started after cancel, server saw " + hits);
 
         // 5. sendAll(Duration): sends started before the deadline finish,
-        //    the rest are TIMED_OUT. Two workers, 500 ms each, 750 ms
-        //    deadline: 250 ms clear of the second pair's start and end.
+        //    the rest are TIMED_OUT. Two workers; the sends are held on
+        //    gates, so the split does not depend on send timing (#713 c):
+        //    two finish, two more start before the 1.5 s deadline and are
+        //    held past it, and the last two never start.
         RequestExecutionEngine de = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("deadline").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
-        for (int i = 0; i < 6; i++) de.queue(req(svc, 500, "d" + i), "D" + i);
-        RequestExecutionResult dres = de.sendAll(Duration.ofMillis(750)).lifetime().awaitCompletion();
+        for (int i = 0; i < 6; i++) de.queue(reqGate(svc, "d" + i), "D" + i);
+        // Taken before sendAll, so it is earlier than the run's own clock.
+        long dBefore = System.nanoTime();
+        RequestExecution dexec = de.sendAll(Duration.ofMillis(1500));
+        check(until(() -> hits("d0") + hits("d1") == 2), "deadline test: first two sends on the wire");
+        release("d0");
+        release("d1");
+        // If the machine is so slow that these two start after the deadline,
+        // the final split below says so (two more TIMED_OUT). The time this
+        // thread saw them is not when they started, so it is not asserted.
+        check(until(() -> hits("d2") + hits("d3") == 2), "deadline test: next two sends on the wire");
+        // They started before the deadline: the server's own arrival times,
+        // not the time this thread noticed them. Measured from before
+        // sendAll, which is stricter than the run's clock.
+        for (String tag : new String[] { "d2", "d3" })
+            check(ARRIVED.get(tag) - dBefore < 1_500_000_000L, "deadline test: " + tag + " reached the server before the deadline");
+        // Hold them until the run's own clock is past the deadline: the
+        // run starts its clock inside sendAll.
+        check(until(() -> dexec.stats().elapsed().toMillis() >= 1600), "deadline test: the run's deadline has passed");
+        release("d2");
+        release("d3");
+        RequestExecutionResult dres = dexec.lifetime().awaitCompletion();
         check(count(dres, RequestStatus.RESPONDED) == 4 && count(dres, RequestStatus.TIMED_OUT) == 2,
                 "deadline: " + count(dres, RequestStatus.RESPONDED) + " responded, " + count(dres, RequestStatus.TIMED_OUT) + " timed out");
 
