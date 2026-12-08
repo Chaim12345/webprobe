@@ -67,7 +67,12 @@ Known limits and CI posture:
   in `REPORT.md` instead.
 - Turbo Intruder's window shows a trailing "User Python error ... line
   8, in queueRequests" after "done": the jar's default script
-  (examples/default.py) queues xrange(10,20) - the 10 requests the
-  criterion counts - then reaches `open('/usr/share/dict/words')`,
+  (examples/default.py) queues xrange(10,20), ten requests, then reaches `open('/usr/share/dict/words')`,
   which does not exist on the QA box. Expected environment artifact,
-  not a bridge bug.
+  not a bridge bug. The pass criterion does not need all ten: it is at
+  least 5 HTTP requests reaching the plant after the driver's log offset
+  within 20 s, plus the results-table screenshot.
+- Smuggler's gate counts requests whose headers carry both Content-Length
+  and Transfer-Encoding; it reads headers only and claims nothing about
+  the body. The gate JSON keeps up to three such requests (method, path
+  and the two header values) and the window each pass waited (#1071).
