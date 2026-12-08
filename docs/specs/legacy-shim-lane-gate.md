@@ -35,7 +35,7 @@ entry isolation in CI; they cannot prove the real interface names.
 | Hackvertor | loads; legacy registerIntruderPayloadProcessor and addSuiteTab logged unsupported (#656) |
 | Param Miner 1.59 | loads; Guess headers / query params / cookies / body params menu items appear; its legacy proxy listener is not run (#658) |
 | Backslash Powered Scanner 1.30 | slice 2: check registered and run, see below |
-| InQL | gets past the legacy entry, then stops on HttpRequest.withDefaultHeaders (#657); not a pass |
+| InQL | got past the legacy entry, then stopped on HttpRequest.withDefaultHeaders; implemented in #657, not re-measured, so not a pass yet |
 
 ## Slice 2 (#625): legacy scan checks, lane-measured
 

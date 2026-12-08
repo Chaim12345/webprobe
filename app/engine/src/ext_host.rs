@@ -2403,7 +2403,7 @@ mod tests {
     /// the request's own, ending with Connection: close.
     #[test]
     fn montoya_with_default_headers_adds_burps_default_set() {
-        let Some(dir) = stage_extension("DefaultHeadersExtension") else {
+        let Some(dir) = stage_extension("DefaultHeadersExtension").map(TempDir) else {
             assert!(
                 std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
                 "required Montoya regression cannot run: no JDK or Montoya API jar"
@@ -2411,7 +2411,7 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("extension loads");
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("extension loads");
         sc.unload();
         let log = sc.errors();
         for want in [
@@ -2426,7 +2426,6 @@ mod tests {
                 "{want:?} not logged in {log:#?}"
             );
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
