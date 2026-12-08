@@ -30,6 +30,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -177,7 +178,7 @@ def seed_traffic(paths=("/reflect?input=hello", "/pm", "/")):
             pass
     # through the proxy so the app's history fills
     for p in paths:
-        r = sh("curl", "-s", "-o", "/dev/null", "--max-time", "5",
+        r = sh("curl", "-s", "--fail", "-o", "/dev/null", "--max-time", "5",
                "--noproxy", "",
                "-x", f"http://127.0.0.1:{PROXY}", TARGET + p,
                env={"NO_PROXY": "", "no_proxy": ""})
@@ -206,6 +207,25 @@ def env_flag(name):
     #706 item 8)."""
     return os.environ.get(name, "").strip().lower() not in (
         "", "0", "false", "no", "off")
+
+
+def open_lock(path):
+    """The harness lock file, opened safely (#706 item 1): a symlink is not
+    followed, a FIFO does not block the open, and the file must be a regular
+    file owned by this user that no one else can write. Anything else stops
+    the run, since another user could hold or swap the lock."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
+                     | os.O_NONBLOCK, 0o600)
+    except OSError as e:
+        sys.exit(f"cannot open the harness lock {path}: {e}")
+    st = os.fstat(fd)
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+            or st.st_mode & 0o022):
+        os.close(fd)
+        sys.exit(f"the harness lock {path} is not a regular file owned by "
+                 "this user that only they can write: refusing to use it")
+    return os.fdopen(fd, "w")
 
 
 def verify_jar(name):
@@ -816,26 +836,21 @@ def main():
     unknown = [n for n in names if n not in BAPPS]
     if unknown:
         sys.exit(f"unknown BApp(s): {unknown}; known: {sorted(BAPPS)}")
+    # One harness run at a time: concurrent runs would share the display,
+    # the proxy port and qa.sh's pid/wid files.
+    lock = open_lock(LOCK_PATH)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit(f"another harness run holds {LOCK_PATH}")
+    # Checked while holding the lock: a run that finished between a check
+    # and the lock would otherwise leave its results in this run's directory.
     if (os.path.isdir(RESULTS) and os.listdir(RESULTS)
             and not env_flag("BAPP_RESULTS_ALLOW_REUSE")):
         sys.exit(f"BAPP_RESULTS {RESULTS} is not empty; stale records can "
                  "satisfy a later run. Use a fresh directory, or set "
                  "BAPP_RESULTS_ALLOW_REUSE=1 to override.")
     os.makedirs(RESULTS, exist_ok=True)
-    # One harness run at a time: concurrent runs would share the display,
-    # the proxy port and qa.sh's pid/wid files.
-    # O_NOFOLLOW: a symlink planted at the lock path in /tmp is not
-    # followed (#706 item 1); 0600 so no one else writes it.
-    try:
-        lock_fd = os.open(LOCK_PATH, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW,
-                          0o600)
-    except OSError as e:
-        sys.exit(f"cannot open the harness lock {LOCK_PATH}: {e}")
-    lock = os.fdopen(lock_fd, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        sys.exit(f"another harness run holds {LOCK_PATH}")
     start_dbus()
     # Kill only THIS clone's leftover plants (absolute path match): the QA
     # box is single-lane, but a pkill on the bare script name could still
