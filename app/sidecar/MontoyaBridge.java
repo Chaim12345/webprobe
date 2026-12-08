@@ -396,7 +396,7 @@ public class MontoyaBridge {
         String listener = Wire.str(msg, "listener", "");
         // The proxied client's address (the connection's peer), and the
         // target host: sourceIpAddress() / destinationIpAddress() (#885).
-        Net net = new Net(Wire.str(msg, "source", ""), svc.host());
+        Net net = new Net(Wire.str(msg, "source", ""), Wire.str(msg, "destination", ""));
         byte[] original = Wire.unb64(Wire.str(msg, "raw", ""));
         byte[] initiating = isRequest ? null : Wire.unb64(Wire.str(msg, "request", ""));
         Annotations[] ann = { Messages.annotations(Wire.str(msg, "notes", ""), color(Wire.str(msg, "highlight", ""))) };
@@ -476,11 +476,20 @@ public class MontoyaBridge {
 
     /** The addresses of one intercepted message (#885). The source is the
      *  client's address as WebProbe saw it, an IP literal, so no lookup is
-     *  made; null when unknown (an HTTP/2 stream). The destination is the
-     *  target host resolved when an extension first asks, once per message,
-     *  the way the proxy resolves it for the upstream connection; null when
-     *  it does not resolve. */
+     *  made; null when unknown. The destination is the host the exchange
+     *  really goes to (WebProbe applies a listener redirect first; empty
+     *  when an upstream proxy resolves the target), resolved when an
+     *  extension first asks, once per message. The lookup runs off the
+     *  message thread and gives up after DNS_WAIT_MS, so a slow resolver
+     *  answers null instead of stalling the hook (#1095 review). */
     static final class Net {
+        static final long DNS_WAIT_MS = 1000;
+        private static final java.util.concurrent.ExecutorService DNS =
+                Executors.newCachedThreadPool(r -> {
+                    Thread t = new Thread(r, "webprobe-dns");
+                    t.setDaemon(true);
+                    return t;
+                });
         private final String source;
         private final String host;
         private java.net.InetAddress dest;
@@ -499,9 +508,20 @@ public class MontoyaBridge {
         synchronized java.net.InetAddress destination() {
             if (!looked) {
                 looked = true;
-                try { dest = host.isEmpty() ? null : java.net.InetAddress.getByName(host); } catch (Exception e) { dest = null; }
+                dest = resolve(host);
             }
             return dest;
+        }
+
+        static java.net.InetAddress resolve(String host) {
+            if (host.isEmpty()) return null;
+            java.util.concurrent.Future<java.net.InetAddress> f = DNS.submit(() -> java.net.InetAddress.getByName(host));
+            try {
+                return f.get(DNS_WAIT_MS, TimeUnit.MILLISECONDS);
+            } catch (Exception e) {
+                f.cancel(true);
+                return null;
+            }
         }
     }
 

@@ -748,6 +748,10 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
     let mut ann = webprobe_support::ext::Annotations {
         listener: super::engine::listener_name(&client, &shared),
         source_ip: super::engine::client_ip(&client),
+        destination_host: super::engine::destination_host(
+            &shared,
+            &super::engine::upstream_target(&shared, &host, port).0,
+        ),
         ..Default::default()
     };
     if !shared.ext_handle_request(
@@ -1038,6 +1042,10 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     let mut ann = webprobe_support::ext::Annotations {
         listener: super::engine::listener_name(client, shared),
         source_ip: super::engine::client_ip(client),
+        destination_host: super::engine::destination_host(
+            shared,
+            &super::engine::upstream_target(shared, &host, port).0,
+        ),
         ..Default::default()
     };
     if !shared.ext_handle_request(

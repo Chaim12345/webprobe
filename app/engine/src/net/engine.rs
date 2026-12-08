@@ -799,6 +799,8 @@ pub fn serve_h2_client<S: ProxyIo>(
     // protocol choice and SNI the connection thread had (AR-04: the h2
     // stream threads no longer re-seed a single thread-local by hand).
     let stream_ctx = SendContext::capture();
+    // The connection's addresses, for each stream's listener and client.
+    let addrs = tls.get_ref().conn_addrs();
     let pipeline_shared = Arc::clone(&shared);
     let handler: webprobe_h2::h2_server::Handler = Arc::new(
         move |req: Vec<u8>, mut out: webprobe_h2::h2_server::ResponseWriter| {
@@ -808,7 +810,11 @@ pub fn serve_h2_client<S: ProxyIo>(
                 intercept_request(&pipeline_shared, req, 443, &|| !out.peer_closed());
             let Some(req) = req else { return };
             // h2 frames each stream independently; the close flag is h1-only.
-            let _ = upstream_and_deliver(&pipeline_shared, &mut out, req, 443, true, state);
+            let mut io = H2Stream {
+                out: &mut out,
+                addrs,
+            };
+            let _ = upstream_and_deliver(&pipeline_shared, &mut io, req, 443, true, state);
         },
     );
     webprobe_h2::h2_server::serve(&mut tls, handler);
@@ -1036,35 +1042,98 @@ fn stream_head_reusable(head: &[u8], method: &str) -> bool {
 /// the address the connection reached wins, then a wildcard bind on that
 /// port, then the first on the port (#897).
 pub(crate) fn listener_name<S: ProxyIo>(stream: &S, shared: &Shared) -> String {
-    let local = stream.socket().and_then(|s| s.local_addr().ok());
+    let local = stream.conn_addrs().map(|(local, _)| local);
     let port = local
         .map(|a| a.port())
         .unwrap_or_else(|| listener_port(shared));
     let reached = local.map(|a| a.ip().to_canonical());
-    let all = shared.listen.all.lock();
-    let on_port = || all.iter().filter(|l| l.spec.port == port);
-    let bind_ip = |bind: &str| {
-        bind.parse::<std::net::IpAddr>()
-            .ok()
-            .map(|ip| ip.to_canonical())
+    // The primary listener (always loopback) and the extra listeners, as
+    // (bind, port); the primary is not in `listen.all` (#1095 review).
+    let primary_port = shared.listen.proxy_port.load(Ordering::SeqCst);
+    let binds: Vec<(String, u16)> = std::iter::once(("127.0.0.1".to_string(), primary_port))
+        .chain(
+            shared
+                .listen
+                .all
+                .lock()
+                .iter()
+                .map(|l| (l.spec.bind.clone(), l.spec.port)),
+        )
+        .filter(|(_, p)| *p == port)
+        .collect();
+    // A bind's addresses: an IP literal as it is; a host name resolved the
+    // way the listener's own bind resolved it (#1095 review).
+    let bind_ips = |bind: &str| -> Vec<std::net::IpAddr> {
+        match bind.parse::<std::net::IpAddr>() {
+            Ok(ip) => vec![ip.to_canonical()],
+            Err(_) => std::net::ToSocketAddrs::to_socket_addrs(&(bind, port))
+                .map(|it| it.map(|a| a.ip().to_canonical()).collect())
+                .unwrap_or_default(),
+        }
     };
+    let extras = || binds.iter().skip(usize::from(primary_port == port));
     reached
-        .and_then(|ip| on_port().find(|l| bind_ip(&l.spec.bind) == Some(ip)))
-        .or_else(|| on_port().find(|l| bind_ip(&l.spec.bind).is_some_and(|ip| ip.is_unspecified())))
-        .or_else(|| on_port().next())
-        .map(|l| format!("{}:{}", l.spec.bind, l.spec.port))
+        .and_then(|ip| binds.iter().find(|(b, _)| bind_ips(b).contains(&ip)))
+        .or_else(|| extras().find(|(b, _)| bind_ips(b).iter().any(|ip| ip.is_unspecified())))
+        .or_else(|| extras().next())
+        .map(|(b, p)| format!("{b}:{p}"))
         .unwrap_or_else(|| format!("127.0.0.1:{port}"))
 }
 
 /// The proxied client's IP address, the connection's peer, for
-/// InterceptedHttpMessage.sourceIpAddress (#885). Empty for a stream with
-/// no socket of its own (an HTTP/2 stream).
+/// InterceptedHttpMessage.sourceIpAddress (#885). An HTTP/2 stream reports
+/// its connection's peer; empty only when no address is known.
 pub(crate) fn client_ip<S: ProxyIo>(stream: &S) -> String {
     stream
-        .socket()
-        .and_then(|s| s.peer_addr().ok())
-        .map(|a| a.ip().to_canonical().to_string())
+        .conn_addrs()
+        .map(|(_, peer)| peer.ip().to_canonical().to_string())
         .unwrap_or_default()
+}
+
+/// The host InterceptedHttpMessage.destinationIpAddress resolves (#885):
+/// the host the exchange really goes to, after a listener redirect. Empty
+/// when an upstream proxy carries the exchange, since the proxy resolves
+/// the target and WebProbe never learns the address.
+pub(crate) fn destination_host(shared: &Shared, up_host: &str) -> String {
+    match shared.upstream_for(up_host).kind {
+        webprobe_upstream::upstream::UpstreamKind::None => up_host.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// An HTTP/2 stream's writer with the addresses of the connection it runs
+/// on, so the hooks see the same listener and client as on HTTP/1 (#1095
+/// review).
+struct H2Stream<'a> {
+    out: &'a mut webprobe_h2::h2_server::ResponseWriter,
+    addrs: Option<(std::net::SocketAddr, std::net::SocketAddr)>,
+}
+
+impl std::io::Read for H2Stream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.out.read(buf)
+    }
+}
+
+impl std::io::Write for H2Stream<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.out.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+impl ProxyIo for H2Stream<'_> {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.out.set_nonblocking_io(nonblocking)
+    }
+    fn peer_closed(&self) -> bool {
+        self.out.peer_closed()
+    }
+    fn conn_addrs(&self) -> Option<(std::net::SocketAddr, std::net::SocketAddr)> {
+        self.addrs
+    }
 }
 
 pub fn upstream_and_deliver<S: ProxyIo>(
@@ -1131,11 +1200,14 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // Extension hooks run after the built-in chain (session rules, M&R).
     // Burp returns a local HTML error page when an extension drops a request;
     // this is not an origin success, and must not initiate an upstream request.
-    // Input for InterceptedHttpMessage.listenerInterface (#880) and
-    // sourceIpAddress (#885).
+    // Input for InterceptedHttpMessage.listenerInterface (#880),
+    // sourceIpAddress and destinationIpAddress (#885). The destination is
+    // where the exchange really goes, after a listener redirect.
+    let (up_host, up_port) = upstream_target(shared, &host, port);
     let mut ann = webprobe_support::ext::Annotations {
         listener: listener_name(stream, shared),
         source_ip: client_ip(stream),
+        destination_host: destination_host(shared, &up_host),
         ..Default::default()
     };
     if !shared.ext_handle_request(
@@ -1159,7 +1231,6 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         shared.log("Request dropped by an extension hook");
         return true;
     }
-    let (up_host, up_port) = upstream_target(shared, &host, port);
     let url = history_host(&HistEntry {
         host: host.clone(),
         port,

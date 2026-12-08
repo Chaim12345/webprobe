@@ -457,6 +457,11 @@ pub struct Annotations {
     /// sourceIpAddress (#885). Empty when not known (away from the proxy,
     /// or an HTTP/2 stream, which has no socket of its own).
     pub source_ip: String,
+    /// Input, not an annotation: the host the exchange really goes to
+    /// (after a listener redirect), which InterceptedHttpMessage's
+    /// destinationIpAddress resolves (#885). Empty when an upstream proxy
+    /// carries the exchange and resolves the target itself.
+    pub destination_host: String,
 }
 
 /// Montoya `HighlightColor` names, in the order of [`Annotations::highlight`].

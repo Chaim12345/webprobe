@@ -5022,6 +5022,22 @@ fn listener_name_picks_the_bind_the_connection_reached() {
     assert_eq!(engine::client_ip(&accepted), "127.0.0.1");
     assert_eq!(engine::client_ip(&NoSocket), "");
     drop(client);
+    // The primary listener (loopback, not in listen.all) is matched too: on
+    // its port, a loopback connection names it, not an extra listener.
+    shared
+        .listen
+        .all
+        .lock()
+        .retain(|l| l.spec.bind != "127.0.0.1");
+    shared.listen.proxy_port.store(port, Ordering::SeqCst);
+    let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    assert_eq!(
+        engine::listener_name(&accepted, &shared),
+        format!("127.0.0.1:{port}")
+    );
+    drop(client);
+    shared.listen.proxy_port.store(0, Ordering::SeqCst);
     // Without an exact bind, a wildcard on the port wins over another bind.
     shared
         .listen
