@@ -65,8 +65,9 @@ difference):
    (WebProbe).
 2. Setup checklist (#1037): live 4-step checklist only in
    WebProbe.
-3. CA actions (#1038): Copy/Export CA certificate + docs
-   links only in WebProbe's Discover.
+3. CA actions (#1038): Copy/Export CA certificate actions
+   exist only in WebProbe's Discover; the Documentation
+   entry point is shared (see Matches).
 4. Sample traffic (#1039): Send sample traffic action only
    in WebProbe.
 

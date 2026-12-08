@@ -314,6 +314,11 @@ impl Shared {
         if exts.is_empty() {
             return true;
         }
+        // destinationIpAddress: the engine's own answer for the host the
+        // exchange goes to, looked up only when an extension will see it,
+        // so the extension's JVM never resolves it a second time (#1095
+        // review).
+        ann.destination_host = super::types::destination_ip(self, &ann.destination_host);
         let pass =
             webprobe_support::ext::run_request_hooks_annotated(&exts, svc, method, path, req, ann);
         self.collect_ext_issues(&exts, &svc.host, path);
@@ -335,6 +340,11 @@ impl Shared {
         if exts.is_empty() {
             return true;
         }
+        // destinationIpAddress: the engine's own answer for the host the
+        // exchange goes to, looked up only when an extension will see it,
+        // so the extension's JVM never resolves it a second time (#1095
+        // review).
+        ann.destination_host = super::types::destination_ip(self, &ann.destination_host);
         let pass = webprobe_support::ext::run_response_hooks_annotated(
             &exts, svc, method, path, req, resp, ann,
         );

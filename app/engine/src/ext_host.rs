@@ -878,6 +878,8 @@ impl JavaSidecar {
             "secure": svc.secure,
             "tool": tool,
             "listener": ann.listener,
+            "source": ann.source_ip,
+            "destination": ann.destination_host,
             "notes": ann.notes,
             "highlight": ann.colour_name(),
         });
@@ -923,6 +925,13 @@ impl JavaSidecar {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         line["id"] = id.into();
         self.exchange(line, HOOK_TIMEOUT).ok()
+    }
+
+    /// Fire-and-forget: tell the bridge whether the reply to scan message
+    /// `id` reached WebProbe. It runs on the scan's own lane, so it comes
+    /// after that scan's handler.
+    fn tell_scan_received(&self, kind: &str, id: u64, ok: bool) {
+        self.tell(serde_json::json!({"type": kind, "id": id, "ok": ok}).to_string());
     }
 }
 
@@ -1394,7 +1403,12 @@ impl ProxyHooks for JavaSidecar {
                     _ => Err(format!("{op} is not supported by WebProbe")),
                 }
             };
-        match self.exchange_with(line, HOOK_TIMEOUT, &mut on_call) {
+        let reply = self.exchange_with(line, HOOK_TIMEOUT, &mut on_call);
+        // #962 review: the bridge remembers a legacy check's issues only
+        // once WebProbe says it has the reply; a reply that came too late is
+        // dropped here, so its issues must not hold back later findings.
+        self.tell_scan_received("scan-active-received", id, reply.is_ok());
+        match reply {
             Ok(reply) => issues_of(&reply, &self.name),
             Err(_) => Vec::new(),
         }
@@ -1409,10 +1423,15 @@ impl ProxyHooks for JavaSidecar {
             response: msg.response.clone(),
             service: msg.service.clone(),
         });
+        if self.dead.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         line["type"] = "scan-passive".into();
-        self.ask(line)
-            .map(|r| issues_of(&r, &self.name))
-            .unwrap_or_default()
+        line["id"] = id.into();
+        let reply = self.exchange(line, HOOK_TIMEOUT);
+        self.tell_scan_received("scan-passive-received", id, reply.is_ok());
+        reply.map(|r| issues_of(&r, &self.name)).unwrap_or_default()
     }
 
     fn generate_payloads(
@@ -2149,6 +2168,67 @@ mod tests {
         pos("[out] legacy helpers: a+b%26c aGk= hi");
         pos("[error] legacy stderr line");
         pos("[out] legacy unloaded");
+    }
+
+    /// #962 review: a legacy issue whose reply WebProbe dropped (it came
+    /// after the hook timeout) is not remembered, so the same issue is
+    /// reported by the next scan; one WebProbe received is consolidated.
+    #[test]
+    fn a_legacy_issue_whose_reply_was_dropped_is_reported_again() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
+            .expect("legacy scan extension compiles");
+        let opts = SidecarOptions {
+            headless: true,
+            startup: true,
+            data: None,
+            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-dropped")),
+        };
+        let sc = JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts)
+            .expect("legacy scan extension loads");
+        eventually(|| sc.ui().filter(|u| u.passive_checks == 1));
+        let msg = |path: &str| ScanMessage {
+            request: format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").into_bytes(),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec()),
+            service: HttpService::new("h", 80, false),
+            points: Vec::new(),
+        };
+        let passive = |issues: Vec<webprobe_support::issues::ScanIssue>| {
+            issues.iter().filter(|i| i.name == "Legacy passive").count()
+        };
+        // Received: remembered, so the same issue at the same URL is
+        // consolidated away the second time.
+        assert_eq!(passive(sc.scan_passive(&msg("/kept"))), 1);
+        assert_eq!(
+            passive(sc.scan_passive(&msg("/kept"))),
+            0,
+            "a received issue is consolidated"
+        );
+        // Dropped: the reply is read here but WebProbe says it never had it,
+        // as it does for a reply that came after the timeout.
+        let id = sc.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut line = message_json(&MenuMessage {
+            request: msg("/dropped").request,
+            response: msg("/dropped").response,
+            service: HttpService::new("h", 80, false),
+        });
+        line["type"] = "scan-passive".into();
+        line["id"] = id.into();
+        let reply = sc.exchange(line, HOOK_TIMEOUT).expect("the bridge answers");
+        assert_eq!(passive(issues_of(&reply, &sc.name)), 1);
+        sc.tell_scan_received("scan-passive-received", id, false);
+        assert_eq!(
+            passive(sc.scan_passive(&msg("/dropped"))),
+            1,
+            "an issue WebProbe never received is reported again: {:#?}",
+            sc.errors()
+        );
+        sc.unload();
     }
 
     /// Legacy IScannerCheck in WebProbe's real passive and active scans,
@@ -5351,6 +5431,8 @@ mod tests {
         ] {
             let mut ann = Annotations {
                 listener: "127.0.0.1:18080".into(),
+                source_ip: "127.0.0.9".into(),
+                destination_host: svc.host.clone(),
                 ..Default::default()
             };
             let mut req = format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes();
@@ -5362,6 +5444,10 @@ mod tests {
                 text.contains("\r\nX-Listener-Interface: 127.0.0.1:18080\r\n"),
                 "{text}"
             );
+            // #885: sourceIpAddress is the client's address; the reserved
+            // .test name does not resolve, so destinationIpAddress is null.
+            assert!(text.contains("\r\nX-Source-Ip: 127.0.0.9\r\n"), "{text}");
+            assert!(text.contains("\r\nX-Destination-Ip: none\r\n"), "{text}");
             let mut resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
             assert!(run_response_hooks_annotated(
                 &exts, &svc, "GET", path, &req, &mut resp, &mut ann
