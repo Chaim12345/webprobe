@@ -9,7 +9,11 @@ captures only.
   Words + Bytes both run live on a test pair; "3 differences" shown;
   Paste + Load from file; item list shown twice (Select item 1 / Select
   item 2); Compare... label + Words/Bytes buttons; per-panel rendering;
-  Highlight on / Sync views / Text-Hex / Export; no Characters mode.
+  Highlight on / Sync views / Text-Hex; no Characters mode. (An earlier version of
+  this line also listed an "Export" affordance. Fresh captures of Burp's compare
+  window at the same and at a maximized width show none, and the pane right-click
+  menu has only Copy / Send to Decoder / Send to Repeater / Send to Intruder; see
+  #1012. The claim is withdrawn.)
   **Duplicate screenshot removed**; all listed shots verified
   non-duplicate.
 - **Repeater + compression** (`07-*`, `08-*`, `09-*`, `10-*`, `12-*`...):
