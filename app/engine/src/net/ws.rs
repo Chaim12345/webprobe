@@ -746,6 +746,23 @@ pub(crate) fn upstream_unreachable(
     }
 }
 
+/// The server's handshake answer as the client gets it: without an
+/// `X-WebProbe-Error` header of the server's own, so only the proxy's own
+/// 502 ([`upstream_unreachable`]) carries the marker and a server's answer
+/// always reads as the server's (#650 review). Unchanged when absent.
+pub(crate) fn server_answer(response: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let parts = util::parse_http(response);
+    if parts
+        .headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("X-WebProbe-Error"))
+    {
+        std::borrow::Cow::Owned(util::remove_header(response, "X-WebProbe-Error"))
+    } else {
+        std::borrow::Cow::Borrowed(response)
+    }
+}
+
 /// Capture and relay a plain-HTTP WebSocket upgrade; frames are recorded and
 /// held by `intercept_ws_stream` (the TLS path is `handle_tls_websocket`).
 pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec<u8>) {
@@ -809,7 +826,7 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
             return;
         }
     };
-    if client.write_all(&response).is_err() {
+    if client.write_all(&server_answer(&response)).is_err() {
         return;
     }
     let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
@@ -1110,7 +1127,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    if client.write_all(&response).is_err() {
+    if client.write_all(&server_answer(&response)).is_err() {
         return;
     }
     let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);

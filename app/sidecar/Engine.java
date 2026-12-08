@@ -308,16 +308,13 @@ final class Engine {
         catch (Exception e) {
             Throwable cause = causeOf(e);
             opened = null;
-            // #650 item 4: the proxy stopped or moved between the lookup and
-            // the connect. Ask again once: through its new port, or directly
-            // when it is stopped.
+            // #650 item 4: the proxy stopped, moved or restarted between the
+            // lookup and the connect. Try once more: through its port now (the
+            // same port when it rebound there), or directly when it is stopped.
             if (proxyPort > 0 && refusedByProxy(cause)) {
-                int now = proxyPort();
-                if (now != proxyPort) {
-                    proxyPort = now;
-                    try { opened = connectWebSocket(uri, upgrade, listener, proxyPort); }
-                    catch (Exception again) { cause = causeOf(again); }
-                }
+                proxyPort = proxyPort();
+                try { opened = connectWebSocket(uri, upgrade, listener, proxyPort); }
+                catch (Exception again) { cause = causeOf(again); }
             }
             if (opened == null) return wsCreation(failedStatus(cause, proxyPort), null);
         }

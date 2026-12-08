@@ -91,9 +91,25 @@ impl From<UpstreamError> for String {
     }
 }
 
+/// A failed lookup: `Resolve` when the name has no address, `Connect` when
+/// the lookup itself did not finish (a timeout, or the resolver's "try
+/// again"), since the name may well exist (#650 review). The system
+/// resolver gives only text, so the text decides.
+fn resolve_error(text: String) -> UpstreamError {
+    let lower = text.to_ascii_lowercase();
+    let transient = ["timed out", "temporary failure", "try again", "eai_again"]
+        .iter()
+        .any(|t| lower.contains(t));
+    if transient {
+        UpstreamError::Connect(text)
+    } else {
+        UpstreamError::Resolve(text)
+    }
+}
+
 fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
-    let addrs = webprobe_support::dns::resolve(host, port, DNS_TIMEOUT_MS)
-        .map_err(UpstreamError::Resolve)?;
+    let addrs =
+        webprobe_support::dns::resolve(host, port, DNS_TIMEOUT_MS).map_err(resolve_error)?;
     if addrs.is_empty() {
         return Err(UpstreamError::Resolve(format!(
             "no address for {host}:{port}"
@@ -467,6 +483,26 @@ pub fn absolute_form_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #650 review: only a name with no address is an unknown host; a
+    /// lookup that timed out or asked to try again is a connection failure.
+    #[test]
+    fn a_lookup_that_did_not_finish_is_not_an_unknown_host() {
+        for text in [
+            "dns a.test: timed out after 5000 ms",
+            "dns a.test: failed to lookup address information: Temporary failure in name resolution",
+        ] {
+            assert!(
+                matches!(resolve_error(text.into()), UpstreamError::Connect(_)),
+                "{text}"
+            );
+        }
+        let gone = "dns a.invalid: failed to lookup address information: Name or service not known";
+        assert!(matches!(
+            resolve_error(gone.into()),
+            UpstreamError::Resolve(_)
+        ));
+    }
 
     /// Second review, finding 16: an IPv6 target is bracketed in the
     /// absolute-form URI sent to an HTTP upstream proxy.

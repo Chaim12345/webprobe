@@ -1957,6 +1957,40 @@ mod tests {
         assert_eq!(port(&shared), Value::Null);
     }
 
+    /// #650 review: a real listener publishes the port it bound (port 0
+    /// asks the system for one), and a failed rebind takes it away.
+    #[test]
+    fn ws_proxy_port_follows_a_real_listener() {
+        let shared = crate::net::Shared::in_memory();
+        let port = |shared: &Shared| dispatch(shared, "x", "ws.proxy-port", &json!({})).unwrap();
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        shared.listen.proxy_port.store(0, Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        wait("the proxy starts", &|| {
+            shared.listen.running.load(Ordering::SeqCst)
+        });
+        let bound = port(&shared).as_u64().expect("a bound port") as u16;
+        assert_ne!(bound, 0);
+        std::net::TcpStream::connect(("127.0.0.1", bound)).expect("the proxy listens there");
+        // Rebind on a port that is taken: the bind fails, no port is given.
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken_port = taken.local_addr().unwrap().port();
+        shared.listen.proxy_port.store(taken_port, Ordering::SeqCst);
+        shared.listen.restart.store(true, Ordering::SeqCst);
+        wait("the rebind fails", &|| {
+            !shared.listen.running.load(Ordering::SeqCst)
+                && shared.listen.bound_port.load(Ordering::SeqCst) == 0
+        });
+        assert_eq!(port(&shared), Value::Null);
+        drop(taken);
+    }
+
     #[test]
     fn project_options_export_is_burp_shaped_json_filtered_by_path() {
         let shared = crate::net::Shared::new();
