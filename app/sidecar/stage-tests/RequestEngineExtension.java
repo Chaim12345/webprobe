@@ -704,6 +704,18 @@ public class RequestEngineExtension implements BurpExtension {
         for (RequestResult x : fqRes.results()) fql.add(x.label() + ":" + x.status());
         check(fql.equals(new java.util.TreeSet<>(List.of("FQ0:RESPONDED", "FQ1:RESPONDED"))), "fqj: the follow-up was sent: " + fql);
         check(hits("fq1") == 1, "fqj: fq1 reached the server once");
+        // A handler that waits for its own execution is refused at once
+        // rather than hanging the run (#633 review).
+        RequestExecutionEngine sw = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("selfwait"));
+        sw.queue(req(svc, 0, "sw0"), "SW0");
+        java.util.concurrent.atomic.AtomicReference<String> swSaw = new java.util.concurrent.atomic.AtomicReference<>("not called");
+        RequestExecution swRun = sw.sendAll((burp.api.montoya.http.execution.ResponseHandler) (r, ex) -> {
+            try { ex.lifetime().awaitCompletion(); swSaw.set("returned"); }
+            catch (IllegalStateException e) { swSaw.set("refused"); }
+            return burp.api.montoya.http.execution.Retention.KEEP;
+        });
+        check(until(() -> swRun.lifetime().finished()), "selfwait: the run finishes");
+        check(swSaw.get().equals("refused"), "selfwait: awaitCompletion from its own handler is refused: " + swSaw.get());
 
         // 26. queue() on an execution that is still running adds to it; on a
         //     finished one it is refused (#633).
@@ -745,9 +757,13 @@ public class RequestEngineExtension implements BurpExtension {
         AtomicInteger endless = new AtomicInteger();
         burp.api.montoya.http.execution.RequestSource forever = () -> burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(req(svc, 20, "inf" + endless.getAndIncrement()));
         RequestExecutionEngine fe = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("infj"));
+        long infStart = System.nanoTime();
         RequestExecution frun = fe.sendAll(forever, Duration.ofMillis(400));
         check(until(() -> frun.lifetime().finished()), "infj: an endless source ends at the deadline");
+        long infMs = (System.nanoTime() - infStart) / 1_000_000;
         int pulledAtEnd = endless.get();
+        check(pulledAtEnd > 1, "infj: the source was pulled while the run ran: " + pulledAtEnd);
+        check(infMs >= 350, "infj: the run lasted until its deadline, not less: " + infMs + " ms");
         Thread.sleep(200);
         check(endless.get() == pulledAtEnd, "infj: nothing is pulled after the run ended");
 

@@ -72,6 +72,8 @@ final class Bridge {
      *  for the handler batch the caller itself belongs to - it would wait
      *  on itself forever. As in Burp, that call returns at once there. */
     private static final ThreadLocal<Boolean> IN_HANDLER = ThreadLocal.withInitial(() -> false);
+    /** The run whose response handler this thread is running (#633). */
+    private static final ThreadLocal<Object> IN_RESPONSE = new ThreadLocal<>();
     /** Deadline sweeps, on one daemon thread: a run must end at its
      *  deadline even when every worker of its engine is busy on another
      *  run's send (#713 j review). */
@@ -377,8 +379,13 @@ final class Bridge {
         long throttleNanos;
         /** Extra attempts for a send that got no response; 0 for none. */
         int maxRetries;
-        /** When the next send from this pool may start (nanoTime), under its own lock. */
-        final long[] nextStart = { Long.MIN_VALUE };
+        /** Held by the send whose turn it is, through its wait, so send
+         *  starts follow one another in order and never closer than the
+         *  throttle (#633 review). */
+        final java.util.concurrent.locks.ReentrantLock turn = new java.util.concurrent.locks.ReentrantLock(true);
+        /** When the next send from this pool may start (nanoTime); guarded by turn. */
+        long nextStart;
+        boolean anyStarted;
         PoolSpec copy() {
             PoolSpec n = new PoolSpec();
             n.limit = limit;
@@ -387,22 +394,29 @@ final class Bridge {
             n.maxRetries = maxRetries;
             return n;
         }
-        /** Wait until this pool's throttle lets the next send start. An
-         *  interrupt ends the wait early and is kept for the caller. */
-        void awaitTurn() {
-            if (throttleNanos <= 0) return;
-            long wait;
-            synchronized (nextStart) {
-                long now = System.nanoTime();
-                long at = nextStart[0] == Long.MIN_VALUE || nextStart[0] - now < 0 ? now : nextStart[0];
-                nextStart[0] = at + throttleNanos;
-                wait = at - now;
-            }
-            if (wait <= 0) return;
+        /** Wait until this pool's throttle lets the next send start; true
+         *  when it may start now. The next turn is counted from when this
+         *  wait ends, so a send that was late does not crowd the one after.
+         *  An interrupt gives up the turn (false) and is kept for the caller. */
+        boolean awaitTurn() {
+            if (throttleNanos <= 0) return true;
             try {
-                java.util.concurrent.TimeUnit.NANOSECONDS.sleep(wait);
+                turn.lockInterruptibly();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                return false;
+            }
+            try {
+                long wait = nextStart - System.nanoTime();
+                if (anyStarted && wait > 0) java.util.concurrent.TimeUnit.NANOSECONDS.sleep(wait);
+                nextStart = System.nanoTime() + throttleNanos;
+                anyStarted = true;
+                return true;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } finally {
+                turn.unlock();
             }
         }
     }
@@ -653,30 +667,46 @@ final class Bridge {
         void refill() {
             burp.api.montoya.http.execution.RequestSource src;
             synchronized (this) {
-                if (sourceDone || finished || paused || next < total) return;
+                if (sourceDone || finished || paused || ending() || next < total) return;
                 src = source;
             }
             synchronized (sourceLock) {
+                // Checked again under the source lock: a pause, cancel or
+                // deadline since the first check means no pull (#633 review).
                 synchronized (this) {
-                    if (sourceDone || next < total) return;
+                    if (sourceDone || finished || paused || ending() || next < total) return;
                 }
                 burp.api.montoya.http.execution.SourcedRequest sr;
                 try {
                     sr = src.next();
                 } catch (java.util.NoSuchElementException e) {
+                    // The Iterator convention for "no more": the source has
+                    // ended, as with null. Not an error, so not logged.
                     sr = null;
                 } catch (Throwable t) {
                     Logs.error("request source failed, no more requests are taken from it: " + Logs.trace(t));
                     sr = null;
                 }
-                HttpRequest r = sr == null ? null : sr.request();
+                // Read the request and its label before either is added, so
+                // a failing accessor cannot leave them out of step (#633 review).
+                HttpRequest r = null;
+                String l = "";
+                if (sr != null) {
+                    try {
+                        r = sr.request();
+                        String given = sr.label();
+                        l = given == null ? "" : given;
+                    } catch (Throwable t) {
+                        Logs.error("request source gave an item that could not be read, no more requests are taken from it: " + Logs.trace(t));
+                        r = null;
+                    }
+                }
                 synchronized (this) {
                     if (r == null) {
                         sourceDone = true;
                     } else if (!finished) {
                         reqs.add(r);
-                        String l = sr.label();
-                        labels.add(l == null ? "" : l);
+                        labels.add(l);
                         total++;
                         sweepLocked();
                     }
@@ -855,12 +885,15 @@ final class Bridge {
                 Object result = requestResult(labelAt(s.i()), s.responded()
                         ? burp.api.montoya.http.execution.RequestStatus.RESPONDED
                         : burp.api.montoya.http.execution.RequestStatus.CONNECTION_FAILED, s.rr());
+                IN_RESPONSE.set(this);
                 try {
                     burp.api.montoya.http.execution.Retention r = responseHandler.onResponse(
                             (burp.api.montoya.http.execution.RequestResult) result, (burp.api.montoya.http.execution.RequestExecution) execObj);
                     keep = r != burp.api.montoya.http.execution.Retention.DROP;
                 } catch (Throwable t) {
                     Logs.error("request engine response handler failed: " + Logs.trace(t));
+                } finally {
+                    IN_RESPONSE.remove();
                 }
             }
             finish(s.i(), s.rr(), s.responded(), keep, fire);
@@ -977,6 +1010,10 @@ final class Bridge {
         }
 
         Object await() {
+            // The run finishes only after this handler returns, so waiting
+            // for it here could never end (#633 review).
+            if (IN_RESPONSE.get() == this)
+                throw new IllegalStateException("awaitCompletion was called from this execution's own response handler; the execution finishes only after the handler returns");
             boolean interrupted = false;
             boolean fromHandler = IN_HANDLER.get();
             synchronized (this) {
@@ -1218,10 +1255,19 @@ final class Bridge {
         if (run.dropIfEnded(i, fire)) return null;
         HttpRequest req = run.reqAt(i);
         PoolSpec pool = run.engine.resourcePool;
-        HttpRequestResponse rr;
+        HttpRequestResponse rr = null;
         for (int attempt = 0; ; attempt++) {
             // #633: the pool's throttle spaces send starts, retries included.
-            pool.awaitTurn();
+            boolean myTurn = pool.awaitTurn();
+            // The wait for a turn can outlast a cancel or the deadline:
+            // check again, so nothing goes on the wire after the run ended
+            // (#633 review). A retry that is stopped keeps the last attempt.
+            if (attempt == 0) {
+                if (run.dropIfEnded(i, fire)) return null;
+                if (!myTurn) return new Sent(i, Messages.requestResponse(req, null, Messages.annotations("", HighlightColor.NONE)), false);
+            } else if (!myTurn || run.ending()) {
+                break;
+            }
             // The 120 s wait for the answer starts here, when this
             // send goes on the wire, not when it was queued.
             try {
