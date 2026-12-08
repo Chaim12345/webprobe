@@ -292,8 +292,12 @@ pub struct WsWatch {
 }
 
 impl WsWatch {
+    /// `socket` is the connection's own id, the one `ws.live` lists it
+    /// under: the extension's ProxyWebSocket sends and closes by it, so a
+    /// fresh id here left every send failing as closed (#865).
     pub fn open(
         shared: &Shared,
+        socket: u64,
         host: &str,
         port: u16,
         secure: bool,
@@ -303,7 +307,6 @@ impl WsWatch {
         if exts.is_empty() {
             return None;
         }
-        let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
         let svc = webprobe_support::ext::HttpService::new(host, port, secure);
         let hooks: Vec<_> = exts
             .into_iter()
@@ -720,11 +723,26 @@ pub fn ws_setup(
         },
     );
     WsSetup {
-        watch: WsWatch::open(shared, host, port, secure, req_out),
+        watch: WsWatch::open(shared, socket, host, port, secure, req_out),
         socket,
         deflate: ws_deflate_agreed(response),
         inject: Some(rx),
         ext_inject: Some(ext_rx),
+    }
+}
+
+/// The proxy's own answer to a handshake whose server it could not reach
+/// (#650 item 1). The `X-WebProbe-Error` header says the 502 came from
+/// WebProbe, not from the server, and whether the name did not resolve
+/// (`unknown-host`) or the connection failed (`connect`), so a client such
+/// as the sidecar's createWebSocket can tell the three apart.
+pub(crate) fn upstream_unreachable(
+    e: &webprobe_upstream::upstream::UpstreamError,
+) -> &'static [u8] {
+    if matches!(e, webprobe_upstream::upstream::UpstreamError::Resolve(_)) {
+        b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: unknown-host\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    } else {
+        b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: connect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     }
 }
 
@@ -770,7 +788,7 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
             shared.log(&format!(
                 "WebSocket upstream connect to {host}:{port} failed: {e}"
             ));
-            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+            let _ = client.write_all(upstream_unreachable(&e));
             return;
         }
     };
@@ -1061,7 +1079,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         Ok(stream) => stream,
         Err(e) => {
             shared.log(&format!("TLS WebSocket upstream connection failed: {e}"));
-            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+            let _ = client.write_all(upstream_unreachable(&e));
             return;
         }
     };

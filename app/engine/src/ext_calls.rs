@@ -1221,9 +1221,12 @@ pub fn dispatch(
         // websockets().createWebSocket connects through it, so the socket
         // is listed in WebSockets history and its messages reach the
         // handlers, match and replace and the intercept like any other.
+        // The port the listener is bound to, not the requested one: while
+        // a restart moves it, the new port is not accepting yet (#650 item 3).
         "ws.proxy-port" => {
-            if shared.listen.running.load(Ordering::SeqCst) {
-                Ok(json!(shared.listen.proxy_port.load(Ordering::SeqCst)))
+            let bound = shared.listen.bound_port.load(Ordering::SeqCst);
+            if shared.listen.running.load(Ordering::SeqCst) && bound != 0 {
+                Ok(json!(bound))
             } else {
                 Ok(Value::Null)
             }
@@ -1931,6 +1934,27 @@ mod tests {
             .is_err()
         );
         dispatch(&shared, "x", "ws.close", &json!({"socket": 9})).unwrap();
+    }
+
+    /// #650 item 3: ws.proxy-port names the port the listener is bound to,
+    /// not a requested one that a restart has not bound yet.
+    #[test]
+    fn ws_proxy_port_is_the_bound_port() {
+        let shared = crate::net::Shared::new();
+        let port = |shared: &Shared| dispatch(shared, "x", "ws.proxy-port", &json!({})).unwrap();
+        shared.listen.proxy_port.store(8089, Ordering::SeqCst);
+        shared.listen.running.store(true, Ordering::SeqCst);
+        assert_eq!(port(&shared), Value::Null, "nothing bound yet");
+        shared.listen.bound_port.store(8089, Ordering::SeqCst);
+        assert_eq!(port(&shared), json!(8089));
+        shared.listen.proxy_port.store(9090, Ordering::SeqCst);
+        assert_eq!(
+            port(&shared),
+            json!(8089),
+            "the requested port is not bound yet"
+        );
+        shared.listen.running.store(false, Ordering::SeqCst);
+        assert_eq!(port(&shared), Value::Null);
     }
 
     #[test]

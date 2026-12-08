@@ -64,7 +64,13 @@ pub fn choose(rules: &[UpstreamRule], default: &UpstreamConfig, host: &str) -> U
 /// it, could not be made. The text is what the UI and the event log show.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UpstreamError {
-    /// No address, or every TCP connect attempt failed.
+    /// The destination's name did not resolve, or resolved to no address
+    /// (#650: told apart from a refused connection). Only a direct
+    /// connection reports it; an upstream proxy's name that does not
+    /// resolve is a `Connect`.
+    #[error("{0}")]
+    Resolve(String),
+    /// Every TCP connect attempt failed.
     #[error("{0}")]
     Connect(String),
     /// The upstream proxy settings cannot be used (empty host, bad port).
@@ -87,9 +93,9 @@ impl From<UpstreamError> for String {
 
 fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
     let addrs = webprobe_support::dns::resolve(host, port, DNS_TIMEOUT_MS)
-        .map_err(UpstreamError::Connect)?;
+        .map_err(UpstreamError::Resolve)?;
     if addrs.is_empty() {
-        return Err(UpstreamError::Connect(format!(
+        return Err(UpstreamError::Resolve(format!(
             "no address for {host}:{port}"
         )));
     }
@@ -266,7 +272,12 @@ pub fn connect_target(
             if config.host.trim().is_empty() {
                 return Err(UpstreamError::Config("upstream proxy host is empty".into()));
             }
-            let stream = connect_socket(config.host.trim(), proxy_port)?;
+            // The destination is resolved by the upstream proxy, so a name
+            // that does not resolve here is the proxy's own: not reaching it.
+            let stream = connect_socket(config.host.trim(), proxy_port).map_err(|e| match e {
+                UpstreamError::Resolve(text) => UpstreamError::Connect(text),
+                other => other,
+            })?;
             if config.kind == UpstreamKind::Socks5 {
                 socks_negotiate(stream, config, host, port)
             } else {

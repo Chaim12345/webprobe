@@ -59,24 +59,59 @@ impl Default for WsState {
 /// How many closed connections keep their TLS flag and port.
 const CLOSED_KEPT: usize = 4096;
 
-/// The TLS flag and port of closed connections, in the order they closed.
+/// How many bytes of closed connections' upgrade requests are kept in all.
+/// Over it, the upgrade requests of the connections that closed longest ago
+/// go first; their TLS flag and port stay.
+const CLOSED_UPGRADE_BYTES: usize = 8 << 20;
+
+/// The TLS flag, port and upgrade request of closed connections, in the
+/// order they closed.
 #[derive(Default)]
 pub struct ClosedServices {
     by_socket: HashMap<u64, (bool, u16)>,
+    /// #650 item 6: the upgrade request as sent upstream, so a history row
+    /// whose handshake row was evicted still names it in a menu.
+    upgrades: HashMap<u64, Vec<u8>>,
+    upgrade_bytes: usize,
     order: std::collections::VecDeque<u64>,
 }
 
 impl ClosedServices {
     fn insert(&mut self, socket: u64, tls: bool, port: u16) {
+        self.insert_with_upgrade(socket, tls, port, None);
+    }
+
+    fn insert_with_upgrade(&mut self, socket: u64, tls: bool, port: u16, upgrade: Option<Vec<u8>>) {
         if self.by_socket.insert(socket, (tls, port)).is_none() {
             self.order.push_back(socket);
+        }
+        if let Some(upgrade) = upgrade.filter(|u| !u.is_empty() && u.len() <= CLOSED_UPGRADE_BYTES)
+        {
+            self.upgrade_bytes += upgrade.len();
+            if let Some(old) = self.upgrades.insert(socket, upgrade) {
+                self.upgrade_bytes -= old.len();
+            }
         }
         while self.by_socket.len() > CLOSED_KEPT {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
             self.by_socket.remove(&oldest);
+            if let Some(old) = self.upgrades.remove(&oldest) {
+                self.upgrade_bytes -= old.len();
+            }
         }
+        let mut i = 0;
+        while self.upgrade_bytes > CLOSED_UPGRADE_BYTES && i < self.order.len() {
+            if let Some(old) = self.upgrades.remove(&self.order[i]) {
+                self.upgrade_bytes -= old.len();
+            }
+            i += 1;
+        }
+    }
+
+    fn upgrade(&self, socket: u64) -> Option<Vec<u8>> {
+        self.upgrades.get(&socket).cloned()
     }
 
     fn get(&self, socket: u64) -> Option<(bool, u16)> {
@@ -93,6 +128,8 @@ impl ClosedServices {
 
     fn clear(&mut self) {
         self.by_socket.clear();
+        self.upgrades.clear();
+        self.upgrade_bytes = 0;
         self.order.clear();
     }
 }
@@ -104,9 +141,23 @@ impl WsState {
     /// place or the other and never falls back to a guess.
     pub fn connection_ended(&self, socket: u64) {
         if let Some(l) = self.live.lock().get(&socket) {
-            self.closed.lock().insert(socket, l.tls, l.port);
+            self.closed.lock().insert_with_upgrade(
+                socket,
+                l.tls,
+                l.port,
+                Some(l.handshake.clone()),
+            );
         }
         self.live.lock().remove(&socket);
+    }
+
+    /// The upgrade request of a connection as sent upstream, live or closed
+    /// (#650 item 6), for a history row whose handshake row is gone.
+    pub fn upgrade_of(&self, socket: u64) -> Option<Vec<u8>> {
+        if let Some(l) = self.live.lock().get(&socket) {
+            return (!l.handshake.is_empty()).then(|| l.handshake.clone());
+        }
+        self.closed.lock().upgrade(socket)
     }
 
     /// Record a closed connection's service directly (what `connection_ended`
@@ -169,6 +220,58 @@ impl WsState {
 #[cfg(test)]
 mod closed_tests {
     use super::*;
+
+    /// #650 item 6: a closed connection keeps its upgrade request within a
+    /// byte budget; over it, the oldest go first and the TLS flag and port
+    /// stay.
+    #[test]
+    fn a_closed_connection_keeps_its_upgrade_request_within_a_byte_budget() {
+        let ws = WsState::default();
+        let mut closed = ws.closed.lock();
+        closed.insert_with_upgrade(1, false, 80, Some(b"GET /a HTTP/1.1\r\n\r\n".to_vec()));
+        assert_eq!(
+            closed.upgrade(1).as_deref(),
+            Some(&b"GET /a HTTP/1.1\r\n\r\n"[..])
+        );
+        let big = vec![b'x'; CLOSED_UPGRADE_BYTES / 2 + 1];
+        closed.insert_with_upgrade(2, true, 443, Some(big.clone()));
+        closed.insert_with_upgrade(3, false, 8080, Some(big));
+        assert!(closed.upgrade_bytes <= CLOSED_UPGRADE_BYTES);
+        assert_eq!(closed.upgrade(1), None, "the oldest upgrade goes first");
+        assert_eq!(closed.upgrade(2), None);
+        assert!(closed.upgrade(3).is_some());
+        assert_eq!(closed.get(1), Some((false, 80)), "TLS flag and port stay");
+        assert_eq!(closed.get(2), Some((true, 443)));
+        closed.clear();
+        assert_eq!(closed.upgrade_bytes, 0);
+    }
+
+    /// #650 item 6: the upgrade request is found while the connection is
+    /// live and after it closed.
+    #[test]
+    fn upgrade_of_answers_for_a_live_and_then_a_closed_connection() {
+        let ws = WsState::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (ext_tx, _ext_rx) = std::sync::mpsc::channel();
+        let upgrade = b"GET /chat HTTP/1.1\r\nHost: h.test:8080\r\n\r\n".to_vec();
+        ws.live.lock().insert(
+            5,
+            LiveWs {
+                host: "h.test".into(),
+                port: 8080,
+                tls: false,
+                handshake: upgrade.clone(),
+                inject: tx,
+                ext_inject: ext_tx,
+            },
+        );
+        assert_eq!(ws.upgrade_of(5), Some(upgrade.clone()));
+        ws.connection_ended(5);
+        assert!(ws.live.lock().is_empty());
+        assert_eq!(ws.upgrade_of(5), Some(upgrade));
+        assert_eq!(ws.service_of(5), Some((false, 8080)));
+        assert_eq!(ws.upgrade_of(6), None);
+    }
 
     #[test]
     fn a_closed_connection_keeps_its_tls_flag_and_port_within_a_bound() {

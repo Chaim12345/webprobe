@@ -3329,6 +3329,118 @@ mod tests {
         handler_websocket_stays_off_the_proxy("HandlerThreadWebSocketExtension");
     }
 
+    /// #865: frames an extension sends on a proxied WebSocket
+    /// (ProxyWebSocket.sendTextMessage) pass the Proxy WebSocket handlers:
+    /// the extension's handler drops one and rewrites another, and the
+    /// server gets only what the handler let through, in order.
+    #[test]
+    fn montoya_proxy_websocket_send_passes_the_handlers() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        let Some(dir) = stage_extension("ProxySendVerdictExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        shared.listen.proxy_port.store(0, Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !shared.listen.running.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "proxy did not start within 20 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("proxy send extension loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+            })
+        });
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server_port = server.local_addr().unwrap().port();
+        // The server: the handshake, then the text frames it gets until "done".
+        let upstream = std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(30)))
+                .unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if s.read(&mut byte).unwrap_or(0) == 0 {
+                    return Vec::new();
+                }
+                head.push(byte[0]);
+            }
+            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n")
+                .unwrap();
+            let mut seen = Vec::new();
+            loop {
+                let mut h = [0u8; 2];
+                if s.read_exact(&mut h).is_err() {
+                    break;
+                }
+                let masked = h[1] & 0x80 != 0;
+                let mut mask = [0u8; 4];
+                if masked && s.read_exact(&mut mask).is_err() {
+                    break;
+                }
+                let mut data = vec![0u8; usize::from(h[1] & 0x7f)];
+                if s.read_exact(&mut data).is_err() {
+                    break;
+                }
+                if masked {
+                    for (i, x) in data.iter_mut().enumerate() {
+                        *x ^= mask[i % 4];
+                    }
+                }
+                if h[0] & 0x0f == 1 {
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    let done = text == "done";
+                    seen.push(text);
+                    if done {
+                        break;
+                    }
+                }
+            }
+            seen
+        });
+        let proxy_port = shared.listen.bound_port.load(Ordering::SeqCst);
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+        write!(
+            client,
+            "GET http://127.0.0.1:{server_port}/verdict HTTP/1.1\r\nHost: 127.0.0.1:{server_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        .unwrap();
+        let seen = upstream.join().unwrap();
+        drop(client);
+        sc.unload();
+        let log = sc.errors();
+        assert_eq!(
+            seen,
+            vec!["rewritten".to_string(), "done".to_string()],
+            "the server got what the handler did not drop, rewritten: {log:?}"
+        );
+        assert!(
+            log.iter().any(|l| l.contains("proxy send verdict sent")),
+            "{log:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn handler_websocket_stays_off_the_proxy(extension: &str) {
         let Some(dir) = stage_extension(extension) else {
             assert!(
@@ -5172,6 +5284,10 @@ mod tests {
         // Proxy WebSocket handlers edit and drop messages; close is heard.
         let watch = crate::net::WsWatch::open(
             &shared,
+            shared
+                .ws
+                .next_socket
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             "ws.test",
             80,
             false,
