@@ -4037,6 +4037,99 @@ mod tests {
         sc.unload();
     }
 
+    /// #994 review: a provider registered twice, or as both an HTTP and a
+    /// WebSocket editor, keeps each kind's editor and tab until its last
+    /// registration of that kind is withdrawn.
+    #[test]
+    fn a_provider_keeps_its_editor_until_its_last_registration_of_that_kind_goes() {
+        let Some(dir) = stage_extension("EditorSharedProviderExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let opts = SidecarOptions {
+            headless: true,
+            startup: false,
+            data: None,
+            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-shared")),
+        };
+        let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
+        let u = eventually(|| {
+            sc.ui()
+                .filter(|u| (u.request_editors, u.response_editors, u.ws_editors) == (2, 0, 1))
+        });
+        assert_eq!(u.made_editors, 0);
+        let http = MenuMessage {
+            request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
+            response: None,
+            service: HttpService::new("qa.test", 80, false),
+        };
+        assert!(!sc.open_in_editors(&http, "Repeater").is_empty());
+        let ws = MenuMessage {
+            request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
+            response: Some(b"hello".to_vec()),
+            service: HttpService::new("qa.test", 80, false),
+        };
+        assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
+        let u = eventually(|| sc.ui().filter(|u| u.made_editors == 2));
+        assert!(
+            u.tabs.iter().any(|t| t == "Editor: Shared http"),
+            "{:?}",
+            u.tabs
+        );
+        assert!(
+            u.tabs.iter().any(|t| t == "Editor: Shared ws"),
+            "{:?}",
+            u.tabs
+        );
+        let ctx = MenuContext {
+            tool: "Repeater".into(),
+            invocation: "MESSAGE_EDITOR_REQUEST".into(),
+            messages: vec![http.clone()],
+            editor: None,
+        };
+        let click = |label: &str| {
+            let items = sc.menu_items(&ctx);
+            let item = items
+                .iter()
+                .find(|i| i.label == label)
+                .unwrap_or_else(|| panic!("no {label} item"));
+            assert!(sc.invoke_menu_item(&item.id).ok);
+        };
+        // The WebSocket registration goes: only the WebSocket editor is dropped.
+        click("Drop ws");
+        let u = eventually(|| sc.ui().filter(|u| u.ws_editors == 0));
+        assert_eq!((u.request_editors, u.made_editors), (2, 1), "{u:?}");
+        assert!(
+            u.tabs.iter().any(|t| t == "Editor: Shared http"),
+            "{:?}",
+            u.tabs
+        );
+        assert!(
+            !u.tabs.iter().any(|t| t == "Editor: Shared ws"),
+            "{:?}",
+            u.tabs
+        );
+        // One of two request registrations goes: the editor stays.
+        click("Drop one request");
+        let u = eventually(|| sc.ui().filter(|u| u.request_editors == 1));
+        assert_eq!(u.made_editors, 1, "{u:?}");
+        assert!(
+            u.tabs.iter().any(|t| t == "Editor: Shared http"),
+            "{:?}",
+            u.tabs
+        );
+        // The last one goes: the editor and its tab go with it.
+        click("Drop last request");
+        let u = eventually(|| sc.ui().filter(|u| u.request_editors == 0));
+        assert_eq!(u.made_editors, 0, "{u:?}");
+        assert!(
+            u.tabs.iter().all(|t| !t.starts_with("Editor: Shared")),
+            "{:?}",
+            u.tabs
+        );
+        sc.unload();
+    }
+
     #[test]
     fn stage3_ui_headless_menus_editors_and_utilities() {
         let prefs = std::env::temp_dir().join(format!(
