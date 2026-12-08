@@ -63,6 +63,8 @@ final class Factory {
             case "requestEngineOptions": return Bridge.requestEngineOptions();
             case "resourcePool": return Bridge.resourcePool();
             case "defaultResourcePool": return Bridge.defaultResourcePool();
+            case "existingResourcePool": return Bridge.existingResourcePool(a[0]);
+            case "sourcedRequest": return Bridge.sourcedRequest((HttpRequest) a[0], a.length > 1 ? a[1] : null);
             case "httpRequest":
                 if (a.length == 0) return Messages.request(new byte[0], new Messages.Svc("", 80, false), null, HttpRequest.class);
                 if (a.length == 1) return Messages.request(raw(a[0]), new Messages.Svc("", 80, false), null, HttpRequest.class);
