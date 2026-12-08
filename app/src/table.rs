@@ -403,7 +403,7 @@ where
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(DIVIDER, row_height), egui::Sense::hover());
                 let drag = ui.interact(
-                    rect.expand2(egui::vec2(2.0, 0.0)),
+                    resize_rect(rect),
                     ui.scope_id().with(("resize", i)),
                     egui::Sense::drag(),
                 );
@@ -573,6 +573,14 @@ where
 fn row_hover_bg() -> egui::Color32 {
     let c = theme::selection_bg().gamma_multiply(0.72);
     egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 150)
+}
+
+/// The area that starts a column resize: the divider itself. It used to be
+/// 2 px wider on each side, which took the last 2 px of the header cell
+/// before it and the first 2 px of the next one: a click there resized
+/// (or did nothing) instead of sorting (#517 review note).
+pub fn resize_rect(divider: egui::Rect) -> egui::Rect {
+    divider
 }
 
 /// Width of the draggable divider after each header cell; body rows leave the
@@ -746,6 +754,19 @@ impl MultiSelect {
 
 #[cfg(test)]
 mod tests {
+    /// #517: the resize area stays inside the divider, so a header click
+    /// next to it still sorts.
+    #[test]
+    fn the_resize_area_is_the_divider_only() {
+        let divider = egui::Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(DIVIDER, 19.0));
+        let area = resize_rect(divider);
+        assert_eq!(area, divider);
+        // The two pixels either side belong to the header cells.
+        assert!(!area.contains(egui::pos2(99.0, 5.0)));
+        assert!(!area.contains(egui::pos2(100.0 + DIVIDER + 1.0, 5.0)));
+        assert!(area.contains(egui::pos2(101.0, 5.0)));
+    }
+
     use super::*;
 
     /// #385: the sorted column's header carries its direction for assistive
