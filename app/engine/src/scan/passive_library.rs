@@ -1033,11 +1033,14 @@ mod misstated_path_tests {
         .into_bytes();
         resp.extend_from_slice(png);
         let browsers = |path: &str| misstated_type(&resp, path).map(|m| m.browsers);
-        assert_ne!(
-            browsers("/a.html"),
-            browsers("/a"),
-            "the ending matters here"
+        // Each path has its own known set, so a swap of the two cannot pass.
+        let (plain, html) = (
+            sniffing_browsers("plain", false, false, false),
+            sniffing_browsers("plain", false, false, true),
         );
+        assert_ne!(plain, html, "the ending matters here");
+        assert_eq!(browsers("/a"), Some(plain));
+        assert_eq!(browsers("/a.html"), Some(html));
         assert_eq!(browsers("/a.HTML?x=1"), browsers("/a.html"));
         assert_eq!(browsers("/a?x=1.html"), browsers("/a"));
     }
