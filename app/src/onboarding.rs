@@ -232,16 +232,88 @@ fn export_ca(app: &App) {
     }
 }
 
-/// Route one real request through our own listener, so the user can see history,
-/// a status line and (with an HTTPS URL) a decrypted exchange. Runs off-thread:
+/// Route one real request through our own listener, so the user can see a
+/// history row and a status line. The request goes to a one-shot sample page
+/// this process serves on 127.0.0.1, so nothing leaves the machine (#1039:
+/// keep the action, but no traffic to a third-party host). Runs off-thread:
 /// the listener answers from its own accept loop.
 pub fn sample_traffic(shared: &std::sync::Arc<net::Shared>) {
-    sample_traffic_to(shared, "example.com");
+    let shared = shared.clone();
+    webprobe_core::util::spawn_contained("onboarding", move || {
+        let page = match SamplePage::start() {
+            Ok(page) => page,
+            Err(e) => {
+                feedback::toast(
+                    feedback::Level::Error,
+                    format!("Sample traffic failed: could not open the local sample page: {e}"),
+                );
+                return;
+            }
+        };
+        send_sample(&shared, &page.host());
+        page.finish();
+    });
+}
+
+/// The sample page's body: a short HTML page that names itself.
+pub const SAMPLE_PAGE: &str = "<!doctype html><title>WebProbe sample page</title><h1>WebProbe sample page</h1><p>This page is served on 127.0.0.1 by WebProbe itself, for the Discover tab's \"Send sample traffic\" button. It went through the proxy listener, so it is now in Proxy history.</p>";
+
+/// A one-request HTTP server on 127.0.0.1 that answers [`SAMPLE_PAGE`].
+struct SamplePage {
+    addr: std::net::SocketAddr,
+    served: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SamplePage {
+    fn start() -> std::io::Result<Self> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let served = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = served.clone();
+        webprobe_core::util::spawn_contained("onboarding sample page", move || {
+            use std::io::{Read, Write};
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SAMPLE_PAGE}",
+                SAMPLE_PAGE.len()
+            );
+        });
+        Ok(SamplePage { addr, served })
+    }
+
+    /// "127.0.0.1:port", for the request line and Host header.
+    fn host(&self) -> String {
+        format!("127.0.0.1:{}", self.addr.port())
+    }
+
+    /// If the proxy never reached the page (the listener is off), connect
+    /// once so its thread's accept returns and the thread ends.
+    fn finish(self) {
+        if !self.served.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = std::net::TcpStream::connect_timeout(&self.addr, std::time::Duration::from_secs(1));
+        }
+    }
 }
 
 /// The sample request, sent through the listener to `host` (tests use a local
 /// upstream so they never depend on, or send traffic to, the internet).
+#[cfg(test)]
 pub fn sample_traffic_to(shared: &std::sync::Arc<net::Shared>, host: &str) {
+    let shared = shared.clone();
+    let host = host.to_string();
+    webprobe_core::util::spawn_contained("onboarding", move || send_sample(&shared, &host));
+}
+
+/// One sample request through the listener to `host`, reported in the
+/// event log and a toast. Blocks until the proxy answers.
+fn send_sample(shared: &std::sync::Arc<net::Shared>, host: &str) {
     let port = shared
         .listen
         .proxy_port
@@ -249,8 +321,7 @@ pub fn sample_traffic_to(shared: &std::sync::Arc<net::Shared>, host: &str) {
     let request = format!(
         "GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\nUser-Agent: WebProbe/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
     );
-    let shared = shared.clone();
-    webprobe_core::util::spawn_contained("onboarding", move || {
+    {
         let out = crate::send_internal_probe(port, request.as_bytes());
         if out.is_empty() {
             shared.log(&format!(
@@ -273,7 +344,7 @@ pub fn sample_traffic_to(shared: &std::sync::Arc<net::Shared>, host: &str) {
             feedback::Level::Success,
             format!("Sample traffic: {status}"),
         );
-    });
+    }
 }
 
 #[cfg(test)]
@@ -334,6 +405,49 @@ mod tests {
         // be the listener's, not a hard-coded 8080.
         assert!(setup_page(9090).contains("127.0.0.1:9090"));
     }
+    /// #1039: the button's own sample goes to the loopback sample page, not
+    /// to a host on the internet, and still lands in Proxy history.
+    #[test]
+    fn sample_traffic_stays_on_this_machine() {
+        use std::sync::atomic::Ordering;
+
+        let shared = net::Shared::in_memory();
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        shared.listen.proxy_port.store(port, Ordering::SeqCst);
+        net::start_proxy(shared.clone());
+        for _ in 0..100 {
+            if shared.listen.running.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(shared.listen.running.load(Ordering::SeqCst), "listener never started");
+        sample_traffic(&shared);
+        for _ in 0..100 {
+            if !shared.history.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let history = shared.history.snapshot();
+        assert_eq!(history.len(), 1, "one sample row");
+        assert_eq!(history[0].host, "127.0.0.1", "the sample stays on loopback");
+        assert_eq!(history[0].status, "200");
+    }
+
+    /// With the listener off, the sample page's thread still ends.
+    #[test]
+    fn the_sample_page_ends_when_nothing_reaches_it() {
+        let page = SamplePage::start().unwrap();
+        let addr = page.addr;
+        page.finish();
+        // The one accept was used up by finish(): nothing listens any more.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500)).is_err());
+    }
+
     #[test]
     fn sample_traffic_populates_history_through_the_listener() {
         use std::sync::atomic::Ordering;
