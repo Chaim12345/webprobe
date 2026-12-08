@@ -47,18 +47,30 @@ Real Backslash Powered Scanner 1.30, JDK 21, harness driving the bridge, planted
 | /xform (500 SQL error on an unescaped apostrophe) | issue "String - apostrophe" reported, 59 requests sent |
 | passive scan | 0 issues (check reached) |
 
-Jar-dependent test run (WEBPROBE_REQUIRE_JAVA=1, legacy interfaces from the user-supplied jar, not committed), after review fixes:
+Review fixes, each shown red first with its fix removed (lane-run, test `legacy_scan_check_runs_in_real_passive_and_active_scans`):
+
+| Fix removed | Result |
+| --- | --- |
+| per-point catch (one point throws) | test does not finish: the later point never reports (hangs, killed at 55 s) |
+| consolidation | FAILED: 4 "Legacy dup" issues, expected 1 |
+| False positive severity | FAILED: false positive kept as info |
+| duplicate registration guard | FAILED: two adapters registered for one check |
+| diff-based payload offsets | FAILED: `dupright=false enc=no-offsets` |
+
+Jar-dependent test run with all fixes (WEBPROBE_REQUIRE_JAVA=1, legacy interfaces from the user-supplied jar, not committed):
 
 ```
-test ext_host::tests::legacy_dual_entry_runs_callbacks_then_initialize ... ok
 test ext_host::tests::legacy_entry_failure_does_not_stop_initialize ... ok
+test ext_host::tests::legacy_dual_entry_runs_callbacks_then_initialize ... ok
 test ext_host::tests::stage7_failing_legacy_entry_does_not_stop_initialize_with_a_stand_in ... ok
 test ext_host::tests::stage7_legacy_entry_runs_before_initialize_with_a_stand_in ... ok
 test intruder_run::tests::missing_response_never_retries_even_with_legacy_retry_settings ... ok
 test project::tests::load_accepts_legacy_bare_json ... ok
 test ext_host::tests::legacy_scan_check_runs_in_real_passive_and_active_scans ... ok
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 903 filtered out; finished in 9.31s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 935 filtered out; finished in 7.16s
 ```
 
+Backslash control run repeated on the final tree: /reflect 14 requests, /xform 59 requests with the apostrophe issue.
+
 These tests are jar-dependent: CI does not run them and they are not in EXPECTED_TESTS.
-Not applied: the legacy consolidateDuplicateIssues answer (engine never calls consolidateIssues).
+Consolidation: the legacy consolidateDuplicateIssues answer is applied inside the adapter against issues that check already reported (keep existing drops the new one). The engine itself does not call consolidateIssues (#849); an issue already reported is never retracted.

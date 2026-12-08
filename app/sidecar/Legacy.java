@@ -331,8 +331,10 @@ final class Legacy {
 
     /** A legacy IScannerCheck as a Montoya ScanCheck inside WebProbe's scans.
      *  Passive and active (per insertion point) run; duplicate consolidation
-     *  maps the old -1/0/1 answer onto Montoya's, but WebProbe's engine does not
-     *  call consolidateIssues, so that answer is NOT applied today (#849).
+     *  maps the old -1/0/1 answer onto Montoya's and applies it here against the
+     *  issues this check already reported (WebProbe's engine does not call
+     *  consolidateIssues itself; #849). A later duplicate answered "keep
+     *  existing" is dropped; an issue already reported is never retracted.
      *  A failure inside one check call is caught and logged
      *  here (never silent), and that call returns no issues. */
     private static void registerScanner(Object legacy) {
@@ -346,12 +348,34 @@ final class Legacy {
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("burp.IScannerCheck does not have the expected methods", e);
         }
+        // Issues this check has reported, so a later duplicate can be
+        // consolidated against them as Burp does (bounded).
+        final List<AuditIssue> reported = new ArrayList<>();
         ScanCheck check = new ScanCheck() {
+            /** Applies the legacy consolidateDuplicateIssues answer: KEEP_EXISTING
+             *  drops the new issue; KEEP_NEW and KEEP_BOTH report it (an issue
+             *  already handed to WebProbe cannot be taken back). */
+            private AuditResult consolidated(AuditResult r) {
+                List<AuditIssue> out = new ArrayList<>();
+                synchronized (reported) {
+                    for (AuditIssue added : r.auditIssues()) {
+                        boolean drop = false;
+                        for (AuditIssue existing : reported) {
+                            if (consolidateIssues(existing, added) == ConsolidationAction.KEEP_EXISTING) { drop = true; break; }
+                        }
+                        if (drop) continue;
+                        out.add(added);
+                        if (reported.size() < 10000) reported.add(added);
+                    }
+                }
+                return AuditResult.auditResult(out);
+            }
+
             @Override
             public AuditResult activeAudit(HttpRequestResponse base, AuditInsertionPoint point) {
                 // One point's failure must not skip the remaining points.
                 try {
-                    return issuesOf(invokeLegacy(active, legacy, legacyMessage(base), insertionPoint(point)));
+                    return consolidated(issuesOf(invokeLegacy(active, legacy, legacyMessage(base), insertionPoint(point))));
                 } catch (Throwable t) {
                     Logs.error("[bridge] legacy scan check failed on insertion point " + point.name() + ": " + t);
                     return issuesOf(null);
@@ -361,7 +385,7 @@ final class Legacy {
             @Override
             public AuditResult passiveAudit(HttpRequestResponse base) {
                 try {
-                    return issuesOf(invokeLegacy(passive, legacy, legacyMessage(base)));
+                    return consolidated(issuesOf(invokeLegacy(passive, legacy, legacyMessage(base))));
                 } catch (Throwable t) {
                     Logs.error("[bridge] legacy passive scan check failed: " + t);
                     return issuesOf(null);

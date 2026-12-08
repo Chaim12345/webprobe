@@ -2179,9 +2179,9 @@ mod tests {
             method: "GET".into(),
             host: "127.0.0.1".into(),
             port,
-            path: "/s?q=abc".into(),
+            path: "/s?q=abc&r=def".into(),
             status: "200".into(),
-            req_raw: format!("GET /s?q=abc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            req_raw: format!("GET /s?q=abc&r=def HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
                 .into_bytes()
                 .into(),
             ..Default::default()
@@ -2192,12 +2192,22 @@ mod tests {
                 .issues
                 .lock()
                 .iter()
-                .find(|i| i.name == "Legacy active q")
+                .find(|i| i.name == "Legacy active r")
                 .cloned()
         });
         assert!(
-            issue.detail.contains("base=abc found=lgcy7"),
+            issue.detail.contains("base=def found=lgcy7"),
             "payload offsets point at the payload in the built request: {}",
+            issue.detail
+        );
+        assert!(
+            issue.detail.contains("dupright=true"),
+            "offsets are of the point's own span, not the first equal text: {}",
+            issue.detail
+        );
+        assert!(
+            !issue.detail.contains("enc=no-offsets") && issue.detail.contains("enc="),
+            "an encoded payload still gets its span: {}",
             issue.detail
         );
         assert_eq!(issue.sev, "medium");
@@ -2226,7 +2236,42 @@ mod tests {
             "no Legacy passive issue among {} issues",
             passive.len()
         );
+        // Review findings. The check throws on point q; point r still ran.
+        let active = shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.name.starts_with("Legacy active "))
+            .count();
+        assert!(active >= 1, "later points ran after one failed");
+        // consolidateDuplicateIssues says -1 for same-named issues: one is kept.
+        assert_eq!(
+            shared
+                .issues
+                .lock()
+                .iter()
+                .filter(|i| i.name == "Legacy dup")
+                .count(),
+            1,
+            "the legacy consolidation answer is applied"
+        );
+        // "False positive" is not "Information".
+        assert!(
+            passive
+                .iter()
+                .any(|i| i.name == "Legacy fp" && i.false_positive),
+            "false positive severity is kept apart from info"
+        );
         let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l.contains("legacy scan check failed on insertion point")),
+            "the failure is logged: {log:#?}"
+        );
+        let log: Vec<_> = log
+            .into_iter()
+            .filter(|l| !l.contains("legacy scan check failed on insertion point"))
+            .collect();
         assert!(
             !log.iter()
                 .any(|l| l.contains("not supported") || l.contains("failed")),
