@@ -1095,9 +1095,14 @@ final class Engine {
                 .as(AuditInsertionPoint.class);
     }
 
+    /** All or nothing: an issue that cannot be serialized leaves the reply
+     *  as it was, so a legacy check's issues are either all in the reply
+     *  (and remembered) or none are (#1100 review). */
     private static void collect(AuditResult r, List<String> out) {
         if (r == null || r.auditIssues() == null) return;
-        for (AuditIssue i : r.auditIssues()) out.add(issueJson(i));
+        List<String> json = new ArrayList<>();
+        for (AuditIssue i : r.auditIssues()) json.add(issueJson(i));
+        out.addAll(json);
     }
 
     /** WebProbe's active scan reached the extension checks for one request. */

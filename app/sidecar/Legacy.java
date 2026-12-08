@@ -603,33 +603,44 @@ final class Legacy {
              *  WebProbe leaves nothing behind that could drop a later copy. */
             private AuditResult consolidated(Object legacyIssues) {
                 List<AuditIssue> out = new ArrayList<>();
-                List<Object[]> accepted = new ArrayList<>(); // {path, legacy issue, replaced or null}
-                if (legacyIssues instanceof Iterable<?> it) {
-                    for (Object li : it) {
-                        if (li == null) continue;
-                        String path = urlPath(legacyUrl(li));
-                        List<Object> same = new ArrayList<>(memory.at(path));
-                        for (Object[] a : accepted) if (a[0].equals(path)) same.add(a[1]);
-                        boolean drop = false;
-                        Object replaced = null;
-                        for (Object existing : same) {
-                            int v;
-                            try {
-                                Object r = invokeLegacy(consolidate, legacy, existing, li);
-                                v = r instanceof Number n ? n.intValue() : 0;
-                            } catch (Throwable t) {
-                                Logs.error("[bridge] legacy consolidateDuplicateIssues failed; both issues are kept: " + t);
-                                v = 0;
+                Memory.Batch batch = memory.batch();
+                // One lock for comparing and reserving, so overlapping scans
+                // see each other's accepted issues before either is
+                // delivered (#1100 review).
+                synchronized (memory) {
+                    try {
+                        if (legacyIssues instanceof Iterable<?> it) {
+                            for (Object li : it) {
+                                if (li == null) continue;
+                                String path = urlPath(legacyUrl(li));
+                                boolean drop = false;
+                                List<Object> replaced = new ArrayList<>();
+                                // Every existing issue is asked: a later
+                                // KEEP_EXISTING still drops an issue an
+                                // earlier one answered KEEP_NEW for.
+                                for (Object existing : memory.compareSet(path)) {
+                                    int v;
+                                    try {
+                                        Object r = invokeLegacy(consolidate, legacy, existing, li);
+                                        v = r instanceof Number n ? n.intValue() : 0;
+                                    } catch (Throwable t) {
+                                        Logs.error("[bridge] legacy consolidateDuplicateIssues failed; both issues are kept: " + t);
+                                        v = 0;
+                                    }
+                                    if (v < 0) { drop = true; break; }
+                                    if (v > 0) replaced.add(existing);
+                                }
+                                if (drop) continue;
+                                out.add(auditIssue(li));
+                                batch.reserve(path, li, replaced);
                             }
-                            if (v < 0) { drop = true; break; }
-                            if (v > 0) { replaced = existing; break; }
                         }
-                        if (drop) continue;
-                        out.add(auditIssue(li));
-                        accepted.add(new Object[] { path, li, replaced });
+                    } catch (RuntimeException | Error e) {
+                        batch.cancel();
+                        throw e;
                     }
                 }
-                UNDELIVERED.set(() -> memory.remember(accepted));
+                UNDELIVERED.set(batch);
                 return AuditResult.auditResult(out);
             }
 
@@ -667,57 +678,127 @@ final class Legacy {
     }
 
     /** A legacy check's reported issues by URL path, for duplicate
-     *  consolidation (#962). Bounded at MEMORY_CAP issues: past it the
-     *  paths used least recently are forgotten first, so the issues still
-     *  compared are the ones the scan is working near, not only the first
-     *  ones it found. */
+     *  consolidation (#962). Accepted issues are reserved while their call
+     *  is compared (other calls compare against them too) and become
+     *  remembered once WebProbe has them (Batch.commit) or are released if
+     *  it never does (Batch.cancel). Issues are matched by identity, never
+     *  equals. Bounded at MEMORY_CAP remembered issues: past it the paths
+     *  that took an issue least recently are forgotten first, so the issues
+     *  still compared are the ones the scan is working near. Callers hold
+     *  the Memory's lock for compareSet and Batch.reserve. */
     static final class Memory {
         static final int MEMORY_CAP = 10000;
-        private final java.util.LinkedHashMap<String, List<Object>> byPath = new java.util.LinkedHashMap<>(16, 0.75f, true);
+        /** Insertion order is recency: a path moves to the end only when
+         *  an issue is committed for it. */
+        private final java.util.LinkedHashMap<String, List<Object>> byPath = new java.util.LinkedHashMap<>();
+        private final java.util.Map<String, List<Object>> reserved = new java.util.HashMap<>();
+        private final java.util.Map<Object, Boolean> superseded = new java.util.IdentityHashMap<>();
         private int count;
         private boolean capLogged;
 
-        synchronized List<Object> at(String path) {
-            List<Object> l = byPath.get(path);
-            return l == null ? List.of() : new ArrayList<>(l);
+        Batch batch() { return new Batch(); }
+
+        /** Remembered and reserved issues at path that nothing replaced. */
+        List<Object> compareSet(String path) {
+            List<Object> out = new ArrayList<>();
+            for (Object o : byPath.getOrDefault(path, List.of())) if (!superseded.containsKey(o)) out.add(o);
+            for (Object o : reserved.getOrDefault(path, List.of())) if (!superseded.containsKey(o)) out.add(o);
+            return out;
         }
 
-        /** Adds what one call accepted, each entry {path, issue, replaced}. */
-        synchronized void remember(List<Object[]> accepted) {
-            for (Object[] a : accepted) {
-                List<Object> l = byPath.computeIfAbsent((String) a[0], k -> new ArrayList<>());
-                if (a[2] != null && l.remove(a[2])) count--;
-                l.add(a[1]);
-                count++;
+        private static boolean removeSame(List<Object> l, Object o) {
+            if (l == null) return false;
+            for (int i = 0; i < l.size(); i++) if (l.get(i) == o) { l.remove(i); return true; }
+            return false;
+        }
+
+        /** The issues one call accepted. */
+        final class Batch {
+            private final List<Object[]> items = new ArrayList<>(); // {path, issue, replaced list}
+            private boolean done;
+
+            /** Caller holds the Memory's lock. */
+            void reserve(String path, Object issue, List<Object> replaced) {
+                reserved.computeIfAbsent(path, k -> new ArrayList<>()).add(issue);
+                for (Object r : replaced) superseded.put(r, Boolean.TRUE);
+                items.add(new Object[] { path, issue, replaced });
             }
-            var it = byPath.entrySet().iterator();
-            while (count > MEMORY_CAP && it.hasNext()) {
-                var e = it.next();
-                count -= e.getValue().size();
-                it.remove();
-                if (!capLogged) {
-                    capLogged = true;
-                    Logs.error("[bridge] legacy scan check: more than " + MEMORY_CAP + " issues reported; the least recently used URLs are no longer compared for duplicates");
+
+            /** WebProbe has the issues: remember them. */
+            void commit() {
+                synchronized (Memory.this) {
+                    if (done) return;
+                    done = true;
+                    for (Object[] it : items) {
+                        String path = (String) it[0];
+                        removeSame(reserved.get(path), it[1]);
+                        if (reserved.containsKey(path) && reserved.get(path).isEmpty()) reserved.remove(path);
+                        @SuppressWarnings("unchecked")
+                        List<Object> replaced = (List<Object>) it[2];
+                        List<Object> l = byPath.remove(path);
+                        if (l == null) l = new ArrayList<>();
+                        for (Object r : replaced) if (removeSame(l, r)) count--;
+                        l.add(it[1]);
+                        count++;
+                        byPath.put(path, l); // now the most recent path
+                    }
+                    var e = byPath.entrySet().iterator();
+                    while (count > MEMORY_CAP && e.hasNext()) {
+                        var oldest = e.next();
+                        count -= oldest.getValue().size();
+                        for (Object o : oldest.getValue()) superseded.remove(o);
+                        e.remove();
+                        if (!capLogged) {
+                            capLogged = true;
+                            Logs.error("[bridge] legacy scan check: more than " + MEMORY_CAP + " issues reported; the least recently used URLs are no longer compared for duplicates");
+                        }
+                    }
+                    // A replaced issue that is gone needs no mark.
+                    superseded.keySet().removeIf(o -> !contains(o));
                 }
             }
+
+            /** WebProbe never got the issues: release them and their marks. */
+            void cancel() {
+                synchronized (Memory.this) {
+                    if (done) return;
+                    done = true;
+                    for (Object[] it : items) {
+                        String path = (String) it[0];
+                        removeSame(reserved.get(path), it[1]);
+                        if (reserved.containsKey(path) && reserved.get(path).isEmpty()) reserved.remove(path);
+                        @SuppressWarnings("unchecked")
+                        List<Object> replaced = (List<Object>) it[2];
+                        for (Object r : replaced) superseded.remove(r);
+                    }
+                }
+            }
+        }
+
+        private boolean contains(Object o) {
+            for (List<Object> l : byPath.values()) for (Object x : l) if (x == o) return true;
+            for (List<Object> l : reserved.values()) for (Object x : l) if (x == o) return true;
+            return false;
         }
     }
 
     /** The accepted issues of the last legacy check call on this thread, not
      *  yet handed to WebProbe (#962). */
-    private static final ThreadLocal<Runnable> UNDELIVERED = new ThreadLocal<>();
+    private static final ThreadLocal<Memory.Batch> UNDELIVERED = new ThreadLocal<>();
 
     /** WebProbe took the issues of the last legacy check call on this thread
-     *  (the engine serialized them into its reply): remember them now. */
+     *  (the engine serialized all of them into its reply): remember them. */
     static void delivered() {
-        Runnable r = UNDELIVERED.get();
+        Memory.Batch b = UNDELIVERED.get();
         UNDELIVERED.remove();
-        if (r != null) r.run();
+        if (b != null) b.commit();
     }
 
-    /** The last call's issues did not reach WebProbe: forget them. */
+    /** The last call's issues did not reach WebProbe: release them. */
     static void undelivered() {
+        Memory.Batch b = UNDELIVERED.get();
         UNDELIVERED.remove();
+        if (b != null) b.cancel();
     }
 
     /** An issue's URL as text (empty when it has none). */
