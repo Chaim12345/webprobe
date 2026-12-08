@@ -189,13 +189,7 @@ fn fetch_raw(
 
 /// "Audit selected items": just the URL itself.
 pub fn crawl_single(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
-    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        (false, url)
-    };
+    let (https, rest) = split_scheme(url);
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -247,20 +241,34 @@ pub fn crawl_expanding(
 /// scheme-less start URL, an explicit default port and a query with no path
 /// all key the way the crawl itself does (#763, #827 review).
 pub fn origin_key(url: &str) -> String {
-    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        (false, url)
-    };
+    let (https, rest) = split_scheme(url);
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (host, port) = net::split_h_p(&rest[..end], if https { 443 } else { 80 });
+    // Host names are case-insensitive (RFC 3986 3.2.2): A.test and a.test
+    // are one origin with one robots.txt and sitemap.xml (#876).
+    let host = webprobe_crawl::crawl::lower_host(&host);
     let (scheme, default_port) = if https { ("https", 443) } else { ("http", 80) };
     if port == default_port {
         format!("{scheme}://{host}")
     } else {
         format!("{scheme}://{host}:{port}")
+    }
+}
+
+/// Whether a start URL is https, and the rest after its scheme. The scheme
+/// is case-insensitive (RFC 3986 3.1), so HTTPS://h is https, not a
+/// scheme-less URL whose host is "HTTPS:" (#876). No scheme means http.
+fn split_scheme(url: &str) -> (bool, &str) {
+    let has = |scheme: &str| {
+        url.get(..scheme.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+    };
+    if has("https://") {
+        (true, &url["https://".len()..])
+    } else if has("http://") {
+        (false, &url["http://".len()..])
+    } else {
+        (false, url)
     }
 }
 
@@ -275,13 +283,7 @@ pub fn crawl_expanding_with(
     start_url: &str,
     extras: bool,
 ) -> (Vec<HistEntry>, BTreeSet<String>) {
-    let (https, rest) = if let Some(r) = start_url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = start_url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        (false, start_url)
-    };
+    let (https, rest) = split_scheme(start_url);
     // The authority ends at the first /, ? or #, the same split origin_key
     // uses: a start URL with a query but no path still requests the right
     // host, with the query kept on the start path (#827 review).
@@ -356,7 +358,11 @@ pub fn crawl_expanding_with(
             out.push(e);
         } else if extra == "/sitemap.xml" && ok && body.contains("<urlset") {
             for loc in sitemap_locs(&body) {
-                if let Some(p) = loc.strip_prefix(&origin) {
+                // On the start origin by the same rule as links (any case,
+                // and not a longer host that merely starts with it, #876).
+                if same_origin(&loc, &origin) {
+                    let rest = split_scheme(&loc).1;
+                    let p = rest.find(['/', '?', '#']).map_or("", |i| &rest[i..]);
                     push(
                         if p.is_empty() {
                             "/".into()
@@ -595,6 +601,45 @@ mod tests {
         assert_eq!(origin_key("http://h.test:8080"), "http://h.test:8080");
         assert_eq!(origin_key("http://host?x=1"), "http://host");
         assert_eq!(origin_key("http://host?x=1"), origin_key("http://host/"));
+        // #876: the host and scheme are case-insensitive.
+        assert_eq!(origin_key("http://A.Test/x"), "http://a.test");
+        assert_eq!(origin_key("HTTPS://H.test:443/"), "https://h.test");
+        assert_eq!(origin_key("Http://h.test:8080"), "http://h.test:8080");
+        assert_eq!(split_scheme("HTTPS://h.test/p"), (true, "h.test/p"));
+        assert_eq!(split_scheme("hTtP://h.test"), (false, "h.test"));
+        assert_eq!(split_scheme("h.test"), (false, "h.test"));
+        assert_eq!(
+            split_scheme("é"),
+            (false, "é"),
+            "no panic on a short multibyte URL"
+        );
+        // #876 review: an IPv6 zone identifier keeps its case; links and
+        // sitemap locations match the origin in any case and port spelling.
+        assert_eq!(
+            origin_key("http://[FE80::1%Eth0]:8080/"),
+            "http://[fe80::1%Eth0]:8080"
+        );
+        assert!(same_origin(
+            "HTTP://H.test:80/x",
+            &origin_key("http://h.test")
+        ));
+        assert!(same_origin(
+            "https://h.test:443/x",
+            &origin_key("https://H.TEST")
+        ));
+        assert!(!same_origin(
+            "http://[fe80::1%eth1]/",
+            "http://[fe80::1%eth0]"
+        ));
+        assert!(!same_origin("http://h.test.evil.tld/", "http://h.test"));
+        assert_eq!(
+            crawl_links(
+                "http://h.test",
+                "/",
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"HTTP://H.Test:80/next\">n</a>"
+            ),
+            vec!["/next".to_string()]
+        );
     }
 
     /// #827 review: a start URL with a query and no path requests the

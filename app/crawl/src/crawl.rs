@@ -243,7 +243,57 @@ pub fn origin_of(url: &str) -> Option<String> {
 /// `http://127.0.0.1`: the crawler then requested, and the scanner actively
 /// audited, hosts outside the start origin.
 pub fn same_origin(url: &str, origin: &str) -> bool {
-    origin_of(url).is_some_and(|o| o.eq_ignore_ascii_case(origin.trim_end_matches('/')))
+    match (
+        comparable_origin(url),
+        comparable_origin(origin.trim_end_matches('/')),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// A URL's origin in one form for comparing (#876 review): scheme and host
+/// lower-cased (an IPv6 zone identifier keeps its case), the scheme's
+/// default port dropped. None without a scheme or a host.
+pub fn comparable_origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let (host, port) = if authority.starts_with('[') {
+        let close = authority.find(']')?;
+        (
+            &authority[..=close],
+            authority[close + 1..].strip_prefix(':'),
+        )
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let default = match scheme.as_str() {
+        "https" => "443",
+        "http" => "80",
+        _ => "",
+    };
+    let host = lower_host(host);
+    Some(match port.filter(|p| !p.is_empty() && *p != default) {
+        Some(p) => format!("{scheme}://{host}:{p}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+/// A host name lower-cased (host names are case-insensitive), except an
+/// IPv6 zone identifier after `%`, which names an interface and keeps its
+/// case.
+pub fn lower_host(host: &str) -> String {
+    match host.find('%') {
+        Some(i) => format!("{}{}", host[..i].to_ascii_lowercase(), &host[i..]),
+        None => host.to_ascii_lowercase(),
+    }
 }
 
 /// Redirect targets in a response, as Burp's redirect sinks see them:
@@ -363,7 +413,13 @@ pub fn crawl_links(origin: &str, req_path: &str, resp: &[u8]) -> Vec<String> {
         {
             continue;
         }
-        let path = if let Some(rest) = l.strip_prefix(origin) {
+        // An absolute link on the origin in any case or port spelling
+        // (#876 review): the part after its authority.
+        let on_origin = l.find("://").filter(|_| same_origin(&l, origin)).map(|i| {
+            let rest = &l[i + 3..];
+            &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..]
+        });
+        let path = if let Some(rest) = on_origin {
             if rest.is_empty() {
                 "/".to_string()
             } else if rest.starts_with('/') {
