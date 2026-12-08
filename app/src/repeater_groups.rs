@@ -261,12 +261,69 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
                 });
                 ui.end_row();
             });
+            // #969: Burp's "Add tabs to group" checklist of the open tabs
+            // not yet in a group, the current tab ticked.
+            if creating {
+                let tab = d.tab;
+                let tabs: Vec<(u64, String)> = app
+                    .shared
+                    .repeaters
+                    .lock()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        r.id == tab || send_group::group_of(&app.rep_groups, r.id).is_none()
+                    })
+                    .map(|(i, r)| {
+                        (
+                            r.id,
+                            if r.name.is_empty() {
+                                (i + 1).to_string()
+                            } else {
+                                r.name.clone()
+                            },
+                        )
+                    })
+                    .collect();
+                let mut picked: Vec<u64> = ui
+                    .data_mut(|m| m.get_temp(pick_id()))
+                    .unwrap_or_else(|| vec![tab]);
+                ui.add_space(6.0);
+                ui.label("Add tabs to group:");
+                let mut all = tabs.iter().all(|(id, _)| picked.contains(id));
+                if ui.checkbox(&mut all, "Select all").changed() {
+                    picked = if all {
+                        tabs.iter().map(|(id, _)| *id).collect()
+                    } else {
+                        Vec::new()
+                    };
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for (id, name) in &tabs {
+                            let mut on = picked.contains(id);
+                            if ui.checkbox(&mut on, name.as_str()).changed() {
+                                if on {
+                                    picked.push(*id);
+                                } else {
+                                    picked.retain(|p| p != id);
+                                }
+                            }
+                        }
+                    });
+                ui.data_mut(|m| m.insert_temp(pick_id(), picked));
+            }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let Some(d) = app.rep_group_dialog.as_ref() else {
                     return;
                 };
-                let valid = !d.name.trim().is_empty();
+                let picked_any = !creating
+                    || ui
+                        .data(|m| m.get_temp::<Vec<u64>>(pick_id()))
+                        .is_none_or(|p| !p.is_empty());
+                let valid = !d.name.trim().is_empty() && picked_any;
                 if ui
                     .add_enabled(
                         valid,
@@ -281,6 +338,10 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
                 }
             });
         });
+    let picked: Option<Vec<u64>> = ctx.data(|m| m.get_temp(pick_id()));
+    if done || !open || cancelled {
+        ctx.data_mut(|m| m.remove::<Vec<u64>>(pick_id()));
+    }
     if done {
         let Some(d) = app.rep_group_dialog.take() else {
             return;
@@ -289,13 +350,15 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
             None => {
                 let mut order = bar_order(app);
                 let id = app.shared.rep.new_tab_id();
+                // create_group keeps the members in tab-bar order.
+                let tabs = picked.unwrap_or_else(|| vec![d.tab]);
                 send_group::create_group(
                     &mut app.rep_groups,
                     &mut order,
                     id,
                     &d.name,
                     d.colour,
-                    &[d.tab],
+                    &tabs,
                 );
                 apply_order(app, &order);
             }
@@ -306,6 +369,11 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
     } else if !open || cancelled {
         app.rep_group_dialog = None;
     }
+}
+
+/// Where the create dialog keeps its ticked tabs between frames (#969).
+fn pick_id() -> egui::Id {
+    egui::Id::unique("rep_group_dialog_picked")
 }
 
 /// The group's items in tab-bar order, targets filled from the Host header
@@ -461,5 +529,32 @@ pub fn tick(app: &mut crate::App) {
         .is_some_and(|s| !s.running.load(Ordering::SeqCst))
     {
         app.rep_group_send = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #969: three of five tabs ticked, in any order, make a group that
+    /// holds those three in tab order.
+    #[test]
+    fn ticked_tabs_join_the_new_group_in_tab_order() {
+        let mut groups = Vec::new();
+        let mut order = vec![1, 2, 3, 4, 5];
+        let id =
+            send_group::create_group(&mut groups, &mut order, 100, "g", 0, &[5, 2, 4]).unwrap();
+        let g = send_group::group_of(&groups, 2).unwrap();
+        assert_eq!(g.id, id);
+        let members: Vec<u64> = order
+            .iter()
+            .copied()
+            .filter(|t| send_group::group_of(&groups, *t).is_some())
+            .collect();
+        assert_eq!(members, [2, 4, 5]);
+        assert!(
+            send_group::group_of(&groups, 1).is_none()
+                && send_group::group_of(&groups, 3).is_none()
+        );
     }
 }
