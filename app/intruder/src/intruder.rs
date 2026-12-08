@@ -2484,7 +2484,7 @@ pub fn process_set(set: &[String], rules: &[Processor]) -> Vec<String> {
 /// in Java, so it gives two bytes.
 fn digest(op: Op, input: &str) -> String {
     let bytes: Vec<u8> = input.encode_utf16().map(|u| u as u8).collect();
-    decoder_ops::hash_bytes_hex(op, &bytes).unwrap_or_else(|| input.to_string())
+    decoder_ops::hash_bytes_hex(op, bytes).unwrap_or_else(|| input.to_string())
 }
 
 fn url_encode_all(input: &str) -> String {
