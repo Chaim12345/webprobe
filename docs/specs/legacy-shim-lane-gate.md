@@ -74,3 +74,44 @@ Backslash control run repeated on the final tree: /reflect 14 requests, /xform 5
 
 These tests are jar-dependent: CI does not run them and they are not in EXPECTED_TESTS.
 Consolidation: the legacy consolidateDuplicateIssues answer is applied inside the adapter against issues that check already reported (keep existing drops the new one). The engine itself does not call consolidateIssues (#849); an issue already reported is never retracted.
+
+## #631: legacy updateParameter adds a missing parameter (lane-run)
+
+Box: JDK 21.0.13 Temurin; Montoya API 2026.7 first on the classpath; Burp
+Community 2026.3.3 build 47134 as `WEBPROBE_BURP_LEGACY_JAR`. Lane-run only,
+CI does not run it.
+
+Real Burp measurement (a probe extension loaded into real Burp 2026.3.3
+under Xvfb; the probe prints the helpers' results, no Burp code is read or
+committed). `GET /pm?a=1 HTTP/1.1` with:
+
+| call | result |
+| --- | --- |
+| `updateParameter(req, buildParameter("TCZq", "", PARAM_URL))` (absent) | `GET /pm?a=1&TCZq=` |
+| `updateParameter(req, buildParameter("zz", "v", PARAM_URL))` (absent) | `GET /pm?a=1&zz=v` |
+| `updateParameter(req, buildParameter("a", "2", PARAM_URL))` (present) | `GET /pm?a=2` |
+
+Montoya `withUpdatedParameters` only changes existing parameters, so the shim
+did nothing for the absent cases. Param Miner's bulk guess builds the batch
+request this way, so no wordlist batch went out. Fix: `Legacy.editParam`
+mode `u` adds the parameter when `hasParameter` is false.
+
+Test `ext_host::tests::legacy_update_parameter_adds_a_missing_parameter`
+(`WEBPROBE_REQUIRE_JAVA=1 WEBPROBE_BURP_LEGACY_JAR=<burp jar> cargo test -p webprobe-engine --lib ext_host::tests::legacy_update_parameter --locked`):
+
+- Without the fix (Legacy.java at the parent commit): FAILED, the log shows
+  `missing empty: GET /pm?a=1 HTTP/1.1` and `missing valued: GET /pm?a=1 HTTP/1.1`.
+- With the fix: `1 passed; 0 failed`.
+
+Param Miner 1.59 "Guess query params" against a planted `/pm` endpoint whose
+answer differs only for the parameter `debug` (HTML, Content-Type text/html,
+exact-name match): "Identified parameter on 127.0.0.1: debug". Reporting it
+then stops on `IBurpExtenderCallbacks.addScanIssue` (#1001). Acceptance of
+"finding recorded in WebProbe" is NOT met by this PR.
+
+Also measured, not fixed here: real Burp's `IResponseInfo.getInferredMimeType`
+is a body sniff (plain text "text", HTML tags "HTML", `[1,2]` "JSON", PNG/GIF
+magic "PNG"/"GIF", empty or binary ""), while the shim returns the stated
+mime for both. Param Miner keeps a response body in its fingerprint only for
+text-like types, so a response without Content-Type is fingerprinted by
+headers alone. Separate branch and PR, part of #631.

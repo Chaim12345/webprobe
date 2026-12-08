@@ -2329,6 +2329,36 @@ mod tests {
     }
 
     /// A failing legacy entry must not stop the Montoya entry.
+    /// #631: legacy `helpers.updateParameter` on a parameter the request
+    /// lacks adds it (real Burp 2026.3.3, lane probe in
+    /// docs/specs/legacy-shim-lane-gate.md); Montoya's withUpdatedParameters
+    /// alone is a no-op there, which stopped Param Miner's bulk guess.
+    /// Needs the user-supplied Burp jar; skips loudly without it.
+    #[test]
+    fn legacy_update_parameter_adds_a_missing_parameter() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyParameterHelpersExtension", &legacy)
+            .expect("parameter helpers extension compiles");
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("extension loads");
+        sc.unload();
+        let log = sc.errors();
+        for want in [
+            "[out] missing empty: GET /pm?a=1&TCZq= HTTP/1.1",
+            "[out] missing valued: GET /pm?a=1&zz=v HTTP/1.1",
+            "[out] existing: GET /pm?a=2 HTTP/1.1",
+        ] {
+            assert!(
+                log.iter().any(|l| l == want),
+                "{want:?} not logged in {log:#?}"
+            );
+        }
+    }
+
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
         let Some(legacy) = legacy_burp_jar() else {
