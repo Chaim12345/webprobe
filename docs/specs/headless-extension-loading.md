@@ -1,6 +1,10 @@
 # Headless extension loading (design note for #964)
 
-Status: proposal. Part of #625. No code changes in this note.
+Status: implemented for `--extension`, `--installed-extensions`,
+`--disable-extensions` and `--extension-timeout` (`ext_store::HeadlessExtensions`
+and `load_headless`; the `decode` subcommand is #985). Part of #625. Still to
+run: the staged-jar headless scan test below, which needs a JDK (lane-run, see
+`legacy-shim-lane-gate.md`).
 
 ## Problem
 

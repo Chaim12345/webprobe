@@ -31,7 +31,7 @@
 //!         read from CERT. A .p12 or .pfx file needs its password, which may
 //!         be blank.
 //!
-//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
+//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
 //!         issue this run found as one JSON object per line. Issues already
@@ -64,7 +64,7 @@ use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -1401,6 +1401,42 @@ mod tests {
         let mut args = strings(&["--project", "a", "--project", "b", "--project-file", "c"]);
         assert_eq!(take_project_file(&mut args).as_deref(), Some("c"));
         assert!(args.is_empty());
+    }
+
+    /// #964: no flag, no extension: a default run asks for nothing.
+    #[test]
+    fn extension_flags_default_to_none() {
+        let mut args = strings(&["--port", "8080"]);
+        let ext = take_extension_args(&mut args, None);
+        assert!(!ext.request.is_requested());
+        assert_eq!(ext.timeout, Duration::from_secs(60));
+        assert_eq!(args, ["--port", "8080"], "other options are left alone");
+    }
+
+    /// Repeatable `--extension`, the environment jar counts as one more,
+    /// `--disable-extensions` wins over every source.
+    #[test]
+    fn extension_flags_collect_every_source_and_disable_wins() {
+        let mut args = strings(&[
+            "--extension",
+            "a.jar",
+            "--installed-extensions",
+            "--extension",
+            "b.jar",
+            "--extension-timeout",
+            "5",
+        ]);
+        let ext = take_extension_args(&mut args, Some("env.jar".into()));
+        assert_eq!(ext.request.jars, ["a.jar", "b.jar", "env.jar"]);
+        assert!(ext.request.installed && ext.request.is_requested());
+        assert_eq!(ext.timeout, Duration::from_secs(5));
+        assert!(args.is_empty(), "{args:?}");
+        let mut args = strings(&["--disable-extensions", "--extension", "a.jar"]);
+        let ext = take_extension_args(&mut args, Some("env.jar".into()));
+        assert!(!ext.request.is_requested(), "disable beats every source");
+        // An empty environment value is not an extension.
+        let ext = take_extension_args(&mut Vec::new(), Some("  ".into()));
+        assert!(ext.request.jars.is_empty());
     }
 
     fn stored_issue(name: &str, id: u64) -> project::ProjectIssue {
