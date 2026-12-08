@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::ext_host::LoadedExtension;
 use crate::net::Shared;
+use webprobe_support::ext::ProxyHooks as _;
 
 pub use webprobe_support::ext::{Installed, Kind};
 
@@ -271,6 +272,63 @@ pub fn load_all(shared: &Arc<Shared>) {
     });
 }
 
+/// All extension startup paths share this gate, including development hooks:
+/// the desktop app and `webprobe-headless` both load their extensions here
+/// (#964). The injected environment reader keeps the disabled-path test free
+/// of global environment mutation and proves that no startup source is
+/// inspected.
+pub fn load_startup_extensions(
+    shared: &Arc<Shared>,
+    disable_extensions: bool,
+    env: impl Fn(&str) -> Option<String>,
+) {
+    if disable_extensions {
+        return;
+    }
+    // Test hook: register the built-in example extension, e.g. WEBPROBE_EXT_TEST=1
+    if env("WEBPROBE_EXT_TEST").is_some() {
+        crate::ext_host::with_host(shared, |h| {
+            h.extensions.push(LoadedExtension::new(
+                crate::ext_host::ExampleHeaderExtension,
+            ));
+        });
+        shared.log("Registered example extension: Example header add (ProxyRequestHandler)");
+    }
+    // Path B: load a real Montoya .jar extension through the sidecar JVM,
+    // e.g. WEBPROBE_EXT_JAR=app/sidecar/demo-ext/demo-ext.jar
+    if let Some(ext_jar) = env("WEBPROBE_EXT_JAR") {
+        let opts = crate::ext_host::SidecarOptions {
+            startup: true,
+            ..crate::ext_host::SidecarOptions::for_this_session()
+        };
+        match crate::ext_host::JavaSidecar::spawn_opts(
+            &ext_jar,
+            Some(crate::ext_calls::host_link(shared)),
+            opts,
+        ) {
+            Ok(sidecar) => {
+                shared.log(&format!(
+                    "Sidecar JVM loaded Montoya extension: {} ({})",
+                    sidecar.extension_name(),
+                    sidecar.hooks_registered()
+                ));
+                crate::ext_host::with_host(shared, |h| {
+                    h.extensions.push(LoadedExtension::new(sidecar));
+                });
+            }
+            Err(e) => shared.log(&format!("Sidecar JVM failed to load {ext_jar}: {e}")),
+        }
+    }
+    // Extensions the user installed earlier (Extensions > Installed), loaded
+    // in the background. Burp's --disable-extensions skips them, and so does
+    // WEBPROBE_NO_EXTENSIONS=1 (QA runs).
+    if env("WEBPROBE_NO_EXTENSIONS").is_none() {
+        load_all(shared);
+        // S-03: the enabled active Bambda scan checks run as extensions.
+        crate::bambda_active::load_enabled_in_background(shared);
+    }
+}
+
 /// One catalogue entry (the BApp Store's role for WebProbe extensions):
 /// `extensions/catalogue.json` next to the binary or in the source tree.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -350,6 +408,26 @@ pub fn runtime_of(item: &Installed) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disable_extensions_blocks_all_startup_sources() {
+        let shared = Shared::in_memory();
+        load_startup_extensions(&shared, true, |key| {
+            panic!("disabled extensions must not inspect startup source {key}")
+        });
+        crate::ext_host::with_host(&shared, |host| assert!(host.extensions.is_empty()));
+        assert!(!shared.events.lock().iter().any(|e| e.contains("extension")));
+    }
+
+    #[test]
+    fn enabled_startup_can_load_example_hook() {
+        let shared = Shared::in_memory();
+        load_startup_extensions(&shared, false, |key| match key {
+            "WEBPROBE_EXT_TEST" | "WEBPROBE_NO_EXTENSIONS" => Some("1".into()),
+            _ => None,
+        });
+        crate::ext_host::with_host(&shared, |host| assert_eq!(host.extensions.len(), 1));
+    }
 
     #[test]
     fn command_lines_split_like_a_shell() {
