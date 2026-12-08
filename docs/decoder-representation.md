@@ -17,7 +17,8 @@ including non-ASCII text and non-ASCII digit characters, is retained exactly.
 ASCII hex decode accepts bare pairs (`68656c6c6f` -> `hello`) and `\xNN`
 escapes. Bare input scans for pairs and passes everything else through with
 no error: separated or trailing digits, spaces and other non-hex text stay
-as they are (`4 1` -> `4 1`, `414` -> `A4`, `41zz42` -> `AzzB`), and
+as they are, except that whitespace before the first item is skipped (`  41` ->
+`A`; no probe of the reference has captured this case, #984) (`4 1` -> `4 1`, `414` -> `A4`, `41zz42` -> `AzzB`), and
 pairing re-aligns after every non-pair byte (`4z41` -> `4zA`). This matches
 the reference behavior captured in `qa/decoder-r1c`. A passed-through
 character above ASCII becomes its single byte up to U+00FF (U+00A0 ->
