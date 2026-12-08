@@ -199,58 +199,78 @@ fn ascii_hex_encode(input: &str) -> String {
 }
 
 /// Parse hex bytes written either as bare pairs ("68656c6c6f") or as `\xNN`
-/// escapes; whitespace between items is ignored. The two forms do not mix.
-/// Decoded bytes are shown lossily because a String cannot hold them.
+/// escapes. Bare input scans for pairs and passes everything else through
+/// with no error: "4 1" stays "4 1", "414" becomes "A4", and pairing
+/// re-aligns after every non-pair byte, a greedy rescan rather than fixed
+/// positions (qa/decoder-r1c). Escapes stay strict and never mix with bare
+/// pairs. A passed-through character becomes its single byte up to U+00FF
+/// (U+00A0 -> 0xa0), its UTF-8 bytes above; a String cannot hold a lone
+/// high byte, so the lossy conversion below shows U+FFFD there and
+/// byte-exactness is not claimed.
 fn ascii_hex_decode(input: &str) -> Result<String, String> {
-    let bytes = input.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len() / 2);
+    let chars: Vec<(usize, char)> = input.char_indices().collect();
+    let mut out: Vec<u8> = Vec::with_capacity(chars.len() / 2);
     // False: bare pairs. True: \xNN escapes. Set by the first item.
     let mut escapes: Option<bool> = None;
-    // In bare mode, the high nibble of an unfinished pair and its offset.
-    let mut pending: Option<(u32, usize)> = None;
-    let hex = |at: usize| {
-        (bytes[at] as char)
-            .to_digit(16)
-            .ok_or_else(|| format!("not a hex digit at byte {at}"))
-    };
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        if bytes[i] == b'\\' && matches!(bytes.get(i + 1), Some(b'x') | Some(b'X')) {
+    while i < chars.len() {
+        let (at, c) = chars[i];
+        if c == '\\' && matches!(chars.get(i + 1), Some(&(_, 'x')) | Some(&(_, 'X'))) {
             if escapes == Some(false) {
                 return Err(format!(
-                    "mixed bare hex pairs and \\xNN escapes at byte {i}"
+                    "mixed bare hex pairs and \\xNN escapes at byte {at}"
                 ));
             }
             escapes = Some(true);
-            if i + 3 >= bytes.len() {
-                return Err(format!("truncated \\xNN escape at byte {i}"));
+            let mut value = 0u32;
+            for k in 2..4 {
+                match chars.get(i + k) {
+                    Some(&(off, d)) => {
+                        value = value * 16
+                            + d.to_digit(16)
+                                .ok_or_else(|| format!("not a hex digit at byte {off}"))?;
+                    }
+                    None => return Err(format!("truncated \\xNN escape at byte {at}")),
+                }
             }
-            out.push((hex(i + 2)? * 16 + hex(i + 3)?) as u8);
+            out.push(value as u8);
             i += 4;
             continue;
         }
         if escapes == Some(true) {
+            // Whitespace between escapes is ignored, anything else errors.
+            if c.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
             return Err(format!(
-                "mixed bare hex pairs and \\xNN escapes at byte {i}"
+                "mixed bare hex pairs and \\xNN escapes at byte {at}"
             ));
         }
-        escapes = Some(false);
-        let digit = hex(i)?;
-        if let Some((high, _)) = pending.take() {
-            out.push((high * 16 + digit) as u8);
-        } else {
-            pending = Some((digit, i));
+        if escapes.is_none() && c.is_ascii_whitespace() {
+            // Leading whitespace before the first item does not pick a form.
+            i += 1;
+            continue;
         }
-        i += 1;
-    }
-    if let Some((_, at)) = pending {
-        return Err(format!(
-            "odd number of hex digits, unpaired digit at byte {at}"
-        ));
+        escapes = Some(false);
+        let pair = match (c.to_digit(16), chars.get(i + 1)) {
+            (Some(high), Some(&(_, d))) => d.to_digit(16).map(|low| high * 16 + low),
+            _ => None,
+        };
+        if let Some(byte) = pair {
+            out.push(byte as u8);
+            i += 2;
+        } else {
+            // Pass through: one byte up to U+00FF, UTF-8 bytes above.
+            let mut buf = [0u8; 4];
+            let text = c.encode_utf8(&mut buf);
+            if text.len() == 1 || (c as u32) <= 0xFF {
+                out.push(c as u8);
+            } else {
+                out.extend_from_slice(text.as_bytes());
+            }
+            i += 1;
+        }
     }
     if out.is_empty() {
         return Err("no hex bytes found".into());
@@ -819,13 +839,10 @@ mod tests {
         assert_eq!(apply(Op::AsciiHexDecode, "41").unwrap(), "A");
         assert_eq!(apply(Op::AsciiHexDecode, "68656c6c6f").unwrap(), "hello");
         assert_eq!(apply(Op::AsciiHexDecode, "776f726c64").unwrap(), "world");
-        let err = apply(Op::AsciiHexDecode, "414").unwrap_err();
-        assert!(
-            err.contains("byte 2"),
-            "odd length reports the offset: {err}"
-        );
-        let err = apply(Op::AsciiHexDecode, "41zz").unwrap_err();
-        assert!(err.contains("byte 2"), "non-hex reports the offset: {err}");
+        // qa/decoder-r1c probes C-E: an odd trailing digit and non-hex
+        // text pass through instead of erroring.
+        assert_eq!(apply(Op::AsciiHexDecode, "414").unwrap(), "A4");
+        assert_eq!(apply(Op::AsciiHexDecode, "41zz").unwrap(), "Azz");
         let err = apply(Op::AsciiHexDecode, "41\\x42").unwrap_err();
         assert!(err.contains("mixed"), "bare then escape is rejected: {err}");
         let err = apply(Op::AsciiHexDecode, "\\x4141").unwrap_err();
@@ -852,6 +869,27 @@ mod tests {
         assert!(
             err.contains("byte 2"),
             "offsets count the original input, not the trimmed slice: {err}"
+        );
+    }
+
+    #[test]
+    fn ascii_hex_bare_pairs_scan_and_pass_the_rest_through() {
+        // qa/decoder-r1c: bare input scans for hex pairs and passes
+        // everything else through byte-for-byte, with no error.
+        // Probe A: separated lone digits are not a pair.
+        assert_eq!(apply(Op::AsciiHexDecode, "4 1").unwrap(), "4 1");
+        // Probe F: a trailing space passes through as byte 0x20.
+        assert_eq!(apply(Op::AsciiHexDecode, "41 ").unwrap(), "A ");
+        // Probes G and H: pairing re-aligns after any non-hex byte
+        // (greedy rescan, not fixed positions).
+        assert_eq!(apply(Op::AsciiHexDecode, "4z41").unwrap(), "4zA");
+        assert_eq!(apply(Op::AsciiHexDecode, "z41").unwrap(), "zA");
+        // Probe B: U+00A0 passes through as the raw byte 0xa0. A String
+        // cannot hold that lone byte, so the existing lossy path carries
+        // it as U+FFFD; byte-exactness is not claimed.
+        assert_eq!(
+            apply(Op::AsciiHexDecode, "41\u{a0}42").unwrap(),
+            "A\u{fffd}B"
         );
     }
 
