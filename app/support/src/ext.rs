@@ -452,6 +452,18 @@ pub struct Annotations {
     /// ("127.0.0.1:8080"), reported as InterceptedHttpMessage's
     /// listenerInterface (#880). Empty away from the proxy.
     pub listener: String,
+    /// Input, not an annotation: the proxied client's IP address (the
+    /// connection's peer), reported as InterceptedHttpMessage's
+    /// sourceIpAddress (#885). Empty when not known (away from the proxy,
+    /// or an HTTP/2 stream, which has no socket of its own).
+    pub source_ip: String,
+    /// Input, not an annotation: the host the exchange really goes to
+    /// (after a listener redirect), for InterceptedHttpMessage's
+    /// destinationIpAddress (#885). The engine replaces it with its own DNS
+    /// answer, an IP literal, before the hooks run (#1095 review). Empty
+    /// when an upstream proxy carries the exchange and resolves the target
+    /// itself.
+    pub destination_host: String,
 }
 
 /// Montoya `HighlightColor` names, in the order of [`Annotations::highlight`].

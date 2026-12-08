@@ -878,6 +878,8 @@ impl JavaSidecar {
             "secure": svc.secure,
             "tool": tool,
             "listener": ann.listener,
+            "source": ann.source_ip,
+            "destination": ann.destination_host,
             "notes": ann.notes,
             "highlight": ann.colour_name(),
         });
@@ -5319,6 +5321,8 @@ mod tests {
         ] {
             let mut ann = Annotations {
                 listener: "127.0.0.1:18080".into(),
+                source_ip: "127.0.0.9".into(),
+                destination_host: svc.host.clone(),
                 ..Default::default()
             };
             let mut req = format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes();
@@ -5330,6 +5334,10 @@ mod tests {
                 text.contains("\r\nX-Listener-Interface: 127.0.0.1:18080\r\n"),
                 "{text}"
             );
+            // #885: sourceIpAddress is the client's address; the reserved
+            // .test name does not resolve, so destinationIpAddress is null.
+            assert!(text.contains("\r\nX-Source-Ip: 127.0.0.9\r\n"), "{text}");
+            assert!(text.contains("\r\nX-Destination-Ip: none\r\n"), "{text}");
             let mut resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
             assert!(run_response_hooks_annotated(
                 &exts, &svc, "GET", path, &req, &mut resp, &mut ann

@@ -4997,6 +4997,62 @@ fn listener_name_is_the_listeners_configured_bind() {
     );
 }
 
+/// #897: two listeners on one port with different binds: the one bound to
+/// the address the connection reached is named, ahead of an earlier
+/// wildcard or other bind on that port.
+#[test]
+fn listener_name_picks_the_bind_the_connection_reached() {
+    let shared = Shared::in_memory();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for bind in ["127.0.0.2", "0.0.0.0", "127.0.0.1"] {
+        shared
+            .listen
+            .all
+            .lock()
+            .push(Arc::new(ListenerState::new(ListenerSpec::new(bind, port))));
+    }
+    let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    assert_eq!(
+        engine::listener_name(&accepted, &shared),
+        format!("127.0.0.1:{port}")
+    );
+    // #885: the client's address is the connection's peer.
+    assert_eq!(engine::client_ip(&accepted), "127.0.0.1");
+    assert_eq!(engine::client_ip(&NoSocket), "");
+    drop(client);
+    // The primary listener (loopback, not in listen.all) is matched too: on
+    // its port, a loopback connection names it, not an extra listener.
+    shared
+        .listen
+        .all
+        .lock()
+        .retain(|l| l.spec.bind != "127.0.0.1");
+    shared.listen.proxy_port.store(port, Ordering::SeqCst);
+    let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    assert_eq!(
+        engine::listener_name(&accepted, &shared),
+        format!("127.0.0.1:{port}")
+    );
+    drop(client);
+    shared.listen.proxy_port.store(0, Ordering::SeqCst);
+    // Without an exact bind, a wildcard on the port wins over another bind.
+    shared
+        .listen
+        .all
+        .lock()
+        .retain(|l| l.spec.bind != "127.0.0.1");
+    let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    assert_eq!(
+        engine::listener_name(&accepted, &shared),
+        format!("0.0.0.0:{port}")
+    );
+    drop(client);
+}
+
 /// The listener name an extension sees comes from the real exchange path:
 /// upstream_and_deliver fills Annotations.listener from the connection
 /// before the hooks run, so a hook that only records what it is given goes

@@ -78,6 +78,13 @@ pub trait ProxyIo: Read + Write {
     fn socket(&self) -> Option<&TcpStream> {
         None
     }
+    /// The client connection's (local, peer) addresses: the socket's, or
+    /// for a stream with no socket of its own (an HTTP/2 stream) the
+    /// connection it runs on, when the stream carries them (#885, #897).
+    fn conn_addrs(&self) -> Option<(std::net::SocketAddr, std::net::SocketAddr)> {
+        let s = self.socket()?;
+        Some((s.local_addr().ok()?, s.peer_addr().ok()?))
+    }
 }
 
 /// Block until one of `sockets` has something to read (data, EOF or an

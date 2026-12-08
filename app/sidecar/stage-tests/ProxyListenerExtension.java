@@ -9,8 +9,9 @@ import burp.api.montoya.proxy.http.ProxyResponseHandler;
 import burp.api.montoya.proxy.http.ProxyResponseReceivedAction;
 import burp.api.montoya.proxy.http.ProxyResponseToBeSentAction;
 
-/** #880: echoes InterceptedHttpMessage.listenerInterface() into a header so
- *  the stage test can read it off the edited message. */
+/** #880, #885: echoes InterceptedHttpMessage.listenerInterface(),
+ *  sourceIpAddress() and destinationIpAddress() into headers so the stage
+ *  test can read them off the edited message. */
 public class ProxyListenerExtension implements BurpExtension {
     @Override
     public void initialize(MontoyaApi api) {
@@ -18,7 +19,9 @@ public class ProxyListenerExtension implements BurpExtension {
             @Override
             public ProxyRequestReceivedAction handleRequestReceived(InterceptedRequest r) {
                 return ProxyRequestReceivedAction.continueWith(
-                        r.withAddedHeader("X-Listener-Interface", r.listenerInterface()));
+                        r.withAddedHeader("X-Listener-Interface", r.listenerInterface())
+                                .withAddedHeader("X-Source-Ip", ip(r.sourceIpAddress()))
+                                .withAddedHeader("X-Destination-Ip", ip(r.destinationIpAddress())));
             }
 
             @Override
@@ -30,7 +33,8 @@ public class ProxyListenerExtension implements BurpExtension {
             @Override
             public ProxyResponseReceivedAction handleResponseReceived(InterceptedResponse r) {
                 return ProxyResponseReceivedAction.continueWith(
-                        r.withAddedHeader("X-Listener-Interface", r.listenerInterface()));
+                        r.withAddedHeader("X-Listener-Interface", r.listenerInterface())
+                                .withAddedHeader("X-Source-Ip", ip(r.sourceIpAddress())));
             }
 
             @Override
@@ -39,5 +43,9 @@ public class ProxyListenerExtension implements BurpExtension {
             }
         });
         api.logging().logToOutput("proxy listener regression ready");
+    }
+
+    private static String ip(java.net.InetAddress a) {
+        return a == null ? "none" : a.getHostAddress();
     }
 }
