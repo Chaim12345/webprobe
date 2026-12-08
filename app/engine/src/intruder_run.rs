@@ -1079,6 +1079,9 @@ enum Source {
         walk: Mutex<RecursiveWalk>,
         made: AtomicUsize,
         processor: Option<RecursiveProcessor>,
+        /// How long a probe waits for `processor` (see
+        /// [`RECURSIVE_PROCESSOR_TIMEOUT`]).
+        processor_timeout: Duration,
     },
 }
 
@@ -1178,6 +1181,28 @@ pub fn start_with_processor(
     settings: AttackSettings,
     processor: Option<RecursiveProcessor>,
 ) -> Result<Arc<RunState>, StartError> {
+    start_with_processor_within(
+        shared,
+        template_text,
+        kind,
+        specs,
+        target,
+        settings,
+        (processor, RECURSIVE_PROCESSOR_TIMEOUT),
+    )
+}
+
+/// [`start_with_processor`] with the processor's per-probe timeout given
+/// (tests use a short one).
+pub(crate) fn start_with_processor_within(
+    shared: Arc<net::Shared>,
+    template_text: &str,
+    kind: AttackType,
+    specs: Vec<SetSpec>,
+    target: (String, u16, bool),
+    settings: AttackSettings,
+    (processor, processor_timeout): (Option<RecursiveProcessor>, Duration),
+) -> Result<Arc<RunState>, StartError> {
     let template = Template::parse(template_text)?;
     let positions = template.positions();
     if positions == 0 {
@@ -1201,6 +1226,7 @@ pub fn start_with_processor(
                     walk: Mutex::new(walk),
                     made: AtomicUsize::new(0),
                     processor,
+                    processor_timeout,
                 },
                 None,
                 1,
@@ -1458,8 +1484,9 @@ impl Dispatch<'_> {
                     walk,
                     made,
                     processor,
+                    processor_timeout,
                 } => {
-                    self.recursive(template, walk, made, processor.as_ref())
+                    self.recursive(template, walk, made, processor.as_ref(), *processor_timeout)
                         .await
                 }
             }
@@ -1525,8 +1552,9 @@ impl Dispatch<'_> {
                 walk,
                 made,
                 processor,
+                processor_timeout,
             } => {
-                self.recursive(template, walk, made, processor.as_ref())
+                self.recursive(template, walk, made, processor.as_ref(), *processor_timeout)
                     .await
             }
         }
@@ -1650,6 +1678,7 @@ impl Dispatch<'_> {
         template: &Template,
         walk: &Mutex<RecursiveWalk>,
         process: &RecursiveProcessor,
+        timeout: Duration,
     ) -> Result<Option<Attack>, intruder::PayloadProcessError> {
         // A copy, so a failed call leaves the walk as it was; the specs in
         // it are shared, so the copy is a few fields (#708 item 6).
@@ -1659,7 +1688,11 @@ impl Dispatch<'_> {
             let made = probe.next_attack_with(&template, &mut |p, at| process(p, at));
             (probe, made)
         });
-        match tokio::time::timeout(RECURSIVE_PROCESSOR_TIMEOUT, job).await {
+        // A job that times out cannot be cancelled (`spawn_blocking`): it
+        // runs to its end on its own copy of the walk, and what it makes is
+        // dropped, so the walk does not move and nothing more is sent
+        // (#708 item 5).
+        match tokio::time::timeout(timeout, job).await {
             Ok(Ok((probe, made))) => {
                 let attack = made?;
                 *walk.lock() = probe;
@@ -1669,8 +1702,12 @@ impl Dispatch<'_> {
                 "the payload processor call panicked".to_string(),
             )),
             Err(_) => Err(intruder::PayloadProcessError(format!(
-                "the payload processor did not answer within {} s",
-                RECURSIVE_PROCESSOR_TIMEOUT.as_secs()
+                "the payload processor did not answer within {}",
+                if timeout >= Duration::from_secs(1) {
+                    format!("{} s", timeout.as_secs())
+                } else {
+                    format!("{} ms", timeout.as_millis())
+                }
             ))),
         }
     }
@@ -1685,6 +1722,7 @@ impl Dispatch<'_> {
         walk: &Mutex<RecursiveWalk>,
         made: &AtomicUsize,
         processor: Option<&RecursiveProcessor>,
+        processor_timeout: Duration,
     ) {
         loop {
             if self.paused_out().await {
@@ -1696,7 +1734,10 @@ impl Dispatch<'_> {
             let attack = match processor {
                 // A short critical section, never held across an `.await`.
                 None => walk.lock().next_attack(template),
-                Some(process) => match self.processed_attack(template, walk, process).await {
+                Some(process) => match self
+                    .processed_attack(template, walk, process, processor_timeout)
+                    .await
+                {
                     Ok(attack) => attack,
                     Err(why) => {
                         // The attack ends here: the payload was not sent, and
@@ -2808,6 +2849,77 @@ mod tests {
             1,
             "only the baseline row: the processed request was not sent"
         );
+    }
+
+    /// #708 item 5: through the runner, a processor that does not answer in
+    /// time ends the attack with that reason; the late call, which cannot be
+    /// cancelled, finishes on its own and changes nothing: no further call,
+    /// no further row.
+    #[test]
+    fn a_recursive_processor_that_times_out_ends_the_attack_and_its_late_answer_is_dropped() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let template = &format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(template).unwrap();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::RecursiveGrep {
+                initial: "i0".into(),
+                extract_index: 0,
+                stop_on_duplicate: true,
+            }],
+        )
+        .unwrap();
+        let mut settings = AttackSettings::default();
+        settings.grep_extract.enabled = true;
+        settings.grep_extract.items = vec![Default::default()];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicBool::new(false));
+        let processor: RecursiveProcessor = {
+            let (calls, finished) = (calls.clone(), finished.clone());
+            Arc::new(move |p, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1200));
+                finished.store(true, Ordering::SeqCst);
+                Ok(format!("late-{p}"))
+            })
+        };
+        let run = start_with_processor_within(
+            net::Shared::new(),
+            template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+            (Some(processor), Duration::from_millis(150)),
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the attack ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "the attack ended on the timeout, not on the answer"
+        );
+        assert_eq!(
+            run.status_text(),
+            "Stopped: payload processor failed: the payload processor did not answer within 150 ms"
+        );
+        // The late call finishes on its own; nothing follows from it.
+        let until = Instant::now() + Duration::from_secs(5);
+        while !finished.load(Ordering::SeqCst) {
+            assert!(Instant::now() < until, "the late call finished");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no further call");
+        assert_eq!(run.snapshot_rows().len(), 1, "only the baseline row");
+        assert_eq!(run.progress().0, 1);
     }
 
     /// A recursive-grep payload processor that fails ends the attack before
