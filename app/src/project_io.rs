@@ -937,7 +937,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         webprobe_core::ext_host::with_host(&app.shared, |h| {
             h.restore_data(data.extension_data.clone());
         });
-        app.shared.ws.history.set_all(
+        app.shared.ws.replace_history(
             data.websockets
                 .iter()
                 .map(project::ProjectWebsocket::to_entry)

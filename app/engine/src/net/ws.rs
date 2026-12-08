@@ -1006,7 +1006,9 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
             backoff.reset();
         }
     }
-    shared.ws.live.lock().remove(&socket);
+    // The service is recorded before the live entry goes: a lookup during
+    // teardown finds it in one place or the other (#998).
+    shared.ws.connection_ended(socket);
 }
 
 /// The client stream is borrowed: the caller keeps the concrete TLS

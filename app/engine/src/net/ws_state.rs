@@ -16,6 +16,11 @@ pub struct WsState {
     pub strip_extensions: AtomicBool,
     /// Live proxied WebSockets by connection id (WebSocket Repeater attaches).
     pub live: Mutex<HashMap<u64, LiveWs>>,
+    /// The TLS flag and port of connections that have closed, by connection
+    /// id, so a history row of a closed socket still names its real target in
+    /// menus and sends (#998). Bounded: the connection that closed longest
+    /// ago goes first.
+    pub closed: Mutex<ClosedServices>,
     /// WebSocket message interception per direction. Burp's
     /// proxy.intercept_web_sockets_messages defaults both to true; messages
     /// are only held while Intercept is on (ProjectDefaults.json).
@@ -41,11 +46,171 @@ impl Default for WsState {
             intercept_in_scope: AtomicBool::new(false),
             strip_extensions: AtomicBool::new(true),
             live: Mutex::new(HashMap::new()),
+            closed: Mutex::new(ClosedServices::default()),
             intercept_client: AtomicBool::new(true),
             intercept_server: AtomicBool::new(true),
             edited: Mutex::new(std::collections::HashSet::new()),
             next_id: AtomicU64::new(1),
             next_socket: AtomicU64::new(1),
         }
+    }
+}
+
+/// How many closed connections keep their TLS flag and port.
+const CLOSED_KEPT: usize = 4096;
+
+/// The TLS flag and port of closed connections, in the order they closed.
+#[derive(Default)]
+pub struct ClosedServices {
+    by_socket: HashMap<u64, (bool, u16)>,
+    order: std::collections::VecDeque<u64>,
+}
+
+impl ClosedServices {
+    fn insert(&mut self, socket: u64, tls: bool, port: u16) {
+        if self.by_socket.insert(socket, (tls, port)).is_none() {
+            self.order.push_back(socket);
+        }
+        while self.by_socket.len() > CLOSED_KEPT {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.by_socket.remove(&oldest);
+        }
+    }
+
+    fn get(&self, socket: u64) -> Option<(bool, u16)> {
+        self.by_socket.get(&socket).copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_socket.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_socket.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.by_socket.clear();
+        self.order.clear();
+    }
+}
+
+impl WsState {
+    /// A connection ended: keep what a history row of it needs later. The
+    /// record is made while the connection is still in `live`, and only then
+    /// is it removed, so a lookup that runs during teardown finds it in one
+    /// place or the other and never falls back to a guess.
+    pub fn connection_ended(&self, socket: u64) {
+        if let Some(l) = self.live.lock().get(&socket) {
+            self.closed.lock().insert(socket, l.tls, l.port);
+        }
+        self.live.lock().remove(&socket);
+    }
+
+    /// Record a closed connection's service directly (what `connection_ended`
+    /// does for a live one).
+    pub fn remember_closed(&self, socket: u64, tls: bool, port: u16) {
+        self.closed.lock().insert(socket, tls, port);
+    }
+
+    /// The history rows are replaced (a project is opened or imported):
+    /// connection ids of the old rows mean nothing for the new ones, so the
+    /// closed-connection records go too.
+    pub fn replace_history(&self, rows: Vec<webprobe_session::ws_history::WsEntry>) {
+        self.closed.lock().clear();
+        self.history.set_all(rows);
+    }
+
+    /// The TLS flag and port of every connection known, live or closed, taken
+    /// at once so a caller can look rows up without holding these locks.
+    pub fn known_services(&self) -> HashMap<u64, (bool, u16)> {
+        let mut all = self.closed.lock().by_socket.clone();
+        for (socket, l) in self.live.lock().iter() {
+            all.insert(*socket, (l.tls, l.port));
+        }
+        all
+    }
+
+    /// The TLS flag and port of a connection, live or closed.
+    pub fn service_of(&self, socket: u64) -> Option<(bool, u16)> {
+        if let Some(l) = self.live.lock().get(&socket) {
+            return Some((l.tls, l.port));
+        }
+        self.closed.lock().get(socket)
+    }
+}
+
+#[cfg(test)]
+mod closed_tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_connection_keeps_its_tls_flag_and_port_within_a_bound() {
+        let ws = WsState::default();
+        assert_eq!(ws.service_of(7), None);
+        ws.remember_closed(7, true, 8443);
+        assert_eq!(ws.service_of(7), Some((true, 8443)));
+        for s in 100..100 + CLOSED_KEPT as u64 + 10 {
+            ws.remember_closed(s, false, 80);
+        }
+        assert_eq!(ws.closed.lock().len(), CLOSED_KEPT);
+        assert_eq!(
+            ws.service_of(7),
+            None,
+            "the oldest to close is dropped first"
+        );
+        assert_eq!(
+            ws.service_of(100 + CLOSED_KEPT as u64 + 9),
+            Some((false, 80))
+        );
+    }
+
+    /// The eviction follows the order connections closed, not their ids: a
+    /// low-numbered, long-lived socket that closes last is kept.
+    #[test]
+    fn a_late_closing_low_id_socket_is_not_evicted_first() {
+        let ws = WsState::default();
+        for s in 1000..1000 + CLOSED_KEPT as u64 {
+            ws.remember_closed(s, false, 80);
+        }
+        ws.remember_closed(1, true, 443);
+        assert_eq!(ws.service_of(1), Some((true, 443)));
+        assert_eq!(ws.service_of(1000), None, "the first to close went");
+        assert_eq!(ws.closed.lock().len(), CLOSED_KEPT);
+    }
+
+    /// The relay's end of a connection goes through `connection_ended`: the
+    /// service is known during and after it, and the live entry is gone.
+    #[test]
+    fn an_ended_live_connection_keeps_its_service() {
+        let ws = WsState::default();
+        ws.live.lock().insert(
+            9,
+            LiveWs {
+                host: "h".into(),
+                port: 8443,
+                tls: true,
+                handshake: Vec::new(),
+                inject: std::sync::mpsc::channel().0,
+                ext_inject: std::sync::mpsc::channel().0,
+            },
+        );
+        assert_eq!(ws.service_of(9), Some((true, 8443)));
+        ws.connection_ended(9);
+        assert!(ws.live.lock().get(&9).is_none());
+        assert_eq!(ws.service_of(9), Some((true, 8443)));
+        assert_eq!(ws.known_services().get(&9), Some(&(true, 8443)));
+    }
+
+    /// Replacing the history (a project is opened) forgets the closed
+    /// connections: their ids mean nothing for the new rows.
+    #[test]
+    fn replacing_the_history_clears_the_closed_records() {
+        let ws = WsState::default();
+        ws.remember_closed(5, true, 8443);
+        ws.replace_history(Vec::new());
+        assert_eq!(ws.service_of(5), None);
     }
 }
