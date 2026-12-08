@@ -297,6 +297,8 @@ pub struct ExtUi {
     pub menu_providers: usize,
     pub request_editors: usize,
     pub response_editors: usize,
+    /// WebSocket message editor providers.
+    pub ws_editors: usize,
     pub active_checks: usize,
     pub passive_checks: usize,
     /// Intruder payload generators and processors, by display name.

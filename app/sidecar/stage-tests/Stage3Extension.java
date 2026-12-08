@@ -70,6 +70,24 @@ public class Stage3Extension implements BurpExtension {
                 };
             }
         });
+        api.userInterface().registerWebSocketMessageEditorProvider(new burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider() {
+            @Override
+            public burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor provideMessageEditor(EditorCreationContext ctx) {
+                JTextArea area = new JTextArea();
+                return new burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor() {
+                    public burp.api.montoya.core.ByteArray getMessage() { return burp.api.montoya.core.ByteArray.byteArray(area.getText()); }
+                    public void setMessage(burp.api.montoya.ui.contextmenu.WebSocketMessage m) {
+                        area.setText(m.payload().toString());
+                        api.logging().logToOutput("ws-editor dir=" + m.direction() + " payload=" + m.payload() + " upgrade=" + m.upgradeRequest().path());
+                    }
+                    public boolean isEnabledFor(burp.api.montoya.ui.contextmenu.WebSocketMessage m) { return m.payload().length() > 0; }
+                    public String caption() { return "Stage3 ws editor"; }
+                    public Component uiComponent() { return area; }
+                    public Selection selectedData() { return null; }
+                    public boolean isModified() { return false; }
+                };
+            }
+        });
         // extensionData(): count the loads, keep a child object and a list.
         PersistedObject data = api.persistence().extensionData();
         Integer runs = data.getInteger("runs");

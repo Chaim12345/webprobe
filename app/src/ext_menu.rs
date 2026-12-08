@@ -413,7 +413,12 @@ pub fn open_in_editors(shared: &Shared, msg: &MenuMessage, tool: &str) -> String
     let mut idle = 0;
     for e in exts {
         if let Some(u) = e.ui() {
-            if u.request_editors + u.response_editors == 0 {
+            let count = if tool.starts_with("WEBSOCKET_HISTORY") {
+                u.ws_editors
+            } else {
+                u.request_editors + u.response_editors
+            };
+            if count == 0 {
                 continue;
             }
             for t in e.open_in_editors(msg, tool) {
@@ -445,6 +450,23 @@ pub fn edited_request(shared: &Shared) -> Option<Vec<u8>> {
     exts.iter()
         .filter(|e| e.ui().is_some_and(|u| u.request_editors > 0))
         .find_map(|e| e.edited_request())
+}
+
+/// "Open in extension editors" for a WebSockets history row, when a loaded
+/// extension registered a WebSocket message editor.
+pub fn ws_editor_item(ui: &mut egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext) {
+    let any = webprobe_core::ext_host::active_hooks(shared)
+        .iter()
+        .any(|e| e.ui().is_some_and(|u| u.ws_editors > 0));
+    if !any {
+        return;
+    }
+    if let Some(msg) = ctx.messages.first()
+        && ui.button("Open in extension editors").clicked()
+    {
+        dispatch_open_in_editors(shared, ui.ctx(), msg.clone(), ctx.invocation.clone());
+        ui.close();
+    }
 }
 
 #[cfg(test)]

@@ -2922,6 +2922,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                         ui.close();
                     }
                     let ctx = crate::ext_menu::ws_menu_context(&shared, e);
+                    crate::ext_menu::ws_editor_item(ui, &shared, &ctx);
                     crate::ext_menu::submenu(ui, &shared, &ctx, None);
                 });
             }

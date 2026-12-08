@@ -593,6 +593,7 @@ impl JavaSidecar {
                                 menu_providers: n("menus"),
                                 request_editors: n("requestEditors"),
                                 response_editors: n("responseEditors"),
+                                ws_editors: n("wsEditors"),
                                 active_checks: n("activeChecks"),
                                 passive_checks: n("passiveChecks"),
                                 generators: names("generators"),
@@ -1302,7 +1303,13 @@ impl ProxyHooks for JavaSidecar {
 
     fn open_in_editors(&self, msg: &MenuMessage, tool: &str) -> Vec<EditorTab> {
         let ui = self.ui.lock().clone();
-        if ui.request_editors + ui.response_editors == 0 {
+        let ws = tool.starts_with("WEBSOCKET_HISTORY");
+        let n = if ws {
+            ui.ws_editors
+        } else {
+            ui.request_editors + ui.response_editors
+        };
+        if n == 0 {
             return Vec::new();
         }
         let mut line = message_json(msg);
@@ -3583,6 +3590,22 @@ mod tests {
             }]
         );
         assert_eq!(sc.edited_request(), None, "nothing typed in the editor");
+        // M3 (#645): a WebSockets history row goes to the WebSocket message
+        // editors only, with its direction, payload and upgrade request.
+        let ws_msg = MenuMessage {
+            request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
+            response: Some(b"hello ws".to_vec()),
+            service: HttpService::new("qa.test", 80, false),
+        };
+        assert_eq!(sc.ui().unwrap().ws_editors, 1);
+        assert_eq!(
+            sc.open_in_editors(&ws_msg, "WEBSOCKET_HISTORY:client"),
+            vec![EditorTab {
+                caption: "Stage3 ws editor".into(),
+                enabled: true,
+                request: false
+            }]
+        );
         let mut plain = msg.clone();
         plain.request = b"GET / HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
         assert!(!sc.open_in_editors(&plain, "Repeater")[0].enabled);
@@ -3590,6 +3613,7 @@ mod tests {
         let log = sc.errors();
         for want in [
             "[out] menu tool=Repeater type=MESSAGE_EDITOR_REQUEST",
+            "[out] ws-editor dir=CLIENT_TO_SERVER payload=hello ws upgrade=/chat",
             "[out] pref=dark",
             "[out] b64=aGk=",
             "[out] sha256=ba7816bf",
