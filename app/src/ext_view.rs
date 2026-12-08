@@ -1,0 +1,51 @@
+//! The Extensions tab: the list, details, the add dialog and BCheck loading.
+//! Owned as one value of `App`.
+
+use crate::*;
+
+pub struct ExtView {
+    /// Extensions (Burp layout).
+    pub sub: usize,
+    pub sel: Option<usize>,
+    pub table: table::TableState,
+    pub detail: usize,
+    pub add_open: bool,
+    pub add_path: String,
+    /// Add dialog: Java (.jar) or WebProbe process extension.
+    pub add_kind: webprobe_core::ext_store::Kind,
+    /// An extension is being loaded in the background.
+    pub loading: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set when a load from the Add dialog succeeded (closes the dialog).
+    pub add_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A tab refresh is in flight / when the last one started (UI time).
+    pub tab_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub tab_at: f64,
+    /// Extensions > Custom scan checks: path of the BCheck file to load.
+    pub bcheck_load_path: String,
+    /// Extensions > Custom scan checks: cached parse summaries (R-14).
+    pub bcheck_ui_cache: crate::extensions_ui::BcheckUiCache,
+}
+
+impl Default for ExtView {
+    fn default() -> Self {
+        ExtView {
+            sub: std::env::var("WEBPROBE_EXT_PAGE")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n < 6)
+                .unwrap_or(0),
+            sel: None,
+            table: table::TableState::sorted(),
+            detail: 0,
+            add_open: false,
+            add_path: String::new(),
+            add_kind: webprobe_core::ext_store::Kind::Process,
+            loading: Default::default(),
+            add_done: Default::default(),
+            tab_busy: Default::default(),
+            tab_at: 0.0,
+            bcheck_load_path: String::new(),
+            bcheck_ui_cache: Default::default(),
+        }
+    }
+}

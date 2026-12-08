@@ -1,0 +1,871 @@
+#!/usr/bin/env python3
+"""M6: repeatable BApp exercise harness (tracking issue #628).
+
+Turns the D1 sweep (issues #622-#627, #608) into a script. For each BApp:
+launch WebProbe on the QA display with the jar loaded, drive its fixed D1
+workflow, apply the fixed pass criterion agreed in its D1 issue, print
+PASS/FAIL with evidence.
+
+Layout (all overridable by env):
+  display   Xvfb :97 (QA_DISPLAY)          proxy  127.0.0.1:16566 (QA_PORT)
+  HTTP plant 127.0.0.1:17668 (PLANT_HTTP)  WS echo 127.0.0.1:17669 (PLANT_WS)
+  jars      /home/sandbox/qa-bapps (BAPP_DIR), names and sha256 pinned below
+  shots     qa/bapps/results-<date>/ (BAPP_RESULTS)
+
+Server-side signals come from the planted servers' JSONL log (planted_server
+.py), so a criterion never depends on reading a pixel. UI steps go through
+the egui-mcp driver (scripts/uar/mcp.py) where widgets exist and qa.sh
+coordinates where they do not; every step is screenshot-evidenced.
+
+Run from the repo root:  python3 qa/bapps/verify.py [bapp ...]
+Exit 0 when every selected BApp passes, else 1. A FAIL means the D1 bug is
+still present (or a new one); it is not a harness failure unless the reason
+says HARNESS.
+"""
+
+import atexit
+import fcntl
+import hashlib
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+QA_SH = os.path.join(ROOT, "qa", "qa.sh")
+MCP = os.path.join(ROOT, "scripts", "uar", "mcp.py")
+PLANT = os.path.join(ROOT, "qa", "bapps", "planted_server.py")
+
+DISPLAY = os.environ.get("QA_DISPLAY", ":97")
+PROXY = os.environ.get("QA_PORT", "16566")
+PLANT_HTTP = int(os.environ.get("PLANT_HTTP", "17668"))
+PLANT_WS = int(os.environ.get("PLANT_WS", "17669"))
+BAPP_DIR = os.environ.get("BAPP_DIR", "/home/sandbox/qa-bapps")
+RESULTS = os.environ.get(
+    "BAPP_RESULTS",
+    os.path.join(ROOT, "qa", "bapps",
+                 "results-" + time.strftime("%Y%m%d-%H%M%S")))
+JAVA = os.environ.get("WEBPROBE_JAVA", "/home/sandbox/jdk-21/bin/java")
+PLANT_LOG = os.path.join(RESULTS, "plant.jsonl")
+TARGET = f"http://127.0.0.1:{PLANT_HTTP}"
+
+# Driver isolation is by plant-log offset: each driver records the log
+# position after its own seeding and only records past that line count.
+# (An earlier version tagged seeds with an X-WebProbe-QA-Seed header and
+# excluded it - but extensions that REPLAY the seeded request, like Turbo
+# Intruder and Param Miner, inherit the header, so their probes were
+# excluded too.)
+WS_SEED_MARKER = "WEBPROBE-QA-SEED"
+LOCK_PATH = "/tmp/webprobe-bapps.lock"
+
+
+def plant_offset():
+    """Current line count of the plant log: the isolation cursor."""
+    try:
+        with open(PLANT_LOG) as fh:
+            return sum(1 for _ in fh)
+    except FileNotFoundError:
+        return 0
+
+
+def probe_query(rec):
+    """The plant logs the raw and the percent-decoded query; match payload
+    shapes on the decoded one so %-encoded probes are not missed."""
+    return rec.get("query_decoded") or rec.get("query", "")
+
+# name -> (jar, pinned sha256 from the D1 issues / BApp store version)
+BAPPS = {
+    "backslash": ("backslash.jar",
+                  "f75300645d1db9c629cc11fe6749e82cdf88c26d8db802e87da0d1d88c376c92"),
+    "smuggler": ("smuggler.jar",
+                 "01a3f7b99eae649df84e0823573cc15a93791b025545266c5a4f5f1b98464beb"),
+    "paramminer": ("paramminer.jar",
+                   "5986e85411e39d3361d2adde3f251202482f978965f627b431eb5b607d72597a"),
+    "turbointruder": ("turbointruder.jar",
+                      "71cda5904d7f857e1cbc8ccde6bf4df18190f48f16629fdc9e6f1433a807fd4a"),
+    "wsturbointruder": ("wsturbointruder.jar",
+                        "4e8f16a48c9ea8966ab5fb6af1d0f3a634145a08d39e31e8b92be2163a709215"),
+    "stepper": ("stepper.jar",
+                "6ed797417d9b73b63825adaa61e44a982f21c52f4d5315dbd519e9147857aa72"),
+    "reshaper": ("reshaper.jar",
+                 "e68ca6ebf9f7c681ca282743e45683b18fcbb1c271ad3249e21b6e793ce04a66"),
+    "sharpener": ("sharpener.jar",
+                  "8ee5dbf94c6325bbcb86e0d5dada32abda068eb70369f3637db5b881ff26bd34"),
+}
+
+UNSUPPORTED = "is not supported by WebProbe"
+
+
+def sh(*args, env=None, timeout=120, check=False):
+    e = dict(os.environ, DISPLAY=DISPLAY)
+    if env:
+        e.update(env)
+    r = subprocess.run(args, capture_output=True, text=True, env=e, timeout=timeout)
+    if check and r.returncode != 0:
+        raise Harness(f"{' '.join(map(str, args))}: {r.returncode}: "
+                      f"{(r.stdout + r.stderr)[-300:]}")
+    return r
+
+
+class Harness(Exception):
+    pass
+
+
+class Inconclusive(Exception):
+    """The harness gathered evidence but cannot honestly call PASS: for
+    scan-type BApps, plant traffic alone does not attribute probes or
+    findings to the extension (WebProbe's own scanner sends the same
+    payload shapes). A control run without the jar is owed (#706)."""
+    pass
+
+
+def mcp(*args, timeout=90):
+    """One mcp.py call. A subprocess or tool failure raises Harness: an
+    ignored failure would read as 'element not found' downstream and turn
+    a broken AT-SPI session into a misleading BApp verdict."""
+    r = sh("python3", MCP, *args, timeout=timeout)
+    out = r.stdout.strip()
+    if r.returncode != 0:
+        raise Harness(f"mcp {' '.join(map(str, args))}: exit {r.returncode}: "
+                      f"{(r.stdout + r.stderr)[-300:]}")
+    if out.startswith("{"):
+        try:
+            j = json.loads(out)
+        except json.JSONDecodeError:
+            j = None
+        if j and (j.get("is_error") or j.get("error")):
+            raise Harness(f"mcp {' '.join(map(str, args))}: "
+                          f"{j.get('message') or j.get('error')}")
+    return out
+
+
+def mcp_call(tool, payload, timeout=90):
+    return mcp("call", tool, json.dumps(payload), timeout=timeout)
+
+
+def wait_plant(pred, timeout_s, desc, after=0):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with open(PLANT_LOG) as fh:
+                recs = [json.loads(line) for line in fh if line.strip()]
+        except FileNotFoundError:
+            recs = []
+        hits = [r for r in recs[after:] if pred(r)]
+        if hits:
+            return hits
+        time.sleep(0.5)
+    raise Harness(f"planted servers saw no {desc} within {timeout_s}s")
+
+
+def seed_traffic(paths=("/reflect?input=hello", "/pm", "/")):
+    """Deterministic history through the proxy; no UI involved. The
+    proxied leg must not honor NO_PROXY: loopback is commonly listed there,
+    and a bypassed seed fills no history row."""
+    sent = 0
+    for p in paths:
+        try:
+            urllib.request.urlopen(
+                urllib.request.Request(TARGET + p),
+                timeout=5)
+            sent += 1
+        except Exception:
+            pass
+    # through the proxy so the app's history fills
+    for p in paths:
+        sh("curl", "-s", "-o", "/dev/null", "--max-time", "5",
+           "--noproxy", "",
+           "-x", f"http://127.0.0.1:{PROXY}", TARGET + p,
+           env={"NO_PROXY": "", "no_proxy": ""})
+    return sent
+
+
+def verify_jar(name):
+    jar, want = BAPPS[name]
+    path = os.path.join(BAPP_DIR, jar)
+    if not os.path.isfile(path):
+        raise Harness(f"missing jar {path} (see BAPP_DIR)")
+    got = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    if got != want:
+        raise Harness(f"{jar} sha256 {got} != pinned {want}")
+    return path
+
+
+def up(name, jar_path, tab="proxy"):
+    sh("bash", QA_SH, "up", f"WEBPROBE_TAB={tab}", "WEBPROBE_PROXY_SUB=1",
+       f"WEBPROBE_EXT_JAR={jar_path}",
+       f"WEBPROBE_JAVA={JAVA}",
+       env={"QA_PORT": PROXY, "QA_WM": WM, "QA_DISPLAY": DISPLAY},
+       timeout=120, check=True)
+
+
+def down():
+    sh("bash", QA_SH, "down")
+
+
+WM = os.environ.get("QA_WM", "xfwm4")
+
+
+def start_dbus():
+    """One D-Bus session for the app and every MCP/AT-SPI call. The daemon
+    is killed at exit; earlier harness versions leaked one per run, and
+    enough stale session/AT-SPI buses wedged a later launch's input
+    entirely (observed 2026-12-07). Stale a11y buses from such leaks are
+    reaped at startup: the QA box is single-lane and no app is running yet."""
+    subprocess.run(["pkill", "-f", "at-spi2/accessibility.conf"], check=False)
+    if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return
+    r = subprocess.run(
+        ["dbus-daemon", "--session", "--fork", "--print-address=1",
+         "--print-pid=1"], capture_output=True, text=True)
+    lines = r.stdout.splitlines()
+    addr = lines[0].strip()
+    os.environ["DBUS_SESSION_BUS_ADDRESS"] = addr
+    if len(lines) > 1 and lines[1].strip().isdigit():
+        atexit.register(subprocess.run, ["kill", lines[1].strip()],
+                        check=False)
+    # warm the accessibility bus so the first AT-SPI query does not time out
+    subprocess.Popen(["dbus-send", "--session", "--dest=org.a11y.Bus",
+                      "--type=method_call", "--print-reply", "/org/a11y/bus",
+                      "org.a11y.Bus.GetAddress"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     env=dict(os.environ))
+
+
+def shot(name, tag):
+    os.makedirs(RESULTS, exist_ok=True)
+    out = os.path.join(RESULTS, f"{name}-{tag}")
+    mcp("shot", out, timeout=60)
+
+
+XROOT = os.path.join(ROOT, "qa", "bapps", "xroot.py")
+
+
+def xroot_shot(name, tag):
+    """X-root capture into RESULTS. MCP shots capture only the egui
+    window; Swing windows shown by the Montoya bridge are separate X
+    windows and need a root capture (see xroot.py)."""
+    os.makedirs(RESULTS, exist_ok=True)
+    out = os.path.join(RESULTS, f"{name}-{tag}.png")
+    r = sh("python3", XROOT, out, timeout=60)
+    if r.returncode != 0:
+        raise Harness(f"xroot capture failed: {(r.stdout + r.stderr)[-150:]}")
+
+
+def load_check(name):
+    """Positive load proof from the Event log: 'Sidecar JVM loaded Montoya
+    extension: <name>' present, 'Sidecar JVM failed' absent."""
+    sh("bash", QA_SH, "click", "37", "880")  # Event log button
+    time.sleep(1)
+    shot(name, "eventlog-check")  # per-BApp name: one sweep keeps them all
+    ok = mcp("call", "find_by_label",
+             json.dumps({"pattern": "Sidecar JVM loaded Montoya extension"}),
+             timeout=30)
+    bad = mcp("call", "find_by_label",
+              json.dumps({"pattern": "Sidecar JVM failed"}), timeout=30)
+    sh("bash", QA_SH, "click", "797", "118")  # Event log window close (X)
+    time.sleep(0.5)
+    if "Sidecar JVM failed" in bad:
+        raise Harness("sidecar failed to load the jar (Event log)")
+    if "Sidecar JVM loaded Montoya extension" not in ok:
+        raise Harness("no sidecar-load line in the Event log")
+
+
+def app_log_text():
+    try:
+        return open("/tmp/webprobe-qa.log", errors="replace").read()
+    except FileNotFoundError:
+        return ""
+
+
+def extensions_pane_errors():
+    """Best-effort read of the app's own log for extension errors."""
+    return [line for line in app_log_text().splitlines()
+            if "NPE" in line or "NullPointerException" in line
+            or UNSUPPORTED in line or "IS NOT COMPATIBLE" in line]
+
+
+# ---- per-BApp drivers: (steps, criterion) -------------------------------
+
+def drive_backslash(name):
+    """D1 #625 criterion: >=1 scan check fires on planted traffic, finding
+    visible, no unsupported calls. Extension scanner checks only run inside
+    a scan, so the driver starts an active scan on the seeded /reflect row
+    (seeding alone measures nothing)."""
+    seed_traffic(("/reflect?input=hello",))
+    off = plant_offset()
+    start_active_scan()
+    hits = wait_plant(
+        lambda r: r.get("kind") == "http"
+        and r.get("path") == "/reflect"
+        and re.search(r"input=[^&]*[<\"'\\\\]", probe_query(r)),
+        120, "Backslash probe payloads on /reflect", after=off)
+    errs = [e for e in extensions_pane_errors() if UNSUPPORTED in e]
+    if errs:
+        raise Harness(f"unsupported calls logged: {errs[0][:120]}")
+    detail = f"{len(hits)} probe request(s) with payload shapes on /reflect"
+    # Criterion 2 evidence (CTO follow-up): the Event log's
+    # scan.issues.reported lines and the All issues view, captured either
+    # way. The no-jar control run shows WebProbe's own scanner produces
+    # identical traffic and findings, so none of this attributes to the
+    # extension (#625, #706) - the verdict stays INCONCLUSIVE.
+    sh("bash", QA_SH, "click", "37", "880")  # Event log
+    time.sleep(1.5)
+    rep = mcp("call", "find_by_label",
+              json.dumps({"pattern": "scan.issues.reported"}), timeout=30)
+    n_reported = 0
+    try:
+        for e in json.loads(rep).get("elements", []):
+            m = re.search(r"issues=(\d+)", e.get("label", ""))
+            if m:
+                n_reported += int(m.group(1))
+    except json.JSONDecodeError:
+        pass
+    sh("bash", QA_SH, "click", "797", "118")  # close Event log
+    time.sleep(1)
+    sh("bash", QA_SH, "click", "110", "881")  # All issues (bottom bar)
+    time.sleep(2)
+    shot(name, "all-issues")
+    # mcp() raises on a failed call or a tool error. The tree file must
+    # also be the one this call wrote: an older file left by an earlier
+    # step would be saved as this view's evidence.
+    tree_path = os.environ.get("UAR_TREE", "/tmp/uar/tree.json")
+    before = os.path.getmtime(tree_path) if os.path.exists(tree_path) else 0
+    mcp("tree", timeout=60)
+    captured = (os.path.exists(tree_path)
+                and os.path.getmtime(tree_path) > before)
+    if captured:
+        with open(os.path.join(RESULTS, f"{name}-all-issues-tree.json"),
+                  "w") as fh:
+            fh.write(open(tree_path, errors="replace").read())
+    detail += (f"; scanner reported {n_reported} issue(s) (Event log "
+               f"scan.issues.reported), All issues view "
+               + ("captured" if captured
+                  else "screenshot taken, tree not captured"))
+    raise Inconclusive(
+        f"{detail} - but attribution is unproven: the no-jar control "
+        "shows identical traffic and findings from WebProbe's own "
+        "scanner (#706, #625)")
+
+
+def drive_smuggler(name):
+    """D1 #622 criterion: probe sends probes to the planted target and
+    reaches a verdict. Pre-fix signatures: menu items render as
+    'uninitialised >...' and LiveScan NPEs on every response."""
+    seed_traffic(("/",))
+    off = plant_offset()
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the history row "
+                      "(#622: smuggler contributes no usable items)")
+    if find_label("uninitialised") > 0:
+        shot(name, "uninitialised-items")
+        sh("xdotool", "key", "Escape", timeout=10)
+        raise Harness("menu items render as 'uninitialised >...' "
+                      "(#622: legacy globalSettings null)")
+    key("Return")  # invoke the first probe item
+    hits = wait_plant(
+        lambda r: r.get("kind") == "http"
+        and "transfer-encoding" in json.dumps(r.get("headers", {})).lower()
+        and "content-length" in json.dumps(r.get("headers", {})).lower(),
+        90, "smuggle probes (CL+TE shaped requests)", after=off)
+    raise Inconclusive(
+        f"{len(hits)} CL+TE probe request(s) seen, but attribution is "
+        "unproven: plant traffic alone cannot show the extension sent "
+        "them. Control run without smuggler.jar owed, or require an "
+        "extension marker in the probe (#706, #622)")
+
+
+def drive_paramminer(name):
+    """D1 #623 criterion: guess workflow identifies the planted hidden
+    param. Pre-fix signature: the flyout has only 'Route requests via',
+    no Guess items (M2's under-shaped ContextMenuEvent)."""
+    seed_traffic(("/pm",))
+    off = plant_offset()
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the history row (#623)")
+    if find_label("Guess") == 0:
+        shot(name, "no-guess-items")
+        sh("xdotool", "key", "Escape", timeout=10)
+        raise Harness("no 'Guess ...' items in the flyout "
+                      "(#623: editor context missing)")
+    # pick 'Guess everything!' when present, else the first Guess item
+    if find_label("Guess everything") > 0:
+        key("Down", find_label_count_guess_offset())
+    key("Return")
+    hits = wait_plant(
+        lambda r: r.get("kind") == "http"
+        and r.get("path") == "/pm"
+        and "debug=1" in r.get("query", ""),
+        240, "Param Miner guess hitting debug=1", after=off)
+    return f"hidden param found ({len(hits)} request(s) with debug=1)"
+
+
+def find_label_count_guess_offset():
+    return 4  # query, body, headers, cookies -> everything is the 5th
+
+
+def drive_turbointruder(name):
+    """D1 #624 criterion: script sends >=5 requests, results table shows
+    responses. Pre-fix signature: no Extensions flyout (legacy factory
+    contributes nothing until M1's shim lands). The seeded request carries
+    a %s injection marker in its path: TI's default script queues payloads
+    and refuses to run without one. The script does NOT start by itself;
+    the driver clicks the window's Run button (bottom-center) with a real
+    window-scoped mouse path - never blind coordinates on the MAIN window
+    (the pre-#666 bug)."""
+    seed_traffic(("/ti/%s",))
+    off = plant_offset()
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the history row "
+                      "(#624: legacy context-menu factory not bridged)")
+    key("Return")  # Send to turbo intruder
+    wid = activate_window(r"Turbo Intruder")
+    shot(name, "ti-window")
+    click_in_window(wid, None, None)  # Run button: bottom-center
+    sent = wait_count_at_least(lambda r: r.get("kind") == "http", 5, 20,
+                               "Turbo Intruder requests", after=off)
+    # CTO follow-up: pixel proof the results table fills with responses.
+    sh("xdotool", "windowactivate", wid, timeout=10)
+    time.sleep(0.5)
+    xroot_shot(name, "results-table")
+    return f"{sent} requests sent by the script"
+
+
+def drive_wsturbointruder(name):
+    """D1 #626 criterion: the extension opens a socket through the bridge
+    and its messages reach the planted echo. The seed socket goes THROUGH
+    the WebProbe proxy (CONNECT), so a real WebSockets history row exists
+    to send from, and its frames carry WS_SEED_MARKER, which the pass
+    predicate excludes: the driver's own traffic can never satisfy the
+    check (the pre-#666 driver connected straight to the plant and counted
+    its own frame)."""
+    r = sh("python3", "-c", WS_CLIENT, timeout=20)
+    if r.returncode != 0:
+        raise Harness("WS seed through the proxy failed: "
+                      f"{(r.stdout + r.stderr)[-200:]}")
+    off = plant_offset()
+    time.sleep(1)
+    # the seed row lives under Proxy > WebSockets history
+    sh("bash", QA_SH, "click", "295", "88")
+    time.sleep(1)
+    shot(name, "ws-history")
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the WS history row (#626)")
+    key("Return")
+    time.sleep(4)
+    activate_window(r"Turbo Intruder")
+    shot(name, "wsti-window")
+    try:
+        hits = wait_plant(
+            lambda r: r.get("kind") == "ws_msg"
+            and not r.get("text", "").startswith(WS_SEED_MARKER),
+            60, "WS message from the extension", after=off)
+    except Harness:
+        raise Harness("extension sent no WS message in 60s "
+                      "(#626: websockets().createWebSocket unsupported)")
+    return f"extension opened a socket and sent {len(hits)} message(s)"
+
+
+def drive_stepper(name):
+    """#653: run a Stepper sequence end to end. Send-to plants the seed
+    request as a one-step sequence; Stepper's modal Swing dialog asks for
+    a sequence name (type + Return; the dialog is focused, no click
+    needed, and its OK button swallows the first click). The
+    sequence-builder window opens via Extensions > Installed > Open (the
+    bridge's show_window path, same as #607 Reshaper) and starts on the
+    Settings tab; the Stepper tab holds the sequence tree and the Run
+    controls. PASS criterion: after Run all, the planted server sees a
+    NEW GET /pm past the offset (nothing else sends then). Window coords
+    are root-absolute; xroot.py scales its shots by 0.744."""
+    seed_traffic(("/", "/pm"))
+    if not open_history_extensions():
+        raise Harness("no Extensions flyout on the history row (Stepper)")
+    shot(name, "stepper-menu")
+    key("Return")
+    time.sleep(4)
+    sh("xdotool", "type", "--delay", "60", "m6seq", timeout=15)
+    time.sleep(0.5)
+    key("Return")
+    time.sleep(2)
+    sh("bash", QA_SH, "click", "831", "44")  # Extensions tab
+    time.sleep(2)
+    sh("bash", QA_SH, "click", "340", "253")  # Installed row
+    time.sleep(1.5)
+    sh("bash", QA_SH, "click", "102", "601")  # Extension UI > Open
+    wid = activate_window(r"^Stepper")
+    shot(name, "builder")  # MCP shot of the egui window behind it
+    xroot_shot(name, "builder")
+    off = plant_offset()
+    sh("xdotool", "mousemove", "45", "43", "click", "1",
+       timeout=10)  # Stepper tab (window opens on Settings)
+    time.sleep(1.5)
+    xroot_shot(name, "stepper-tab")
+    sh("xdotool", "mousemove", "325", "74", "click", "1",
+       timeout=10)  # Run all
+    try:
+        hits = wait_plant(
+            lambda r: r.get("kind") == "http" and r.get("path") == "/pm",
+            30, "Stepper sequence request", after=off)
+    except Harness:
+        xroot_shot(name, "after-run")
+        raise Harness("Stepper sequence ran no request in 30s "
+                      "(Run all clicked; plant saw no new /pm)")
+    xroot_shot(name, "after-run")
+    return (f"sequence 'm6seq' ran: {len(hits)} new /pm request(s) at the "
+            f"plant after Run all (window id {wid})")
+
+
+def drive_reshaper(name):
+    """#607 follow-up: the tab registers at load, but the Swing window
+    renders only after Extensions > Installed > select the extension row
+    > Extension UI > Open (extensions_ui.rs ~L725: show_window()). The
+    driver classifies the failure it sees: no row/Open button means the
+    tab never registered; an Open click with no window means the bridge
+    dropped it. A bare window search at load is a false FAIL - the window
+    does not exist until Open is clicked (verified by hand 2026-12-07)."""
+    time.sleep(6)
+    shot(name, "loaded")
+    errs = extensions_pane_errors()
+    if errs:
+        raise Harness(f"errors at load: {errs[0][:120]}")
+    sh("bash", QA_SH, "click", "831", "44")  # Extensions tab
+    time.sleep(2)
+    if find_label("BApp Store") == 0:
+        raise Harness("Extensions page did not open")
+    # The harness loads exactly one jar, so the first Installed row is it.
+    sh("bash", QA_SH, "click", "340", "253")  # Installed row
+    time.sleep(1.5)
+    if find_label("Open", exact=True) == 0:
+        raise Harness("REGISTRATION: no Extension UI section/Open button "
+                      "after selecting the extension row (#607: the tab "
+                      "never registered a show_window hook)")
+    shot(name, "extension-ui")
+    sh("bash", QA_SH, "click", "102", "601")  # Open
+    wid = None
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        r = sh("xdotool", "search", "--onlyvisible", "--name", "[Rr]eshaper", timeout=10)
+        wins = [w for w in r.stdout.split() if w.strip()]
+        if wins:
+            wid = wins[0]
+            break
+        time.sleep(1)
+    if wid is None:
+        raise Harness("BRIDGE: Extension UI tab registered and Open was "
+                      "clicked, but no Reshaper window appeared in 15s "
+                      "(#607: show_window reached no live window)")
+    sh("xdotool", "windowactivate", wid, timeout=10)
+    time.sleep(0.5)
+    xroot_shot(name, "swing-window")
+    return (f"sidecar-load line in the Event log, Extension UI tab "
+            f"registered, Reshaper Swing window rendered after Open "
+            f"(id {wid}), no errors at load")
+
+
+def drive_sharpener(name):
+    """D1 #627: Sharpener's own version gate rejects the bridge identity;
+    it loads, runs the check, and unloads itself during init. PASS means it
+    loads and stays loaded."""
+    sh("bash", QA_SH, "click", "37", "880")  # Event log
+    time.sleep(1)
+    shot(name, "eventlog")
+    unloaded = mcp("call", "find_by_label",
+                   json.dumps({"pattern": "extension unloaded itself"}),
+                   timeout=30)
+    failed = mcp("call", "find_by_label",
+                 json.dumps({"pattern": "Sidecar JVM failed"}), timeout=30)
+    loaded = mcp("call", "find_by_label",
+                 json.dumps({"pattern": "Sidecar JVM loaded Montoya extension"}),
+                 timeout=30)
+    sh("bash", QA_SH, "click", "797", "118")  # close the Event log window
+    if "Sidecar JVM loaded Montoya extension" not in loaded:
+        raise Harness("no positive sidecar-load line in the Event log")
+    if "extension unloaded itself" in unloaded:
+        raise Harness("Sharpener's version/edition gate rejected the bridge "
+                      "identity and it unloaded itself (#627 still open)")
+    if "Sidecar JVM failed" in failed:
+        raise Harness("sidecar failed to load sharpener.jar for another "
+                      "reason (Event log)")
+    errs = extensions_pane_errors()
+    if errs:
+        raise Harness(f"errors at load: {errs[0][:120]}")
+    return "loaded and stayed loaded"
+
+
+def count_plant(pred, after=0):
+    try:
+        with open(PLANT_LOG) as fh:
+            recs = [json.loads(line) for line in fh if line.strip()]
+    except FileNotFoundError:
+        return 0
+    return sum(1 for r in recs[after:] if pred(r))
+
+
+# Seeds one WebSockets history row THROUGH the WebProbe proxy: CONNECT to
+# the plant's WS port, then an RFC 6455 handshake and one marked text frame
+# inside the tunnel. Exits non-zero when the proxy refuses the CONNECT.
+WS_CLIENT = """
+import socket, base64, os, sys
+s = socket.create_connection(("127.0.0.1", %(proxy)d), timeout=5)
+s.sendall(b"CONNECT 127.0.0.1:%(ws)d HTTP/1.1\\r\\nHost: 127.0.0.1:%(ws)d\\r\\n\\r\\n")
+resp = b""
+while b"\\r\\n\\r\\n" not in resp:
+    chunk = s.recv(4096)
+    if not chunk:
+        sys.exit("proxy closed the tunnel during CONNECT")
+    resp += chunk
+line = resp.split(b"\\r\\n", 1)[0]
+if b" 200" not in line:
+    sys.exit("proxy refused CONNECT: " + line.decode("latin-1"))
+key = base64.b64encode(os.urandom(16)).decode()
+s.sendall(("GET /chat HTTP/1.1\\r\\nHost: 127.0.0.1:%(ws)d\\r\\nUpgrade: websocket\\r\\n"
+           "Connection: Upgrade\\r\\nSec-WebSocket-Key: %%s\\r\\n"
+           "Sec-WebSocket-Version: 13\\r\\n\\r\\n" %% key).encode())
+print(s.recv(4096)[:60])
+payload = b"%(marker)s: ws seed row"
+mask = os.urandom(4)
+s.sendall(bytes([0x81, 0x80 | len(payload)]) + mask
+          + bytes(b ^ mask[i %% 4] for i, b in enumerate(payload)))
+print(s.recv(64)[:40])
+""" % {"proxy": int(PROXY), "ws": PLANT_WS, "marker": WS_SEED_MARKER}
+
+
+# History context menu order (app/src/ui/history.rs): 24 fixed interactive
+# items, then "Extensions" (ext_menu::submenu) when an extension contributes
+# items for this context. Keyboard: rclick the row, then Down x N selects
+# the Nth item; Right opens a submenu; Enter activates.
+HISTORY_MENU_EXTENSIONS_AT = 25
+
+
+def key(combo, n=1, pause=0.25):
+    # NOTE: xdotool's keysym for the main Enter key is "Return"; "Enter"
+    # maps to the keypad key, which egui ignores - menu items never
+    # activated until this was fixed (#666).
+    for _ in range(n):
+        sh("xdotool", "key", combo, timeout=10)
+        time.sleep(pause)
+
+
+def find_label(pattern, role=None, exact=False):
+    out = mcp("call", "find_by_label", json.dumps({"pattern": pattern}),
+              timeout=30)
+    try:
+        els = json.loads(out).get("elements", [])
+    except (json.JSONDecodeError, AttributeError):
+        return 0
+    if role is not None:
+        els = [e for e in els if e.get("role") == role]
+    if exact:
+        els = [e for e in els if e.get("label") == pattern]
+    return len(els)
+
+
+def activate_window(name_re, timeout_s=15):
+    """Raise a Swing window for its screenshot; never fakes input into it.
+    Swing startup can take seconds after the send-to click, so the search
+    retries. Returns the window id."""
+    deadline = time.monotonic() + timeout_s
+    ids = []
+    while time.monotonic() < deadline:
+        r = sh("xdotool", "search", "--onlyvisible", "--name", name_re, timeout=10)
+        ids = [i for i in r.stdout.split() if i.strip()]
+        if ids:
+            break
+        time.sleep(1)
+    if not ids:
+        raise Harness(f"no window matching /{name_re}/")
+    sh("xdotool", "windowactivate", ids[0], timeout=10)
+    time.sleep(0.5)
+    return ids[0]
+
+
+def click_in_window(wid, x, y):
+    """A real mouse click inside window WID. (x, y) are window-relative;
+    (None, None) means bottom-center, where the Turbo Intruder family puts
+    its Run/Attack button."""
+    if x is None or y is None:
+        g = sh("xdotool", "getwindowgeometry", "--shell", wid, timeout=10)
+        w = int(re.search(r"WIDTH=(\d+)", g.stdout).group(1))
+        h = int(re.search(r"HEIGHT=(\d+)", g.stdout).group(1))
+        x, y = w // 2, h - 25
+    sh("xdotool", "mousemove", "--window", wid, str(x), str(y), timeout=10)
+    sh("xdotool", "click", "1", timeout=10)
+
+
+def start_active_scan(row_y=217):
+    """History context menu item 4 is 'Active scan selected message'
+    (app/src/ui/history.rs)."""
+    sh("xdotool", "key", "Escape", timeout=10)
+    time.sleep(0.3)
+    sh("bash", QA_SH, "rclick", "300", str(row_y))
+    time.sleep(1)
+    if find_label("Active scan selected message") == 0:
+        sh("xdotool", "key", "Escape", timeout=10)
+        raise Harness("no 'Active scan selected message' in the history menu")
+    key("Down", 4)
+    key("Return")
+    time.sleep(2)
+
+
+def wait_count_at_least(pred, n, timeout_s, desc, after=0):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        c = count_plant(pred, after=after)
+        if c >= n:
+            return c
+        time.sleep(0.5)
+    raise Harness(f"planted servers saw fewer than {n} {desc} "
+                  f"within {timeout_s}s")
+
+
+def open_history_extensions(row_y=217):
+    """rclick the first 200-status history row and open the Extensions
+    submenu. Returns False when no extension contributes items (the
+    signature of the missing legacy shim, M1)."""
+    sh("xdotool", "key", "Escape", timeout=10)
+    time.sleep(0.3)
+    sh("bash", QA_SH, "click", "300", str(row_y))  # select the row first
+    time.sleep(0.5)
+    sh("bash", QA_SH, "rclick", "300", str(row_y))
+    time.sleep(1)
+    if find_label("Extensions", role="Button", exact=True) == 0:
+        shot("menu", "no-extensions")
+        sh("xdotool", "key", "Escape", timeout=10)
+        return False
+    key("Down", HISTORY_MENU_EXTENSIONS_AT)
+    key("Right")
+    time.sleep(0.8)
+    shot("menu", "extensions-open")
+    key("Down")   # into the extension-name submenu
+    key("Right")
+    time.sleep(0.8)
+    shot("menu", "items-open")
+    return True
+
+
+def run_bapp(name):
+    tag = {"bapp": name, "jar": BAPPS[name][0]}
+    try:
+        jar = verify_jar(name)  # a bad jar fails THIS case, not the sweep
+        up(name, jar)
+        time.sleep(8)  # sidecar + extension settle
+        if name != "sharpener":  # its own driver reads the #627 signature
+            load_check(name)
+        shot(name, "loaded")
+        detail = DRIVERS[name](name)
+        shot(name, "final")
+        return True, detail, tag
+    except Inconclusive as e:
+        try:
+            shot(name, "inconclusive")
+        except Exception:
+            pass
+        return None, str(e), tag
+    except Harness as e:
+        shot(name, "fail")
+        return False, str(e), tag
+    except Exception as e:  # keep the sweep going
+        shot(name, "error")
+        return False, f"HARNESS: {type(e).__name__}: {e}", tag
+    finally:
+        down()
+
+
+DRIVERS = {
+    "backslash": drive_backslash,
+    "smuggler": drive_smuggler,
+    "paramminer": drive_paramminer,
+    "turbointruder": drive_turbointruder,
+    "wsturbointruder": drive_wsturbointruder,
+    "stepper": drive_stepper,
+    "reshaper": drive_reshaper,
+    "sharpener": drive_sharpener,
+}
+
+
+def main():
+    names = sys.argv[1:] or list(BAPPS)
+    unknown = [n for n in names if n not in BAPPS]
+    if unknown:
+        sys.exit(f"unknown BApp(s): {unknown}; known: {sorted(BAPPS)}")
+    if (os.path.isdir(RESULTS) and os.listdir(RESULTS)
+            and not os.environ.get("BAPP_RESULTS_ALLOW_REUSE")):
+        sys.exit(f"BAPP_RESULTS {RESULTS} is not empty; stale records can "
+                 "satisfy a later run. Use a fresh directory, or set "
+                 "BAPP_RESULTS_ALLOW_REUSE=1 to override.")
+    os.makedirs(RESULTS, exist_ok=True)
+    # One harness run at a time: concurrent runs would share the display,
+    # the proxy port and qa.sh's pid/wid files.
+    lock = open(LOCK_PATH, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit(f"another harness run holds {LOCK_PATH}")
+    start_dbus()
+    # Kill only THIS clone's leftover plants (absolute path match): the QA
+    # box is single-lane, but a pkill on the bare script name could still
+    # hit another lane's plant if that ever changes.
+    # Kill leftover plants from earlier runs (matches both relative and
+    # absolute invocations; the QA box is single-lane) and never let a
+    # stale plant log satisfy this run's predicates.
+    subprocess.run(["pkill", "-f", "qa/bapps/planted_server.py"], check=False)
+    time.sleep(1)
+    if os.path.exists(PLANT_LOG):
+        os.remove(PLANT_LOG)
+    plant = subprocess.Popen(["python3", PLANT, PLANT_LOG,
+                              str(PLANT_HTTP), str(PLANT_WS)],
+                             stdout=open(os.path.join(RESULTS, "plant.out"), "w"),
+                             stderr=subprocess.STDOUT,
+                             start_new_session=True)
+    try:
+        # Preflight: THIS run's plant must own and serve BOTH ports. A
+        # dead plant process means a bind failure (a stale plant holding
+        # the ports would pass a bare port probe and void every
+        # plant-anchored criterion - observed 2026-12-07).
+        live = False
+        for _ in range(30):
+            rc = plant.poll()
+            if rc is not None:
+                sys.exit(f"planted server exited rc={rc}; see plant.out in "
+                         "the results dir - a stale plant may hold the ports")
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{PLANT_HTTP}/pm", timeout=1)
+                socket.create_connection(
+                    ("127.0.0.1", PLANT_WS), timeout=1).close()
+                live = True
+                break
+            except Exception:
+                time.sleep(0.5)
+        if not live:
+            sys.exit("planted server failed to start; see plant.out in the "
+                     "results dir - a stale plant may hold the ports")
+        rows = []
+        for n in names:
+            print(f"[{n}] running...", flush=True)
+            ok, detail, tag = run_bapp(n)
+            rows.append((n, ok, detail))
+            verdict = "PASS" if ok is True else "INCONCLUSIVE" if ok is None else "FAIL"
+            print(f"[{n}] {verdict}: {detail}", flush=True)
+    finally:
+        plant.terminate()
+    report = os.path.join(RESULTS, "REPORT.md")
+    with open(report, "w") as fh:
+        fh.write("# BApp exercise harness results\n\n")
+        fh.write(f"display {DISPLAY}, proxy 127.0.0.1:{PROXY}, "
+                 f"plant http:{PLANT_HTTP} ws:{PLANT_WS}\n\n")
+        fh.write("| BApp | jar | exercised | result |\n|---|---|---|---|\n")
+        for n, ok, detail in rows:
+            verdict = "PASS" if ok is True else "INCONCLUSIVE" if ok is None else "FAIL"
+            fh.write(f"| {n} | {BAPPS[n][0]} | {verdict} "
+                     f"| {detail} |\n")
+    print(f"report: {report}")
+    return 0 if all(ok for _, ok, _ in rows) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

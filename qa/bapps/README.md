@@ -1,0 +1,65 @@
+# BApp exercise harness
+
+`verify.py` drives the desktop app on the QA display (Xvfb `:97`) with
+unmodified, SHA-256-pinned store jars against two planted servers from
+`planted_server.py` (HTTP `127.0.0.1:17668`, WebSocket echo `17669`).
+Pass criteria are fixed per BApp; some are still
+negative-only or traffic-only (tracked in #666). See
+`evidence/` for the captured runs and `docs/MONTOYA-COVERAGE.md` for the
+per-BApp status.
+
+Environment notes:
+
+- The plant's `/reflect` endpoint is an intentional loopback target: it
+  reflects query input so probe payloads (for example Backslash's) are
+  visible in the plant log. It is not a vulnerability in the harness.
+- The Xvfb display runs with no X auth, by design: the QA box is
+  single-lane and the display is local-only.
+
+Harness properties that keep a PASS honest (see #666):
+
+- Driver isolation is by plant-log offset: each driver records the log
+  position after its own seeding and only records past that line count,
+  so seeds and earlier BApps' traffic never satisfy a probe check. The
+  WebSocket driver additionally tags its own frames with a marker the
+  pass predicate excludes, so only an extension-sent message can pass.
+- One run at a time (`flock` on `/tmp/webprobe-bapps.lock`), and a reused
+  `BAPP_RESULTS` directory must be empty (`BAPP_RESULTS_ALLOW_REUSE=1`
+  overrides); the plant log from a previous run is deleted at startup.
+- The harness reaps its D-Bus session daemon and stale AT-SPI buses so
+  repeated runs do not leak them.
+
+Verdicts:
+
+- INCONCLUSIVE means the harness gathered evidence but cannot honestly
+  call PASS. Scan-type BApps (Backslash, Smuggler) never emit PASS on
+  plant traffic alone: WebProbe's own scanner sends the same payload
+  shapes, so attribution needs a control run without the jar (#706).
+  INCONCLUSIVE exits 1, same as FAIL.
+- A BApp that loads and registers but whose core workflow provably never
+  runs is a FAIL with its own issue, not INCONCLUSIVE: Reshaper's proxy
+  handler throws on the bridge's unsupported
+  InterceptedRequest/InterceptedResponse.listenerInterface before its
+  rule engine (extension Errors pane evidence), so its rules transform
+  nothing (#880). That failure was observed manually in a QA-lane
+  session: drive_reshaper checks registration and the window only and
+  does not automate a rule run.
+
+Known limits and CI posture:
+
+- Swing window detection matches on the window TITLE only (xdotool
+  `search --name`). A future tightening should also match the owning PID
+  (the sidecar JVM) and `WM_CLASS`, so a same-named window from another
+  source can never satisfy a rendering check. Until then the QA display
+  is single-lane, which keeps a title collision unlikely.
+- `verify.py` exits 1 while ANY BApp fails, including ones whose D1 bug
+  is still open upstream (smuggler #622, paramminer #623,
+  wsturbointruder #626). Do NOT gate CI on a
+  zero exit code until every tracked BApp passes; use the per-BApp rows
+  in `REPORT.md` instead.
+- Turbo Intruder's window shows a trailing "User Python error ... line
+  8, in queueRequests" after "done": the jar's default script
+  (examples/default.py) queues xrange(10,20) - the 10 requests the
+  criterion counts - then reaches `open('/usr/share/dict/words')`,
+  which does not exist on the QA box. Expected environment artifact,
+  not a bridge bug.

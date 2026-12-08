@@ -1,0 +1,201 @@
+# Montoya API coverage (2026-11-18)
+
+Burp extensions (`.jar`, Montoya API) run in a sidecar JVM (`app/sidecar/*.java`, host side
+`app/core/src/ext_host.rs` and `ext_calls.rs`). A call WebProbe does not support throws
+`UnsupportedOperationException("<Interface>.<method> is not supported by WebProbe")` and is logged
+once in the extension's Errors pane.
+
+Requirements: a JDK 17 or later, and the Montoya API jar, which the user supplies (found in `~/.m2`,
+a Burp install, or `WEBPROBE_BURP_JAR`). Its POM names the Burp Suite Professional Licence Agreement,
+so WebProbe does not ship it.
+
+| `MontoyaApi` accessor | State | Missing |
+|---|---|---|
+| ai | partial | `isEnabled` returns false. `prompt().execute(..)` throws `PromptException("AI is not available in WebProbe")` for every overload (not planned: WebProbe has no Burp AI service). `PromptOptions` and `Message` can be built |
+| bambda | full | `importBambda(text)` adds the script to WebProbe's Bambda library and returns LOADED_WITHOUT_ERRORS, or LOADED_WITH_ERRORS with the reason (text that is not a valid `.bambda`, or an id already in the library, which is never replaced). The script is stored only: it is not compiled or run, and it stays off until the user enables it |
+| burpSuite | partial | `exportProjectOptionsAsJson` returns only the proxy listener, the HTTP/2 switch, HTTP/1 keep-alive and `http.streaming_responses` and `target.scope` in Burp's key names (every other path comes back empty: those settings are not modelled in this export yet, and upstream proxy credentials and client certificate keys are left out on purpose, #571; each further path is added with its own test, #628 rows 6-7); `target.scope` is written as the list that decides: advanced rules as they are, simple rules only when they mean the same in Burp: a literal that starts with `http://` or `https://` is written as an anchored prefix (WebProbe matches a literal anywhere in the URL, so an exported include can be narrower, and an exported exclude can exclude less in Burp, which makes the scope there wider: the export writes one event-log note for each such exclude, #768), a rule read from a Burp prefix is written back as it was, and and when any enabled rule has no Burp form (a literal that does not start with a scheme, a hand-written regex) the export fails closed: the whole `target.scope` section is left out, so an importing Burp keeps its own scope, and the event log names each such rule and why (#768; includes too: an include left unwritten can leave no enabled include, which Burp reads as nothing in scope); a `target.scope` with no enabled include, read from a headless `--config-file` or from the JSON given to `importProjectOptionsFromJson`, puts nothing in scope, as in Burp (before, everything not excluded); the headless run says so on stderr and the import adds the note to its event-log line (#751). `importProjectOptionsFromJson` also replaces the scope with a readable `target.scope` (#736), so an extension that imports an empty or exclude-only `target.scope` now clears the scope (nothing is in scope) where before it left everything not excluded in scope (#751); `importProjectOptionsFromJson` applies the HTTP/2 switch, HTTP/1 keep-alive and the streaming-response settings (only the keys named change; a key of the wrong type is reported and left alone), read at the top level or under `project_options`: a proxy listener change (an extension would rebind the proxy) and every other setting are reported in the event log and left alone, and text that is not JSON throws; import of user options is bridged with extension-boundary hardening (REST API keys redacted on export, only the API port accepted on import from an extension), and `shutdown` is not planned (an extension quitting the app is not something WebProbe offers, #722); setting the task engine state is recorded only; `version()` reports the honest name `WebProbe` with Burp's shape (major 2026, minor 11, build 2, the release WebProbe was measured against, a 17-digit `buildNumber` (YYYYMMDD + 9 zeros, the shape Sharpener decodes; not Burp's real internal number), COMMUNITY_EDITION); the suite frame always has a menu bar (empty until an extension adds menus) so BApps that gate on the version load (#627). Extensions that gate on the Burp version therefore see a claimed Burp 2026.11.2 API level (the release WebProbe's behaviour was measured against); the Montoya API level WebProbe actually implements is the pinned `montoya-api` 2026.7 artifact, and the accessor table above says which of its calls are supported |
+| collaborator | full | `generatePayload(customData)` is implemented; an empty `customData` string is dropped (the payload reports it as absent, `Optional.empty()`), tracked in #643 |
+| comparer | full | |
+| decoder | full | |
+| extension | full | |
+| http | partial | `RequestOptions.withHttpMode` selects the protocol for that send: `HTTP_1` pins HTTP/1.1, `HTTP_2` offers h2 through ALPN, `HTTP_2_IGNORE_ALPN` forces h2 on its own connection. The other `RequestOptions` are carried to the sender but only some take effect: `withResponseTimeout` bounds each wait for response data on an HTTP/1 send (a response that keeps trickling bytes is not cut off at that total time; a close-delimited body, with no length and no chunking, is held to the same timeout, and a wait that runs out there is an error, not a truncated response; a timeout the socket refuses fails the send before the request is written), and HTTP/2 sends ignore it and say so in the event log (with the opt-in h2c upgrade, `WEBPROBE_H2C=1`, the timeout is in force before the upgrade request is written and bounds the wait for the answer; if the server declines the upgrade, a close-delimited fallback body keeps the fixed 10 s open-ended timeout, and a wait that runs out there fails the send with an error (a length-delimited or chunked fallback body that stalls is returned cut off; #732); its answer is still logged as not applied to HTTP/2); `withConnectionId` is accepted and logged, the connection is not pinned (the pooled one is used; not planned, #722); `withUpstreamTLSVerification` is logged and has no effect, because upstream TLS verification is always on (turning it off per request is not planned, #722). The request execution engine runs its queue on worker threads: `sendAll()` returns at once, `results()` come back in completion order (each result keeps its label), at most 4 sends are on the wire per engine (lower when `RequestEngineOptions.withResourcePool` sets a `withConcurrentRequestLimit` below 4; past 32 sends of one extension at once the rest wait for a slot, in order, and that wait counts against the bridge's 120 s wait for the answer, so the 120 s is not always counted from the moment a send goes on the wire; a send that waited more than 100 s is not sent, #732), `stats()` is live, `lifetime().pause/resume/cancel` work (a send already on the wire finishes; cancel gives every request not started the status `DROPPED`, because this Montoya version has no cancelled status), `onComplete` runs once per handler (a throwing handler is logged), and `sendAll(Duration)` counts pause time toward its deadline and gives requests not started when it ends `TIMED_OUT`. A second `sendAll` while a run is active is rejected with `IllegalStateException` (Montoya's engines are single-use; unverified against Burp, chosen for safety, #713); cancelling the run does not lift that until a send already on the wire completes. Not modelled: a resource pool's `withThrottle` and `withMaxRetries` (accepted, logged, not applied) and `existingResourcePool`, interrupting a send that is on the wire, `RequestExecution.queue` (throws as unsupported) and the `sendAll` overloads that take a `ResponseHandler` or a `RequestSource` |
+| intruder | full | a payload generator is asked with the base value of the position it fills: Sniper asks once per position, Pitchfork and Cluster bomb ask for set *i* with position *i*'s base, and Battering ram (one payload in every position) uses the first position's base; a position whose base equals the first one reuses that answer, so the extension is not asked twice for it. A payload processor on a copy-other set runs once over the source set's (already processed) payloads (one batched call, no deduplication) and a skipped or added payload is refused before any request is sent; A payload processor on a recursive-grep set runs once per probe, on the payload the walk made (the raw extracted value is what the stop-on-duplicate check compares), with the base value of the position it fills; it is called off the runtime thread with a 20 s limit, and a failure, a timeout, or a result that is not exactly one payload stops the attack with a line in the event log and the error shown, and no further request is sent. `sendToIntruder` replaces the current request and ignores the tab name: WebProbe has one Intruder tab, so a name has nowhere to go (not planned, #663) |
+| logging | full | |
+| organizer | full | |
+| persistence | full | |
+| project | full | `name` is the open project file's name without its extension ("WebProbe project" when no file is open or it is the temporary recovery project); `id` is a UUID derived from the file's path: stable while the file stays where it is, different for a moved or copied file, and not stored in the project file (a stored id is follow-up #642) |
+| proxy | full | a message an extension sends over a proxied WebSocket is written as given and listed in WebSockets history; it is not shown to message handlers or the intercept; an intercepted request or response reports listenerInterface() as the name of the proxy listener that is processing it - its configured bind address and port, as the Proxy Listeners UI shows it ("127.0.0.1:8080", #880); sourceIpAddress() and destinationIpAddress() are not planned (#885) |
+| repeater | full | |
+| scanner | partial | `bChecks().importBCheck(script, loadAnyway)` accepts `loadAnyway` and ignores it on purpose (#561); `bChecks`; `startAudit` queues each added request as a Dashboard task. The built-in configuration is read from the pinned Montoya API 2026.7 (`BuiltInAuditConfiguration` has two values): `LEGACY_PASSIVE_AUDIT_CHECKS` runs WebProbe's passive checks on the request and the response given and sends no request at all (WebProbe's own definition of passive; not compared with real Burp), and the status message says so, also when no response was given; `LEGACY_ACTIVE_AUDIT_CHECKS` is the active scan under WebProbe's own scan settings. Any other configuration value is refused with an error and an event-log line, never run as an active audit. The ranges of `addRequest(request, ranges)` keep only the insertion points whose span in the request overlaps a range; spans are found by injecting a marker with the scan's own injector and diffing the request, so they are heuristic where points share bytes, and the ranges are mapped across invalid UTF-8 in the request (each invalid byte, or truncated multi-byte sequence, is one three-byte character in the text the scan reads), so they still cover the bytes the extension meant (#724; a range that starts or ends inside a truncated multi-byte sequence is widened to cover its replacement), and a point whose span cannot be located is dropped when ranges are given. A range set that matches no point attacks nothing, and the task status and the event log say so (no full-scan fallback); an empty range list means the whole request. Request count is audited items; `insertionPointCount` is the number of points attacked (0 for passive); `errorCount` is the number of the audit's probe requests that got no response because the send failed (connect, TLS, timeout or reset; a request cut short by pause, cancel or stop is not an error; other Scanner requests sent while the audit's task runs, such as an extension's crawl or a direct scan, are counted with it, so `errorCount` can include failures that are not the audit's own (#735)); `startCrawl` only crawls, as Montoya's `CrawlConfiguration` carries no audit flag (an audit is `startAudit`; its requests are sent and logged as the Scanner's), reports items found as its request count, never reports errors, and `delete` forgets the task: a running crawl finishes the seed URL it is on and does not start the next; `generateReport` writes the issues it is given with their requests and responses (XML `requestresponse` elements in Burp's DTD shape, base64; HTML as escaped blocks; `responseRedirected` is always false); an audit issue handler hears of a new issue within about a second (the issue list is polled) |
+| scope | full | `registerScopeChangeHandler` handlers hear changes the extension makes through the API and changes made in WebProbe's own UI (the Target scope editor, "Add to scope" and "Remove from scope" in the site map, Proxy history and Logger menus), one call per change when they come one at a time. A change made in WebProbe's own UI or by an import is delivered as a queued notification, without blocking the UI: the handlers run on their own thread, so a slow one does not hold up that extension's menus and hotkeys, and changes that arrive while a handler is still running or waiting are delivered as one further call, not one each (#777). A change the extension makes through `includeInScope` or `excludeFromScope` calls the handlers inline, on the thread of that call, so it is neither on the scope thread nor coalesced. A scope replaced by an extension's `importProjectOptionsFromJson` is reported to every enabled extension, the importing one included (whether Burp tells the importer is unconfirmed). The `ScopeChange` event carries no detail. Not reported: a scope replaced by opening a project (#628 row 20) |
+| siteMap | full | |
+| userInterface | partial | `registerHotKeyHandler` hotkeys fire in every context: the Repeater request editor (`HTTP_MESSAGE_EDITOR`, while its text has the keyboard), the selected Proxy history row (`PROXY_HTTP_HISTORY`), the selected Intruder attack-results row (`INTRUDER_ATTACK_RESULTS`), the selected Organizer entry (`ORGANIZER_ENTRIES`; no dedicated InvocationType in this Montoya build, so the event reports PROXY_HISTORY) and the selected site-map contents row (`SITE_MAP_CONTENTS_TABLE`, reported as SITE_MAP_TABLE); key names WebProbe does not know are ignored; WebSocket message editors are accepted but not shown; Swing shows in the extension's own window, not inside WebProbe's (not planned: embedding Swing in the egui window is not feasible, #722) |
+| utilities | partial | `shellUtils`, Brotli; `rankingUtils().rank` ranks by how rare a response's attribute values are in the set (0 to 100, most anomalous first), which is WebProbe's own definition: Burp's ANOMALY algorithm is not documented, so its numbers do not compare with Burp's (not planned, #722) |
+| websockets | partial | `createWebSocket` to a ws:// target connects through WebProbe's own proxy listener while the proxy runs (wss:// targets connect directly, not listed: the sidecar does not trust WebProbe's CA; with intercept on, creation can block until the handshake is forwarded, as in Burp), so the socket is listed in WebSockets history, its messages reach the Proxy WebSocket handlers, match and replace and the intercept, and WebProbe's upstream proxy settings apply; with the proxy stopped it connects directly (not listed). `upgradeResponse` is empty. A WebSockets history row's context menu offers extensions' `provideMenuItems(WebSocketContextMenuEvent)` items (`messageEditorWebSocket` is empty; once the socket is closed or its handshake row evicted, the event carries a synthetic `GET /` upgrade request and default TLS and port, see #650; the menu is desktop-only) |
+
+Session handling: extension actions are available as the rule action "invoke extension"; they receive
+an empty macro list.
+
+Proxy WebSocket handlers run in Burp's order: "received" handlers before interception (their verdict
+can force or skip it), "to be sent" handlers after the user's edit. Calls into an extension's JVM
+(payload generation and processing, context-menu items, extension editors) never run on the UI thread.
+
+## Unmodified BApps checked on the QA display (screenshots in `qa/r03-2026-11-18/`)
+
+| BApp | Loaded | Exercised |
+|---|---|---|
+| JWT Monitor 1.1.1 | yes | with a JWT entered in its window, proxied requests get the Authorization header replaced |
+| JSON Web Tokens (JWT4B) | yes | suite tab, context menu, editor tab and history notes work; a payload edit comes back into Repeater |
+| JWT Editor 2.6.2 | yes | Keys tab works (key created), editor tab shows the token, a token signed in the editor comes back into Repeater, its Intruder payload processor is listed |
+| MCP Server | yes | listens on 127.0.0.1:9876; its tools were not exercised |
+
+The sample is four BApps, three of them JWT tools. Other BApps may hit the unsupported calls above.
+
+## Static survey of 13 more BApps (2026-11-28)
+
+Not a load test. Each BApp was downloaded from the BApp Store and its bytecode read with `javap` for
+the Montoya interface methods it references (`scripts/bapp_montoya_survey.py` does the same for one
+jar). Nothing was run, so this says which unsupported calls a BApp can reach, not whether it loads or
+works. Loading them unmodified is still to do.
+
+| BApp (store version) | `MontoyaApi` accessors used | Unsupported calls it references |
+|---|---|---|
+| Reshaper (28) | comparer decoder extension http intruder logging organizer persistence proxy repeater scope siteMap userInterface utilities websockets | WebSocket `sendTextMessage` / `sendBinaryMessage` (proxy and created sockets) |
+| Hackvertor (68) | ai burpSuite http intruder logging persistence repeater userInterface utilities websockets | `ai` (reports itself switched off); hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| InQL (27) | burpSuite extension http intruder logging persistence proxy repeater scanner userInterface | `burpSuite().exportProjectOptionsAsJson` |
+| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson` (HTTP/2 switch only), `websockets().createWebSocket`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| Turbo Intruder (69) | collaborator http organizer userInterface utilities | `utilities().rankingUtils` (now answered, with WebProbe's own ranking); hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| HTTP Request Smuggler (52) | burpSuite http organizer scanner scope siteMap userInterface utilities websockets | `websockets().createWebSocket` |
+| Stepper (10) | burpSuite extension http intruder logging persistence project repeater userInterface | none known (`project()` now answers) |
+| Backslash Powered Scanner (29) | http organizer scope userInterface utilities websockets | `websockets().createWebSocket` |
+| Sharpener (45) | burpSuite extension http logging persistence proxy userInterface | none known |
+| WebSocket Turbo Intruder (5) | ai extension logging organizer persistence userInterface websockets | `ai`, `websockets().createWebSocket` |
+| SAML Raider (29) | collaborator extension http logging userInterface utilities | none known |
+| Collaborator Everywhere (11), Bypass Bot Detection (2) | not read: their classes sit under a package the survey skips | not known |
+
+"None known" means none of the calls listed as missing in the table above; a call missing from that
+table would not show here. The most common gap is `websockets().createWebSocket` (4 of 11), then the
+options export (2).
+
+## R-20 keyword analysis slice (2026-11-22)
+
+`http().createResponseKeywordsAnalyzer` tracks case-insensitive (Locale.ROOT
+folding), non-overlapping keyword counts across the complete response (headers
+and body), matching real Burp 2026.11.2 as measured in
+docs/parity/2026-11-22-real-burp. Before the first response, both result sets
+are empty. The first response seeds invariant keywords, including keywords
+with zero occurrences. Once a count changes, that keyword remains variant.
+Result sets are immutable snapshots and analyzers do not retain response
+bodies. Empty keywords are accepted, as in Burp; an empty keyword counts
+length + 1 positions, so it tracks response length changes.
+
+`http().createResponseVariationsAnalyzer` returns an analyzer over every
+Montoya `AttributeType` (the factory previously threw
+UnsupportedOperationException; real Burp 2026.11.2 returns an object). The
+first response seeds each attribute's extracted value; a later difference
+marks the attribute variant permanently. Header, status and body metrics are
+direct; HTML-derived attributes come from a small deterministic tag scan.
+INITIAL_CONTENT (256 chars) and LIMITED_BODY_CONTENT (4096 chars) prefixes
+are WebProbe's documented choices, not measured Burp constants. Body-derived
+analysis is limited to the first 1 MiB (1,048,576 bytes), decoded as ISO-8859-1.
+Changes beyond that prefix are ignored by body-derived attributes.
+CONTENT_LENGTH still compares the complete body byte length. HTML/comment
+extraction uses forward-only scans to avoid repeated suffix searches on
+hostile bodies. Regression cases include roughly one MiB of repeated comment
+openers, malformed quoted tags, and unterminated scripts, each required to
+finish within five seconds.
+
+Purpose-built extensions exercise both analyzers through the public Montoya
+API, loaded by the real sidecar JVM with JDK 21 and the published Montoya
+2026.7 API jar. They check case-insensitive counts, absent keywords, headers,
+repeated keywords, empty keywords, independent analyzers, immutable
+snapshots, invalid inputs, per-attribute variation and variant persistence.
+This establishes WebProbe's behavior against the measured Burp fixture, not
+full parity against a running Burp installation. The ten additional
+unmodified BApps required by R-20 have not been checked in this slice; R-20
+remains open.
+
+`CollaboratorPayload.server()` now returns an empty Optional when
+`WITHOUT_SERVER_LOCATION` was requested, matching the API contract. This applies
+to both a client and the default payload generator. A second purpose-built
+extension checks the default and bare forms, their ids, and independent metadata
+with deterministic host-provided payloads. It fails before the fix and passes
+after it on JDK 25 with Montoya 2026.7. No live Collaborator server is needed.
+
+CI now sets up Temurin 21, downloads the pinned Montoya 2026.7 jar with a SHA-256
+check, and runs both new regressions with `WEBPROBE_REQUIRE_JAVA=1`. When that
+variable is set, a missing JDK or API jar fails these tests instead of silently
+skipping. For a local required run, set `WEBPROBE_JAVA` and `WEBPROBE_BURP_JAR`
+to the JDK's `bin/java` and API jar paths, then run:
+
+```
+WEBPROBE_REQUIRE_JAVA=1 cargo test -p webprobe-core --locked ext_host::tests::montoya_ -- --test-threads=1
+```
+
+The API jar is downloaded only into the runner's temporary directory, not
+vendored or shipped in WebProbe. The older checked-in demo extension jar needs
+Java 25; the two new regressions compile from source and work on Java 21.
+
+## BApp load check (2026-12-06)
+
+Ten popular store BApps downloaded unmodified (Param Miner, Reshaper,
+Hackvertor, InQL, Turbo Intruder, HTTP Request Smuggler, Stepper, Backslash
+Powered Scanner, Sharpener, WebSocket Turbo Intruder) and loaded headless via
+`bapp_compat_survey` (`WEBPROBE_BAPP_JARS=... --ignored --nocapture`).
+Store downloads are bundles wrapping the real jar (`<name>-all.jar` plus
+`BappManifest.bmf`); the bridge unpacks nested jars when discovering
+extensions, as Burp does (without this, nothing store-downloaded is found).
+Six load: Backslash Powered Scanner, HTTP Request
+Smuggler (2 scan checks registered), Param Miner, Turbo Intruder and
+WebSocket Turbo Intruder (context menus registered), Stepper (one editor and
+a session handler; it logs a headless tab-registration error but loads).
+A quiet Errors pane is not a health signal for them: stubs that return null
+or a no-op never log an unsupported call, so "no unsupported calls" says
+nothing about whether the extension actually works. Four fail to load: Hackvertor and InQL die with
+`NoClassDefFoundError: burp/IBurpExtender` — legacy-only entry classes
+(WebProbe's Montoya-only bridge provides no legacy extender API); Reshaper
+dies headless building Swing components (`HeadlessException` in its UI
+init); Sharpener walks Burp's root tabbed pane and dies with a
+`NullPointerException` when the bridge's frame has none (it needs Burp's
+own Swing tree).
+
+Update (legacy entry shim, slice 1, lane-measured against real BApps, JDK 21):
+dual-entry and legacy-only extensions get `registerExtenderCallbacks` first,
+with real helpers, then `initialize`, matching real Burp 2026.3.3
+(`docs/specs/legacy-shim-probe.md`). Hackvertor now loads (its legacy
+`registerIntruderPayloadProcessor` and `addSuiteTab` are logged as
+unsupported and do not stop it, #656). InQL gets past the legacy entry and
+then stops on `HttpRequest.withDefaultHeaders` (#657); it is not working. The
+shim does not change what the bridge reports as its Burp version; that claim
+belongs to #637. Legacy scan checks and proxy listeners are accepted and logged
+as "not run" until slice 2. Lane run log: `docs/specs/legacy-shim-lane-gate.md`
+(CI does not run those tests).
+
+Montoya-native BApps already on disk load in the same survey: JWT Monitor
+1.1.1 ("JWT Monitor" tab registered) and burp-mcp ("MCP" tab). JWT Editor 2.6.2 fails
+headless by design: its `initialize()` calls `swingUtils().suiteFrame()`,
+which the bridge refuses while running headless (it loads in the desktop
+GUI; see the 2026-11-18 QA display).
+
+## BApp exercise harness (2026-12-07)
+
+`qa/bapps/verify.py` drives the desktop app on the QA display (Xvfb) with
+the unmodified store jars from the load check, pinned by SHA-256, against
+two planted servers (HTTP on 127.0.0.1:17668, WebSocket echo on 17669).
+Each BApp has a fixed pass criterion anchored on a positive signal - an
+Event log load line, a registered context-menu item, or a probe payload
+reaching the plant - so a run that exercises nothing cannot pass. Baseline
+on parity before the lane-1 bridge fixes (#622-#627). The Sharpener row is
+updated for the #637 merge and the Reshaper row for its #608 functional
+exercise; the other rows stand until their fixes land:
+
+| BApp (store version) | Loaded | Exercised |
+|---|---|---|
+| Reshaper (28) | yes | FAIL: loads, registers (1 HTTP handler, 1 proxy request + 1 proxy response handler) and the Swing UI renders (Extensions > Open), but no rule runs - the bridge marks InterceptedRequest/InterceptedResponse.listenerInterface unsupported, so Reshaper's proxy handler throws on every message before its rule engine; a saved+enabled URL match-and-replace rule with Proxy capture and Event Diagnostics on transforms nothing and the Logs tab stays empty (#880). Saved rules also do not persist across restarts (#881). Both failures observed manually in a QA-lane session; drive_reshaper checks registration and the window only, it does not automate a rule run |
+| Stepper (10) | yes | not automated: send-to reached; the Swing sequence builder is not driven yet |
+| Backslash Powered Scanner (29) | yes | INCONCLUSIVE: loads; scan check execution unproven - the no-jar control scan produces identical traffic and findings (36 matching shapes, issues=1 x2 on both), so nothing attributes to the extension (#625, #706) |
+| HTTP Request Smuggler (52) | yes | FAIL: flyout present; no CL+TE probes reach the plant (#622). Probe attribution would still be INCONCLUSIVE on plant traffic alone - control run without the jar owed (#706) |
+| Param Miner (39) | yes | FAIL: flyout shows only "Route requests..." (#623) |
+| Turbo Intruder (69) | yes | PASS in the harness: the default script sends 10 requests after the driver clicks the window's Run button, and the results table fills with 200 responses (X-root capture evidence). The trailing "User Python error" after "done" is triaged: the jar's default script (examples/default.py) queues xrange(10,20) - the 10 requests - then hits open('/usr/share/dict/words') at line 8, which does not exist on the QA box; an environment artifact, not a bridge bug (#624) |
+| WebSocket Turbo Intruder (5) | yes | FAIL: no Extensions flyout in the context menu (#626) - menu check only; the driver seeds its socket THROUGH the proxy and excludes its own tagged frames, so only extension-sent messages can pass (#666) |
+| Sharpener (45) | yes (after #637) | PASS: loads and stays loaded (#637; evidence in `qa/bapps/evidence/2026-12-07-sharpener-637/`; pre-fix it unloaded itself at startup, #627). Exercised manually in a QA-lane session: registers 2 proxy request + 1 proxy response handlers and context-menu items, and Extensions > Sharpener > Print request runs end-to-end (the proxied request prints to the extension output). No suite tab by design - the extension's own extension.properties ships hasSuiteTab=false, so the tab is disabled by the extension build, not the bridge |

@@ -1,0 +1,117 @@
+// Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
+// to pub where siblings across the split need access.
+
+use super::*;
+
+/// Sends a raw HTTP/1.1 request through the configured upstream route and reads
+/// the whole response. Framing decides where the response ends, and the
+/// connection is pooled per host when keep-alive is enabled
+/// (ProjectDefaults.json http.http1.enable_keep_alive, default false).
+pub fn send_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstream {
+    send_raw_with(shared, &SendContext::capture(), host, port, request, None)
+}
+
+/// [`send_raw`] with a response sink (streaming responses, R-06); without
+/// one, the tool on this thread gets Burp's "other tools" handling: a
+/// streaming response is cut after its head.
+pub fn send_raw_with(
+    shared: &Shared,
+    ctx: &SendContext,
+    host: &str,
+    port: u16,
+    request: &[u8],
+    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+) -> Upstream {
+    #[cfg(test)]
+    if let Err(error) = scanner_send_admission(shared) {
+        return Upstream {
+            resp: None,
+            error: Some(error.to_string()),
+            ..Upstream::default()
+        };
+    }
+    #[cfg(test)]
+    if let Some(permit) = scanner_io::permit(shared) {
+        if let Err(error) = scanner_io::supported(shared, ctx, host, sink.is_some()) {
+            permit.mark_incomplete();
+            return Upstream {
+                resp: None,
+                error: Some(error.to_string()),
+                ..Upstream::default()
+            };
+        }
+        let outcome =
+            scanner_io::send_budgeted_with(shared, ctx, &permit, false, host, port, request);
+        return Upstream {
+            resp: (outcome.status == scanner_io::ExchangeStatus::Complete)
+                .then_some(outcome.response),
+            error: outcome.diagnostic,
+            ..Upstream::default()
+        };
+    }
+    let request = jar_request(shared, ctx, host, false, request);
+    let request = match session_request(shared, ctx, port, false, request) {
+        Ok(request) => request,
+        Err(error) => {
+            return Upstream {
+                resp: None,
+                error: Some(error.to_string()),
+                ..Upstream::default()
+            };
+        }
+    };
+    let mut tool_sink = tool_sink(shared, ctx, host, port, false, &request);
+    let up = match (sink, tool_sink.as_mut()) {
+        (Some(s), _) => send_from(shared, ctx, host, port, &request, Some(s)),
+        (None, Some(t)) => send_from(shared, ctx, host, port, &request, Some(t)),
+        (None, None) => send_from(shared, ctx, host, port, &request, None),
+    };
+    jar_response(shared, ctx, host, &request, &up);
+    session_after(shared, ctx, host);
+    log_tool_exchange(shared, ctx, host, port, false, &request, &up);
+    up
+}
+
+/// The full URL of a request sent to host:port (for the streaming rule).
+pub fn request_url(host: &str, port: u16, https: bool, request: &[u8]) -> String {
+    let parts = util::parse_http(request);
+    history_host(&HistEntry {
+        host: host.to_string(),
+        port,
+        https,
+        ..Default::default()
+    }) + &path_of(&parts)
+}
+
+pub fn send_from(
+    shared: &Shared,
+    ctx: &SendContext,
+    host: &str,
+    port: u16,
+    req: &[u8],
+    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+) -> Upstream {
+    let t0 = std::time::Instant::now();
+    let r = send_inner(shared, ctx, host, port, req, sink);
+    // Opt-in timing diagnostics, never raw request lines or error strings.
+    if std::env::var_os("WB_TRACE").is_some() && t0.elapsed().as_millis() > 2000 {
+        tracing::debug!(target: "webprobe", event_code = "net.upstream.slow",
+            elapsed_ms = t0.elapsed().as_millis() as u64, failed = r.is_err(),
+            "Slow upstream exchange (request and error text omitted)");
+    }
+    match r {
+        Ok((resp, protocol)) => Upstream {
+            resp: Some(resp),
+            error: None,
+            protocol,
+        },
+        Err(e) => Upstream {
+            resp: None,
+            error: Some(e),
+            ..Upstream::default()
+        },
+    }
+}
+
+// Resolve a host with the suite's DNS timeout (ProjectDefaults.json: domain_name_resolution_timeout).
+pub use webprobe_support::dns::resolve;

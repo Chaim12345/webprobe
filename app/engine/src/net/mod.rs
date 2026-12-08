@@ -1,0 +1,200 @@
+// Split from net.rs (L5, issue #35): net is now a module directory.
+
+/// One captured WebSocket frame or handshake record.
+pub use webprobe_session::ws_history::WsEntry;
+use webprobe_support::sync::Mutex;
+use webprobe_support::util;
+
+// Marker parsing moved to intruder (L8, #38); keep the old net path working.
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+pub use webprobe_intruder::intruder::{MarkerSeg, parse_markers};
+
+thread_local! {
+    /// Set while a session rule is itself sending (a macro, a validation
+    /// request), so those requests do not trigger the rules again.
+    static IN_SESSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    static H2_CHOICE: std::cell::Cell<Option<Http2Choice>> = const { std::cell::Cell::new(None) };
+    /// The last upstream HTTP/1 exchange on this thread read a complete,
+    /// self-delimited response with nothing left over (the authoritative
+    /// `read_message` outcome). False until an exchange proves it.
+    static LAST_EXCHANGE_REUSABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    static TOOL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
+    /// Port of the listener the connection on this thread arrived on.
+    static LISTENER_PORT: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
+mod types;
+pub use types::*;
+
+mod match_replace;
+pub use match_replace::*;
+
+mod session;
+pub use session::*;
+
+mod scope_rules;
+pub use scope_rules::*;
+
+mod shared;
+pub use shared::*;
+
+mod http_io;
+pub use http_io::*;
+
+mod upstream_conn;
+pub use upstream_conn::*;
+
+mod hist;
+pub use hist::*;
+mod live_audit;
+pub use live_audit::*;
+
+mod scan_hooks;
+mod send;
+pub use scan_hooks::*;
+pub use send::*;
+
+pub use webprobe_support::io_traits::*;
+
+mod conn_reuse;
+pub use conn_reuse::*;
+
+mod tool_log;
+pub use tool_log::*;
+mod tool_state;
+pub use tool_state::*;
+
+mod accept_wait;
+mod engine;
+pub use engine::*;
+mod ext_source;
+pub use ext_source::*;
+
+mod url_helpers;
+pub use url_helpers::*;
+
+mod intercept;
+pub use intercept::*;
+
+mod ws;
+pub use ws::*;
+mod conn_state;
+mod egress_state;
+mod id_counters;
+mod scan_settings;
+mod wake_state;
+mod ws_state;
+pub use scan_settings::{DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY, ScanSettings};
+mod crawl_state;
+pub use crawl_state::CrawlState;
+pub use id_counters::IdCounters;
+pub use wake_state::WakeState;
+mod session_state;
+pub use egress_state::EgressState;
+pub use session_state::SessionState;
+mod intercept_state;
+pub use conn_state::ConnState;
+pub use intercept_state::InterceptState;
+mod listen_state;
+pub use listen_state::ListenState;
+pub use ws_state::WsState;
+
+mod tls_client;
+pub use tls_client::*;
+
+mod sni;
+#[cfg(test)]
+pub use sni::tls_sni_lab;
+pub use sni::{SniScope, sni_scope, sni_scope_opt};
+
+#[cfg(test)]
+mod intercept_all_tests;
+
+#[cfg(test)]
+mod conn_reuse_tests;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod tool_log_tests;
+
+#[cfg(test)]
+mod cookie_jar_tests;
+
+#[cfg(test)]
+mod session_rule_tests;
+
+#[cfg(test)]
+mod read_request_tests;
+
+#[cfg(test)]
+mod read_response_head_tests;
+
+#[cfg(test)]
+mod wake_tests;
+
+#[cfg(test)]
+mod replay_safety_tests;
+
+#[cfg(test)]
+mod url_scope_tests;
+
+#[cfg(test)]
+mod hist_tests;
+
+#[cfg(test)]
+mod shared_defaults_tests;
+
+#[cfg(test)]
+mod tool_state_tests;
+
+/// Experimental inherited-context seam only. No production send policy changes.
+/// Wrappers check status without charging: transport accounting is a separate
+/// unified patch, and this seam is not evidence of byte/attempt limits.
+#[cfg(test)]
+pub fn scanner_send_admission(shared: &Shared) -> Result<(), scanner_io::BudgetError> {
+    use crate::scan_lifecycle::{ExecutionContext, captured};
+    let inherited = captured();
+    // TOOL is a display/session label, not experimental admission evidence.
+    // Unmigrated production callers retain legacy behavior in cfg(test) builds.
+    // Migrated callers must carry the explicit expected-scanner marker.
+    if inherited.is_none() && !scanner_io::expected() {
+        return Ok(());
+    }
+    let context = inherited.ok_or(scanner_io::BudgetError::ContextMissing)?;
+    loop {
+        context
+            .validate(shared)
+            .map_err(|_| scanner_io::BudgetError::ContextStale)?;
+        if let ExecutionContext::Budgeted(permit) = &context {
+            permit
+                .ledger()
+                .reserve(&[])
+                .map_err(|_| scanner_io::BudgetError::LedgerDenied)?;
+        }
+        if !shared.scan.paused.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+#[cfg(test)]
+mod inherited_context_tests;
+
+#[cfg(test)]
+pub mod scanner_io;

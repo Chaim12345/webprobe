@@ -1,0 +1,1633 @@
+// WebProbe entry point.
+// Normal start: opens the desktop app. `--screenshot <file.png>`: draws ~120
+// frames without taking focus, saves the window picture as PNG and exits.
+
+use webprobe_core::ai;
+use webprobe_core::analysis;
+use webprobe_core::burp_config;
+use webprobe_core::codec;
+mod analysis_ui;
+mod diag_state;
+use diag_state::DiagState;
+mod project_view;
+use project_view::ProjectView;
+mod detail_view;
+use detail_view::DetailView;
+mod shell_state;
+use shell_state::ShellState;
+mod intercept_view;
+use intercept_view::InterceptView;
+mod search_view;
+use search_view::SearchView;
+mod dash_view;
+use dash_view::DashView;
+mod hist_view;
+use hist_view::HistView;
+mod target_view;
+use target_view::TargetView;
+mod ext_view;
+use ext_view::ExtView;
+mod intruder_view;
+use intruder_view::IntruderView;
+mod org_view;
+use org_view::OrgView;
+mod log_view;
+use log_view::LogView;
+mod bambda_tables;
+mod bambda_ui;
+use webprobe_core::collaborator;
+use webprobe_core::compare;
+use webprobe_core::cookie_jar;
+use webprobe_core::crawl;
+mod collab_runtime;
+mod collaborator_ui;
+use webprobe_core::decoder_ops;
+mod discovery;
+mod engagement;
+mod ext_menu;
+use webprobe_core::ext_host;
+mod feedback;
+use webprobe_core::interactsh;
+use webprobe_core::intercept_rules;
+use webprobe_glenv as gl_env;
+mod history_filter;
+use webprobe_core::intruder;
+mod issue_view;
+use webprobe_core::intruder_run;
+mod intruder_ui;
+use webprobe_core::logger;
+mod manual_issue_ui;
+mod mcp_hook;
+mod menus;
+use webprobe_core::macros;
+mod msgpane;
+use webprobe_core::net;
+use webprobe_core::notice;
+mod onboarding;
+pub(crate) use webprobe_browser as browser_launch;
+use webprobe_core::organizer;
+use webprobe_core::project;
+use webprobe_core::project_files;
+use webprobe_core::rest_api;
+mod extensions_ui;
+mod project_io;
+mod project_start;
+mod proxy_settings;
+mod recovery;
+mod repeater_groups;
+mod repeater_ops;
+mod report;
+mod sequencer_ui;
+mod sessions_ui;
+use webprobe_core::rules;
+mod rules_ui;
+use webprobe_core::scan;
+use webprobe_core::scan_config;
+use webprobe_core::seq_bits;
+mod scan_library_ui;
+mod settings_dialog;
+mod shortcuts;
+mod site_map;
+mod sitemap_compare_ui;
+use webprobe_core::sync;
+use webprobe_core::tasks;
+mod tab_order;
+mod table;
+mod theme;
+use webprobe_core::tls;
+mod tool_state;
+mod tools;
+mod ui;
+use webprobe_core::upstream;
+use webprobe_core::util;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use crate::sync::Mutex;
+
+use eframe::egui::{self, ViewportCommand};
+
+use crate::ext_host::ProxyHooks as _;
+
+/// The history and issue rows the site map tree is built from.
+/// The third member says, per entry, whether it is a crawler item (its id comes
+/// from the crawl counter, so selection keys on (is_crawl, id)).
+pub type SiteCache = (Vec<net::HistEntry>, Vec<(String, String)>, Vec<bool>);
+
+pub struct App {
+    pub bambdas: bambda_ui::State,
+    pub shared: Arc<net::Shared>,
+    /// Proxied-message counter seen at the last frame: a change means live
+    /// traffic, which keeps the periodic repaint at the busy cadence so the
+    /// tail of a coalesced wake burst shows without waiting for the idle tick.
+    pub last_messages: usize,
+    /// Selected WebSocket history row.
+    pub ws_sel: Option<u64>,
+    pub tab: ui::Tab,
+    pub proxy_sub: usize,
+    /// Whether the engine's wake-up calls point at this window yet.
+    pub waker_installed: bool,
+    /// UI automation hook. Live only in a build with the opt-in `mcp` feature
+    /// (QA/CI); a no-op in the default build, and idle during `cargo test`.
+    pub mcp: mcp_hook::Mcp,
+    /// WebProbe AI (Burp AI slot).
+    pub ai: ai::AiChat,
+    /// History context-menu dialogs: browser URL, CSRF PoC, extra history window.
+    pub browser_url: Option<(String, String)>,
+    pub csrf_poc: Option<String>,
+    /// The site map tree built from `site_cache`, and the key it was built for.
+    pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
+    pub event_log_open: bool,
+    pub event_log_table: table::TableState,
+    pub scope_only: bool,
+    pub comparer_state: analysis::ComparerState,
+    pub collab_state: collab_runtime::SharedCollaborator,
+    pub macro_name: String,
+    pub macro_request: String,
+    /// Repeater/intercept/WebSockets state (E-02..E-06, P-06, B-09).
+    pub rops: repeater_ops::State,
+    pub port_txt: String,
+    /// Reporting, engagement tools, content discovery, crash recovery.
+    pub eng: engagement::State,
+    pub repeater: tool_state::RepeaterState,
+    /// Repeater tab groups (R-12): membership, colours and bar order,
+    /// persisted in the project file and sent through core's send_group.
+    pub rep_groups: Vec<webprobe_core::send_group::RepGroup>,
+    /// The create/edit group dialog, when open.
+    pub rep_group_dialog: Option<repeater_groups::GroupDialog>,
+    /// The group send in flight, if any.
+    pub rep_group_send: Option<repeater_groups::GroupSend>,
+    pub comparer: tool_state::ComparerState,
+    pub decoder: tool_state::DecoderState,
+    pub sequencer: tool_state::SequencerState,
+    /// The Logger tab: the mirrored log, its filter, selection and panes.
+    pub log: LogView,
+    /// The Organizer tab: selection, collections, search, panes and the rename/delete/share dialogs.
+    pub org: OrgView,
+    /// The Intruder tab: target, request, payload sets, attack options, results and panes.
+    pub intr: IntruderView,
+    /// The Extensions tab: the list, details, the add dialog and BCheck loading.
+    pub ext: ExtView,
+    /// The Target tab: host list, site map tree and cache, selection and panes.
+    pub target: TargetView,
+    /// Proxy history: table, filter, cache, selection and the history window.
+    pub hist: HistView,
+    /// The Dashboard and scanner tab: tasks, search, new scan dialog, scan library and tables.
+    pub dash: DashView,
+    /// The Search window: query, options and results.
+    pub search: SearchView,
+    /// The Proxy intercept tab: held message, its editor and the forward/drop-all switches.
+    pub icpt: InterceptView,
+    /// The window's chrome: toasts, shortcuts and the command palette, Settings and onboarding state.
+    pub shell: ShellState,
+    /// The message detail area shared by Proxy, Dashboard and Target: request/response panes, issue panes and filter, inspector and dock.
+    pub detail: DetailView,
+    /// The open project: its path and status, the chooser, and autosave state.
+    pub proj: ProjectView,
+    /// QA and diagnostics state: frame counter, screenshot hooks and the memory readout.
+    pub diag: DiagState,
+}
+
+/// One proxy history row flattened for mirroring: `(id, ts, method, host,
+/// port, path, status, req_len, resp_len, mime)`.
+///
+/// `ts` and `mime` are carried alongside the fields the Logger stores so the
+/// mirroring step stays pure: it never touches `Shared` and can be tested
+/// without a window or a `net::Shared`.
+type HistRow = (
+    u64,
+    u64,
+    String,
+    String,
+    u16,
+    String,
+    String,
+    usize,
+    usize,
+    String,
+);
+
+impl App {
+    /// Mirror proxy history into the Logger, once per history id.
+    ///
+    /// Rows are copied out under the history lock, the lock is dropped, and
+    /// only then is the Logger touched: nothing here may re-enter the history
+    /// mutex (the proxy thread holds it while appending).
+    fn sync_logger(&mut self) {
+        // Logger's "Logging on" switch: while off, new traffic is not mirrored.
+        if !self.log.on {
+            let (len, last) = self.shared.history.stamp();
+            if len > 0 {
+                self.log.cursor = len;
+                self.log.cursor_id = last;
+                self.log.seen = self.shared.history.max_id();
+            }
+            return;
+        }
+        // Incremental: rows_since returns only rows added since the last
+        // pass (resyncing when earlier rows changed), so a frame costs
+        // O(new rows), not O(history). The old whole-history scan ran on
+        // every frame under the history lock and stalled the proxy threads
+        // waiting to record traffic.
+        let (entries, cursor, cursor_id, _resynced) = self
+            .shared
+            .history
+            .rows_since(self.log.cursor, self.log.cursor_id);
+        self.log.cursor = cursor;
+        self.log.cursor_id = cursor_id;
+        // Loading a project replaces history with ids that can be lower
+        // than what was already mirrored; resync rather than go dark.
+        if self.shared.history.max_id() < self.log.seen {
+            self.log.seen = 0;
+        }
+        let mut rows: Vec<HistRow> = Vec::new();
+        for e in &entries {
+            rows.push((
+                e.id,
+                e.ts,
+                e.method.clone(),
+                e.host.clone(),
+                e.port,
+                e.path.clone(),
+                e.status.clone(),
+                e.req_raw.len(),
+                e.resp_raw.as_ref().map(|r| r.len()).unwrap_or(e.resp_len),
+                response_mime(e),
+            ));
+        }
+        mirror_history(&mut self.log.logger, &mut self.log.seen, &rows);
+        let sent = std::mem::take(&mut *self.shared.tool_log.lock());
+        mirror_tool_log(&mut self.log.logger, sent);
+    }
+}
+
+/// Append what the tools sent (Repeater, Intruder, Scanner, ...) to `logger`.
+fn mirror_tool_log(logger: &mut logger::Logger, sent: Vec<net::ToolExchange>) {
+    for t in sent {
+        logger.push(logger::LogEntry {
+            ts: t.ts,
+            tool: t.tool.to_string(),
+            method: t.method,
+            host: t.host,
+            port: t.port,
+            https: t.https,
+            path: t.path,
+            status: t.status,
+            req_len: t.req_len,
+            resp_len: t.resp_len,
+            mime: t.mime,
+            source: t.tool.to_ascii_lowercase(),
+            request: Some(t.request),
+            response: t.response,
+            ..Default::default()
+        });
+    }
+}
+
+/// Append `rows` to `logger` in order, skipping any id at or below `*seen`,
+/// and advance `*seen` to the highest id mirrored. Pure: no locks, no I/O.
+fn mirror_history(logger: &mut logger::Logger, seen: &mut u64, rows: &[HistRow]) {
+    for (id, ts, method, host, port, path, status, req_len, resp_len, mime) in rows {
+        if *id <= *seen {
+            continue;
+        }
+        logger.push(logger::LogEntry {
+            ts: *ts,
+            tool: "Proxy".to_string(),
+            method: method.clone(),
+            host: host.clone(),
+            port: *port,
+            path: path.clone(),
+            status: status.clone(),
+            req_len: *req_len,
+            resp_len: *resp_len,
+            mime: mime.clone(),
+            source: "proxy".to_string(),
+            hist_id: Some(*id),
+            ..Default::default() // `push` assigns the logger id
+        });
+        *seen = (*seen).max(*id);
+    }
+}
+
+/// `type/subtype` of the recorded response's Content-Type, else the entry's
+/// URL extension, else empty. Reads only the response head.
+fn response_mime(entry: &net::HistEntry) -> String {
+    if let Some(resp) = &entry.resp_raw {
+        let head_end = util::find_head_end(resp).unwrap_or(resp.len());
+        let head = String::from_utf8_lossy(&resp[..head_end]);
+        for line in head.split("\r\n").flat_map(|l| l.split('\n')) {
+            if let Some((name, value)) = line.split_once(':')
+                && name.trim().eq_ignore_ascii_case("content-type")
+            {
+                let essence = value.split(';').next().unwrap_or("").trim().to_lowercase();
+                if !essence.is_empty() {
+                    return essence;
+                }
+            }
+        }
+    }
+    entry.extension.clone()
+}
+
+/// Project autosave/autoload is on unless WEBPROBE_NO_AUTOSAVE is set (QA
+/// rigs and throwaway sessions).
+pub(crate) fn autosave_enabled() -> bool {
+    std::env::var_os("WEBPROBE_NO_AUTOSAVE").is_none()
+}
+
+/// Save on exit whenever a project is in use, not only when traffic changed.
+/// The count signature below sees history, issues and Repeater content; a
+/// project whose only change is a setting (a scope rule, a TLS pass-through
+/// host) keeps signature (0, 0, 0), so gating the exit save on it silently
+/// dropped that project. With the start chooser still open no project is in
+/// use yet, and a file that failed to load keeps its contents, so neither
+/// writes.
+fn should_save_on_exit(autosave: bool, app: &App) -> bool {
+    autosave && !app.proj.chooser.open && !app.proj.load_failed
+}
+
+/// Autosave once a minute when the project changed. While the project file
+/// failed to load the tick is inert: no save is queued, and neither the
+/// timer nor the latched signature moves, so a change made before the next
+/// successful load still autosaves afterwards instead of being swallowed by
+/// a latch.
+fn tick_minute_autosave(app: &mut App) {
+    if autosave_enabled()
+        && !app.proj.load_failed
+        && app.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
+    {
+        app.proj.autosave_at = std::time::Instant::now();
+        let sig = autosave_signature(app);
+        if sig != app.proj.autosave_sig {
+            app.proj.autosave_sig = sig;
+            project_io::autosave_project(app);
+        }
+    }
+}
+
+fn autosave_signature(app: &App) -> (usize, usize, usize, u64) {
+    (
+        app.shared.history.len(),
+        app.shared.issues.lock().len(),
+        app.shared
+            .repeaters
+            .lock()
+            .iter()
+            .map(|r| r.history.len() + r.request.len())
+            .sum(),
+        settings_signature(app),
+    )
+}
+
+/// The project settings that can change without any traffic: the target
+/// scope, the streaming-response settings and the HTTP options. A change
+/// to one of them (in Settings, or by an extension's project options
+/// import, #704 item 7 and #705 item 5) is a change the minute autosave
+/// must see, not only the save on exit.
+fn settings_signature(app: &App) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    app.shared.scope.lock().cache_key().hash(&mut h);
+    format!("{:?}", *app.shared.streaming.lock()).hash(&mut h);
+    format!(
+        "{:?}",
+        webprobe_core::scan_config::http_options(&app.shared)
+    )
+    .hash(&mut h);
+    h.finish()
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.mcp.inject(ctx, raw_input);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Held messages (HTTP and WebSocket) go on as they are: no proxy
+        // thread stays blocked waiting for a verdict.
+        webprobe_core::net::intercept_release_all(&self.shared, false);
+        browser_launch::close_launched_browsers(&self.shared);
+        // A background save still writing finishes first: the process must
+        // not end in the middle of it, nor race the save below (AR-06).
+        webprobe_core::util::wait_for_workers(
+            |name| name == "project-save",
+            std::time::Duration::from_secs(10),
+        );
+        if should_save_on_exit(autosave_enabled(), self) {
+            let _ = project_io::save_project(self, true);
+        }
+        recovery::shutdown(self);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
+        self.mcp.begin_frame();
+        // SIGTERM / SIGINT: close through the normal path, so on_exit saves
+        // the project and the next start shows no crash-recovery prompt.
+        if TERMINATE.load(Ordering::SeqCst) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        theme::apply_current(ctx);
+        // Montoya project(): the extension bridge learns which file is open.
+        webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
+        // Autosave once a minute when the project changed.
+        tick_minute_autosave(self);
+        project_io::drain_save_results(self);
+        tools::drain_tool_sends(self);
+        intruder_ui::poll_preparing(self);
+        for text in crate::ext_menu::drain_status() {
+            feedback::toast(feedback::Level::Info, text);
+        }
+        feedback::drain(&mut self.shell.toasts);
+        self.shell.toasts.tick(std::time::Instant::now());
+        // Mirror new proxy traffic before drawing, so the Logger view and the
+        // history table show the same frame's entries.
+        self.sync_logger();
+        // Collaborator refill and interaction matching run on the
+        // collaborator-pump thread, not here. A minimized window does not
+        // repaint, and a scan would otherwise skip its out-of-band probes.
+        ui::show(self, ui);
+        self.shell.toasts.show(ctx);
+        // After the UI: frame-time stats cover the whole build, highlights
+        // draw on top.
+        self.mcp.frame(ctx);
+
+        // Poll background state (proxy traffic, scans, Repeater) five times a
+        // second instead of redrawing flat out: continuous repaint under the
+        // software renderer pinned ~6 cores and starved the network threads
+        // (a 60 ms Repeater send took 22 s). Input still repaints at once.
+        // The engine wakes the UI when traffic, a held message, a log line or
+        // a notice arrives (Shared::set_waker), so idle redraws are rare: once
+        // a second for the clock and memory gauge, or five times a second
+        // while a tool is working and its progress should move.
+        if !self.waker_installed {
+            let c = ctx.clone();
+            self.shared.set_waker(Arc::new(move || c.request_repaint()));
+            let c = ctx.clone();
+            notice::set_waker(Arc::new(move || c.request_repaint()));
+            self.waker_installed = true;
+        }
+        // Live proxy traffic counts as busy: Shared::wake coalesces bursts,
+        // so the events at the tail of a burst rely on the periodic repaint;
+        // the busy cadence (200 ms) shows them promptly instead of the idle
+        // one (1 s).
+        let messages = self.shared.messages.load(Ordering::SeqCst);
+        let fresh_traffic = messages != self.last_messages;
+        self.last_messages = messages;
+        let busy = self.shared.scan.is_busy()
+            || self.shared.rep.is_busy()
+            || crate::intruder_ui::is_running(self)
+            || fresh_traffic
+            || self
+                .sequencer
+                .live_stop
+                .as_ref()
+                .is_some_and(|s| !s.load(Ordering::SeqCst));
+        ctx.request_repaint_after(std::time::Duration::from_millis(if busy {
+            200
+        } else {
+            1000
+        }));
+
+        // Optional self test: route one request through our own proxy so the
+        // passive-audit pipeline can be exercised in screenshot runs.
+        if !self.diag.selftest_done && self.diag.frames >= 5 {
+            self.diag.selftest_done = true;
+            if let Ok(url) = std::env::var("WEBPROBE_SELFTEST") {
+                let port = self.shared.listen.proxy_port.load(Ordering::SeqCst);
+                let sh = self.shared.clone();
+                webprobe_core::util::spawn_contained("main", move || {
+                    // absolute-form request through the proxy; the Host header carries the authority
+                    if let Some(rest) = url.strip_prefix("http://") {
+                        let auth = rest.split('/').next().unwrap_or_default();
+                        let path_rest = &url["http://".len() + auth.len()..];
+                        let path = if path_rest.is_empty() { "/" } else { path_rest };
+                        let req = format!(
+                            "GET {path} HTTP/1.1\r\nHost: {auth}\r\nUser-Agent: WebProbe/1.0\r\nConnection: close\r\n\r\n"
+                        );
+                        let out = crate::send_internal_probe(port, req.as_bytes());
+                        sh.log(&format!(
+                            "Selftest probe got {} byte(s) via proxy :{port}",
+                            out.len()
+                        ));
+                        // verify a request rule was applied if one was preloaded
+                        if !sh.mr_request.lock().is_empty() {
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                            let hit = sh
+                                .history
+                                .last()
+                                .map(|e| e.req_raw.windows(11).any(|w| w == b"WebProbe-MR"))
+                                .unwrap_or(false);
+                            sh.log(&format!(
+                                "Selftest match-and-replace: rule {}",
+                                if hit {
+                                    "applied (request carries rewritten value)"
+                                } else {
+                                    "not applied"
+                                }
+                            ));
+                        }
+                        // optionally exercise the light active scan on the just-stored request
+                        if std::env::var("WEBPROBE_SELFTEST_SCAN").as_deref() == Ok("1") {
+                            std::thread::sleep(std::time::Duration::from_millis(800));
+                            let e = sh.history.last();
+                            if let Some(e) = e {
+                                crate::tasks::enqueue(
+                                    &sh,
+                                    "Selftest active scan",
+                                    crate::tasks::TaskKind::Audit(vec![e]),
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
+        if let Some(path) = self.diag.screenshot.clone() {
+            self.diag.frames += 1;
+            if self.diag.frames == 100 && !self.diag.shot_added {
+                // paint callback runs while the frame's own framebuffer still holds the image
+                let rect = ctx.viewport_rect();
+                let done = Arc::new(Mutex::new(false));
+                self.diag.grab_done = Some(done.clone());
+                schedule_grab(ctx, &path, rect, done);
+                self.diag.shot_added = true;
+            }
+            if self.diag.shot_added {
+                let mut finished = false;
+                if let Some(done) = &self.diag.grab_done {
+                    finished = *done.lock();
+                }
+                if !finished && self.diag.frames > 400 {
+                    tracing::warn!(target: "webprobe", event_code = "ui.screenshot.timeout", "Screenshot paint callback timed out");
+                }
+                if finished || self.diag.frames > 400 {
+                    self.proj.saved = finished;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+        }
+    }
+}
+
+/// Route one raw absolute-URI request through our own proxy listener (test hook).
+pub fn send_internal_probe(port: u16, request: &[u8]) -> Vec<u8> {
+    use std::io::{Read, Write};
+    let mut out = Vec::new();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    if let Ok(mut s) =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(10))
+    {
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(20)));
+        if s.write_all(request).is_ok() {
+            let mut buf = [0u8; 65536];
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                out.extend_from_slice(&buf[..n]);
+            }
+        }
+    }
+    out
+}
+
+/// RGBA byte count for a GL viewport grab. `None` when `w` or `h` is not
+/// positive, or when `w * h * 4` does not fit in `usize`: a minimized window
+/// reports a zero or negative size, and casting that to `usize` would wrap.
+fn gl_grab(w: i32, h: i32) -> Option<usize> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    (w as usize).checked_mul(h as usize)?.checked_mul(4)
+}
+
+fn schedule_grab(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    rect: egui::Rect,
+    done: Arc<Mutex<bool>>,
+) {
+    let painter = egui::Painter::new(
+        ctx.clone(),
+        egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("shot_grab")),
+        rect,
+    );
+    let path = path.to_path_buf();
+    let cb = egui_glow::CallbackFn::new(move |info, painter| {
+        use eframe::glow::HasContext;
+        let gl = painter.gl();
+        let ppp = info.pixels_per_point;
+        let w = ((info.viewport.width()) * ppp).round() as i32;
+        let h = ((info.viewport.height()) * ppp).round() as i32;
+        let Some(nbytes) = gl_grab(w, h) else {
+            *done.lock() = false;
+            return;
+        };
+        let stride = nbytes / h as usize;
+        let ok = unsafe {
+            gl.flush();
+            let mut pixels = vec![0u8; nbytes];
+            gl.read_pixels(
+                0,
+                0,
+                w,
+                h,
+                eframe::glow::RGBA,
+                eframe::glow::UNSIGNED_BYTE,
+                eframe::glow::PixelPackData::Slice(Some(&mut pixels)),
+            );
+            // flip rows (GL reads bottom-up) and force opaque alpha if the surface has none
+            let mut flipped = pixels.clone();
+            for y in 0..h as usize {
+                let (dst, src) = (y * stride, (h as usize - 1 - y) * stride);
+                flipped[dst..dst + stride].copy_from_slice(&pixels[src..src + stride]);
+            }
+            if flipped.iter().skip(3).step_by(4).all(|&a| a == 0) {
+                for a in flipped.iter_mut().skip(3).step_by(4) {
+                    *a = 255;
+                }
+            }
+
+            match std::panic::catch_unwind(|| util::encode_png(w as u32, h as u32, &flipped)) {
+                Ok(png) => std::fs::write(&path, png).is_ok(),
+                _ => false,
+            }
+        };
+        *done.lock() = ok;
+    });
+    painter.add(egui::PaintCallback {
+        rect,
+        callback: Arc::new(cb),
+    });
+}
+
+impl App {
+    /// The app state with its defaults, over an engine that is already set
+    /// up. `main` applies the command-line / environment choices (start tab,
+    /// project path, Collaborator ports, QA hooks) afterwards; tests build
+    /// an `App` the same way.
+    pub fn new(shared: Arc<net::Shared>) -> Self {
+        let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
+        let collab_state = collab_runtime::SharedCollaborator::start(Arc::clone(&shared));
+        App {
+            bambdas: bambda_ui::State::default(),
+            shared,
+            last_messages: 0,
+            ws_sel: None,
+            tab: ui::Tab::Dashboard,
+            proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map(|v| v.min(4))
+                .unwrap_or(1),
+            // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
+            // highlight can be inspected without a pointer.
+            waker_installed: false,
+            mcp: mcp_hook::Mcp::for_app(),
+            // Proxy history opens newest-first, like Burp's HTTP history.
+            ai: ai::AiChat::default(),
+            browser_url: None,
+            csrf_poc: None,
+            // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
+            // start (scripted runs and screenshots, like WEBPROBE_TAB).
+            site_tree: Default::default(),
+            event_log_open: false,
+            event_log_table: table::TableState::default(),
+            // Burp starts with no Intruder request (its "To get started" state).
+            scope_only: false,
+            comparer_state: analysis::ComparerState::default(),
+            collab_state,
+            macro_name: "Macro 1".to_string(),
+            // Empty: a prefilled example host would get real traffic from Test macro.
+            macro_request: String::new(),
+            rops: repeater_ops::State::default(),
+            port_txt,
+            eng: engagement::State::default(),
+            repeater: tool_state::RepeaterState::default(),
+            rep_groups: Vec::new(),
+            rep_group_dialog: None,
+            rep_group_send: None,
+            comparer: tool_state::ComparerState::default(),
+            decoder: tool_state::DecoderState::default(),
+            sequencer: tool_state::SequencerState::default(),
+            log: LogView::default(),
+            org: OrgView::default(),
+            intr: IntruderView::default(),
+            ext: ExtView::default(),
+            target: TargetView::default(),
+            hist: HistView::default(),
+            dash: DashView::default(),
+            search: SearchView::default(),
+            icpt: InterceptView::default(),
+            shell: ShellState::default(),
+            detail: DetailView::default(),
+            proj: ProjectView::default(),
+            diag: DiagState::default(),
+        }
+    }
+}
+
+/// Set by SIGTERM / SIGINT (see `main`); the next frame closes the window.
+static TERMINATE: std::sync::LazyLock<Arc<std::sync::atomic::AtomicBool>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// All extension startup paths share this gate, including development hooks.
+/// The injected environment reader keeps the disabled-path test free of global
+/// environment mutation and proves that no startup source is inspected.
+fn load_startup_extensions(
+    shared: &Arc<net::Shared>,
+    disable_extensions: bool,
+    env: impl Fn(&str) -> Option<String>,
+) {
+    if disable_extensions {
+        return;
+    }
+    // Test hook: register the built-in example extension, e.g. WEBPROBE_EXT_TEST=1
+    if env("WEBPROBE_EXT_TEST").is_some() {
+        ext_host::with_host(shared, |h| {
+            h.extensions.push(ext_host::LoadedExtension::new(
+                ext_host::ExampleHeaderExtension,
+            ));
+        });
+        shared.log("Registered example extension: Example header add (ProxyRequestHandler)");
+    }
+    // Path B: load a real Montoya .jar extension through the sidecar JVM,
+    // e.g. WEBPROBE_EXT_JAR=app/sidecar/demo-ext/demo-ext.jar
+    if let Some(ext_jar) = env("WEBPROBE_EXT_JAR") {
+        let opts = ext_host::SidecarOptions {
+            startup: true,
+            ..ext_host::SidecarOptions::for_this_session()
+        };
+        match ext_host::JavaSidecar::spawn_opts(
+            &ext_jar,
+            Some(webprobe_core::ext_calls::host_link(shared)),
+            opts,
+        ) {
+            Ok(sidecar) => {
+                shared.log(&format!(
+                    "Sidecar JVM loaded Montoya extension: {} ({})",
+                    sidecar.extension_name(),
+                    sidecar.hooks_registered()
+                ));
+                ext_host::with_host(shared, |h| {
+                    h.extensions.push(ext_host::LoadedExtension::new(sidecar));
+                });
+            }
+            Err(e) => shared.log(&format!("Sidecar JVM failed to load {ext_jar}: {e}")),
+        }
+    }
+    // Extensions the user installed earlier (Extensions > Installed), loaded
+    // in the background. Burp's --disable-extensions skips them, and so does
+    // WEBPROBE_NO_EXTENSIONS=1 (QA runs).
+    if env("WEBPROBE_NO_EXTENSIONS").is_none() {
+        webprobe_core::ext_store::load_all(shared);
+        // S-03: the enabled active Bambda scan checks run as extensions.
+        webprobe_core::bambda_active::load_enabled_in_background(shared);
+    }
+}
+
+fn startup_settings_pane(value: &str) -> ui::SettingsPane {
+    match value {
+        "hotkeys" => ui::SettingsPane::Hotkeys,
+        "library" => ui::SettingsPane::ConfigurationLibrary,
+        "suite" => ui::SettingsPane::Suite,
+        _ => ui::SettingsPane::Appearance,
+    }
+}
+
+fn startup_chooser_allowed(autosave: bool, project_file: Option<&str>) -> bool {
+    autosave && project_file.is_none()
+}
+
+fn main() {
+    // Environment mutation precedes diagnostics, signal setup and worker/window libraries.
+    gl_env::apply();
+    webprobe_core::diagnostics::init_stderr();
+    // Panic policy "contain and continue" (issue #32): worker panics are
+    // contained per thread (catch_unwind at spawn boundaries, poison-tolerant
+    // locks). This hook makes every panic loud - stderr plus a UI notice.
+    // State safety comes from the 60 s autosave and the crash-recovery
+    // marker; a hook cannot snapshot App state (eframe owns it), so it never
+    // tries to lock or save here.
+    std::panic::set_hook(Box::new(|info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = info.payload_as_str().unwrap_or("panic");
+        tracing::error!(target: "webprobe", event_code = "worker.panic", location = %loc, "Worker panicked (payload omitted)");
+        webprobe_core::notice::toast(
+            webprobe_core::notice::Level::Error,
+            format!("a worker thread panicked at {loc}: {payload}"),
+        );
+    }));
+    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        let _ = signal_hook::flag::register(sig, Arc::clone(&TERMINATE));
+    }
+
+    let mut screenshot: Option<PathBuf> = None;
+    // Burp's command line flags (R-15): --project-file FILE opens that
+    // project, --config-file FILE applies project options JSON and
+    // --user-config-file FILE user options JSON (both repeatable, last
+    // wins), --unpause-spider-and-scanner is accepted for parity,
+    // --version / --help print and exit.
+    let mut project_file: Option<String> = None;
+    let mut config_files: Vec<String> = Vec::new();
+    let mut user_config_files: Vec<String> = Vec::new();
+    let mut disable_extensions = false;
+    let mut diagnostics = false;
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--screenshot" => {
+                if let Some(v) = args.get(i + 1) {
+                    screenshot = Some(PathBuf::from(v));
+                }
+                i += 2;
+            }
+            "--project-file" => {
+                project_file = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--config-file" => {
+                if let Some(v) = args.get(i + 1) {
+                    config_files.push(v.clone());
+                }
+                i += 2;
+            }
+            "--user-config-file" => {
+                if let Some(v) = args.get(i + 1) {
+                    user_config_files.push(v.clone());
+                }
+                i += 2;
+            }
+            "--unpause-spider-and-scanner" => i += 1,
+            "--disable-extensions" => {
+                disable_extensions = true;
+                i += 1;
+            }
+            "--diagnostics" => {
+                diagnostics = true;
+                i += 1;
+            }
+            "--data-dir" => {
+                // paths::Lookup reads WEBPROBE_DATA_DIR at call time. No
+                // worker threads exist yet (gl_env ran, nothing else), so
+                // setting the environment is race-free here.
+                if let Some(v) = args.get(i + 1) {
+                    // SAFETY: no worker threads exist yet; gl_env ran first.
+                    unsafe { std::env::set_var("WEBPROBE_DATA_DIR", v) };
+                }
+                i += 2;
+            }
+            "--temporary-project" => {
+                // recovery.rs treats WEBPROBE_TEMP_PROJECT=1 as Burp's
+                // temporary project: nothing is saved or restored.
+                // SAFETY: no worker threads exist yet; gl_env ran first.
+                unsafe { std::env::set_var("WEBPROBE_TEMP_PROJECT", "1") };
+                i += 1;
+            }
+            "--version" => {
+                println!("webprobe {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--help" => {
+                println!(
+                    "usage: webprobe [--project-file FILE] [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--disable-extensions] [--temporary-project] [--data-dir DIR] [--diagnostics] [--screenshot FILE]"
+                );
+                return;
+            }
+            _ => i += 1,
+        }
+    }
+    if diagnostics {
+        println!("webprobe {}", env!("CARGO_PKG_VERSION"));
+        println!("os: {} {}", std::env::consts::OS, std::env::consts::ARCH);
+        println!(
+            "data dir: {}",
+            webprobe_core::paths::Lookup::process().data_dir().display()
+        );
+        return;
+    }
+    if let Some(f) = &project_file
+        && !std::path::Path::new(f).is_file()
+    {
+        eprintln!("could not open project file {f}");
+        std::process::exit(1);
+    }
+    // Read and merge the config JSONs (notes name files and sections only;
+    // API keys are never logged). Scan-configuration keys go through R-11's
+    // model: each --config-file is one library entry, overlaid in order.
+    let mut listener = burp_config::ProxyListener::default();
+    let mut http = burp_config::HttpOptions::default();
+    let mut api = burp_config::ApiConfig::default();
+    let mut scan_configs: Vec<webprobe_core::scan_library::LibraryConfig> = Vec::new();
+    let read_config = |path: &str| -> String {
+        std::fs::read_to_string(path).unwrap_or_else(|e| {
+            eprintln!("cannot read {path}: {e}");
+            std::process::exit(1);
+        })
+    };
+    // Whether a --config-file named http.http2.enable_http2: only then does
+    // it override the value a restored project saved.
+    let mut http_explicit = false;
+    // `target.scope` of the last --config-file that has one.
+    let mut config_scope: Option<net::ScopeRules> = None;
+    // --config-file's client TLS certificates, resolved now (a file that
+    // cannot be used notes itself and is skipped, like the other config
+    // keys) and put in front of the project's after the restore.
+    let mut config_client_certs: Vec<net::ClientCertRule> = Vec::new();
+    for f in &config_files {
+        let text = read_config(f);
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
+            eprintln!("{f}: not a JSON object: {e}");
+            std::process::exit(1);
+        });
+        http_explicit |= json.pointer("/http/http2/enable_http2").is_some();
+        let mut notes = Vec::new();
+        burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        if let Some(scope) = burp_config::scope_from_options(&json, &mut notes) {
+            config_scope = Some(scope);
+        }
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+        for cf in burp_config::client_cert_files(&json) {
+            for host in &cf.hosts {
+                match net::ClientCertRule::from_files(
+                    host,
+                    &cf.certificate_file,
+                    &cf.private_key_file,
+                    &cf.password,
+                ) {
+                    Ok(rule) => config_client_certs.push(rule),
+                    Err(e) => {
+                        eprintln!("{f}: client certificate for {host} not imported: {e}")
+                    }
+                }
+            }
+        }
+        match webprobe_core::scan_library::parse_config(f, text.as_bytes(), false) {
+            Ok(mut c) => {
+                // The proxy listener is applied above; keep it out of the
+                // scan-configuration overlay so not_applied stays honest.
+                c.tree.as_object_mut().map(|m| m.remove("proxy"));
+                scan_configs.push(c);
+            }
+            Err(e) => eprintln!("{f}: {e}"),
+        }
+    }
+    for f in &user_config_files {
+        let json: serde_json::Value = serde_json::from_str(&read_config(f)).unwrap_or_else(|e| {
+            eprintln!("{f}: not a JSON object: {e}");
+            std::process::exit(1);
+        });
+        let mut notes = Vec::new();
+        burp_config::apply_user_options(&json, &mut api, &mut notes);
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+    }
+
+    // One registration call for every seam between the engine and this
+    // front end (AR-10): scanner hooks, task operations, check catalogue and
+    // the browser crawl driver.
+    webprobe_core::register_runtime();
+    let shared = net::Shared::new();
+    if let Some(p) = std::env::var("WEBPROBE_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+    {
+        shared.listen.proxy_port.store(p, Ordering::SeqCst);
+    }
+    if std::env::var("WEBPROBE_INTERCEPT").as_deref() == Ok("1") {
+        shared.intercept.on.store(true, Ordering::SeqCst);
+    }
+    // --config-file's proxy listener wins over WEBPROBE_PORT (the later,
+    // explicit source). A disabled listener only notes itself: the desktop
+    // listener toggle is the UI for it.
+    if !config_files.is_empty() {
+        shared
+            .listen
+            .proxy_port
+            .store(listener.port, Ordering::SeqCst);
+        webprobe_core::scan_config::apply_http_options(&shared, &http);
+        if let Some(scope) = config_scope.clone() {
+            *shared.scope.lock() = scope;
+        }
+        if !listener.running {
+            eprintln!("note: proxy listener disabled by configuration");
+        }
+    }
+    if !scan_configs.is_empty() {
+        let refs: Vec<&webprobe_core::scan_library::LibraryConfig> = scan_configs.iter().collect();
+        for line in webprobe_core::scan_library::not_applied_options_import(&refs) {
+            eprintln!("not applied by WebProbe: {line}");
+        }
+        let slot = scan_config::shared_config(&shared);
+        let base = slot.lock().clone();
+        let applied = webprobe_core::scan_library::apply(
+            &refs,
+            &base,
+            shared.scan_cfg.speed.load(Ordering::SeqCst),
+            shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+        );
+        *slot.lock() = applied.config;
+        shared.scan_cfg.speed.store(applied.speed, Ordering::SeqCst);
+        shared
+            .scan_cfg
+            .accuracy
+            .store(applied.accuracy, Ordering::SeqCst);
+    }
+    if api.enabled {
+        let defs = webprobe_report::report::KnowledgeBase::discover().rest_api_definitions();
+        match rest_api::start(&shared, &api, defs) {
+            Ok(api_address) => {
+                eprintln!("REST API listening on {api_address}");
+                webprobe_core::burp_config::api_state(&shared)
+                    .started
+                    .store(true, Ordering::SeqCst);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    *webprobe_core::burp_config::api_state(&shared).config.lock() = api;
+    // Test hook: seed synthetic history, e.g. WEBPROBE_SEED_HISTORY=10000.
+    // Used by the performance checks (N-02) and by screenshot runs that need a
+    // populated table without network access.
+    if let Some(n) = std::env::var("WEBPROBE_SEED_HISTORY")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
+        let base = shared.ids.next_id.load(Ordering::SeqCst);
+        let mut hist = Vec::with_capacity(n);
+        for i in 0..n {
+            let id = base + i as u64 + 1;
+            let status = ["200", "301", "404", "500"][i % 4];
+            let method = if i % 7 == 0 { "POST" } else { "GET" };
+            let host = format!("host{}.example.com", i % 25);
+            let path = format!("/api/v1/resource/{i}");
+            let body = format!("{i}").repeat(8);
+            let resp = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            hist.push(net::HistEntry {
+                id,
+                ts: i as u64,
+                method: method.into(),
+                host,
+                port: if i % 3 == 0 { 443 } else { 80 },
+                path: path.clone(),
+                status: status.into(),
+                resp_len: resp.len(),
+                req_raw: format!("{method} {path} HTTP/1.1\r\nHost: h\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                resp_raw: Some(resp.into_bytes().into()),
+                https: i % 3 == 0,
+                note: None,
+                highlight: None,
+                audited: false,
+                params: i % 2 == 0,
+                edited: false,
+                extension: "json".to_string(),
+                title: String::new(),
+                cookies: String::new(),
+                listener_port: 6566,
+                ip: String::new(),
+                diffs: 0,
+            });
+        }
+        shared.history.extend(hist);
+        // Seeded ids are base+1..=base+n; the next real exchange must not reuse
+        // the last one (two rows with one id select and send as the first).
+        shared
+            .ids
+            .next_id
+            .store(base + n as u64 + 1, Ordering::SeqCst);
+        shared.log(&format!("Seeded {n} history entries"));
+    }
+
+    // Test hook: pre-load one request rule, e.g. WEBPROBE_MR_TEST="WebProbe/1.0|WebProbe-MR"
+    if let Ok(spec) = std::env::var("WEBPROBE_MR_TEST") {
+        let mut parts = spec.splitn(2, '|');
+        let m = parts.next().unwrap_or_default().to_string();
+        let r = parts.next().unwrap_or_default().to_string();
+        if !m.is_empty() {
+            let mut list = shared.mr_request.lock().rules().to_vec();
+            list.push(rules::MrRule {
+                enabled: true,
+                match_: m,
+                replacement: r,
+                comment: String::new(),
+                is_regex: false,
+                scope: rules::MrScope::RequestHeader,
+            });
+            *shared.mr_request.lock() =
+                std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(list));
+        }
+    }
+    load_startup_extensions(&shared, disable_extensions, |k| std::env::var(k).ok());
+    // The desktop Collaborator pump (started with App) is the payload
+    // supplier. Mark it before the window exists so a scan at startup waits
+    // for the pool instead of skipping out-of-band probes.
+    shared.oob.set_supplier(true);
+    net::start_proxy(shared.clone());
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder {
+            title: Some("WebProbe".into()),
+            inner_size: Some(egui::vec2(1440.0, 900.0)),
+            active: screenshot.as_ref().map(|_| false), // screenshot checks must not steal focus
+            ..Default::default()
+        },
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    #[cfg(windows)]
+    let options = if screenshot.is_some() {
+        eframe::NativeOptions {
+            viewport: options
+                .viewport
+                .with_window_level(egui::WindowLevel::AlwaysOnBottom),
+            ..options
+        }
+    } else {
+        options
+    };
+
+    let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
+    let tab = match std::env::var("WEBPROBE_TAB")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "target" => ui::Tab::Target,
+        "proxy" => ui::Tab::Proxy,
+        "scanner" => ui::Tab::Scanner,
+        "intruder" => ui::Tab::Intruder,
+        "repeater" => ui::Tab::Repeater,
+        "sequencer" => ui::Tab::Sequencer,
+        "comparer" => ui::Tab::Comparer,
+        "sessions" => ui::Tab::Sessions,
+        "decoder" => ui::Tab::Decoder,
+        "search" => ui::Tab::Search,
+        "collaborator" => ui::Tab::Collaborator,
+        "extensions" => ui::Tab::Extensions,
+        "logger" => ui::Tab::Logger,
+        "organizer" => ui::Tab::Organizer,
+        "discover" => ui::Tab::Discover,
+        _ => ui::Tab::Dashboard,
+    };
+    // The default project lives in WebProbe's data directory, not in the
+    // directory WebProbe was started from (a checkout must not collect one).
+    // --project-file opens that project instead (Burp's flag).
+    let project_path = project_file.clone().unwrap_or_else(|| {
+        webprobe_core::paths::Lookup::process()
+            .data_dir()
+            .join("webprobe-project.json")
+            .display()
+            .to_string()
+    });
+    // Debug hook: WEBPROBE_SETTINGS=hotkeys|appearance|library|suite opens
+    // Burp's Settings window on that pane (used by the screenshot checks).
+    let settings_help =
+        startup_settings_pane(&std::env::var("WEBPROBE_SETTINGS").unwrap_or_default());
+    let settings_open = std::env::var("WEBPROBE_SETTINGS").is_ok();
+    // Debug hook: WEBPROBE_PALETTE=<query> opens the command palette with that
+    // text already typed (used by the screenshot checks).
+    let palette_query = std::env::var("WEBPROBE_PALETTE").unwrap_or_default();
+    // QA hook: WEBPROBE_DENSITY=compact|comfortable and WEBPROBE_THEME=light|dark.
+    if std::env::var("WEBPROBE_DENSITY").is_ok() || std::env::var("WEBPROBE_THEME").is_ok() {
+        let (p, d, f) = theme::appearance();
+        let p = std::env::var("WEBPROBE_THEME")
+            .map(|v| theme::Palette::parse(&v))
+            .unwrap_or(p);
+        let d = std::env::var("WEBPROBE_DENSITY")
+            .map(|v| theme::Density::parse(&v))
+            .unwrap_or(d);
+        theme::set_appearance(p, d, f);
+    }
+    let palette = shortcuts::Palette {
+        open: !palette_query.is_empty(),
+        query: palette_query,
+        sel: 0,
+    };
+    let mut app = App::new(shared);
+    if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+    {
+        app.collab_state.lock().http.port = p;
+    }
+    app.tab = tab;
+    app.shell.palette = palette;
+    app.shell.settings_open = settings_open;
+    app.shell.settings_help = settings_help;
+    app.proj.path = project_path;
+    // Remembered on the project view (not a new `App` field) so every later
+    // restore can put these back in front of the project's certificates.
+    app.proj.config_client_certs = config_client_certs;
+    app.port_txt = port_txt;
+    app.diag.screenshot = screenshot;
+
+    // Reopen the project as Burp reopens its project file: history, issues,
+    // Repeater tabs and rules come back after a restart.
+    // J-02: an unclean previous exit asks first (recovery::startup).
+    if autosave_enabled() && recovery::startup(&mut app) {
+        project_io::restore_project(&mut app, true);
+        // The command line is the later, explicit source: it wins over the
+        // setting the project was saved with.
+        if http_explicit {
+            webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+        }
+        if let Some(scope) = config_scope.clone() {
+            *app.shared.scope.lock() = scope;
+        }
+        app.proj.autosave_sig = autosave_signature(&app);
+    }
+    // A successful restore already put `--config-file` certificates in front
+    // of the project's. This covers a skipped, deferred or failed restore,
+    // and a second call leaves a single copy.
+    project_io::install_config_client_certs(&app);
+    // Burp opens on its project chooser. Not when a recovery prompt is
+    // already up, nor in scripted runs (no autosave, a fixed tab, or
+    // WEBPROBE_NO_START_SCREEN).
+    if startup_chooser_allowed(autosave_enabled(), project_file.as_deref())
+        && app.eng.recovery.is_none()
+        && std::env::var_os("WEBPROBE_TAB").is_none()
+        && std::env::var_os("WEBPROBE_NO_START_SCREEN").is_none()
+        && std::env::var_os("WEBPROBE_TEMP_PROJECT").is_none()
+    {
+        app.proj.chooser.open = true;
+        app.proj.chooser.at_start = true;
+        project_files::note_used(&app.proj.path.clone());
+    }
+
+    // Test hook: WEBPROBE_SEED_REP_GROUP=1 seeds three Repeater tabs with
+    // the first two grouped ("login") and the group's edit dialog open —
+    // the R-12 group UI screenshot check.
+    if std::env::var("WEBPROBE_SEED_REP_GROUP").is_ok() {
+        {
+            let mut reps = app.shared.repeaters.lock();
+            reps.clear();
+            for (n, path) in [(1, "/login"), (2, "/login/step2"), (3, "/account")] {
+                let id = app.shared.rep.new_tab_id();
+                let mut tab = repeater_ops::new_tab(
+                    id,
+                    "example.com",
+                    443,
+                    true,
+                    format!(
+                        "POST {path} HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\n\r\n"
+                    ),
+                );
+                tab.name = format!("Rep {n}");
+                reps.push(tab);
+            }
+        }
+        let mut order: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
+        let gid = app.shared.rep.new_tab_id();
+        let members = order[..2].to_vec();
+        webprobe_core::send_group::create_group(
+            &mut app.rep_groups,
+            &mut order,
+            gid,
+            "login",
+            5,
+            &members,
+        );
+        app.rep_group_dialog = Some(repeater_groups::GroupDialog {
+            group: Some(gid),
+            tab: members[0],
+            name: "login".into(),
+            colour: 5,
+        });
+    }
+
+    let marker = app.eng.marker.clone();
+    if let Err(e) = eframe::run_native(
+        "WebProbe",
+        options,
+        Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(app) as Box<dyn eframe::App>)
+        }),
+    ) {
+        tracing::error!(target: "webprobe", event_code = "ui.start_failed", "Failed to start the window");
+        // Nothing ran yet: leave no crash marker for the restarted copy.
+        if let Some(m) = &marker {
+            recovery::remove_marker(m, std::process::id());
+        }
+        gl_env::reexec_with_software_gl();
+        panic!("failed to start app: {e}");
+    }
+}
+
+#[cfg(test)]
+mod ar09_binary_tool_state_tests;
+#[cfg(test)]
+mod autosave_guard_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_app_new_skips_hook_during_tests() {
+        let app = App::new(net::Shared::in_memory());
+        assert!(
+            !app.mcp.is_running(),
+            "App::new under cfg(test) must not bind the egui-mcp socket"
+        );
+    }
+
+    #[test]
+    fn gl_grab_rejects_non_positive_and_overflowing_viewports() {
+        assert_eq!(super::gl_grab(0, 10), None);
+        assert_eq!(super::gl_grab(10, 0), None);
+        assert_eq!(super::gl_grab(-1, 8), None);
+        assert_eq!(super::gl_grab(8, -3), None);
+        assert_eq!(super::gl_grab(1, 1), Some(4));
+        assert_eq!(super::gl_grab(2, 3), Some(24));
+        let widest = (i32::MAX as usize)
+            .checked_mul(i32::MAX as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        assert_eq!(super::gl_grab(i32::MAX, i32::MAX), widest);
+    }
+
+    #[test]
+    fn explicit_project_skips_startup_chooser() {
+        assert!(!startup_chooser_allowed(true, Some("chosen.json")));
+        assert!(startup_chooser_allowed(true, None));
+        assert!(!startup_chooser_allowed(false, None));
+    }
+
+    /// #506's Settings check: a project whose only change is a setting (a
+    /// TLS pass-through host) has an all-zero traffic signature, so gating the
+    /// exit save on the signature never wrote it.
+    #[test]
+    fn a_settings_only_project_is_saved_on_exit() {
+        let app = App::new(net::Shared::in_memory());
+        let (history, issues, repeater, _settings) = autosave_signature(&app);
+        assert_eq!((history, issues, repeater), (0, 0, 0), "no traffic yet");
+        assert!(should_save_on_exit(true, &app), "a project is in use");
+        assert!(
+            !should_save_on_exit(false, &app),
+            "WEBPROBE_NO_AUTOSAVE stays an opt-out"
+        );
+        let mut at_chooser = App::new(net::Shared::in_memory());
+        at_chooser.proj.chooser.open = true;
+        assert!(
+            !should_save_on_exit(true, &at_chooser),
+            "quitting from the start chooser writes nothing"
+        );
+    }
+
+    /// A `--project-file` that does not parse keeps its bytes: the default
+    /// session must not be saved over it on exit or from Settings.
+    #[test]
+    fn a_project_that_failed_to_load_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("wp-load-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "not a project").unwrap();
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.path = broken.display().to_string();
+        project_io::restore_project(&mut app, true);
+        assert!(
+            app.proj.status.contains("restore failed"),
+            "{}",
+            app.proj.status
+        );
+        assert!(app.proj.load_failed);
+        assert!(
+            !should_save_on_exit(true, &app),
+            "a file that failed to load keeps its contents"
+        );
+        // A project that loads clears the flag and is saved again.
+        let good = dir.join("good.json");
+        webprobe_core::project::save(&good, &webprobe_core::project::ProjectData::default())
+            .unwrap();
+        app.proj.path = good.display().to_string();
+        project_io::restore_project(&mut app, true);
+        assert!(!app.proj.load_failed);
+        assert!(should_save_on_exit(true, &app));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn suite_startup_hook_selects_suite() {
+        assert!(matches!(
+            startup_settings_pane("suite"),
+            ui::SettingsPane::Suite
+        ));
+        assert!(matches!(
+            startup_settings_pane("hotkeys"),
+            ui::SettingsPane::Hotkeys
+        ));
+        assert!(matches!(
+            startup_settings_pane(""),
+            ui::SettingsPane::Appearance
+        ));
+    }
+
+    #[test]
+    fn disable_extensions_blocks_all_startup_sources() {
+        let shared = net::Shared::in_memory();
+        load_startup_extensions(&shared, true, |key| {
+            panic!("disabled extensions must not inspect startup source {key}")
+        });
+        ext_host::with_host(&shared, |host| assert!(host.extensions.is_empty()));
+        assert!(!shared.events.lock().iter().any(|e| e.contains("extension")));
+    }
+
+    #[test]
+    fn enabled_startup_can_load_example_hook() {
+        let shared = net::Shared::in_memory();
+        load_startup_extensions(&shared, false, |key| match key {
+            "WEBPROBE_EXT_TEST" | "WEBPROBE_NO_EXTENSIONS" => Some("1".into()),
+            _ => None,
+        });
+        ext_host::with_host(&shared, |host| assert_eq!(host.extensions.len(), 1));
+    }
+
+    fn row(id: u64, path: &str) -> HistRow {
+        (
+            id,
+            id * 10,
+            "GET".to_string(),
+            "example.com".to_string(),
+            80,
+            path.to_string(),
+            "200".to_string(),
+            42,
+            128,
+            "text/html".to_string(),
+        )
+    }
+
+    #[test]
+    fn mirror_appends_new_rows_in_history_order() {
+        let mut log = logger::Logger::new(10);
+        let mut seen = 0;
+        mirror_history(
+            &mut log,
+            &mut seen,
+            &[row(1, "/a"), row(2, "/b"), row(3, "/c")],
+        );
+        let paths: Vec<&str> = log.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, vec!["/a", "/b", "/c"]);
+        assert_eq!(seen, 3);
+    }
+
+    #[test]
+    fn mirror_assigns_monotonic_ids_and_copies_fields() {
+        let mut log = logger::Logger::new(10);
+        let mut seen = 0;
+        mirror_history(&mut log, &mut seen, &[row(7, "/a"), row(8, "/b")]);
+        let ids: Vec<u64> = log.entries.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![1, 2], "logger ids are its own, monotonic counter");
+        let e = &log.entries[0];
+        assert_eq!(e.ts, 70);
+        assert_eq!(e.tool, "Proxy");
+        assert_eq!(e.source, "proxy");
+        assert_eq!(e.method, "GET");
+        assert_eq!(e.host, "example.com");
+        assert_eq!(e.port, 80);
+        assert_eq!(e.status, "200");
+        assert_eq!(e.req_len, 42);
+        assert_eq!(e.resp_len, 128);
+        assert_eq!(e.mime, "text/html");
+    }
+
+    #[test]
+    fn second_call_with_same_rows_adds_nothing() {
+        let mut log = logger::Logger::new(10);
+        let mut seen = 0;
+        let rows = [row(1, "/a"), row(2, "/b")];
+        mirror_history(&mut log, &mut seen, &rows);
+        mirror_history(&mut log, &mut seen, &rows);
+        assert_eq!(log.len(), 2, "no duplicates on re-mirror");
+        assert_eq!(seen, 2);
+
+        // A later call only appends the ids that are new.
+        mirror_history(
+            &mut log,
+            &mut seen,
+            &[row(1, "/a"), row(2, "/b"), row(3, "/c")],
+        );
+        assert_eq!(log.len(), 3);
+        assert_eq!(log.entries[2].path, "/c");
+        assert_eq!(seen, 3);
+    }
+
+    #[test]
+    fn mirror_skips_ids_below_seen_and_advances_past_gaps() {
+        let mut log = logger::Logger::new(10);
+        let mut seen = 5;
+        mirror_history(
+            &mut log,
+            &mut seen,
+            &[row(3, "/old"), row(6, "/new"), row(9, "/gap")],
+        );
+        let paths: Vec<&str> = log.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, vec!["/new", "/gap"]);
+        assert_eq!(seen, 9);
+    }
+
+    #[test]
+    fn mirror_respects_the_logger_cap() {
+        let mut log = logger::Logger::new(2);
+        let mut seen = 0;
+        mirror_history(
+            &mut log,
+            &mut seen,
+            &[row(1, "/a"), row(2, "/b"), row(3, "/c")],
+        );
+        let paths: Vec<&str> = log.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["/b", "/c"],
+            "oldest evicted, seen still advanced"
+        );
+        assert_eq!(seen, 3);
+    }
+
+    #[test]
+    fn response_mime_prefers_content_type_then_extension() {
+        let mut entry = net::HistEntry {
+            id: 1,
+            ts: 0,
+            method: "GET".into(),
+            host: "example.com".into(),
+            port: 80,
+            https: false,
+            path: "/a".into(),
+            status: "200".into(),
+            resp_len: 0,
+            req_raw: b"GET /a HTTP/1.1\r\nHost: example.com\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nContent-Type: Application/JSON; charset=utf-8\r\n\r\n{}"
+                    .to_vec()
+                    .into(),
+            ),
+            note: None,
+            highlight: None,
+            audited: false,
+            params: false,
+            edited: false,
+            extension: "bin".into(),
+            title: String::new(),
+            cookies: String::new(),
+            listener_port: 8080,
+            ip: String::new(),
+            diffs: 0,
+        };
+        assert_eq!(response_mime(&entry), "application/json");
+        entry.resp_raw = None;
+        assert_eq!(
+            response_mime(&entry),
+            "bin",
+            "falls back to the URL extension"
+        );
+    }
+}
+
+#[cfg(test)]
+mod layering_tests {
+    /// The engine is its own crate (core/), so it cannot name a UI module.
+    /// What remains to guard is its manifest: it must not gain a GUI
+    /// dependency, or a headless build would pull one in.
+    #[test]
+    fn engine_crate_has_no_gui_dependency() {
+        let manifest = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("core/Cargo.toml"),
+        )
+        .unwrap();
+        for gui in ["eframe", "egui", "winit", "glow", "image"] {
+            let found = manifest.lines().any(|l| {
+                let l = l.trim_start();
+                !l.starts_with('#')
+                    && [" ", "=", "-", "_"]
+                        .iter()
+                        .any(|sep| l.starts_with(&format!("{gui}{sep}")))
+            });
+            assert!(!found, "core/Cargo.toml must not depend on {gui}");
+        }
+    }
+}

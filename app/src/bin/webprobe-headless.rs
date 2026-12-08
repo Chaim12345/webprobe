@@ -1,0 +1,1470 @@
+//! WebProbe without a window: the same engine as the desktop app, driven
+//! from the command line.
+//!
+//!     webprobe-headless proxy [--port N] [--project FILE] [--seconds N]
+//!                             [--bambda-filter FILE] [--bambda-column FILE]
+//!                             [--bambda-check FILE]
+//!         --bambda-check (proxy and scan) runs a Bambda passive scan check:
+//!         Java that returns an AuditResult for one exchange. What it raises
+//!         is reported as "Bambda generated issue".
+//!         Run the intercepting proxy (with the live passive scan) and print
+//!         one line per exchange. With --project, the history and issues are
+//!         saved to FILE when it stops (after N seconds, or on Ctrl+C /
+//!         end of standard input). --bambda-filter keeps only the exchanges
+//!         a Bambda VIEW_FILTER script returns true for; --bambda-column
+//!         appends the value of a CUSTOM_COLUMN script as a last field
+//!         (R-16). A script that fails to compile or throws prints its
+//!         error to stderr and the run continues unfiltered.
+//!
+//!         --project FILE (proxy and scan): when FILE exists it is opened
+//!         first, as Burp's --project-file does. Its settings apply (scope,
+//!         match and replace, session rules, upstream proxies, scanner
+//!         settings) and the run adds to its history and issues; what the
+//!         desktop app keeps there (Repeater tabs, Organizer) is saved back
+//!         untouched. `--scan-concurrency`, `--speed` and `--config-file`
+//!         apply to this run and are not written back into the project,
+//!         and neither is a client certificate used for the run.
+//!
+//!         --client-cert HOST=CERT.pem[,KEY.pem] or HOST=FILE.p12[,PASSWORD]
+//!         (proxy and scan, repeatable): the client TLS certificate for hosts
+//!         matching HOST (a name or *.example.com). Without KEY the key is
+//!         read from CERT. A .p12 or .pfx file needs its password, which may
+//!         be blank.
+//!
+//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
+//!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
+//!         Audit the given URLs (crawl first with --crawl) and print each
+//!         issue this run found as one JSON object per line. Issues already
+//!         stored in an opened project are not printed. `--https` sends
+//!         every `--request` file over TLS. --report also writes Burp's
+//!         HTML report or XML issue export, by the file's extension.
+//!         `--collaborator-from-project` (also in proxy mode) uses the
+//!         Collaborator server saved in the --project file. Only use it
+//!         with a project file you trust: a project can name any server,
+//!         and payload hits then go to it. The token for such a server
+//!         comes from `--collaborator-token-env NAME` or
+//!         `--collaborator-token-file PATH`, never from the command line.
+//!
+//! Burp's command line flags (R-15), accepted before or after the
+//! subcommand: --config-file FILE (project options JSON, repeatable,
+//! last wins), --user-config-file FILE (user options JSON, repeatable),
+//! --project-file FILE (alias of --project), --unpause-spider-and-scanner
+//! (accepted for parity; the headless binary never starts paused),
+//! --data-dir DIR, --diagnostics, --version, --help.
+//!
+//! Only point it at hosts you are authorised to test.
+
+use std::collections::{HashMap, HashSet};
+use std::io::BufRead;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
+use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
+use webprobe_report::report;
+
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
+    std::process::exit(2)
+}
+
+/// The usage text after a line saying what was wrong with the command line.
+fn usage_because(problem: &str) -> ! {
+    eprintln!("webprobe-headless: {problem}");
+    usage()
+}
+
+/// What to say about arguments left over after every known option was
+/// taken: the first one is unknown, or (for `scan`) there is no URL.
+fn leftover_problem(args: &[String], wants_urls: bool) -> Option<String> {
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        return Some(format!("unknown option '{flag}'"));
+    }
+    match (wants_urls, args.first()) {
+        (true, None) => Some("no URL to scan".into()),
+        (false, Some(extra)) => Some(format!("unexpected argument '{extra}'")),
+        _ => None,
+    }
+}
+
+/// Burp puts its flags before the command word; accept that order too by
+/// rotating `proxy` / `scan` to the front.
+fn burp_command_first(args: &mut Vec<String>) {
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("proxy" | "scan" | "--version" | "--help")
+    ) {
+        // Only a bare positional can be the command word: skip the values
+        // of flags that take one, so `--config-file proxy` stays a file.
+        let mut i = 0;
+        while i < args.len() {
+            let a = &args[i];
+            if matches!(
+                a.as_str(),
+                "--config-file" | "--user-config-file" | "--data-dir"
+            ) {
+                i += 2;
+                continue;
+            }
+            if a == "proxy" || a == "scan" {
+                let cmd = args.remove(i);
+                args.insert(0, cmd);
+                return;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// Burp's command line flags (R-15), collected from anywhere in the
+/// argument list. Repeatable flags keep their order (last wins on apply).
+#[derive(Default, Debug, PartialEq)]
+struct BurpFlags {
+    config_files: Vec<String>,
+    user_config_files: Vec<String>,
+    unpause_spider_and_scanner: bool,
+}
+
+fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
+    let mut flags = BurpFlags::default();
+    while let Some(f) = take_opt(args, "--config-file") {
+        flags.config_files.push(f);
+    }
+    while let Some(f) = take_opt(args, "--user-config-file") {
+        flags.user_config_files.push(f);
+    }
+    flags.unpause_spider_and_scanner = take_flag(args, "--unpause-spider-and-scanner");
+    flags
+}
+
+/// Read and merge the config JSONs. The scan-configuration keys go through
+/// R-11's model (`scan_library`): each --config-file is one library entry,
+/// overlaid in order (Burp: last wins per key). Notes name files and
+/// sections only; API keys are never logged (pinned by burp_config tests).
+/// Also the client TLS certificates of
+/// `project_options.ssl.client_certificates`, resolved from their files in
+/// file order; a file that cannot be used notes itself and is skipped.
+fn load_burp_configs(
+    flags: &BurpFlags,
+) -> (
+    burp_config::ProxyListener,
+    burp_config::HttpOptions,
+    burp_config::ApiConfig,
+    Vec<scan_library::LibraryConfig>,
+    Vec<net::ClientCertRule>,
+    Option<net::ScopeRules>,
+) {
+    let mut listener = burp_config::ProxyListener::default();
+    let mut http = burp_config::HttpOptions::default();
+    let mut api = burp_config::ApiConfig::default();
+    let mut configs = Vec::new();
+    let mut client_certs = Vec::new();
+    // `target.scope` of the last config file that has one.
+    let mut scope = None;
+    let read = |path: &str| -> String {
+        std::fs::read_to_string(path).unwrap_or_else(|e| {
+            eprintln!("cannot read {path}: {e}");
+            std::process::exit(1);
+        })
+    };
+    for f in &flags.config_files {
+        let text = read(f);
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
+            eprintln!("{f}: not a JSON object: {e}");
+            std::process::exit(1);
+        });
+        let mut notes = Vec::new();
+        burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        if let Some(s) = burp_config::scope_from_options(&json, &mut notes) {
+            scope = Some(s);
+        }
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+        for cf in burp_config::client_cert_files(&json) {
+            for host in &cf.hosts {
+                match net::ClientCertRule::from_files(
+                    host,
+                    &cf.certificate_file,
+                    &cf.private_key_file,
+                    &cf.password,
+                ) {
+                    Ok(rule) => client_certs.push(rule),
+                    Err(e) => {
+                        eprintln!("{f}: client certificate for {host} not imported: {e}");
+                    }
+                }
+            }
+        }
+        match scan_library::parse_config(f, text.as_bytes(), false) {
+            Ok(mut c) => {
+                // The proxy listener is applied above; keep it out of the
+                // scan-configuration overlay so not_applied stays honest.
+                c.tree.as_object_mut().map(|m| m.remove("proxy"));
+                configs.push(c);
+            }
+            Err(e) => eprintln!("{f}: {e}"),
+        }
+    }
+    for f in &flags.user_config_files {
+        let json: serde_json::Value = serde_json::from_str(&read(f)).unwrap_or_else(|e| {
+            eprintln!("{f}: not a JSON object: {e}");
+            std::process::exit(1);
+        });
+        let mut notes = Vec::new();
+        burp_config::apply_user_options(&json, &mut api, &mut notes);
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+    }
+    (listener, http, api, configs, client_certs, scope)
+}
+
+/// Overlay the loaded scan configurations on the shared scan settings
+/// (Burp applies --config-file before the run starts) and note the keys
+/// WebProbe does not apply.
+fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConfig]) {
+    if configs.is_empty() {
+        return;
+    }
+    let refs: Vec<&scan_library::LibraryConfig> = configs.iter().collect();
+    for line in scan_library::not_applied_options_import(&refs) {
+        eprintln!("not applied by WebProbe: {line}");
+    }
+    let slot = scan_config::shared_config(shared);
+    let base = slot.lock().clone();
+    let applied = scan_library::apply(
+        &refs,
+        &base,
+        shared.scan_cfg.speed.load(Ordering::SeqCst),
+        shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+    );
+    *slot.lock() = applied.config;
+    shared.scan_cfg.speed.store(applied.speed, Ordering::SeqCst);
+    shared
+        .scan_cfg
+        .accuracy
+        .store(applied.accuracy, Ordering::SeqCst);
+}
+
+/// Value of `--name V` in `args`, removing both.
+/// `--scan-concurrency N`: insertion points an active scan audits at once
+/// (1..=999; absent: 10, Burp's default).
+fn take_scan_concurrency(args: &mut Vec<String>) -> Option<usize> {
+    let value = take_opt(args, "--scan-concurrency")?;
+    match value.parse::<usize>() {
+        Ok(n) if (1..=net::MAX_SCAN_CONCURRENCY).contains(&n) => Some(n),
+        _ => usage_because("--scan-concurrency takes a number from 1 to 999"),
+    }
+}
+
+fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == name)?;
+    if i + 1 >= args.len() {
+        usage_because(&format!("option '{name}' needs a value"));
+    }
+    let v = args.remove(i + 1);
+    args.remove(i);
+    Some(v)
+}
+
+/// S-04: `--static-js` and `--static-js-seconds N` (Burp's
+/// `use_static_analysis` and `max_static_time_per_item`). Each is applied
+/// only when given, so a `--config-file` that sets them still counts.
+struct StaticJsOptions {
+    on: bool,
+    seconds: Option<u64>,
+}
+
+impl StaticJsOptions {
+    fn apply(&self, shared: &net::Shared) {
+        let slot = webprobe_core::scan_config::shared_config(shared);
+        let mut config = slot.lock();
+        if self.on {
+            config.static_js = true;
+        }
+        if let Some(seconds) = self.seconds {
+            config.static_js_seconds = seconds;
+        }
+    }
+}
+
+fn take_static_js(args: &mut Vec<String>) -> StaticJsOptions {
+    let on = take_flag(args, "--static-js");
+    let seconds = take_opt(args, "--static-js-seconds").map(|v| match v.parse::<u64>() {
+        Ok(n) if n <= webprobe_core::scan_config::MAX_STATIC_JS_SECONDS => n,
+        _ => usage_because(&format!(
+            "option '--static-js-seconds' needs a whole number from 0 to {}, got '{v}'",
+            webprobe_core::scan_config::MAX_STATIC_JS_SECONDS
+        )),
+    });
+    StaticJsOptions { on, seconds }
+}
+
+/// Consume both project aliases in their original order, including repeats.
+fn take_project_file(args: &mut Vec<String>) -> Option<String> {
+    let mut selected = None;
+    while let Some(index) = args
+        .iter()
+        .position(|a| matches!(a.as_str(), "--project" | "--project-file"))
+    {
+        if index + 1 >= args.len() {
+            usage();
+        }
+        selected = Some(args.remove(index + 1));
+        args.remove(index);
+    }
+    selected
+}
+
+fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
+    match args.iter().position(|a| a == name) {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Issues `scan` prints. Ids already stored in the opened project are left
+/// out, so a saved project does not dump its history into the scan log.
+/// With no opened project every issue is from this run.
+fn issues_found_this_run<'a>(
+    issues: &'a [scan::ScanIssue],
+    opened: Option<&project::ProjectData>,
+) -> Vec<&'a scan::ScanIssue> {
+    let stored: HashSet<u64> = opened
+        .map(|data| data.issues.iter().map(|issue| issue.id).collect())
+        .unwrap_or_default();
+    issues
+        .iter()
+        .filter(|issue| !stored.contains(&issue.id))
+        .collect()
+}
+
+fn issue_json(i: &scan::ScanIssue) -> String {
+    serde_json::json!({
+        "name": i.name,
+        "severity": i.sev,
+        "confidence": i.confidence,
+        "host": i.host,
+        "path": i.path,
+        "type_id": i.type_id,
+        "detail": i.detail,
+        "evidence": i.evidence.len(),
+    })
+    .to_string()
+}
+
+fn save_project(
+    shared: &net::Shared,
+    path: &str,
+    opened: Option<project::ProjectData>,
+) -> Result<(), String> {
+    // AR-02: everything the engine holds, not only history and issues. An
+    // opened project keeps the rest of what it had (settings, Repeater tabs).
+    let data = project::capture_engine_over(shared, opened.unwrap_or_default());
+    project::save(std::path::Path::new(path), &data).map_err(String::from)
+}
+
+/// `--client-cert HOST=CERT.pem[,KEY.pem]` or `HOST=FILE.p12[,PASSWORD]`
+/// (repeatable): the client TLS certificate presented to hosts matching
+/// HOST. A .p12 or .pfx file needs its password, which may be blank. A file
+/// that cannot be used ends the run before anything is sent.
+fn take_client_certs(args: &mut Vec<String>) -> Vec<net::ClientCertRule> {
+    let mut rules = Vec::new();
+    while let Some(spec) = take_opt(args, "--client-cert") {
+        match net::ClientCertRule::from_option(&spec) {
+            Ok(rule) => rules.push(rule),
+            Err(e) => {
+                eprintln!("--client-cert {spec}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    rules
+}
+
+/// Command-line certificates go before the project's: the first match wins.
+fn add_client_certs(shared: &net::Shared, rules: Vec<net::ClientCertRule>) {
+    if !rules.is_empty() {
+        shared.egress.client_certs.lock().splice(0..0, rules);
+    }
+}
+
+/// --project names a file that exists: open it, as Burp's --project-file
+/// does. Its settings and what it recorded go into the engine, and the run
+/// adds to it. A file that cannot be read as a project ends the run, so it
+/// is never overwritten.
+fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::ProjectData> {
+    let path = path?;
+    let file = std::path::Path::new(path);
+    if !file.exists() {
+        return None;
+    }
+    match project::load(file) {
+        Ok(data) => {
+            // The port is --port, a headless proxy never holds a message,
+            // and unfinished tasks stay in the file: listeners, interception
+            // and those tasks are not restored.
+            let client_cert_load = project::apply_engine_settings(shared, &data);
+            project::apply_engine_content(shared, &data);
+            // #698 a, i: the desktop shows these on open; a headless run
+            // prints them, from the same one read of the key files.
+            for note in project::notes_for_client_cert_load(&client_cert_load) {
+                eprintln!("{note}");
+            }
+            // #698 g: a project written by a newer build says so on load.
+            if let Some(warning) = project::version_floor_warning(&data) {
+                eprintln!("{warning}");
+            }
+            eprintln!(
+                "opened {path}: {} exchange(s), {} issue(s)",
+                data.history.len(),
+                data.issues.len()
+            );
+            Some(data)
+        }
+        Err(e) => {
+            eprintln!("could not open {path}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// R-16: the Bambda filter and custom column of headless proxy mode. Rows are
+/// evaluated in bounded chunks; a script that fails to compile or throws is
+/// reported and the run continues, so a broken script never stops the proxy.
+struct BambdaPrint {
+    filter: Option<(Program, String)>,
+    column: Option<(Program, String)>,
+}
+
+/// Per-batch deadline: the same bound the desktop tables use.
+const BAMBDA_BATCH: Duration = Duration::from_secs(10);
+
+/// Compile deadline: a cold JVM + javac start can exceed the batch bound
+/// (same 60 s budget as the desktop preview/tables/scan checks).
+const BAMBDA_COMPILE: Duration = Duration::from_secs(60);
+
+/// S-03: run a passive-check Bambda over `rows` and report what it raises
+/// as "Bambda generated issue". A failed run is reported and skipped; it
+/// never stops the proxy or the scan.
+fn bambda_check(shared: &net::Shared, check: &(Program, String), rows: &[net::HistEntry]) {
+    if rows.is_empty() {
+        return;
+    }
+    let (program, name) = check;
+    match webprobe_core::bambda_scan::run_passive(program, rows, BAMBDA_BATCH) {
+        Ok(report) => {
+            if report.row_errors > 0 || report.skipped > 0 {
+                eprintln!(
+                    "bambda check {name}: {} exchange(s) threw or returned no AuditResult, {} too large to check",
+                    report.row_errors, report.skipped
+                );
+            }
+            scan::add_passive_issues(shared, report.issues);
+        }
+        Err(e) => eprintln!("bambda check {name} failed: {e}"),
+    }
+}
+
+fn cell_text(cell: Option<&Cell>) -> String {
+    match cell {
+        Some(Cell::Text(text)) => text.clone(),
+        Some(Cell::Failed(error)) => format!("Error: {error}"),
+        None => String::new(),
+    }
+}
+
+impl BambdaPrint {
+    fn new(filter: Option<&str>, column: Option<&str>) -> Self {
+        Self {
+            filter: Self::load(filter, Kind::Filter),
+            column: Self::load(column, Kind::Column),
+        }
+    }
+
+    fn load(path: Option<&str>, kind: Kind) -> Option<(Program, String)> {
+        let path = path?;
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+        let source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(e) => {
+                eprintln!("bambda: cannot read {path}: {e}");
+                return None;
+            }
+        };
+        let (java, api) = match (
+            webprobe_core::paths::java(),
+            webprobe_core::paths::montoya_jar(),
+        ) {
+            (Ok(java), Ok(api)) => (java, api),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("bambda: {path} needs a JDK 17+ and the Montoya API jar: {e}");
+                return None;
+            }
+        };
+        match Program::compile(&java, &api, kind, &source, BAMBDA_COMPILE) {
+            Ok(program) => Some((program, name)),
+            Err(e) => {
+                eprintln!("bambda: {path}: {e}");
+                None
+            }
+        }
+    }
+
+    /// The lines to print for these rows, in order.
+    fn render(&mut self, rows: &[net::HistEntry]) -> Vec<String> {
+        let mut out = Vec::new();
+        for chunk in rows.chunks(webprobe_core::bambda::MAX_TABLE_ROWS) {
+            let (exchanges, skipped) = webprobe_core::bambda_rows::history_rows(chunk);
+            for id in &skipped {
+                eprintln!("bambda: exchange {id} is larger than one batch; printed unfiltered");
+            }
+            let mut keep: Option<HashMap<u64, bool>> = None;
+            if let Some((program, name)) = self.filter.take() {
+                match program.apply(Kind::Filter, &exchanges, BAMBDA_BATCH) {
+                    Ok(outcome) => {
+                        if outcome.row_errors > 0 {
+                            eprintln!(
+                                "bambda filter {name}: {} row(s) threw; those rows are printed",
+                                outcome.row_errors
+                            );
+                        }
+                        keep = Some(
+                            outcome
+                                .verdicts
+                                .iter()
+                                .map(|(id, verdict)| (*id, *verdict != Verdict::Hide))
+                                .collect(),
+                        );
+                        self.filter = Some((program, name));
+                    }
+                    Err(e) => {
+                        eprintln!("bambda filter {name} failed: {e}; printing unfiltered")
+                    }
+                }
+            }
+            let mut cells: Option<HashMap<u64, String>> = None;
+            if let Some((program, name)) = self.column.take() {
+                match program.apply(Kind::Column, &exchanges, BAMBDA_BATCH) {
+                    Ok(outcome) => {
+                        if outcome.row_errors > 0 {
+                            eprintln!("bambda column {name}: {} row error(s)", outcome.row_errors);
+                        }
+                        cells = Some(
+                            outcome
+                                .cells
+                                .iter()
+                                .map(|(id, cell)| (*id, cell_text(Some(cell))))
+                                .collect(),
+                        );
+                        self.column = Some((program, name));
+                    }
+                    Err(e) => {
+                        eprintln!("bambda column {name} failed: {e}; no column from here")
+                    }
+                }
+            }
+            for entry in chunk {
+                if keep
+                    .as_ref()
+                    .is_some_and(|keep| keep.get(&entry.id) == Some(&false))
+                {
+                    continue;
+                }
+                let mut line = format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    entry.id,
+                    entry.method,
+                    net::history_host(entry),
+                    entry.path,
+                    entry.status
+                );
+                if let Some(cells) = &cells {
+                    line.push('\t');
+                    line.push_str(cells.get(&entry.id).map_or("", String::as_str));
+                }
+                out.push(line);
+            }
+        }
+        out
+    }
+}
+
+fn proxy(mut args: Vec<String>) {
+    let flags = take_burp_flags(&mut args);
+    let (listener, http, api, scan_configs, config_certs, config_scope) = load_burp_configs(&flags);
+    // Without a --config-file the headless default stays 8090; with one,
+    // the config's listener port applies and an explicit --port beats it.
+    let default_port = if flags.config_files.is_empty() {
+        8090
+    } else {
+        listener.port
+    };
+    let port: u16 = take_opt(&mut args, "--port")
+        .map(|p| p.parse().unwrap_or_else(|_| usage()))
+        .unwrap_or(default_port);
+    if !listener.running {
+        eprintln!("proxy listener disabled by configuration; nothing to do");
+        std::process::exit(0);
+    }
+    // --project-file is Burp's name for --project.
+    let project_file = take_project_file(&mut args);
+    let seconds: Option<u64> =
+        take_opt(&mut args, "--seconds").map(|s| s.parse().unwrap_or_else(|_| usage()));
+    // R-16: the headless entry point applies the same Bambda filter and custom
+    // column the desktop tables do.
+    // Run as a service: with no terminal, standard input is closed (or
+    // /dev/null) from the start, and "stop on end of input" would end the
+    // proxy at once. --daemon stops only on SIGINT / SIGTERM (or --seconds).
+    let daemon = take_flag(&mut args, "--daemon");
+    // Scans started over the REST API in this mode need payloads too.
+    let collaborator = take_opt(&mut args, "--collaborator");
+    let collab_args = take_collab_args(&mut args);
+    let bambda_filter = take_opt(&mut args, "--bambda-filter");
+    let bambda_column = take_opt(&mut args, "--bambda-column");
+    let bambda_check_file = take_opt(&mut args, "--bambda-check");
+    let scan_concurrency = take_scan_concurrency(&mut args);
+    let static_js = take_static_js(&mut args);
+    let client_certs = take_client_certs(&mut args);
+    if let Some(problem) = leftover_problem(&args, false) {
+        usage_because(&problem);
+    }
+    let shared = net::Shared::new();
+    // The project's settings first; options given on the command line win.
+    let opened = open_project(&shared, project_file.as_deref());
+    // --config-file's certificates sit between the project's and the
+    // --client-cert ones: the later, explicit source wins, so splicing the
+    // command line last leaves it first.
+    add_client_certs(&shared, config_certs);
+    add_client_certs(&shared, client_certs);
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
+    static_js.apply(&shared);
+    webprobe_core::scan_config::apply_http_options(&shared, &http);
+    // A --config-file's target.scope replaces the project's scope.
+    if let Some(scope) = config_scope.clone() {
+        *shared.scope.lock() = scope;
+    }
+    apply_scan_configs(&shared, &scan_configs);
+    let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
+        .map(|choice| start_collaborator(&shared, &choice));
+    if api.enabled {
+        // Burp serves the REST API from the running app; for the headless
+        // binary that is the long-lived proxy mode. The key is never
+        // printed (Burp shows it in its UI; a headless process refuses to
+        // start without one instead).
+        let defs = report::KnowledgeBase::discover().rest_api_definitions();
+        match rest_api::start(&shared, &api, defs) {
+            Ok(api_address) => {
+                eprintln!("REST API listening on {api_address}");
+                webprobe_core::burp_config::api_state(&shared)
+                    .started
+                    .store(true, Ordering::SeqCst);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    *webprobe_core::burp_config::api_state(&shared).config.lock() = api;
+    shared.listen.proxy_port.store(port, Ordering::SeqCst);
+    net::start_proxy(shared.clone());
+    let started = Instant::now();
+    while !shared.listen.running.load(Ordering::SeqCst) {
+        if started.elapsed() > Duration::from_secs(5) {
+            eprintln!("could not listen on 127.0.0.1:{port}");
+            std::process::exit(1);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("proxy listening on 127.0.0.1:{port}");
+    // Stop on end of standard input (Ctrl+D, or the parent closing it), and
+    // on Ctrl+C / SIGTERM: the run then ends normally, so --project is saved.
+    let stdin_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        let _ = signal_hook::flag::register(sig, stdin_closed.clone());
+    }
+    if seconds.is_none() && !daemon {
+        let flag = stdin_closed.clone();
+        webprobe_core::util::spawn_contained("webprobe-headless", move || {
+            for _ in std::io::stdin().lock().lines() {}
+            flag.store(true, Ordering::SeqCst);
+        });
+    }
+    let mut printer = BambdaPrint::new(bambda_filter.as_deref(), bambda_column.as_deref());
+    let check = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck);
+    let mut printed = 0usize;
+    // AR-06: the engine's wake-up call ends the wait below as soon as there
+    // is something new, instead of this loop looking every 200 ms.
+    let (woken_tx, woken) = std::sync::mpsc::channel::<()>();
+    shared.set_waker(Arc::new(move || {
+        let _ = woken_tx.send(());
+    }));
+    loop {
+        // Only when there is something new: an idle proxy no longer copies
+        // its whole history five times a second.
+        if shared.history.len() != printed {
+            // Copy the new rows out first: printing to a slow pipe must not
+            // hold the history lock every proxy thread needs to record.
+            let (fresh, total) = {
+                let history = shared.history.snapshot();
+                let total = history.len();
+                (history.into_iter().skip(printed).collect::<Vec<_>>(), total)
+            };
+            printed = total;
+            for row in printer.render(&fresh) {
+                println!("{row}");
+            }
+            if let Some(check) = &check {
+                bambda_check(&shared, check, &fresh);
+            }
+        }
+        let done = stdin_closed.load(Ordering::SeqCst)
+            || seconds.is_some_and(|s| started.elapsed() >= Duration::from_secs(s));
+        if done {
+            break;
+        }
+        // The bound is for the end conditions, which are flags and a clock.
+        let _ = woken.recv_timeout(Duration::from_millis(200));
+        while woken.try_recv().is_ok() {}
+    }
+    if let Some(pump) = collab_pump {
+        // One last poll and match before the issues are listed and saved.
+        pump.finish(Duration::from_secs(2));
+    }
+    // AR-05: live audits run on their own thread; let the last ones finish
+    // before the issues are listed and saved.
+    if !net::live_audit(&shared).wait_idle(Duration::from_secs(10)) {
+        eprintln!("some passive audits were still running after 10 s; their issues are not listed");
+    }
+    let issues = shared.issues.lock().clone();
+    for i in &issues {
+        eprintln!("issue: {}", issue_json(i));
+    }
+    if let Some(path) = project_file {
+        match save_project(&shared, &path, opened) {
+            Ok(()) => eprintln!(
+                "saved {printed} exchange(s) and {} issue(s) to {path}",
+                issues.len()
+            ),
+            Err(e) => {
+                eprintln!("could not save {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+/// AR-02: start the engine's Collaborator worker for `server`
+/// (`webprobe_core::collab_pump`). Exits the process when the server cannot
+/// be registered with.
+fn start_collaborator(
+    shared: &Arc<net::Shared>,
+    choice: &CollabChoice,
+) -> webprobe_core::collab_pump::Pump {
+    let server = &choice.server;
+    if choice.restored {
+        eprintln!("{}", egress_note(server));
+    }
+    match webprobe_core::collab_pump::start_with_token(shared, server, &choice.token) {
+        Ok(pump) => {
+            eprintln!("Collaborator payloads use {}", pump.domain);
+            pump
+        }
+        Err(e) => {
+            eprintln!("--collaborator {server}: {e}");
+            if choice.token.is_empty() {
+                eprintln!(
+                    "If this server needs an auth token, give it with --collaborator-token-env NAME or --collaborator-token-file PATH."
+                );
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The Collaborator server a run uses, its token, and whether it came from
+/// the project file.
+#[derive(PartialEq, Eq)]
+struct CollabChoice {
+    server: String,
+    token: String,
+    restored: bool,
+}
+
+/// The token never shows in debug output or a failed assertion.
+impl std::fmt::Debug for CollabChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CollabChoice")
+            .field("server", &self.server)
+            .field(
+                "token",
+                &if self.token.is_empty() {
+                    ""
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("restored", &self.restored)
+            .finish()
+    }
+}
+
+/// What `--collaborator-from-project` and the token options say, taken out of
+/// the arguments. The token is read from the environment or a file, never
+/// from the command line.
+struct CollabArgs {
+    from_project: bool,
+    token_env: Option<String>,
+    token_file: Option<String>,
+}
+
+fn take_collab_args(args: &mut Vec<String>) -> CollabArgs {
+    CollabArgs {
+        from_project: take_flag(args, "--collaborator-from-project"),
+        token_env: take_opt(args, "--collaborator-token-env"),
+        token_file: take_opt(args, "--collaborator-token-file"),
+    }
+}
+
+fn read_collab_token(a: &CollabArgs) -> Result<String, String> {
+    match (&a.token_env, &a.token_file) {
+        (Some(_), Some(_)) => {
+            Err("give --collaborator-token-env or --collaborator-token-file, not both".into())
+        }
+        (Some(name), None) => std::env::var(name)
+            .map(|t| t.trim().to_string())
+            .map_err(|_| format!("--collaborator-token-env {name}: the variable is not set")),
+        (None, Some(path)) => std::fs::read_to_string(path)
+            .map(|t| t.trim().to_string())
+            .map_err(|e| format!("--collaborator-token-file {path}: {e}")),
+        (None, None) => Ok(String::new()),
+    }
+}
+
+/// Pick the Collaborator server. An explicit `--collaborator SERVER` wins.
+/// The server saved in the project is used only when asked for with
+/// `--collaborator-from-project`: restoring it unasked would send payload
+/// traffic to a server the user did not name on this run.
+fn choose_collaborator(
+    explicit: Option<String>,
+    args: &CollabArgs,
+    saved: Option<&str>,
+) -> Result<Option<CollabChoice>, String> {
+    let token = read_collab_token(args)?;
+    if let Some(server) = explicit {
+        return Ok(Some(CollabChoice {
+            server,
+            token,
+            restored: false,
+        }));
+    }
+    if !args.from_project {
+        return Ok(None);
+    }
+    match saved.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(server) => Ok(Some(CollabChoice {
+            server: server.to_string(),
+            token,
+            restored: true,
+        })),
+        None => Err("--collaborator-from-project: the project file saves no Collaborator server (use --project FILE, or --collaborator SERVER)".into()),
+    }
+}
+
+fn egress_note(server: &str) -> String {
+    format!(
+        "Collaborator: using the server saved in the project, {server}. Payload hits leave this machine for that server; a public relay is a third party and can see them. Only use a project file you trust, since a project can name any server."
+    )
+}
+
+fn pick_collaborator(
+    explicit: Option<String>,
+    args: &CollabArgs,
+    opened: Option<&project::ProjectData>,
+) -> Option<CollabChoice> {
+    let saved = opened.and_then(|d| d.collaborator.server.as_deref());
+    match choose_collaborator(explicit, args, saved) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn scan_urls(mut args: Vec<String>) {
+    let flags = take_burp_flags(&mut args);
+    let (_listener, http, _api, scan_configs, config_certs, config_scope) =
+        load_burp_configs(&flags);
+    let crawl = take_flag(&mut args, "--crawl");
+    let report_file = take_opt(&mut args, "--report");
+    // AR-02: out-of-band checks need Collaborator payloads, which only the
+    // desktop app used to mint. Opt-in: the scan contacts this server.
+    let collaborator = take_opt(&mut args, "--collaborator");
+    let collab_args = take_collab_args(&mut args);
+    let collaborator_wait: u64 = take_opt(&mut args, "--collaborator-wait")
+        .map(|s| s.parse().unwrap_or_else(|_| usage()))
+        .unwrap_or(10);
+    let bambda_check_file = take_opt(&mut args, "--bambda-check");
+    let scan_concurrency = take_scan_concurrency(&mut args);
+    // AR-02: keep the scan as a project the desktop app can open.
+    let project_file = take_opt(&mut args, "--project");
+    // S-04: static JavaScript analysis (off unless asked for).
+    let static_js = take_static_js(&mut args);
+    let speed = match take_opt(&mut args, "--speed").as_deref() {
+        None => None,
+        Some("normal") => Some(1),
+        Some("fast") => Some(0),
+        Some("thorough") => Some(2),
+        Some(_) => usage(),
+    };
+    // Whole requests to audit as written (a POST, a JSON body, a session
+    // cookie), beside or instead of URLs. --https sends every --request
+    // file over TLS.
+    let mut request_files = Vec::new();
+    while let Some(path) = take_opt(&mut args, "--request") {
+        request_files.push(path);
+    }
+    let request_https = take_flag(&mut args, "--https");
+    let client_certs = take_client_certs(&mut args);
+    if let Some(problem) = leftover_problem(&args, request_files.is_empty()) {
+        usage_because(&problem);
+    }
+    let requests: Vec<Vec<u8>> = request_files
+        .iter()
+        .map(|path| {
+            std::fs::read(path).unwrap_or_else(|e| {
+                eprintln!("could not read {path}: {e}");
+                std::process::exit(1);
+            })
+        })
+        .collect();
+    let shared = net::Shared::new();
+    // The project's settings first; options given on the command line win.
+    let opened = open_project(&shared, project_file.as_deref());
+    // --config-file's certificates sit between the project's and the
+    // --client-cert ones: the later, explicit source wins, so splicing the
+    // command line last leaves it first.
+    add_client_certs(&shared, config_certs);
+    add_client_certs(&shared, client_certs);
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
+    if let Some(speed) = speed {
+        shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
+    }
+    // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
+    // too, not only in proxy mode.
+    webprobe_core::scan_config::apply_http_options(&shared, &http);
+    // A --config-file's target.scope replaces the project's scope.
+    if let Some(scope) = config_scope.clone() {
+        *shared.scope.lock() = scope;
+    }
+    apply_scan_configs(&shared, &scan_configs);
+    static_js.apply(&shared);
+    // S-03: enabled active Bambda checks take part in this scan, so they
+    // are loaded before it starts.
+    let active_checks = webprobe_core::bambda_active::load_enabled(&shared);
+    if active_checks > 0 {
+        eprintln!("{active_checks} Bambda active scan check(s) loaded");
+    }
+    let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
+        .map(|choice| start_collaborator(&shared, &choice));
+    let started = Instant::now();
+    let mut sent = Vec::new();
+    for (path, raw) in request_files.iter().zip(&requests) {
+        match webprobe_core::crawl::fetch_request(&shared, request_https, raw) {
+            Ok(e) => sent.push(e),
+            Err(why) => {
+                eprintln!("{path}: {why}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if !sent.is_empty() {
+        scan::audit_requests(&shared, sent);
+    }
+    scan::crawl_and_audit(&shared, &args, !crawl);
+    // crawl_and_audit returns once the last item's audit has finished.
+    shared.scan.wait_idle(None);
+    // S-03: the custom passive check sees every exchange the scan recorded.
+    if let Some(check) = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck) {
+        let mut seen = shared.history.snapshot();
+        seen.extend(shared.crawl.items.snapshot());
+        bambda_check(&shared, &check, &seen);
+    }
+    if let Some(pump) = pump {
+        eprintln!("waiting {collaborator_wait} s for Collaborator interactions");
+        pump.finish(Duration::from_secs(collaborator_wait));
+    }
+    let issues = shared.issues.lock().clone();
+    let found = issues_found_this_run(&issues, opened.as_ref());
+    for i in &found {
+        println!("{}", issue_json(i));
+    }
+    eprintln!(
+        "{} issue(s) in {:.1} s",
+        found.len(),
+        started.elapsed().as_secs_f32()
+    );
+    if let Some(path) = &project_file {
+        match save_project(&shared, path, opened) {
+            Ok(()) => eprintln!("saved the scan to {path}"),
+            Err(e) => {
+                eprintln!("could not save {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if let Some(path) = report_file {
+        let format = report::ReportFormat::for_path(&path);
+        let options = report::ReportOptions {
+            format,
+            ..Default::default()
+        };
+        let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
+        known.extend(shared.history.snapshot().iter().cloned());
+        let chosen = report::select_issues(&issues, &options);
+        let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
+            eprintln!("{missing}");
+            report::KnowledgeBase::default()
+        });
+        let items = report::build_report_issues(&chosen, &known, &kb);
+        let text = report::render(&items, &options, webprobe_core::util::now_secs());
+        match std::fs::write(&path, text) {
+            Ok(()) => eprintln!("report of {} issue(s) written to {path}", items.len()),
+            Err(e) => {
+                eprintln!("could not write {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+fn main() {
+    webprobe_core::diagnostics::init_stderr();
+    webprobe_core::register_runtime();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        usage();
+    }
+    // Burp's --data-dir and --diagnostics work before the subcommand.
+    if let Some(dir) = take_opt(&mut args, "--data-dir") {
+        // No threads exist yet, so setting the environment is race-free
+        // here. paths::Lookup reads WEBPROBE_DATA_DIR at call time.
+        // SAFETY: no worker threads exist yet.
+        unsafe { std::env::set_var("WEBPROBE_DATA_DIR", &dir) };
+    }
+    if take_flag(&mut args, "--diagnostics") {
+        println!("webprobe-headless {}", env!("CARGO_PKG_VERSION"));
+        println!("os: {} {}", std::env::consts::OS, std::env::consts::ARCH);
+        println!(
+            "data dir: {}",
+            webprobe_core::paths::Lookup::process().data_dir().display()
+        );
+        return;
+    }
+    if args.is_empty() {
+        usage();
+    }
+    burp_command_first(&mut args);
+    match args.remove(0).as_str() {
+        "--version" => println!("webprobe-headless {}", env!("CARGO_PKG_VERSION")),
+        "--help" => println!("{USAGE}"),
+        "proxy" => proxy(args),
+        "scan" => scan_urls(args),
+        _ => usage(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    fn collab_args(from_project: bool, env: Option<&str>, file: Option<&str>) -> CollabArgs {
+        CollabArgs {
+            from_project,
+            token_env: env.map(str::to_string),
+            token_file: file.map(str::to_string),
+        }
+    }
+
+    /// #842: a run that does not ask for it never contacts the server a
+    /// project saved.
+    #[test]
+    fn the_saved_collaborator_server_is_not_used_by_default() {
+        let args = collab_args(false, None, None);
+        assert_eq!(
+            choose_collaborator(None, &args, Some("collab.example")),
+            Ok(None)
+        );
+    }
+
+    /// #842: the flag restores the saved server, with the token read from a
+    /// file, and flags it as restored so the egress note prints.
+    #[test]
+    fn the_flag_restores_the_saved_server_with_a_token_from_a_file() {
+        let path = std::env::temp_dir().join(format!("wp-collab-token-{}", std::process::id()));
+        std::fs::write(&path, "s3cret\n").unwrap();
+        let args = collab_args(true, None, path.to_str());
+        let got = choose_collaborator(None, &args, Some(" collab.example:8443 ")).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            got,
+            Some(CollabChoice {
+                server: "collab.example:8443".into(),
+                token: "s3cret".into(),
+                restored: true
+            })
+        );
+        assert!(egress_note("collab.example:8443").contains("leave this machine"));
+        // An explicit --collaborator still wins over the saved one.
+        let explicit = choose_collaborator(
+            Some("other.example".into()),
+            &collab_args(true, None, None),
+            Some("collab.example"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (explicit.server.as_str(), explicit.restored),
+            ("other.example", false)
+        );
+    }
+
+    /// #842: the flag with nothing saved, or a token source that is missing,
+    /// fails with a message that names the problem.
+    #[test]
+    fn a_missing_saved_server_or_token_source_is_a_clear_error() {
+        let none = choose_collaborator(None, &collab_args(true, None, None), None).unwrap_err();
+        assert!(none.contains("saves no Collaborator server"), "{none}");
+        let env = choose_collaborator(
+            None,
+            &collab_args(true, Some("WP_NO_SUCH_COLLAB_TOKEN_842"), None),
+            Some("collab.example"),
+        )
+        .unwrap_err();
+        assert!(
+            env.contains("WP_NO_SUCH_COLLAB_TOKEN_842") && env.contains("not set"),
+            "{env}"
+        );
+        let file = choose_collaborator(
+            None,
+            &collab_args(true, None, Some("/nonexistent/wp-collab-token")),
+            Some("collab.example"),
+        )
+        .unwrap_err();
+        assert!(file.contains("--collaborator-token-file"), "{file}");
+        let both = choose_collaborator(None, &collab_args(true, Some("A"), Some("B")), Some("c"))
+            .unwrap_err();
+        assert!(both.contains("not both"), "{both}");
+    }
+    use super::*;
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn hist_entry(id: u64) -> net::HistEntry {
+        net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "example.test".into(),
+            path: "/".into(),
+            status: "200".into(),
+            req_raw: webprobe_core::body::Body::from(&b"GET / HTTP/1.1\r\n\r\n"[..]),
+            ..net::HistEntry::default()
+        }
+    }
+
+    /// R-16: the two Bambda flags are consumed like every other option, and a
+    /// missing script file leaves the run unfiltered instead of aborting it.
+    #[test]
+    fn bambda_flags_are_consumed_and_a_broken_script_does_not_stop_the_run() {
+        let mut args = strings(&[
+            "--bambda-filter",
+            "f.bambda",
+            "--bambda-column",
+            "c.bambda",
+            "--seconds",
+            "2",
+        ]);
+        assert_eq!(
+            take_opt(&mut args, "--bambda-filter").as_deref(),
+            Some("f.bambda")
+        );
+        assert_eq!(
+            take_opt(&mut args, "--bambda-column").as_deref(),
+            Some("c.bambda")
+        );
+        assert_eq!(args, strings(&["--seconds", "2"]));
+
+        let missing = std::env::temp_dir().join("webprobe-r16-missing.bambda");
+        let mut print = BambdaPrint::new(Some(missing.to_str().unwrap()), None);
+        assert!(print.filter.is_none());
+        assert_eq!(
+            print.render(&[hist_entry(1), hist_entry(2)]),
+            vec![
+                "1\tGET\thttp://example.test\t/\t200".to_string(),
+                "2\tGET\thttp://example.test\t/\t200".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn bambda_cell_text_shows_values_and_row_errors() {
+        assert_eq!(cell_text(Some(&Cell::Text("fixture".into()))), "fixture");
+        assert_eq!(cell_text(Some(&Cell::Failed("boom".into()))), "Error: boom");
+        assert_eq!(cell_text(None), "");
+    }
+
+    #[test]
+    fn leftover_arguments_are_named() {
+        let unknown = strings(&["http://a.test/", "--bogus"]);
+        assert_eq!(
+            leftover_problem(&unknown, true).as_deref(),
+            Some("unknown option '--bogus'")
+        );
+        assert_eq!(
+            leftover_problem(&[], true).as_deref(),
+            Some("no URL to scan")
+        );
+        assert_eq!(leftover_problem(&strings(&["http://a.test/"]), true), None);
+        assert_eq!(leftover_problem(&[], false), None);
+        assert_eq!(
+            leftover_problem(&strings(&["extra"]), false).as_deref(),
+            Some("unexpected argument 'extra'")
+        );
+    }
+
+    #[test]
+    fn burp_command_first_ignores_flag_values() {
+        // a flag value that happens to be `proxy` is not the command word
+        let mut args = strings(&["--config-file", "proxy", "scan"]);
+        burp_command_first(&mut args);
+        assert_eq!(args, ["scan", "--config-file", "proxy"]);
+        // flags before the command rotate as Burp allows
+        let mut args = strings(&["--unpause-spider-and-scanner", "proxy"]);
+        burp_command_first(&mut args);
+        assert_eq!(args, ["proxy", "--unpause-spider-and-scanner"]);
+        // no command word: untouched
+        let mut args = strings(&["--config-file", "scan"]);
+        burp_command_first(&mut args);
+        assert_eq!(args, ["--config-file", "scan"]);
+    }
+
+    /// Burp's repeatable config flags collect in order (last wins on
+    /// apply) and are removed from the remaining arguments.
+    #[test]
+    fn burp_flags_are_repeatable_and_ordered() {
+        let mut args = strings(&[
+            "--config-file",
+            "a.json",
+            "--crawl",
+            "--config-file",
+            "b.json",
+            "--user-config-file",
+            "u.json",
+            "--unpause-spider-and-scanner",
+            "http://x/",
+        ]);
+        let flags = take_burp_flags(&mut args);
+        assert_eq!(
+            flags.config_files,
+            vec!["a.json".to_string(), "b.json".to_string()]
+        );
+        assert_eq!(flags.user_config_files, vec!["u.json".to_string()]);
+        assert!(flags.unpause_spider_and_scanner);
+        assert_eq!(args, strings(&["--crawl", "http://x/"]));
+    }
+
+    /// --config-file feeds both the proxy listener and R-11's scan
+    /// configuration model; the proxy section is applied to the listener
+    /// and kept out of the scan overlay.
+    #[test]
+    fn config_file_feeds_listener_and_scan_library() {
+        let dir = std::env::temp_dir().join(format!("webprobe-r15-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("config.json");
+        std::fs::write(
+            &f,
+            r#"{"proxy": {"request_listeners": [{"listener_port": 9091}]}, "scanner": {"insertion_point_types": {"insert_cookies": false}}}"#,
+        )
+        .unwrap();
+        let mut args = strings(&["--config-file", f.to_str().unwrap()]);
+        let flags = take_burp_flags(&mut args);
+        let (listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
+        assert_eq!(listener.port, 9091);
+        assert_eq!(configs.len(), 1);
+        assert!(configs[0].tree.get("proxy").is_none());
+        assert!(configs[0].tree.get("scanner").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Burp's flag-before-command order is accepted.
+    #[test]
+    fn burp_flags_may_precede_the_command() {
+        let mut args = strings(&["--config-file", "a.json", "proxy", "--seconds", "1"]);
+        burp_command_first(&mut args);
+        assert_eq!(args[0], "proxy");
+        let mut args = strings(&["scan", "http://x/"]);
+        burp_command_first(&mut args);
+        assert_eq!(args[0], "scan");
+    }
+
+    /// --project-file is an alias of --project; the last one given wins.
+    #[test]
+    fn project_file_alias_last_wins() {
+        let mut args = strings(&["--project", "first.burp", "--project-file", "second.burp"]);
+        let project_file = take_project_file(&mut args);
+        assert_eq!(project_file.as_deref(), Some("second.burp"));
+        assert!(args.is_empty());
+        let mut args = strings(&["--project-file", "first.burp", "--project", "second.burp"]);
+        assert_eq!(take_project_file(&mut args).as_deref(), Some("second.burp"));
+        assert!(args.is_empty());
+        let mut args = strings(&["--project", "a", "--project", "b", "--project-file", "c"]);
+        assert_eq!(take_project_file(&mut args).as_deref(), Some("c"));
+        assert!(args.is_empty());
+    }
+
+    fn stored_issue(name: &str, id: u64) -> project::ProjectIssue {
+        project::ProjectIssue {
+            id,
+            severity: "high".into(),
+            name: name.into(),
+            host: "old.test".into(),
+            path: "/was".into(),
+            detail: "already in the file".into(),
+            false_positive: false,
+            confidence: "Firm".into(),
+            timestamp: 1,
+            type_id: 1,
+            evidence: Vec::new(),
+            ident: String::new(),
+        }
+    }
+
+    /// `scan --project` prints issues this run recorded. An issue the opened
+    /// project already held is not among the lines the scan log prints, and
+    /// it is still in the file afterwards.
+    #[test]
+    fn scan_print_skips_issues_already_in_the_opened_project() {
+        let dir =
+            std::env::temp_dir().join(format!("webprobe-509-scan-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opened.webprobe");
+        let mut data = project::ProjectData::default();
+        data.issues.push(stored_issue("Old stored issue", 4));
+        project::save(&path, &data).unwrap();
+
+        let shared = net::Shared::in_memory();
+        let path_str = path.to_str().unwrap();
+        let opened = open_project(&shared, Some(path_str)).expect("project opens");
+        let before = shared.issues.lock().clone();
+        let lines: Vec<String> = issues_found_this_run(&before, Some(&opened))
+            .into_iter()
+            .map(issue_json)
+            .collect();
+        assert!(
+            lines.is_empty(),
+            "a scan that found nothing new printed the stored issue: {lines:?}"
+        );
+
+        scan::add_issues(
+            &shared,
+            vec![scan::ScanIssue {
+                name: "Found this run".into(),
+                host: "new.test".into(),
+                path: "/now".into(),
+                sev: "low".into(),
+                ..Default::default()
+            }],
+        );
+        let after = shared.issues.lock().clone();
+        let lines: Vec<String> = issues_found_this_run(&after, Some(&opened))
+            .into_iter()
+            .map(issue_json)
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("Found this run"), "{lines:?}");
+        assert!(!lines[0].contains("Old stored issue"), "{lines:?}");
+        // With no opened project the filter keeps every issue on the list.
+        assert_eq!(issues_found_this_run(&after, None).len(), after.len());
+
+        save_project(&shared, path_str, Some(opened)).unwrap();
+        let saved = project::load(&path).unwrap();
+        let names: Vec<&str> = saved
+            .issues
+            .iter()
+            .map(|issue| issue.name.as_str())
+            .collect();
+        assert_eq!(names, ["Old stored issue", "Found this run"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--scan-concurrency`, `--speed` and `--config-file` change the run.
+    /// Saving writes the project's scanner settings back, not those
+    /// overrides, and a client certificate used for the run stays out of
+    /// the file.
+    #[test]
+    fn run_flags_are_not_written_back_into_the_project() {
+        let dir = std::env::temp_dir().join(format!("webprobe-509-flags-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opened.webprobe");
+        let mut data = project::ProjectData::default();
+        data.scanner.speed = 2;
+        data.scanner.concurrency = Some(4);
+        project::save(&path, &data).unwrap();
+
+        let shared = net::Shared::in_memory();
+        let path_str = path.to_str().unwrap();
+        let opened = open_project(&shared, Some(path_str)).expect("project opens");
+        // The same stores `scan` and `proxy` do for the two flags, after open.
+        shared.scan_cfg.concurrency.store(9, Ordering::SeqCst);
+        shared.scan_cfg.speed.store(0, Ordering::SeqCst);
+        let config = dir.join("scan.json");
+        std::fs::write(
+            &config,
+            r#"{"scanner":{"javascript_analysis":{"use_static_analysis":true}}}"#,
+        )
+        .unwrap();
+        let mut args = strings(&["--config-file", config.to_str().unwrap()]);
+        let flags = take_burp_flags(&mut args);
+        let (_listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
+        apply_scan_configs(&shared, &configs);
+        shared.egress.client_certs.lock().push(net::ClientCertRule {
+            host_pattern: "mtls.test".into(),
+            cert_pem: "CERT-NOT-SAVED".into(),
+            key_pem: "KEY-NOT-SAVED".into(),
+            ..Default::default()
+        });
+        assert_eq!(shared.scan_cfg.concurrency.load(Ordering::SeqCst), 9);
+        assert_eq!(shared.scan_cfg.speed.load(Ordering::SeqCst), 0);
+        assert!(
+            webprobe_core::scan_config::shared_config(&shared)
+                .lock()
+                .static_js
+        );
+
+        save_project(&shared, path_str, Some(opened)).unwrap();
+        let saved = project::load(&path).unwrap();
+        assert_eq!(saved.scanner.speed, 2);
+        assert_eq!(saved.scanner.concurrency, Some(4));
+        assert!(!saved.scanner.static_js_analysis);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("CERT-NOT-SAVED"), "{text}");
+        assert!(!text.contains("KEY-NOT-SAVED"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

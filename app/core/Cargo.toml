@@ -1,0 +1,101 @@
+[package]
+name = "webprobe-core"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Test builds keep the CA in memory (forwarded by the desktop crate tests).
+test-ca = ["webprobe-support/test-ca", "webprobe-engine/test-ca"]
+
+[dependencies]
+# S-04: resolving a <script src> against its page.
+url = "2"
+tracing.workspace = true
+webprobe-analysis = { path = "../analysis" }
+webprobe-support = { path = "../support" }
+webprobe-crawl = { path = "../crawl" }
+webprobe-variations = { path = "../variations" }
+webprobe-xss = { path = "../xss" }
+webprobe-js-static = { path = "../js_static" }
+webprobe-intruder = { path = "../intruder" }
+webprobe-codec = { path = "../codec" }
+webprobe-engine = { path = "../engine" }
+webprobe-collab = { path = "../collab" }
+webprobe-upstream = { path = "../upstream" }
+webprobe-tls-cert = { path = "../tls_cert" }
+webprobe-setup-page = { path = "../setup_page" }
+webprobe-repeater-run = { path = "../repeater_run" }
+webprobe-rt = { path = "../rt" }
+webprobe-scan-state = { path = "../scan_state" }
+webprobe-session = { path = "../session" }
+webprobe-inspector = { path = "../inspector" }
+webprobe-stored = { path = "../stored" }
+webprobe-bambda = { path = "../bambda" }
+webprobe-ext-process = { path = "../ext_process" }
+webprobe-url-payloads = { path = "../url_payloads" }
+webprobe-bcheck = { path = "../bcheck" }
+webprobe-h2 = { path = "../h2" }
+webprobe-primitives = { path = "../primitives" }
+thiserror = "2"
+# Accept-loop readiness: wake the primary listener on OS readiness instead of
+# a fixed 50 ms sleep (perf: ~318 -> ~2200 conn/s; qa/accept-readiness).
+polling = "3"
+flate2.workspace = true
+# RustSec RUSTSEC-2023-0085: same API, fallible dynamic table updates.
+hpack = { package = "hpack-patched", version = "=0.3.0" }
+regex.workspace = true
+# x509-parser: read an imported CA certificate (Proxy settings > Import).
+rcgen.workspace = true
+x509-parser.workspace = true
+rand.workspace = true
+rsa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# N-06: history bodies in mapped, unlinked segment files (core/src/body.rs).
+memmap2.workspace = true
+rustls.workspace = true
+time.workspace = true
+webpki-roots.workspace = true
+# interactsh client (Collaborator on a public OAST host): RSA-OAEP-SHA256
+# key unwrap + AES-CTR message decryption (verified live against oast.pro:
+# CFB decrypts only the first block, CTR all of it).
+sha2.workspace = true
+# JWT checks: RS256 signing with WebProbe's test key (already in Cargo.lock via rustls).
+ring.workspace = true
+aes = "0.8"
+ctr = "0.9"
+base64.workspace = true
+# Browser-driven crawl: Chrome DevTools Protocol over WebSocket.
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+yaml_serde = "0.10.7"
+# Async Phase 1 (issue #42): the engine runtime — scanner/intruder probes
+# as futures on a dedicated tokio thread, a semaphore probe pool and
+# queued-task aborts and cooperative blocking-body cancellation (core/src/rt.rs).
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+psl = "2"
+ntlmclient = "0.2"
+oxc_parser = { version = "=0.146.0", default-features = false }
+oxc_allocator = { version = "=0.146.0", default-features = false }
+oxc_span = { version = "=0.146.0", default-features = false }
+oxc_semantic = { version = "=0.146.0", default-features = false }
+oxc_ast = { version = "=0.146.0", default-features = false }
+html5gum = { version = "0.9", default-features = false }
+oxc_ast_visit = "=0.146.0"
+oxc_syntax = "=0.146.0"
+
+[dev-dependencies]
+# Core's own tests call engine's Shared::new(), which picks the in-memory CA
+# only under engine's cfg(test) or test-ca feature; core test builds link the
+# normal engine copy, so enable test-ca here or plain
+# `cargo test -p webprobe-core` would load/create the real user CA.
+webprobe-engine = { path = "../engine", features = ["test-ca"] }
+bolero = "0.13"
+hmac = "0.12"
+md-5 = "0.10"

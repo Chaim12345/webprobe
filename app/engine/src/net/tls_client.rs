@@ -1,0 +1,702 @@
+// Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
+// to pub where siblings across the split need access.
+
+use super::*;
+
+/// Client certificate rule for upstream mTLS: presented when `host_pattern`
+/// matches the upstream host (exact name or `*.example.com` wildcard).
+#[derive(Clone, Default)]
+pub struct ClientCertRule {
+    pub host_pattern: String,
+    pub cert_pem: String,
+    pub key_pem: String,
+    /// The certificate file (or `.p12`/`.pfx` archive) the rule was read
+    /// from; empty when the rule did not come from a file. A project saves
+    /// this path, not the private key (issue #571).
+    pub cert_path: String,
+    /// The separate key file, when there was one.
+    pub key_path: String,
+    /// #698 b: the key material was re-read from a path a project file
+    /// named. A save never re-embeds it, opt-in or not: the path in a
+    /// project file is someone else's choice of a local file, and the
+    /// saved copy is the path either way. Only material a rule was built
+    /// from outside a project file (a file the user picked, `--config-
+    /// file`, a legacy embedded key) may be embedded.
+    pub key_from_project_path: bool,
+}
+
+/// Why a client certificate could not be taken from the files named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientCertError {
+    NoHost,
+    Unreadable { path: String, why: String },
+    Invalid(String),
+}
+
+impl std::fmt::Display for ClientCertError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoHost => {
+                f.write_str("no destination host (for example api.example.com or *.example.com)")
+            }
+            Self::Unreadable { path, why } => write!(f, "{path}: {why}"),
+            Self::Invalid(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Whether `pem` holds a private key block (PKCS#8, RSA, EC, encrypted).
+pub fn has_private_key(pem: &str) -> bool {
+    private_key_begin_marker(pem).is_some()
+}
+
+/// The byte range of a `-----BEGIN ... PRIVATE KEY-----` marker anywhere
+/// in the text, whatever the line-break shape. #698 k: a pasted
+/// certificate can carry escaped "\n" / "\r\n" sequences mixed with real
+/// line breaks; key material must be found independent of line breaks or
+/// stripping and the save warning fail open.
+pub(crate) fn private_key_begin_marker(text: &str) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(rel) = text[from..].find("-----BEGIN ") {
+        let start = from + rel;
+        let after = start + "-----BEGIN ".len();
+        let end = text[after..].find("-----").map(|e| after + e + 5)?;
+        if text[start..end].ends_with(" PRIVATE KEY-----") {
+            return Some((start, end));
+        }
+        // Not a key marker: keep looking just past this BEGIN prefix, not
+        // past `end` - an unterminated "-----BEGIN X" borrows the next
+        // marker's leading dashes as its closing, and advancing to `end`
+        // would skip a real key marker right behind it.
+        from = after;
+    }
+    None
+}
+
+/// A PEM line that opens a private key block.
+pub fn is_private_key_begin(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("-----BEGIN ") && line.ends_with("PRIVATE KEY-----")
+}
+
+fn pkcs12_file(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("p12") || ext.eq_ignore_ascii_case("pfx"))
+}
+
+/// The path as it is saved with the rule: absolute, so that reopening the
+/// project from another directory finds the same file (a project's saved
+/// relative path is not read, see `project::read_saved_pem`). Empty stays
+/// empty. A path that is not valid UTF-8 once absolute (the working
+/// directory's name can be any bytes) is refused: saving it with replaced
+/// bytes would name another file.
+fn absolute_path(path: &str) -> Result<String, ClientCertError> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(String::new());
+    }
+    let unreadable = |why: String| ClientCertError::Unreadable {
+        path: path.to_string(),
+        why,
+    };
+    std::path::absolute(path)
+        .map_err(|e| unreadable(e.to_string()))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| {
+            unreadable("its absolute path is not valid UTF-8 and cannot be saved".to_string())
+        })
+}
+
+impl ClientCertRule {
+    /// This rule has no private key (a project opened without its key
+    /// file): it matches its hosts and presents nothing.
+    pub fn keyless(&self) -> bool {
+        self.key_pem.is_empty() && !has_private_key(&self.cert_pem)
+    }
+
+    /// Add `rule` to the list the user edits. A keyless entry for the same
+    /// host pattern is replaced in place: the first matching rule wins, so
+    /// a rule appended after it would never be used (#698 h). True when an
+    /// entry was replaced.
+    pub fn add_to(rules: &mut Vec<ClientCertRule>, rule: ClientCertRule) -> bool {
+        let stale = rules
+            .iter()
+            .position(|r| r.keyless() && r.host_pattern.eq_ignore_ascii_case(&rule.host_pattern));
+        match stale {
+            Some(i) => {
+                rules[i] = rule;
+                true
+            }
+            None => {
+                rules.push(rule);
+                false
+            }
+        }
+    }
+
+    /// #698 c: true when this rule's private key has no file to come back
+    /// from: it came from a PKCS#12 archive (its password is never saved)
+    /// or it names no file at all (a legacy or pasted entry). Restore
+    /// defaults keeps these rules; anything else reloads from its file.
+    pub fn key_has_no_way_back(&self) -> bool {
+        if self.keyless() {
+            return false;
+        }
+        if pkcs12_file(&self.cert_path) {
+            return true;
+        }
+        self.key_path.is_empty() && self.cert_path.is_empty()
+    }
+
+    /// Merge `--config-file` certificate rules in front of a project's
+    /// (#698 l). A project entry with the same host pattern and certificate
+    /// as a config-file rule is dropped: the config file is the explicit
+    /// later source and the first matching rule wins. The key is not
+    /// compared (a project no longer saves keys, so its copy has none until
+    /// its file is read) and the project's key file is not read here.
+    /// Every drop is noted with the host and the certificate path - never
+    /// key material or the key path.
+    pub fn merge_config_rules(
+        config: &[ClientCertRule],
+        project: &[ClientCertRule],
+    ) -> (Vec<ClientCertRule>, Vec<String>) {
+        let same = |have: &ClientCertRule, want: &ClientCertRule| {
+            have.host_pattern == want.host_pattern && have.cert_pem == want.cert_pem
+        };
+        let mut merged = config.to_vec();
+        let mut notes = Vec::new();
+        for have in project {
+            if config.iter().any(|want| same(have, want)) {
+                notes.push(format!(
+                    "Client certificate for {} ({}): the --config-file rule wins over the project entry with the same host and certificate.",
+                    have.host_pattern,
+                    if have.cert_path.is_empty() {
+                        "no certificate file recorded"
+                    } else {
+                        have.cert_path.as_str()
+                    },
+                ));
+            } else {
+                merged.push(have.clone());
+            }
+        }
+        (merged, notes)
+    }
+
+    /// A rule from PEM files, or from a `.p12` / `.pfx` archive.
+    ///
+    /// PEM: both files are read and checked now, so a wrong file is reported
+    /// here and not as a failed handshake later. With no key file the key is
+    /// taken from the certificate file. `password` is not used.
+    ///
+    /// PKCS#12: `cert_path` is the archive and `password` opens it (it may be
+    /// empty). `key_path` is not used; the key is inside the archive. The
+    /// rule stores that key as PEM, the same way a PEM file is stored.
+    pub fn from_files(
+        host: &str,
+        cert_path: &str,
+        key_path: &str,
+        password: &str,
+    ) -> Result<Self, ClientCertError> {
+        let host = host.trim();
+        if host.is_empty() {
+            return Err(ClientCertError::NoHost);
+        }
+        let cert_path_trimmed = cert_path.trim();
+        if pkcs12_file(cert_path_trimmed) {
+            let bytes =
+                std::fs::read(cert_path_trimmed).map_err(|e| ClientCertError::Unreadable {
+                    path: cert_path_trimmed.to_string(),
+                    why: e.to_string(),
+                })?;
+            let (cert_pem, key_pem) = webprobe_support::tls::pkcs12_to_pem(&bytes, password)
+                .map_err(ClientCertError::Invalid)?;
+            webprobe_support::tls::client_identity(&cert_pem, &key_pem)
+                .map_err(ClientCertError::Invalid)?;
+            return Ok(Self {
+                host_pattern: host.to_string(),
+                cert_pem,
+                key_pem,
+                cert_path: absolute_path(cert_path_trimmed)?,
+                key_path: String::new(),
+                key_from_project_path: false,
+            });
+        }
+        let read = |path: &str| {
+            let path = path.trim();
+            std::fs::read_to_string(path).map_err(|e| ClientCertError::Unreadable {
+                path: path.to_string(),
+                why: e.to_string(),
+            })
+        };
+        let cert_pem = read(cert_path)?;
+        let key_pem = if key_path.trim().is_empty() {
+            String::new()
+        } else {
+            read(key_path)?
+        };
+        webprobe_support::tls::client_identity(&cert_pem, &key_pem)
+            .map_err(ClientCertError::Invalid)?;
+        Ok(Self {
+            host_pattern: host.to_string(),
+            cert_pem,
+            key_pem,
+            cert_path: absolute_path(cert_path)?,
+            key_path: absolute_path(key_path)?,
+            key_from_project_path: false,
+        })
+    }
+
+    /// `HOST=CERT.pem[,KEY.pem]`, or `HOST=FILE.p12[,PASSWORD]` when the file
+    /// is PKCS#12. The form of the headless `--client-cert`.
+    pub fn from_option(spec: &str) -> Result<Self, ClientCertError> {
+        let (host, files) = spec.split_once('=').ok_or(ClientCertError::NoHost)?;
+        let (cert, rest) = files.split_once(',').unwrap_or((files, ""));
+        if pkcs12_file(cert.trim()) {
+            Self::from_files(host, cert, "", rest)
+        } else {
+            Self::from_files(host, cert, rest, "")
+        }
+    }
+}
+
+/// Exact host match or `*.suffix` wildcard (wildcard covers exactly one label).
+pub fn host_matches(pattern: &str, host: &str) -> bool {
+    if pattern.eq_ignore_ascii_case(host) {
+        return true;
+    }
+    if let Some(rest) = pattern.strip_prefix('*')
+        && let Some(suffix) = rest.strip_prefix('.')
+    {
+        let dotted = format!(".{suffix}");
+        if let Some(prefix) = host
+            .to_ascii_lowercase()
+            .strip_suffix(&dotted.to_ascii_lowercase())
+        {
+            return !prefix.is_empty() && !prefix.contains('.');
+        }
+    }
+    false
+}
+
+/// The TLS client config for an upstream host: a per-host client certificate
+/// (mTLS) when one is configured, otherwise the shared upstream config.
+pub fn tls_client_config(shared: &Shared, host: &str) -> std::sync::Arc<rustls::ClientConfig> {
+    let base = tls_client_config_base(shared, host);
+    // A sender that chose the protocol (Repeater) offers only that one.
+    match sender_choice().and_then(|c| c.want_h2) {
+        Some(h2) => {
+            let mut c = (*base).clone();
+            c.alpn_protocols = vec![if h2 {
+                b"h2".to_vec()
+            } else {
+                b"http/1.1".to_vec()
+            }];
+            Arc::new(c)
+        }
+        None => base,
+    }
+}
+
+pub fn tls_client_config_base(shared: &Shared, host: &str) -> std::sync::Arc<rustls::ClientConfig> {
+    let rule = shared
+        .egress
+        .client_certs
+        .lock()
+        .iter()
+        .find(|r| host_matches(&r.host_pattern, host))
+        .cloned();
+    if let Some(rule) = rule {
+        let roots = shared.egress.tls_roots.lock().clone();
+        match webprobe_support::tls::client_auth_config(&rule.cert_pem, &rule.key_pem, roots) {
+            Ok(config) => return config,
+            Err(e) => shared.log(&format!("client certificate for {host} ignored: {e}")),
+        }
+    }
+    shared.egress.tls_upstream.clone()
+}
+
+/// Which policy won for a host: a matching client-certificate rule that
+/// built (its full content is the identity, so a cert or key change is a
+/// new identity), or the shared fallback config's Arc identity.
+enum TlsIdentity {
+    ClientCert(ClientCertRule),
+    Fallback(usize),
+}
+
+/// One consistent capture of the effective upstream TLS policy for a host:
+/// the config a connection is built from plus everything that shapes it
+/// (the winning rule's content or the fallback identity, and the root
+/// store). The h2 pool key and the connection's TLS config both derive
+/// from this snapshot, so a policy mutation can never split the pool key
+/// and the connection construction across two different policy states.
+///
+/// Concurrency guarantee: `client_certs` and `tls_roots` change only under
+/// their mutexes, and capture holds both (in the same client_certs ->
+/// tls_roots order `tls_client_config_base` uses) while it clones, so the
+/// snapshot is a single consistent state. A mutation before capture shows
+/// up in the key and the config alike; a mutation after capture changes the
+/// NEXT capture's key, so a connection pooled under the old key is never
+/// checked out by a request keyed under the new policy.
+pub struct EffectiveTlsPolicy {
+    config: std::sync::Arc<rustls::ClientConfig>,
+    identity: TlsIdentity,
+    roots: rustls::RootCertStore,
+}
+
+impl EffectiveTlsPolicy {
+    pub fn capture(shared: &Shared, host: &str) -> Self {
+        let certs = shared.egress.client_certs.lock();
+        let roots_guard = shared.egress.tls_roots.lock();
+        let rule = certs
+            .iter()
+            .find(|r| host_matches(&r.host_pattern, host))
+            .cloned();
+        let roots = roots_guard.clone();
+        drop(roots_guard);
+        drop(certs);
+        let fallback = || {
+            (
+                shared.egress.tls_upstream.clone(),
+                TlsIdentity::Fallback(std::sync::Arc::as_ptr(&shared.egress.tls_upstream) as usize),
+            )
+        };
+        let (config, identity) = match rule {
+            Some(rule) => {
+                match webprobe_support::tls::client_auth_config(
+                    &rule.cert_pem,
+                    &rule.key_pem,
+                    roots.clone(),
+                ) {
+                    Ok(config) => (config, TlsIdentity::ClientCert(rule)),
+                    Err(_) => fallback(),
+                }
+            }
+            None => fallback(),
+        };
+        Self {
+            config,
+            identity,
+            roots,
+        }
+    }
+
+    /// The captured config with the sender's protocol choice (a Repeater
+    /// ALPN pin) applied, mirroring `tls_client_config`.
+    pub fn config_with_sender_choice(&self) -> std::sync::Arc<rustls::ClientConfig> {
+        self.config_with_choice(sender_choice())
+    }
+
+    /// [`config_with_sender_choice`](EffectiveTlsPolicy::config_with_sender_choice)
+    /// for an explicit choice from a send context (AR-04).
+    pub fn config_with_choice(
+        &self,
+        choice: Option<crate::net::Http2Choice>,
+    ) -> std::sync::Arc<rustls::ClientConfig> {
+        match choice.and_then(|c| c.want_h2) {
+            Some(h2) => {
+                let mut c = (*self.config).clone();
+                c.alpn_protocols = vec![if h2 {
+                    b"h2".to_vec()
+                } else {
+                    b"http/1.1".to_vec()
+                }];
+                std::sync::Arc::new(c)
+            }
+            None => self.config.clone(),
+        }
+    }
+
+    /// A hash of everything in the snapshot that shapes the TLS connection:
+    /// the winning rule's full content or the fallback identity, and every
+    /// root's subject, SPKI and name constraints.
+    pub fn key_identity(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        match &self.identity {
+            TlsIdentity::ClientCert(rule) => {
+                1u8.hash(&mut h);
+                rule.host_pattern.hash(&mut h);
+                rule.cert_pem.hash(&mut h);
+                rule.key_pem.hash(&mut h);
+            }
+            TlsIdentity::Fallback(ptr) => {
+                0u8.hash(&mut h);
+                ptr.hash(&mut h);
+            }
+        }
+        self.roots.len().hash(&mut h);
+        for root in self.roots.roots.iter() {
+            root.subject.as_ref().hash(&mut h);
+            root.subject_public_key_info.as_ref().hash(&mut h);
+            root.name_constraints
+                .as_ref()
+                .map(AsRef::as_ref)
+                .hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClientCertError, ClientCertRule};
+
+    /// #698 c: only keys with no file to come back from are kept across a
+    /// settings reset.
+    #[test]
+    fn key_has_no_way_back_only_for_unrecoverable_keys() {
+        let rule = |key: &str, cert_path: &str, key_path: &str| ClientCertRule {
+            host_pattern: "h.test".into(),
+            cert_pem: "CERT".into(),
+            key_pem: key.into(),
+            cert_path: cert_path.into(),
+            key_path: key_path.into(),
+            key_from_project_path: false,
+        };
+        // Keyless entries are not kept: nothing to lose.
+        assert!(!rule("", "", "").key_has_no_way_back());
+        // Legacy / pasted: no file at all.
+        assert!(rule("KEY", "", "").key_has_no_way_back());
+        // PKCS#12: the password is never saved, so the archive is no way back.
+        assert!(rule("KEY", "/c/client.p12", "").key_has_no_way_back());
+        assert!(rule("KEY", "/c/client.pfx", "").key_has_no_way_back());
+        // PEM files: the key comes back from its file.
+        assert!(!rule("KEY", "/c/cert.pem", "/c/key.pem").key_has_no_way_back());
+        assert!(!rule("KEY", "/c/cert.pem", "").key_has_no_way_back());
+    }
+
+    /// #698 l: a project entry with the same host and certificate as a
+    /// --config-file rule is dropped for the config-file rule, and the drop
+    /// is noted with the host and certificate path - never key bytes or the
+    /// key path.
+    #[test]
+    fn a_dropped_project_cert_entry_is_noted_without_key_material() {
+        let rule =
+            |host: &str, cert: &str, key: &str, cert_path: &str, key_path: &str| ClientCertRule {
+                host_pattern: host.into(),
+                cert_pem: cert.into(),
+                key_pem: key.into(),
+                cert_path: cert_path.into(),
+                key_path: key_path.into(),
+                key_from_project_path: false,
+            };
+        let config = vec![rule(
+            "h.test",
+            "CERT",
+            "CONFIGKEY",
+            "/c/cert.pem",
+            "/c/key.pem",
+        )];
+        let project = vec![
+            rule("h.test", "CERT", "PROJECTKEY", "/p/cert.pem", "/p/key.pem"),
+            rule(
+                "other.test",
+                "CERT2",
+                "KEEPKEY",
+                "/p2/cert.pem",
+                "/p2/key.pem",
+            ),
+        ];
+        let (merged, notes) = ClientCertRule::merge_config_rules(&config, &project);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].key_pem, "CONFIGKEY");
+        assert_eq!(merged[1].host_pattern, "other.test");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("h.test"), "{notes:?}");
+        assert!(notes[0].contains("/p/cert.pem"), "{notes:?}");
+        assert!(!notes[0].contains("PROJECTKEY"), "{notes:?}");
+        assert!(!notes[0].contains("CONFIGKEY"), "{notes:?}");
+        assert!(!notes[0].contains("key.pem"), "{notes:?}");
+        assert!(!notes[0].contains("KEEPKEY"), "{notes:?}");
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn openssl(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("/usr/bin/openssl")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("run openssl");
+        assert!(
+            out.status.success(),
+            "openssl {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The function Settings and headless both call. A PKCS#12 generated
+    /// here (not committed) loads, a wrong password is the existing error,
+    /// and a PEM file still loads.
+    #[test]
+    fn pkcs12_client_certificate_loads_and_a_wrong_password_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("wp-p12-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDir(dir.clone());
+
+        openssl(
+            &dir,
+            &[
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-sha256",
+                "-nodes",
+                "-keyout",
+                "key.pem",
+                "-out",
+                "cert.pem",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=client.test",
+            ],
+        );
+        openssl(
+            &dir,
+            &[
+                "pkcs12",
+                "-export",
+                "-inkey",
+                "key.pem",
+                "-in",
+                "cert.pem",
+                "-out",
+                "client.p12",
+                "-passout",
+                "pass:secret",
+            ],
+        );
+        openssl(
+            &dir,
+            &[
+                "pkcs12",
+                "-export",
+                "-inkey",
+                "key.pem",
+                "-in",
+                "cert.pem",
+                "-out",
+                "empty.p12",
+                "-passout",
+                "pass:",
+            ],
+        );
+        let p12 = dir.join("client.p12");
+        let pfx = dir.join("client.pfx");
+        std::fs::copy(&p12, &pfx).unwrap();
+        let p12 = p12.to_str().unwrap();
+        let pfx = pfx.to_str().unwrap();
+        let empty = dir.join("empty.p12");
+        let empty = empty.to_str().unwrap();
+        let cert = dir.join("cert.pem");
+        let cert = cert.to_str().unwrap();
+        let key = dir.join("key.pem");
+        let key = key.to_str().unwrap();
+
+        let rule = ClientCertRule::from_files("mtls.test", p12, "", "secret").unwrap();
+        assert_eq!(rule.host_pattern, "mtls.test");
+        assert!(rule.cert_pem.contains("BEGIN CERTIFICATE"));
+        assert!(
+            rule.key_pem.contains("BEGIN PRIVATE KEY"),
+            "expected a PKCS#8 key"
+        );
+
+        let via_flag = ClientCertRule::from_option(&format!("mtls.test={p12},secret")).unwrap();
+        assert_eq!(via_flag.cert_pem, rule.cert_pem);
+        assert_eq!(via_flag.key_pem, rule.key_pem);
+
+        let via_pfx = ClientCertRule::from_files("mtls.test", pfx, "", "secret").unwrap();
+        assert_eq!(via_pfx.cert_pem, rule.cert_pem);
+
+        let via_empty = ClientCertRule::from_files("mtls.test", empty, "", "").unwrap();
+        assert!(via_empty.cert_pem.contains("BEGIN CERTIFICATE"));
+
+        match ClientCertRule::from_files("mtls.test", p12, "", "wrong") {
+            Err(ClientCertError::Invalid(_)) => {}
+            Err(other) => panic!("wrong password should be Invalid, got {other}"),
+            Ok(_) => panic!("wrong password should be rejected"),
+        }
+        let wrong_flag = ClientCertRule::from_option(&format!("mtls.test={p12},wrong"));
+        assert!(matches!(wrong_flag, Err(ClientCertError::Invalid(_))));
+
+        let pem = ClientCertRule::from_files("mtls.test", cert, key, "").unwrap();
+        let (p12_chain, _) =
+            webprobe_support::tls::client_identity(&rule.cert_pem, &rule.key_pem).unwrap();
+        let (pem_chain, _) =
+            webprobe_support::tls::client_identity(&pem.cert_pem, &pem.key_pem).unwrap();
+        assert_eq!(p12_chain[0].as_ref(), pem_chain[0].as_ref());
+        let pem_flag = ClientCertRule::from_option(&format!("mtls.test={cert},{key}")).unwrap();
+        assert_eq!(pem_flag.cert_pem, pem.cert_pem);
+
+        // #698 d, e: the paths saved with a rule are absolute, and a project
+        // reads a key file only from an absolute path to a regular file of
+        // at most SAVED_PEM_MAX bytes.
+        assert!(std::path::Path::new(&pem.key_path).is_absolute());
+        assert!(std::path::Path::new(&pem.cert_path).is_absolute());
+        let cert_only = crate::project::strip_private_keys(&pem.cert_pem);
+        let saved = |key_path: &str| {
+            let load = crate::project::load_client_certificates(
+                &[crate::project::ProjectClientCertificate {
+                    host: "mtls.test".into(),
+                    certificate_pem: cert_only.clone(),
+                    key_pem: String::new(),
+                    cert_path: String::new(),
+                    key_path: key_path.to_string(),
+                }],
+                false,
+            );
+            (!load.rules[0].key_pem.is_empty(), load.key_missing.len())
+        };
+        assert_eq!(saved(&pem.key_path), (true, 0), "the key file is read");
+        assert_eq!(saved("key.pem"), (false, 1), "a relative path is not read");
+        assert_eq!(
+            saved(dir.to_str().unwrap()),
+            (false, 1),
+            "a directory is not a key file"
+        );
+        let big = std::env::temp_dir().join(format!("webprobe-big-key-{}.pem", std::process::id()));
+        let mut text = std::fs::read_to_string(&pem.key_path).unwrap();
+        text.push_str(&"\n".repeat(crate::project::SAVED_PEM_MAX as usize));
+        std::fs::write(&big, text).unwrap();
+        assert_eq!(
+            saved(big.to_str().unwrap()),
+            (false, 1),
+            "a file over the size limit is not read"
+        );
+        let _ = std::fs::remove_file(big);
+
+        // #698 h: adding the certificate again replaces the keyless entry
+        // the project left, so the new rule is the one that matches.
+        let keyless = ClientCertRule {
+            host_pattern: "MTLS.test".into(),
+            cert_pem: cert_only.clone(),
+            ..Default::default()
+        };
+        assert!(keyless.keyless() && !pem.keyless());
+        let other = ClientCertRule {
+            host_pattern: "other.test".into(),
+            cert_pem: cert_only.clone(),
+            ..Default::default()
+        };
+        let mut rules = vec![other.clone(), keyless];
+        assert!(ClientCertRule::add_to(&mut rules, pem.clone()), "replaced");
+        assert_eq!(rules.len(), 2);
+        assert!(!rules[1].keyless() && rules[1].host_pattern == "mtls.test");
+        assert!(rules[0].keyless(), "another host's entry is untouched");
+        // A working entry for the host is not replaced: the new one is added.
+        assert!(!ClientCertRule::add_to(&mut rules, pem.clone()));
+        assert_eq!(rules.len(), 3);
+    }
+}

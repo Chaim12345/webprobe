@@ -1,0 +1,38 @@
+[package]
+name = "egui-pop-phosphor"
+description = "Phosphor icons for egui: a maintained fork of egui-phosphor for egui 0.38 (vendored for WebProbe), until upstream releases"
+version = "0.15.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/quazardous/egui-phosphor"
+readme = "README.md"
+keywords = ["egui", "icons", "phosphor", "font"]
+categories = ["gui"]
+
+# Vendored crate, not a workspace member: intentionally does not inherit
+# workspace lints (inheritance would fail — there is no workspace root
+# above this manifest).
+[lints]
+
+[lib]
+name = "egui_phosphor"
+
+[dependencies]
+egui = { version = "0.38", default-features = false }
+
+[features]
+default = ["regular"]
+thin = []
+light = []
+regular = []
+bold = []
+fill = []
+# Compile-time font subsetting via the `subset!` macro. Adds no dependencies.
+# No cost to include all variants, since a subset only embeds the icons you name.
+subset = ["thin", "light", "regular", "bold", "fill"]
+
+[dev-dependencies]
+# For standalone development (examples/tests live in the upstream repo).
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
+

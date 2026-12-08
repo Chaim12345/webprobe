@@ -1,0 +1,25 @@
+//! webprobe_engine: extracted from webprobe-core (ADR 0002 phase 8).
+
+pub mod audit_plan;
+pub mod burp_config;
+pub mod crawl;
+pub mod ext_calls;
+pub mod ext_host;
+mod ext_send_pool;
+pub mod host_probe_state;
+pub mod intruder_run;
+pub mod macros;
+pub mod net;
+pub mod project;
+pub mod project_files;
+pub mod scan;
+#[cfg(test)]
+mod scan_budget;
+pub mod scan_config;
+pub mod scan_library;
+#[cfg(test)]
+mod scan_lifecycle;
+#[cfg(test)]
+mod scan_resolver;
+pub mod scan_send;
+pub mod tasks;

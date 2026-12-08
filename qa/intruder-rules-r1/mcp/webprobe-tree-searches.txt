@@ -1,0 +1,10 @@
+### ui_attach (0.1s)
+{"attached":{"label":"WebProbe","protocol_version":1,"transport":"127.0.0.1:5719"},"ok":true}
+### ui_click (0.1s)
+{"button":"primary","clicked_id":"8915694ed022afd7","count":1,"ok":true,"pos":[228.046875,45.0]}
+### ui_click (0.1s)
+{"button":"primary","clicked_id":null,"count":1,"ok":true,"pos":[1410.0,165.0]}
+### ui_widget_tree (0.1s)
+{"nodes":[]}
+### ui_widget_tree (0.1s)
+{"nodes":[]}

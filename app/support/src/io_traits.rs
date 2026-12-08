@@ -1,0 +1,334 @@
+// Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
+// to pub where siblings across the split need access.
+
+use std::io::Read;
+use std::io::Write;
+use std::net::TcpStream;
+use std::time::Duration;
+
+/// A body without length information is bounded by the open-ended
+/// timeout (ProjectDefaults.json connections.timeouts). (Moved from
+/// net/types.rs with the traits that use it, L8 #38.)
+pub const OPEN_ENDED_RESPONSE_TIMEOUT_MS: u64 = 10000;
+
+pub trait ResponseRead: Read {
+    /// The read timeout from now on (idle time allowed between reads).
+    fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()>;
+    /// A body without length information is bounded by the open-ended
+    /// timeout (ProjectDefaults.json connections.timeouts).
+    fn set_open_ended_timeout(&self) -> std::io::Result<()> {
+        self.set_read_timeout_ms(OPEN_ENDED_RESPONSE_TIMEOUT_MS)
+    }
+    /// The caller's own limit on each wait for response data, when this one
+    /// exchange carries one (an extension's `withResponseTimeout`). A reader
+    /// that has one keeps it for a body without length information and
+    /// reports a wait that ran out as an error, not as the end of the body.
+    fn send_timeout_ms(&self) -> Option<u64> {
+        None
+    }
+    /// Ask the kernel to acknowledge what arrives next at once, where it
+    /// can ([`quick_ack`]). Nothing by default.
+    fn quick_ack(&self) {}
+}
+
+/// Acknowledge incoming segments immediately for now (Linux `TCP_QUICKACK`;
+/// nothing elsewhere). A server that writes a response head and body as two
+/// small segments holds the second until the first is acknowledged, and a
+/// connection past its first exchanges delays that acknowledgement by about
+/// 40 ms. Asked for before each response is read, since the kernel drops
+/// the mode again by itself.
+pub fn quick_ack(socket: &TcpStream) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let _ = rustix::net::sockopt::set_tcp_quickack(socket, true);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = socket;
+    }
+}
+
+impl ResponseRead for TcpStream {
+    fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
+        self.set_read_timeout(Some(Duration::from_millis(ms)))
+    }
+    fn quick_ack(&self) {
+        quick_ack(self)
+    }
+}
+
+impl ResponseRead for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
+        self.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(ms)))
+    }
+    fn quick_ack(&self) {
+        quick_ack(self.get_ref())
+    }
+}
+
+pub trait ProxyIo: Read + Write {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()>;
+    /// The peer closed the connection (checked without consuming data).
+    fn peer_closed(&self) -> bool {
+        false
+    }
+    /// The socket underneath, when there is one to wait on (an HTTP/2
+    /// stream has none).
+    fn socket(&self) -> Option<&TcpStream> {
+        None
+    }
+}
+
+/// Block until one of `sockets` has something to read (data, EOF or an
+/// error) or `timeout` passes. A relay that found nothing to do waits here
+/// instead of waking every few milliseconds (AR-06).
+///
+/// Where the kernel cannot be asked (not Linux, or the poll failed) this is
+/// a short sleep, which is what the relay did before.
+pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if !sockets.is_empty() {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let mut fds: Vec<PollFd> = sockets
+            .iter()
+            .map(|s| PollFd::new(*s, PollFlags::IN | PollFlags::RDHUP))
+            .collect();
+        let wait = Timespec {
+            tv_sec: timeout.as_secs() as _,
+            tv_nsec: timeout.subsec_nanos() as _,
+        };
+        match poll(&mut fds, Some(&wait)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => return,
+            Err(_) => {}
+        }
+    }
+    std::thread::sleep(timeout.min(Duration::from_millis(2)));
+}
+
+/// The peer closed or reset the connection, seen without consuming data.
+///
+/// On Linux this asks the kernel directly (POLLRDHUP), so a FIN is seen
+/// even when unread bytes sit in front of it: a clean TLS close leaves its
+/// close_notify record unread, and a peek would report data, not EOF.
+/// Elsewhere it falls back to the peek.
+pub fn tcp_closed(s: &TcpStream) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let gone = PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR;
+        let mut fds = [PollFd::new(s, PollFlags::RDHUP)];
+        let zero = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        if poll(&mut fds, Some(&zero)).is_ok() {
+            return fds[0].revents().intersects(gone);
+        }
+    }
+    tcp_closed_by_peek(s)
+}
+
+/// EOF or a hard error on a (non-blocking) socket, seen with a peek that
+/// consumes nothing.
+fn tcp_closed_by_peek(s: &TcpStream) -> bool {
+    let mut b = [0u8; 1];
+    match s.peek(&mut b) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::Interrupted
+                | std::io::ErrorKind::TimedOut
+        ),
+    }
+}
+
+impl ProxyIo for TcpStream {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.set_nonblocking(nonblocking)
+    }
+    fn peer_closed(&self) -> bool {
+        tcp_closed(self)
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        Some(self)
+    }
+}
+
+impl<S: ProxyIo> ProxyIo for rustls::StreamOwned<rustls::ServerConnection, S> {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.get_ref().set_nonblocking_io(nonblocking)
+    }
+    fn peer_closed(&self) -> bool {
+        self.get_ref().peer_closed()
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        self.get_ref().socket()
+    }
+}
+
+impl ProxyIo for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.get_ref().set_nonblocking(nonblocking)
+    }
+    fn peer_closed(&self) -> bool {
+        tcp_closed(self.get_ref())
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        Some(self.get_ref())
+    }
+}
+
+/// Bytes read past the end of one exchange belong to the next one on the
+/// connection. `Preloaded` replays them before touching the inner stream, so
+/// a coalesced write (a request plus the next pipelined request, or CONNECT
+/// plus the TLS ClientHello) is never dropped or forwarded unmanaged.
+pub struct Preloaded<S> {
+    pending: std::collections::VecDeque<u8>,
+    inner: S,
+}
+
+impl<S> Preloaded<S> {
+    pub fn new(pending: Vec<u8>, inner: S) -> Self {
+        Self {
+            pending: pending.into(),
+            inner,
+        }
+    }
+
+    /// The wrapped stream once every preloaded byte has been read.
+    pub fn into_inner(self) -> S {
+        self.inner
+    }
+
+    pub fn get_ref(&self) -> &S {
+        &self.inner
+    }
+}
+
+impl<S: Read> Read for Preloaded<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !self.pending.is_empty() {
+            let n = buf.len().min(self.pending.len());
+            let (a, b) = self.pending.as_slices();
+            let from_a = n.min(a.len());
+            buf[..from_a].copy_from_slice(&a[..from_a]);
+            if n > from_a {
+                buf[from_a..n].copy_from_slice(&b[..n - from_a]);
+            }
+            self.pending.drain(..n);
+            return Ok(n);
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl<S: Write> Write for Preloaded<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<S: ProxyIo> ProxyIo for Preloaded<S> {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.inner.set_nonblocking_io(nonblocking)
+    }
+    fn peer_closed(&self) -> bool {
+        self.pending.is_empty() && self.inner.peer_closed()
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        self.inner.socket()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::{Shutdown, TcpListener};
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        (server, client)
+    }
+
+    /// Look for up to two seconds: the FIN travels through the kernel.
+    fn eventually(mut check: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        check()
+    }
+
+    /// AR-06: an idle wait lasts its timeout; data or a close ends it early.
+    #[test]
+    fn wait_readable_returns_on_data_or_close_and_otherwise_waits() {
+        let (server, mut client) = pair();
+        let long = Duration::from_secs(5);
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            let t = std::time::Instant::now();
+            wait_readable(&[&server], Duration::from_millis(80));
+            assert!(t.elapsed() >= Duration::from_millis(70), "idle: waited");
+        }
+        client.write_all(b"x").unwrap();
+        let t = std::time::Instant::now();
+        wait_readable(&[&server], long);
+        assert!(t.elapsed() < Duration::from_secs(2), "data wakes the wait");
+        let mut b = [0u8; 1];
+        assert_eq!((&server).read(&mut b).unwrap(), 1);
+        client.shutdown(Shutdown::Write).unwrap();
+        let t = std::time::Instant::now();
+        wait_readable(&[&server], long);
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "a close wakes the wait"
+        );
+    }
+
+    #[test]
+    fn an_open_connection_is_not_closed_with_or_without_unread_data() {
+        let (server, mut client) = pair();
+        assert!(!tcp_closed(&server));
+        client.write_all(b"unread").unwrap();
+        assert!(!eventually(|| tcp_closed(&server)));
+    }
+
+    /// F9 (#241): a clean TLS close arrives as a close_notify record followed
+    /// by FIN, so unread bytes sit in front of the FIN. A peek reports data;
+    /// the Linux path must still see the close.
+    #[test]
+    fn a_fin_behind_unread_data_is_seen_where_the_kernel_reports_it() {
+        let (server, mut client) = pair();
+        client.write_all(b"close_notify stand-in").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let seen = eventually(|| tcp_closed(&server));
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert!(seen, "POLLRDHUP reports the FIN behind unread data");
+        } else {
+            // The peek fallback sees the unread bytes, not the FIN: the
+            // documented gap on other platforms.
+            assert!(!seen);
+        }
+        // The bytes were not consumed by looking.
+        let mut b = [0u8; 5];
+        assert_eq!(server.peek(&mut b).unwrap(), 5);
+    }
+
+    #[test]
+    fn a_fin_with_nothing_unread_is_seen_everywhere() {
+        let (server, client) = pair();
+        client.shutdown(Shutdown::Write).unwrap();
+        assert!(eventually(|| tcp_closed(&server)));
+    }
+}

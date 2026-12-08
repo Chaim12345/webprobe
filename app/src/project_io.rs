@@ -1,0 +1,1506 @@
+//! Project persistence of the desktop app: the project as data
+//! (`project_snapshot`), saving it, and restoring it into the running app.
+
+use std::sync::atomic::Ordering;
+
+use eframe::egui::{self, RichText, Ui};
+
+use crate::App;
+use crate::net;
+use crate::project;
+use crate::theme;
+use crate::tools::{burp_options_json, hint};
+
+/// A stored history row back as a live entry (derived columns filled in).
+pub(crate) fn attack_name(a: crate::intruder::AttackType) -> &'static str {
+    match a {
+        crate::intruder::AttackType::Sniper => "sniper",
+        crate::intruder::AttackType::BatteringRam => "battering_ram",
+        crate::intruder::AttackType::Pitchfork => "pitchfork",
+        crate::intruder::AttackType::ClusterBomb => "cluster_bomb",
+    }
+}
+
+pub(crate) fn attack_of(name: &str) -> Option<crate::intruder::AttackType> {
+    match name {
+        "sniper" => Some(crate::intruder::AttackType::Sniper),
+        "battering_ram" => Some(crate::intruder::AttackType::BatteringRam),
+        "pitchfork" => Some(crate::intruder::AttackType::Pitchfork),
+        "cluster_bomb" => Some(crate::intruder::AttackType::ClusterBomb),
+        _ => None,
+    }
+}
+
+/// Top-level tool names for the project layout (same words as WEBPROBE_TAB).
+const TAB_NAMES: [(&str, crate::ui::Tab); 17] = [
+    ("dashboard", crate::ui::Tab::Dashboard),
+    ("target", crate::ui::Tab::Target),
+    ("proxy", crate::ui::Tab::Proxy),
+    ("scanner", crate::ui::Tab::Scanner),
+    ("intruder", crate::ui::Tab::Intruder),
+    ("repeater", crate::ui::Tab::Repeater),
+    ("sequencer", crate::ui::Tab::Sequencer),
+    ("comparer", crate::ui::Tab::Comparer),
+    ("logger", crate::ui::Tab::Logger),
+    ("organizer", crate::ui::Tab::Organizer),
+    ("sessions", crate::ui::Tab::Sessions),
+    ("decoder", crate::ui::Tab::Decoder),
+    ("search", crate::ui::Tab::Search),
+    ("collaborator", crate::ui::Tab::Collaborator),
+    ("extensions", crate::ui::Tab::Extensions),
+    ("burp_ai", crate::ui::Tab::BurpAi),
+    ("discover", crate::ui::Tab::Discover),
+];
+
+fn tab_name(t: crate::ui::Tab) -> &'static str {
+    TAB_NAMES
+        .iter()
+        .find(|(_, x)| *x == t)
+        .map(|(n, _)| *n)
+        .unwrap_or("dashboard")
+}
+
+fn tab_of(name: &str) -> Option<crate::ui::Tab> {
+    TAB_NAMES.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
+}
+
+/// Burp Pro keeps its project on disk as you work, so reopening it brings
+/// back the history. WebProbe does the same with its project file: it is
+/// restored at startup when present (main.rs) and saved every minute while
+/// something changed, and on exit (App::on_exit).
+/// Save the project and wait until it is on disk. The returned result
+/// belongs to this call: it is this save's own write outcome, never
+/// inferred from the shared results queue.
+pub fn save_project(app: &mut App, quiet: bool) -> Result<(), String> {
+    save_project_with(app, quiet, false)
+}
+
+/// Autosave: queue the save and return; the UI thread only takes the
+/// snapshot (message bodies are shared handles), the project-save worker
+/// writes it. Its result shows up through [`drain_save_results`].
+pub fn autosave_project(app: &mut App) {
+    // Queued; the result shows up through drain_save_results.
+    let _ = save_project_with(app, true, true);
+}
+
+type SaveResult = (
+    String,
+    bool,
+    bool,
+    Result<(), webprobe_core::project::ProjectError>,
+);
+
+fn save_results() -> &'static webprobe_core::sync::Mutex<Vec<SaveResult>> {
+    static R: std::sync::OnceLock<webprobe_core::sync::Mutex<Vec<SaveResult>>> =
+        std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// Report one finished save (status line, toasts). Used both for queued
+/// background saves drained each frame and for blocking saves, whose caller
+/// owns the result.
+fn report_save_result(
+    app: &mut App,
+    target: &str,
+    quiet: bool,
+    keys_written: bool,
+    result: &Result<(), webprobe_core::project::ProjectError>,
+) {
+    match result {
+        Ok(()) => {
+            app.proj.status = format!("saved {target}");
+            // Issue #571: say it every time keys went into the file. #698 f:
+            // the written snapshot decides, not the live opt-in toggle.
+            if keys_written {
+                crate::feedback::toast(
+                    crate::feedback::Level::Warn,
+                    "This project file holds client certificate private keys as cleartext. Do not share it or attach it to a report.",
+                );
+            }
+            if !quiet {
+                crate::feedback::toast(
+                    crate::feedback::Level::Success,
+                    format!("Project saved to {target}"),
+                );
+            }
+        }
+        Err(e) => {
+            app.proj.status = format!("save failed: {e}");
+            crate::feedback::toast(crate::feedback::Level::Error, format!("Save failed: {e}"));
+        }
+    }
+}
+
+pub fn drain_save_results(app: &mut App) {
+    let done = std::mem::take(&mut *save_results().lock());
+    for (target, quiet, keys_written, result) in done {
+        report_save_result(app, &target, quiet, keys_written, &result);
+    }
+}
+
+/// The whole project as data, in memory (bodies are shared handles, so
+/// this is cheap): what a save writes and what Settings works on.
+pub fn project_snapshot(app: &mut App) -> project::ProjectData {
+    let to_project_history = project::ProjectHistory::from_entry;
+    // One Organizer lock for both fields below: two lock() temporaries in a
+    // single struct expression keep the first guard alive until the end of
+    // the statement, so the second lock deadlocks the same thread.
+    let org = app.shared.organizer.lock();
+    let crawl_items: Vec<project::ProjectHistory> = app
+        .shared
+        .crawl
+        .items
+        .snapshot()
+        .iter()
+        .map(to_project_history)
+        .collect();
+    let history = app
+        .shared
+        .history
+        .snapshot()
+        .iter()
+        .map(to_project_history)
+        .collect();
+    // Each shared lock is taken and released in its own statement: in one
+    // struct literal every guard would live to the end of the statement, so
+    // a second lock of the same mutex deadlocked (scan_config, every save
+    // hung) and holding ~17 locks at once risked lock-order deadlocks with
+    // engine threads (issues -> tasks here, tasks -> issues in the runner).
+    let locked_match_request = app
+        .shared
+        .mr_request
+        .lock()
+        .iter()
+        .map(|r| project::ProjectRule::from_rule("request", r))
+        .collect();
+    let locked_match_response = app
+        .shared
+        .mr_response
+        .lock()
+        .iter()
+        .map(|r| project::ProjectRule::from_rule("response", r))
+        .collect();
+    // One look at one state of the scope: both lists and the mode.
+    let (locked_scope, locked_scope_advanced_mode, locked_scope_advanced) = {
+        let scope = app.shared.scope.lock();
+        (
+            scope
+                .iter()
+                .map(|s| project::ProjectScope {
+                    enabled: s.enabled,
+                    include: s.include,
+                    pattern: s.pattern.clone(),
+                    is_regex: s.is_regex,
+                })
+                .collect(),
+            scope.advanced_mode(),
+            scope
+                .advanced_rules()
+                .iter()
+                .map(project::ProjectAdvancedScope::from_rule)
+                .collect(),
+        )
+    };
+    let locked_cookie_jar = Some(project::ProjectCookieJar::from_jar(
+        &app.shared.session.cookie_jar.lock(),
+    ));
+    let locked_intercept_rules = Some(app.shared.intercept.rules.lock().rules().to_vec());
+    let locked_session_rules = app
+        .shared
+        .session
+        .rules
+        .lock()
+        .iter()
+        .map(|s| project::ProjectSessionRule {
+            enabled: s.enabled,
+            name: s.name.clone(),
+            action: s.action.clone(),
+            match_text: s.host_match.clone(),
+            value: s.value.clone(),
+            tools: s.tools.clone(),
+            check: s.check.clone(),
+            check_invalid_on_match: s.check_invalid_on_match,
+        })
+        .collect();
+    let locked_macros = app
+        .shared
+        .session
+        .macros
+        .lock()
+        .iter()
+        .map(|m| project::ProjectMacro {
+            name: m.name.clone(),
+            request: m.request.clone(),
+        })
+        .collect();
+    let locked_repeaters = app
+        .shared
+        .repeaters
+        .lock()
+        .iter()
+        .map(|r| project::ProjectRepeater {
+            name: r.name.clone(),
+            host: r.host.clone(),
+            port: r.port,
+            https: r.https,
+            request: r.request.clone(),
+            response: project::ProjectRepeater::encode_response(r.response.as_deref()).0,
+            response_b64: project::ProjectRepeater::encode_response(r.response.as_deref()).1,
+            request_body_b64: app
+                .repeater
+                .body_of(r.id, &r.request)
+                .map(|b| webprobe_core::util::b64_encode(&b)),
+            result_line: r.result_line.clone(),
+            // Issue #508: the tab's < > history, like Burp keeps it. Each
+            // entry's own body bytes (AR-09): two entries can read the same
+            // lossy text and hold different bodies, so a lookup by text can
+            // store another entry's body.
+            history: r
+                .history
+                .iter()
+                .map(|e| {
+                    let (text, b64) =
+                        project::ProjectRepeater::encode_response(e.response.as_deref());
+                    project::ProjectRepeaterHistory {
+                        request: e.request.clone(),
+                        response: text,
+                        response_b64: b64,
+                        status: e.status.clone(),
+                        request_body_b64: e
+                            .request_body
+                            .as_ref()
+                            .map(|b| webprobe_core::util::b64_encode(b))
+                            // An entry without its own bytes (an older
+                            // file, or a text body) falls back to the
+                            // remembered lookup, as before.
+                            .or_else(|| project::ProjectRepeater::encode_request_body(&e.request)),
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    // R-12: the Repeater groups, members as positions in the saved tab list.
+    let locked_rep_groups = {
+        let order: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
+        webprobe_core::send_group::to_project(&app.rep_groups, &order)
+    };
+    // AR-05: live passive audits run on their own thread. Give the queued
+    // ones a moment, so a save right after the last response holds its
+    // issues; bounded, because this runs on the UI thread.
+    net::live_audit(&app.shared).wait_idle(std::time::Duration::from_millis(300));
+    let locked_issues = app
+        .shared
+        .issues
+        .lock()
+        .iter()
+        .map(project::ProjectIssue::from_issue)
+        .collect();
+    let locked_websockets = app.shared.ws.history.with_rows(|rows| {
+        rows.iter()
+            .map(project::ProjectWebsocket::from_entry)
+            .collect()
+    });
+    let locked_upstream = app.shared.egress.upstream.lock().clone();
+    let locked_upstream_rules = app.shared.egress.rules.lock().clone();
+    let locked_site_links = app.shared.crawl.links.lock().iter().cloned().collect();
+    // AR-03: one settings snapshot for the scanner, HTTP and live-audit
+    // sections (was: a shared_config clone plus per-field atomic reads,
+    // with HTTP options locked a second time below).
+    let settings = webprobe_core::scan_config::settings_snapshot(&app.shared);
+    let mut locked_scanner = project::ProjectScanner {
+        speed: settings.speed,
+        accuracy: settings.accuracy,
+        extra_checks: settings.extra_checks,
+        concurrency: Some(settings.concurrency).filter(|n| *n != net::DEFAULT_SCAN_CONCURRENCY),
+        ..Default::default()
+    };
+    settings.scan.save_into(&mut locked_scanner);
+    locked_scanner.library = crate::scan_library_ui::project_entries(app);
+    locked_scanner.library_selection = app.dash.scan_lib.launch.clone();
+    let embed_client_keys = app.shared.egress.embed_client_keys.load(Ordering::SeqCst);
+    let locked_proxy = project::ProjectProxy {
+        listeners: settings
+            .listeners
+            .into_iter()
+            .map(|l| project::ProjectListener {
+                bind: l.bind,
+                port: l.port,
+                http2: l.http2,
+            })
+            .collect(),
+        ws_intercept_client: app.shared.ws.intercept_client.load(Ordering::SeqCst),
+        ws_intercept_server: app.shared.ws.intercept_server.load(Ordering::SeqCst),
+        redirects: {
+            let mut v: Vec<(u16, String, u16)> = app
+                .shared
+                .listen
+                .redirects
+                .lock()
+                .iter()
+                .map(|(lp, (h, p))| (*lp, h.clone(), *p))
+                .collect();
+            v.sort();
+            v
+        },
+        response_rules: Some(app.shared.intercept.response_rules.lock().rules().clone()),
+        tls_pass_through: app.shared.egress.tls_bypass.lock().clone(),
+        client_certificates: app
+            .shared
+            .egress
+            .client_certs
+            .lock()
+            .iter()
+            .map(|r| {
+                // #698 b: a key re-read from a path the project named is
+                // never re-embedded; the saved entry keeps the path and
+                // the key loads again on the machine that has the file.
+                // Fail closed: only material from outside a project file
+                // is embedded.
+                let embed = embed_client_keys && !r.key_from_project_path;
+                project::ProjectClientCertificate {
+                    host: r.host_pattern.clone(),
+                    // A certificate file may carry the key too: without the
+                    // opt-in the saved text has no private key block, and the
+                    // path brings the key back.
+                    certificate_pem: if embed {
+                        r.cert_pem.clone()
+                    } else {
+                        project::strip_private_keys(&r.cert_pem)
+                    },
+                    // The key is saved only when the project opts in (#571).
+                    key_pem: if embed {
+                        r.key_pem.clone()
+                    } else {
+                        String::new()
+                    },
+                    cert_path: r.cert_path.clone(),
+                    key_path: r.key_path.clone(),
+                }
+            })
+            .collect(),
+        embed_client_keys,
+        streaming_responses: app.shared.streaming.lock().clone(),
+        listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
+        http2_enabled: settings.scan.http.http2_enabled,
+        http1_keep_alive: settings.scan.http.keep_alive,
+        ws_match_replace_rules: app.shared.ws.rules.lock().rules().to_vec(),
+        ws_match_replace_disable_out_of_scope: app
+            .shared
+            .ws
+            .rules_in_scope_only
+            .load(Ordering::SeqCst),
+        ws_intercept_in_scope_only: app.shared.ws.intercept_in_scope.load(Ordering::SeqCst),
+        strip_sec_websocket_extensions: app.shared.ws.strip_extensions.load(Ordering::SeqCst),
+    };
+    let locked_tasks = project::ProjectTasks {
+        live_passive_crawl: app.shared.crawl.capture.load(Ordering::SeqCst),
+        live_audit: settings.live_audit_enabled,
+        scans: project::ProjectScanTask::save_all(&app.shared.tasks.lock()),
+    };
+    // Copy Collaborator settings out and drop the lock before the project
+    // value is built. The background pump locks the same state to mint
+    // payloads, and this snapshot must not hold it across the rest.
+    let (collab_server, collab_poll, collab_retention) = {
+        let collab = app.collab_state.lock();
+        (
+            collab.remote_choice.clone(),
+            collab.poll_secs(),
+            collab.retention_secs(),
+        )
+    };
+    project::ProjectData {
+        version: project::PROJECT_VERSION,
+        version_floor: project::PROJECT_VERSION_FLOOR,
+        saved_at: crate::util::now_secs(),
+        history,
+        match_request: locked_match_request,
+        match_response: locked_match_response,
+        scope: locked_scope,
+        scope_advanced_mode: locked_scope_advanced_mode,
+        scope_advanced: locked_scope_advanced,
+        cookie_jar: locked_cookie_jar,
+        intercept_rules: locked_intercept_rules,
+        session_rules: locked_session_rules,
+        macros: locked_macros,
+        repeaters: locked_repeaters,
+        repeater_groups: locked_rep_groups,
+        issues: locked_issues,
+        websockets: locked_websockets,
+        upstream: locked_upstream,
+        upstream_rules: locked_upstream_rules,
+        listener_port: app.shared.listen.proxy_port.load(Ordering::SeqCst),
+        appearance: {
+            let (palette, density, font_scale) = crate::theme::appearance();
+            project::Appearance {
+                palette: palette.label().into(),
+                density: density.label().into(),
+                font_scale,
+            }
+        },
+        logger: app
+            .log
+            .logger
+            .entries
+            .iter()
+            .map(|e| project::ProjectLoggerEntry {
+                id: e.id,
+                timestamp: e.ts,
+                tool: e.tool.clone(),
+                method: e.method.clone(),
+                host: e.host.clone(),
+                port: e.port,
+                https: e.https,
+                path: e.path.clone(),
+                status: e.status.clone(),
+                request: String::new(),
+                response: None,
+                note: (!e.note.is_empty()).then(|| e.note.clone()),
+                highlight: e.highlight,
+                req_len: e.req_len,
+                resp_len: e.resp_len,
+                mime: e.mime.clone(),
+                source: e.source.clone(),
+                hist_id: e.hist_id,
+            })
+            .collect(),
+        organizer: org
+            .items
+            .iter()
+            .map(|o| project::ProjectOrganizerItem {
+                id: o.id,
+                timestamp: o.created,
+                title: o.name.clone(),
+                host: String::new(),
+                path: String::new(),
+                request: o.request.clone(),
+                response: Some(o.response.clone()),
+                comment: o.note.clone(),
+                collection: o.collection,
+                status: o.status.name().into(),
+                highlight: o.highlight,
+                service_host: o.service_host.clone(),
+                service_port: o.service_port,
+                service_https: o.service_https,
+            })
+            .collect(),
+        organizer_collections: org
+            .collections
+            .iter()
+            .map(|c| project::ProjectOrganizerCollection {
+                id: c.id,
+                name: c.name.clone(),
+                description: c.description.clone(),
+            })
+            .collect(),
+        intruder: project::ProjectIntruder {
+            attack: attack_name(app.intr.attack).into(),
+            host: String::new(),
+            port: 0,
+            https: app.intr.https,
+            base_request: app.intr.req.clone(),
+            payload_sets: app.intr.sets.clone(),
+            // Issue #508: the attack's rows so far (a finished run stays
+            // until the next one), so they come back with the project.
+            results: app
+                .intr
+                .x
+                .run
+                .as_ref()
+                .map(|s| {
+                    s.snapshot_rows()
+                        .iter()
+                        .map(|row| project::ProjectIntruderResult {
+                            number: row.number,
+                            payloads: row.payloads.clone(),
+                            status: row.status.clone(),
+                            length: row.length,
+                            ms: row.ms.min(u64::MAX as u128) as u64,
+                            error: row.error,
+                            attempts: row.attempts,
+                            request_b64: webprobe_core::util::b64_encode(&row.request),
+                            response_b64: row
+                                .response
+                                .as_deref()
+                                .map(webprobe_core::util::b64_encode),
+                            matches: row.matches.clone(),
+                            extracts: row.extracts.clone(),
+                            reflected: row.reflected.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            sources: app.intr.sources.clone(),
+            settings: Some(app.intr.x.settings.clone()),
+            // The attack's own captured settings, not the editor's. Editing
+            // grep items after the attack must not relabel these rows.
+            run_settings: app.intr.x.run.as_ref().map(|s| s.settings.clone()),
+            extension_processors: app.intr.ext_proc.clone(),
+            update_host: Some(app.intr.update_host),
+        },
+        decoder: project::ProjectDecoder {
+            input: app.decoder.input.clone(),
+            output: app.decoder.output.clone(),
+            // Issue #508: the stages below the input, each with the text it
+            // was made from.
+            steps: {
+                let mut prev = app.decoder.input.clone();
+                app.decoder
+                    .chain
+                    .iter()
+                    .map(|(text, hex)| {
+                        let step = project::ProjectDecoderStep {
+                            input: std::mem::take(&mut prev),
+                            output: text.clone(),
+                            hex: *hex,
+                        };
+                        prev = text.clone();
+                        step
+                    })
+                    .collect()
+            },
+        },
+        crawl_items,
+        site_links: locked_site_links,
+        scanner: locked_scanner,
+        extension_data: webprobe_core::ext_host::with_host(&app.shared, |h| h.data_to_save()),
+        proxy: locked_proxy,
+        tasks: locked_tasks,
+        layout: project::ProjectLayout {
+            tab: tab_name(app.tab).into(),
+            proxy_sub: Some(app.proxy_sub),
+            target_sub: Some(app.target.sub),
+            target_view: Some(app.target.view),
+            intruder_sub: Some(app.intr.sub),
+            sequencer_sub: Some(app.sequencer.sub),
+            dashboard_task: Some(app.dash.task),
+            dock: Some(app.detail.dock_sel),
+            split_detail: Some(app.detail.split),
+            rep_split: Some(app.repeater.split),
+            map_split: Some(app.target.map_split),
+            repeater_tab: Some(app.repeater.sel),
+        },
+        editors: project::ProjectEditors {
+            intruder_target: app.intr.target.clone(),
+            comparer_items: app.comparer.items.clone(),
+            comparer_raws: app.comparer.saved_raws(),
+            macro_name: app.macro_name.clone(),
+            macro_request: app.macro_request.clone(),
+            sequencer_manual: app.sequencer.manual.clone(),
+        },
+        // Target rows are derived from history + crawl items. Collaborator
+        // interactions belong to the server session; its settings are kept.
+        collaborator: project::ProjectCollaborator {
+            server: Some(collab_server),
+            poll_secs: Some(collab_poll),
+            retention_secs: Some(collab_retention),
+            ..Default::default()
+        },
+        // Issue #508: Repeater's send options survive a restart.
+        repeater_options: Some(project::ProjectRepeaterOptions {
+            update_cl: app.repeater.update_cl,
+            follow: app.rops.follow as u8,
+            process_cookies: app.rops.process_cookies,
+            h2_alpn_override: app.rops.h2_alpn_override,
+            normalize_line_endings: app.rops.normalize_line_endings,
+            enforce_protocol_in_redirections: app.rops.enforce_protocol_in_redirections,
+        }),
+        // Issue #508: the display filters and the Organizer / Comparer view.
+        // The Organizer status menu stays in egui's memory (issue #271).
+        history_filter: history_filter_to_project(&app.hist.filter),
+        logger_filter: project::ProjectLoggerFilter {
+            text: app.log.filter.text.clone(),
+            tool: app.log.filter.tool.clone(),
+            status_class: app.log.filter.status_class,
+            mime: app.log.filter.mime.clone(),
+            logging_on: app.log.on,
+        },
+        site_filter: project::ProjectSiteFilter {
+            text: app.target.site_filter.text.clone(),
+            in_scope_only: app.target.site_filter.in_scope_only,
+            hide_unrequested: app.target.site_filter.hide_unrequested,
+        },
+        organizer_view: project::ProjectOrganizerView {
+            collection: app.org.coll,
+            selected: app.org.sel,
+            search: app.org.search.clone(),
+            tab: app.org.tab,
+        },
+        comparer_view: project::ProjectComparerView {
+            sel1: app.comparer.sel1,
+            sel2: app.comparer.sel2,
+            sync: app.comparer.sync,
+            unit: app.comparer.unit_label.to_string(),
+            hex: app.comparer.hex,
+            bytes: app.comparer.window.is_some_and(|(_, _, bytes)| bytes),
+            window_open: app.comparer.window.is_some(),
+        },
+        sequencer: project::ProjectSequencer {
+            requests: app
+                .sequencer
+                .requests
+                .iter()
+                .map(project::ProjectHistory::from_entry)
+                .collect(),
+            selected: app.sequencer.req_sel,
+            location: app.sequencer.loc,
+            selector: app.sequencer.selector.clone(),
+            field: app.sequencer.field.clone(),
+            custom: app.sequencer.custom.clone(),
+        },
+        ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
+        ..project::ProjectData::default()
+    }
+}
+
+/// Every background save goes through the single project-save worker, in
+/// order, so an older snapshot can never land after a newer one. A blocking
+/// save first lets the queued snapshots land, then writes inline: its
+/// completion is the write's own return value. It must not wait on a worker
+/// callback, because the worker may replace a still-waiting same-path
+/// snapshot and drop its `done` (see project::save_in_background).
+fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(), String> {
+    // A background save is the autosave: while the file at the project path
+    // failed to load, its bytes stay as they are and no queued snapshot
+    // replaces them. Explicit saves (Save, Save copy, the save behind a
+    // project switch) are foreground writes and still land, as does the
+    // user choosing Save after a failed load.
+    if background && app.proj.load_failed {
+        return Ok(());
+    }
+    // J-02: while the crash-recovery prompt is open, autosave (and the save
+    // on exit) must not overwrite the project the user may want back; the
+    // new session goes to a per-process temporary file instead.
+    let target = if quiet && app.eng.suppress_autosave {
+        crate::recovery::temporary_project_path(&std::env::temp_dir(), std::process::id(), 0)
+            .display()
+            .to_string()
+    } else {
+        app.proj.path.clone()
+    };
+    let data = project_snapshot(app);
+    let keys_written = project::snapshot_holds_client_keys(&data);
+    if background {
+        let reported = target.clone();
+        project::save_in_background(
+            std::path::PathBuf::from(&target),
+            data,
+            Box::new(move |result| {
+                save_results()
+                    .lock()
+                    .push((reported, quiet, keys_written, result))
+            }),
+        );
+        return Ok(());
+    }
+    // Older queued snapshots land first, then this save writes inline. The
+    // UI already blocked in wait_for_saves until the write finished, so the
+    // blocking window is unchanged; only the thread the write runs on moves.
+    project::wait_for_saves();
+    let path = std::path::PathBuf::from(&target);
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| project::save(&path, &data)))
+            .unwrap_or_else(|_| Err(project::ProjectError::SavePanicked { path: path.clone() }));
+    report_save_result(app, &target, quiet, keys_written, &result);
+    result.map_err(|e| e.to_string())
+}
+
+/// End the work the outgoing session started: the Intruder attack (its
+/// results go with it), Sequencer's live capture, a content discovery
+/// session, Repeater sends, WebSocket Repeater connections, a site map
+/// comparison and its scans (AR-06).
+fn stop_session_work(app: &mut App) {
+    crate::intruder_ui::stop(app);
+    app.intr.x.run = None;
+    app.intr.results_open = false;
+    app.intr.row_sel = None;
+    if let Some(stop) = app.sequencer.live_stop.take() {
+        stop.store(true, Ordering::SeqCst);
+    }
+    if let Some(run) = app.eng.discovery.run.take() {
+        run.stop.store(true, Ordering::SeqCst);
+    }
+    clear_session_tools(app);
+    // Repeater: a send or a group send in flight is abandoned (a late
+    // response is dropped), and WebSocket Repeater's connections, whose
+    // tabs are about to go, are closed.
+    app.shared.rep.cancel();
+    crate::repeater_groups::cancel(app);
+    for session in webprobe_core::ws_repeater::sessions(&app.shared) {
+        webprobe_core::ws_repeater::close(&session);
+    }
+    app.eng.compare.stop();
+    // Scan tasks still open are dropped in favour of the project's, and a
+    // scan in flight is told to stop and given a moment to: what it finds
+    // after the switch would land in the new project's issue list.
+    let open: Vec<u64> = app
+        .shared
+        .tasks
+        .lock()
+        .iter()
+        .filter(|t| t.state.is_open())
+        .map(|t| t.id)
+        .collect();
+    for id in open {
+        crate::tasks::cancel(&app.shared, id);
+    }
+    if app.shared.scan.is_busy() {
+        app.shared.scan.stop.store(true, Ordering::SeqCst);
+        app.shared.scan.paused.store(false, Ordering::SeqCst);
+        if !app.shared.scan.wait_idle(Some(SCAN_STOP_WAIT)) {
+            app.shared
+                .log("Project switch: a scan was still stopping when the project was replaced");
+        }
+    }
+}
+
+/// What the outgoing session left in tools: it belongs to that project's
+/// traffic and must not show up in the next. What the project file does
+/// hold (Sequencer's requests and token location) is restored afterwards.
+/// Tool settings (capture limit, the assistant's endpoint) stay.
+fn clear_session_tools(app: &mut App) {
+    // Sequencer: the requests sent to it, the captured tokens, the analysis.
+    let seq = &mut app.sequencer;
+    seq.requests.clear();
+    seq.req_sel = None;
+    seq.live_buf = None;
+    seq.samples.clear();
+    seq.stats = None;
+    seq.report = None;
+    seq.bits = None;
+    seq.status.clear();
+    seq.field.clear();
+    seq.custom.clear();
+    // The assistant: the conversation and a prompt built from a message.
+    app.ai.messages.lock().clear();
+    app.ai.input.clear();
+    // What the live passive audit remembers across responses is per
+    // project: the forms seen (password tracking), the scripts analysed,
+    // and the unique locations counted against the audit's cap. Left in
+    // place, a busy project used up the next one's cap.
+    app.shared.passive.clear();
+    app.shared.scan_cfg.locations.lock().clear();
+    // Applied Bambda filters and columns are verdicts on the old rows.
+    app.bambdas.tables.reset_all();
+    // Search results point into the old history.
+    app.search.results.clear();
+    // A site map comparison is of the old site map: stopped, then gone.
+    app.eng.compare.stop();
+    app.eng.compare = Default::default();
+}
+
+/// How long a project switch waits for a running scan to stop. The window
+/// is frozen meanwhile, so this is short; a scan stuck in a slow request
+/// is left to end on its own.
+const SCAN_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Put loaded project data into the running app. With `content` false
+/// (Settings > Restore defaults, settings import) only settings change:
+/// history, issues, Repeater tabs, scan tasks and editors are left as they
+/// are, so traffic that arrived meanwhile is never rolled back.
+pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) {
+    // Another project's messages must not stay held for this one, and what
+    // it was running must not keep sending into this one.
+    if content {
+        net::intercept_release_all(&app.shared, false);
+        stop_session_work(app);
+    }
+    if content {
+        app.shared
+            .history
+            .replace_all(data.history.iter().map(|h| h.to_entry()));
+    }
+    // Everything the engine itself acts on (also what a headless run
+    // restores from a project). That replaces the client-certificate list
+    // with the project file's entries; put `--config-file` rules back in
+    // front so a later restore does not drop them.
+    let client_cert_load = project::apply_engine_settings(&app.shared, data);
+    install_config_client_certs(app);
+    // #698 g: a project written by a newer build says so on load; saving
+    // it from this build drops the fields the newer build added.
+    if let Some(warning) = project::version_floor_warning(data) {
+        app.shared.log(&warning);
+        crate::feedback::toast(crate::feedback::Level::Warn, warning);
+    }
+    // Issue #571: a project from before keys stayed out of the file may hold
+    // cleartext keys, and a moved key file leaves a certificate without one.
+    // The notes come from the one read of the key files above (#698 i).
+    for note in project::notes_for_client_cert_load(&client_cert_load) {
+        app.shared.log(&note);
+        crate::feedback::toast(crate::feedback::Level::Warn, note);
+    }
+    // Older files saved no scope: their rules come back as header rules
+    // (issue #508). Say so, so the user knows to set the scope again.
+    let legacy_rules = data
+        .match_request
+        .iter()
+        .chain(&data.match_response)
+        .filter(|r| r.scope.is_empty())
+        .count();
+    if legacy_rules > 0 {
+        app.shared.log(&format!(
+            "{legacy_rules} match and replace rule(s) from an older project were restored as header rules; set their scope again"
+        ));
+    }
+    *app.shared.intercept.rules.lock() = crate::intercept_rules::CompiledInterceptRules::new(
+        data.intercept_rules
+            .clone()
+            .unwrap_or_else(crate::intercept_rules::defaults),
+    );
+    if content {
+        // AR-09: a captured binary body is sent as captured again, and each
+        // tab keeps its own (two tabs can share one lossy text).
+        let mut bodies = std::collections::HashMap::new();
+        *app.shared.repeaters.lock() = data
+            .repeaters
+            .iter()
+            .map(|r| {
+                let id = app.shared.rep.new_tab_id();
+                // AR-09: the history entries first, so the live request's
+                // own registration wins the remembered-by-text lookups.
+                for h in &r.history {
+                    h.restore_request_body();
+                }
+                r.restore_request_body();
+                if let Some(body) = webprobe_core::util::binary_body_of(r.request.as_bytes()) {
+                    bodies.insert(id, body);
+                }
+                (id, r)
+            })
+            .map(|(id, r)| net::RepTab {
+                id,
+                name: r.name.clone(),
+                host: r.host.clone(),
+                port: r.port,
+                https: r.https,
+                request: r.request.clone(),
+                response: r.response_bytes(),
+                result_line: r.result_line.clone(),
+                // Issue #508: the tab's < > history comes back; the tab
+                // shows the live item, and where a redirect was followed
+                // from (response_sources) stays session-only. Each entry
+                // keeps its own binary body bytes (AR-09), so < > and Send
+                // replay that entry's captured bytes, not another entry's
+                // that reads the same.
+                history: r
+                    .history
+                    .iter()
+                    .map(|h| net::RepHistoryEntry {
+                        request: h.request.clone(),
+                        response: h.response_bytes(),
+                        status: h.status.clone(),
+                        request_body: h.request_body(),
+                    })
+                    .collect(),
+                hist_pos: r.history.len(),
+                response_sources: Vec::new(),
+                ws: None,
+            })
+            .collect();
+        app.repeater.bodies = bodies;
+        // R-12: the project's groups over the tabs' fresh ids.
+        let fresh: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
+        app.rep_groups =
+            webprobe_core::send_group::from_project(&data.repeater_groups, &fresh, || {
+                app.shared.rep.new_tab_id()
+            });
+        *app.shared.issues.lock() = data
+            .issues
+            .iter()
+            .map(project::ProjectIssue::to_issue)
+            .collect();
+        // Cross-response passive state belongs to the project it was built in.
+        app.shared.passive.clear();
+        // Montoya extensions get this project's extensionData().
+        webprobe_core::ext_host::with_host(&app.shared, |h| {
+            h.restore_data(data.extension_data.clone());
+        });
+        app.shared.ws.history.set_all(
+            data.websockets
+                .iter()
+                .map(project::ProjectWebsocket::to_entry)
+                .collect(),
+        );
+    }
+    // An explicit WEBPROBE_PORT (QA runs, a second instance) wins
+    // over the port saved in the project.
+    if std::env::var_os("WEBPROBE_PORT").is_none()
+        && data.listener_port != app.shared.listen.proxy_port.load(Ordering::SeqCst)
+    {
+        app.shared
+            .listen
+            .proxy_port
+            .store(data.listener_port, Ordering::SeqCst);
+        app.shared.listen.restart.store(true, Ordering::SeqCst);
+    }
+    // M-05: apply the persisted appearance.
+    crate::theme::set_appearance(
+        crate::theme::Palette::parse(&data.appearance.palette),
+        crate::theme::Density::parse(&data.appearance.density),
+        data.appearance.font_scale,
+    );
+    restore_j01_sections(app, data, content);
+    // The traffic in this project was intercepted under another CA:
+    // browsers trusting only the current CA will reject the old one's
+    // certificates, and evidence refers to a different CA.
+    if let Some(fp) = data
+        .ca_fingerprint
+        .as_ref()
+        .filter(|fp| **fp != app.shared.mitm.ca_fingerprint())
+    {
+        let msg = format!(
+            "This project was recorded with a different CA certificate ({}…); the current CA is {}…",
+            &fp[..fp.len().min(23)],
+            &app.shared.mitm.ca_fingerprint()[..23]
+        );
+        app.shared.log(&msg);
+        crate::feedback::toast(crate::feedback::Level::Info, msg);
+    }
+    project::recount_ids(&app.shared);
+    app.target.map_cache_len = usize::MAX;
+}
+
+/// #698 c: the in-memory client-certificate keys a settings reset would
+/// lose for good (a PKCS#12 archive whose password is never saved, or an
+/// entry that names no file). Take them before the reset, give them back
+/// after with [`restore_kept_client_keys`].
+pub(crate) fn keep_unrecoverable_client_keys(app: &App) -> Vec<net::ClientCertRule> {
+    app.shared
+        .egress
+        .client_certs
+        .lock()
+        .iter()
+        .filter(|r| net::ClientCertRule::key_has_no_way_back(r))
+        .cloned()
+        .collect()
+}
+
+/// Put back what [`keep_unrecoverable_client_keys`] took; returns how many
+/// rules were kept.
+pub(crate) fn restore_kept_client_keys(app: &App, kept: Vec<net::ClientCertRule>) -> usize {
+    let mut rules = app.shared.egress.client_certs.lock();
+    let n = kept.len();
+    for rule in kept {
+        net::ClientCertRule::add_to(&mut rules, rule);
+    }
+    n
+}
+
+/// `--config-file` client certificates go in front of the project's.
+/// The first matching rule wins. Rules already present (a project saved
+/// while they were prepended, or this function running again) are kept
+/// once, in the config-file order.
+pub(crate) fn install_config_client_certs(app: &App) {
+    let config = &app.proj.config_client_certs;
+    if config.is_empty() {
+        return;
+    }
+    // #698 l: the config file is the explicit later source; a project entry
+    // with the same host and certificate is dropped for it, and the drop is
+    // said out loud (host and certificate path, never key material).
+    let (merged, notes) = {
+        let certs = app.shared.egress.client_certs.lock();
+        net::ClientCertRule::merge_config_rules(config, &certs)
+    };
+    *app.shared.egress.client_certs.lock() = merged;
+    for note in notes {
+        app.shared.log(&note);
+        crate::feedback::toast(crate::feedback::Level::Warn, note);
+    }
+}
+
+pub fn restore_project(app: &mut App, quiet: bool) {
+    match project::load(std::path::Path::new(&app.proj.path)) {
+        Ok(data) => {
+            apply_project(app, &data, true);
+            app.proj.load_failed = false;
+            app.proj.status = format!("restored {}", app.proj.path);
+            if !quiet {
+                crate::feedback::toast(
+                    crate::feedback::Level::Success,
+                    format!("Project restored from {}", app.proj.path),
+                );
+            }
+        }
+        Err(e) => {
+            // The file stays as it is: an automatic save of the default
+            // session must not replace a project that could not be read.
+            app.proj.load_failed = true;
+            app.proj.status = format!("restore failed: {e}");
+        }
+    }
+}
+
+/// J-01 sections: crawl items, scanner / proxy / task settings, layout and
+/// editor buffers, Logger, Organizer, Intruder and Decoder state. Sections
+/// missing from older files come back as defaults; layout fields that were
+/// never saved (None) leave the current UI alone.
+/// Sections of a project beyond the core lists. With `content` false only
+/// settings are applied: recorded traffic, tasks, editors and layout stay.
+fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: bool) {
+    if content {
+        app.shared
+            .crawl
+            .items
+            .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
+        *app.shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
+    }
+    let cs = &data.collaborator;
+    {
+        let mut collab = app.collab_state.lock();
+        if let Some(server) = cs.server.as_ref().filter(|s| !s.trim().is_empty()) {
+            collab.remote_choice = server.clone();
+        }
+        if let Some(secs) = cs.poll_secs {
+            collab.set_poll_secs(secs);
+        }
+        if let Some(secs) = cs.retention_secs {
+            collab.set_retention_secs(secs);
+        }
+    }
+    let s = &data.scanner;
+    let (library, selection) = (s.library.clone(), s.library_selection.clone());
+    crate::scan_library_ui::load_project_entries(app, &library, &selection);
+    app.shared
+        .ws
+        .intercept_client
+        .store(data.proxy.ws_intercept_client, Ordering::SeqCst);
+    app.shared
+        .listen
+        .http2
+        .store(data.proxy.listener_http2, Ordering::SeqCst);
+    // Again after the library entries above, which rebuild the scan
+    // configuration this lives in.
+    webprobe_core::scan_config::shared_config(&app.shared)
+        .lock()
+        .http
+        .http2_enabled = data.proxy.http2_enabled;
+    app.shared
+        .ws
+        .intercept_in_scope
+        .store(data.proxy.ws_intercept_in_scope_only, Ordering::SeqCst);
+    app.shared
+        .ws
+        .intercept_server
+        .store(data.proxy.ws_intercept_server, Ordering::SeqCst);
+    *app.shared.intercept.response_rules.lock() = crate::net::CompiledResponseInterceptRules::new(
+        data.proxy.response_rules.clone().unwrap_or_default(),
+    );
+    *app.shared.listen.redirects.lock() = data
+        .proxy
+        .redirects
+        .iter()
+        .map(|(lp, h, p)| (*lp, (h.clone(), *p)))
+        .collect();
+    let specs: Vec<net::ListenerSpec> = data
+        .proxy
+        .listeners
+        .iter()
+        .map(|l| net::ListenerSpec {
+            bind: l.bind.clone(),
+            port: l.port,
+            http2: l.http2,
+        })
+        .collect();
+    if specs != net::listener_specs(&app.shared)
+        && let Err(e) = net::set_listeners(&app.shared, specs)
+    {
+        app.shared
+            .log(&format!("Project listeners not restored: {e}"));
+    }
+    // Issue #508: Repeater's send options are settings and come back even
+    // with a settings-only restore. Older files and Restore defaults carry
+    // none, so the live options go back to the new-app defaults instead of
+    // keeping the previous project's follow mode and cookie processing.
+    // The three protocol flags go with them (#802).
+    if let Some(o) = data.repeater_options {
+        app.repeater.update_cl = o.update_cl;
+        app.rops.follow = crate::repeater_ops::FollowMode::ALL
+            .get(o.follow as usize)
+            .copied()
+            .unwrap_or_default();
+        app.rops.process_cookies = o.process_cookies;
+        app.rops.h2_alpn_override = o.h2_alpn_override;
+        app.rops.normalize_line_endings = o.normalize_line_endings;
+        app.rops.enforce_protocol_in_redirections = o.enforce_protocol_in_redirections;
+    } else {
+        app.repeater.update_cl = true;
+        app.rops.follow = crate::repeater_ops::FollowMode::default();
+        app.rops.process_cookies = false;
+        app.rops.h2_alpn_override = false;
+        app.rops.normalize_line_endings = true;
+        app.rops.enforce_protocol_in_redirections = false;
+    }
+    if !content {
+        return;
+    }
+    // The issue list is replaced: which scan found what goes with it.
+    crate::scan::clear_issue_owners(&app.shared);
+    // The old session's tasks were cancelled in `stop_session_work`.
+    app.shared.tasks.lock().clear();
+    project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
+    let l = &data.layout;
+    // QA launch hooks (main.rs) win over the saved layout.
+    if std::env::var_os("WEBPROBE_TAB").is_none()
+        && let Some(t) = tab_of(&l.tab)
+    {
+        app.tab = t;
+    }
+    if std::env::var_os("WEBPROBE_PROXY_SUB").is_none()
+        && let Some(v) = l.proxy_sub
+    {
+        app.proxy_sub = v.min(4);
+    }
+    if let Some(v) = l.target_sub {
+        app.target.sub = v.min(2);
+    }
+    if let Some(v) = l.target_view {
+        app.target.view = v.min(1);
+    }
+    if let Some(v) = l.intruder_sub {
+        app.intr.sub = v;
+    }
+    if let Some(v) = l.sequencer_sub {
+        app.sequencer.sub = v;
+    }
+    if let Some(v) = l.dashboard_task {
+        app.dash.task = v.min(2);
+    }
+    if let Some(v) = l.dock {
+        app.detail.dock_sel = v.min(2);
+    }
+    if let Some(v) = l.split_detail {
+        app.detail.split = v.clamp(80.0, 2000.0);
+    }
+    if let Some(v) = l.rep_split {
+        app.repeater.split = v.clamp(0.15, 0.85);
+    }
+    if let Some(v) = l.map_split {
+        app.target.map_split = v.clamp(0.15, 0.85);
+    }
+    if let Some(v) = l.repeater_tab {
+        app.repeater.sel = v;
+    }
+    let ed = &data.editors;
+    app.intr.target = ed.intruder_target.clone();
+    app.comparer
+        .set_items_with_raws(ed.comparer_items.clone(), &ed.comparer_raws);
+    restore_comparer_view(app, &data.comparer_view);
+    if !ed.macro_name.is_empty() {
+        app.macro_name = ed.macro_name.clone();
+    }
+    if !ed.macro_request.is_empty() {
+        app.macro_request = ed.macro_request.clone();
+    }
+    app.sequencer.manual = ed.sequencer_manual.clone();
+    // Sequencer: the requests sent to it and the token location. The
+    // captured tokens are not in the file (cleared with the old session).
+    let seq = &data.sequencer;
+    app.sequencer.requests = seq.requests.iter().map(|h| h.to_entry()).collect();
+    app.sequencer.req_sel = seq.selected.filter(|i| *i < seq.requests.len());
+    app.sequencer.loc = seq.location.min(2);
+    if !seq.selector.is_empty() {
+        app.sequencer.selector = seq.selector.clone();
+    }
+    app.sequencer.field = seq.field.clone();
+    app.sequencer.custom = seq.custom.clone();
+    // Intruder and Decoder buffers.
+    if let Some(a) = attack_of(&data.intruder.attack) {
+        app.intr.attack = a;
+    }
+    app.intr.req = data.intruder.base_request.clone();
+    app.intr.https = data.intruder.https;
+    app.intr.sets = if data.intruder.payload_sets.is_empty() {
+        vec![String::new()]
+    } else {
+        data.intruder.payload_sets.clone()
+    };
+    app.intr.set_sel = 0;
+    // Payload types and attack settings (older files: simple lists, defaults).
+    app.intr.sources = data.intruder.sources.clone();
+    app.intr.x.settings = data.intruder.settings.clone().unwrap_or_default();
+    app.intr.ext_proc = data.intruder.extension_processors.clone();
+    app.intr.update_host = data.intruder.update_host.unwrap_or(true);
+    // Issue #508: the saved attack's rows come back as a finished attack,
+    // shown in the results window. An attack already running keeps its own.
+    // A template or target that no longer parses leaves the results out
+    // with a line in the log. Rows are labeled from the attack's captured
+    // settings when the file has them, else from the editor settings.
+    if app.intr.x.run.is_none() && !data.intruder.results.is_empty() {
+        if let Some(target) = webprobe_core::intruder_run::parse_target(&ed.intruder_target) {
+            match webprobe_core::intruder::Template::parse(&data.intruder.base_request) {
+                Ok(template) => {
+                    let b64 = |t: &str| webprobe_core::util::b64_decode(t).unwrap_or_default();
+                    let rows = data
+                        .intruder
+                        .results
+                        .iter()
+                        .map(|r| webprobe_core::intruder_run::ResultRow {
+                            number: r.number,
+                            payloads: r.payloads.clone(),
+                            status: r.status.clone(),
+                            length: r.length,
+                            ms: r.ms as u128,
+                            error: r.error,
+                            attempts: r.attempts,
+                            request: b64(&r.request_b64),
+                            response: r.response_b64.as_deref().map(b64),
+                            matches: r.matches.clone(),
+                            extracts: r.extracts.clone(),
+                            reflected: r.reflected.clone(),
+                        })
+                        .collect();
+                    let settings = data
+                        .intruder
+                        .run_settings
+                        .clone()
+                        .unwrap_or_else(|| app.intr.x.settings.clone());
+                    app.intr.x.run = Some(webprobe_core::intruder_run::RunState::restored(
+                        template,
+                        app.intr.attack,
+                        target,
+                        settings,
+                        rows,
+                    ));
+                }
+                Err(e) => app
+                    .shared
+                    .log(&format!("Saved Intruder results not restored: {e}")),
+            }
+        } else {
+            app.shared.log(&format!(
+                "Saved Intruder results not restored: invalid target '{}'",
+                ed.intruder_target
+            ));
+        }
+    }
+    app.decoder.input = data.decoder.input.clone();
+    app.decoder.output = data.decoder.output.clone();
+    // Issue #508: the conversion stages below the input come back too.
+    app.decoder.chain = data
+        .decoder
+        .steps
+        .iter()
+        .map(|s| (s.output.clone(), s.hex))
+        .collect();
+    // Organizer.
+    let mut org = app.shared.organizer.lock();
+    org.items = data
+        .organizer
+        .iter()
+        .map(|o| crate::organizer::OrganizerItem {
+            id: o.id,
+            name: o.title.clone(),
+            note: o.comment.clone(),
+            request: o.request.clone(),
+            response: o.response.clone().unwrap_or_default(),
+            created: o.timestamp,
+            collection: o.collection,
+            status: crate::organizer::Status::from_name(&o.status),
+            highlight: o.highlight,
+            service_host: o.service_host.clone(),
+            service_port: o.service_port,
+            service_https: o.service_https,
+        })
+        .collect();
+    org.collections = data
+        .organizer_collections
+        .iter()
+        .map(|c| crate::organizer::Collection {
+            id: c.id,
+            name: c.name.clone(),
+            description: c.description.clone(),
+        })
+        .collect();
+    org.next_collection_id = org.collections.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+    org.repair_collections();
+    org.next_id = org.items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+    let view = &data.organizer_view;
+    let coll_ok = view.collection == 0 || org.collections.iter().any(|c| c.id == view.collection);
+    app.org.coll = if coll_ok { view.collection } else { 0 };
+    app.org.search = view.search.clone();
+    app.org.tab = view.tab;
+    app.org.sel = view
+        .selected
+        .filter(|id| org.items.iter().any(|i| i.id == *id));
+    // The first Organizer render resets `tab` unless `tab_coll` matches the
+    // selected collection; pin it to the restored one so the saved tab survives.
+    app.org.tab_coll = app.org.coll;
+    drop(org);
+    apply_history_filter(&mut app.hist.filter, &data.history_filter);
+    app.log.filter.text = data.logger_filter.text.clone();
+    app.log.filter.tool = data.logger_filter.tool.clone();
+    app.log.filter.status_class = data.logger_filter.status_class;
+    app.log.filter.mime = data.logger_filter.mime.clone();
+    app.log.on = data.logger_filter.logging_on;
+    app.target.site_filter.text = data.site_filter.text.clone();
+    app.target.site_filter.in_scope_only = data.site_filter.in_scope_only;
+    app.target.site_filter.hide_unrequested = data.site_filter.hide_unrequested;
+    // Logger: replace even an empty saved list, otherwise rows from the
+    // previous project survive. Reset body-retention bookkeeping as well.
+    {
+        app.log.logger = crate::logger::Logger::new(app.log.logger.cap);
+        app.log.logger.entries = data
+            .logger
+            .iter()
+            .map(|e| crate::logger::LogEntry {
+                id: e.id,
+                ts: e.timestamp,
+                tool: e.tool.clone(),
+                method: e.method.clone(),
+                host: e.host.clone(),
+                port: e.port,
+                path: e.path.clone(),
+                status: e.status.clone(),
+                req_len: e.req_len,
+                resp_len: e.resp_len,
+                mime: e.mime.clone(),
+                // Issue #508: the row's tool and, for a proxy row, the
+                // history item it mirrors (its messages). Older files,
+                // which saved neither, take the tool from `tool`.
+                source: if e.source.is_empty() {
+                    e.tool.to_ascii_lowercase()
+                } else {
+                    e.source.clone()
+                },
+                hist_id: e.hist_id,
+                https: e.https,
+                note: e.note.clone().unwrap_or_default(),
+                highlight: e.highlight,
+                ..Default::default()
+            })
+            .collect();
+        app.log.logger.next_id = app
+            .log
+            .logger
+            .entries
+            .iter()
+            .map(|e| e.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        app.log.seen = app
+            .shared
+            .history
+            .with_rows(|h| h.iter().map(|e| e.id).max())
+            .unwrap_or(0);
+        app.log.sel = None;
+    }
+}
+
+fn history_filter_to_project(
+    f: &crate::history_filter::HistoryFilter,
+) -> project::ProjectHistoryFilter {
+    project::ProjectHistoryFilter {
+        text: f.text.clone(),
+        regex: f.regex,
+        method: f.method.clone(),
+        status: f.status.clone(),
+        mime: f.mime.clone(),
+        in_scope_only: f.in_scope_only,
+        enabled: f.enabled,
+        show_html: f.show_html,
+        show_script: f.show_script,
+        show_xml: f.show_xml,
+        show_css: f.show_css,
+        show_other_text: f.show_other_text,
+        show_images: f.show_images,
+        show_flash: f.show_flash,
+        show_other_binary: f.show_other_binary,
+        show_status: f.show_status,
+        hide_specific: f.hide_specific,
+        hide_items: f.hide_items.clone(),
+        hide_without_response: f.hide_without_response,
+        only_parameterized: f.only_parameterized,
+    }
+}
+
+fn apply_history_filter(
+    f: &mut crate::history_filter::HistoryFilter,
+    p: &project::ProjectHistoryFilter,
+) {
+    f.text = p.text.clone();
+    f.regex = p.regex;
+    f.method = p.method.clone();
+    f.status = p.status.clone();
+    f.mime = p.mime.clone();
+    f.in_scope_only = p.in_scope_only;
+    f.enabled = p.enabled;
+    f.show_html = p.show_html;
+    f.show_script = p.show_script;
+    f.show_xml = p.show_xml;
+    f.show_css = p.show_css;
+    f.show_other_text = p.show_other_text;
+    f.show_images = p.show_images;
+    f.show_flash = p.show_flash;
+    f.show_other_binary = p.show_other_binary;
+    f.show_status = p.show_status;
+    f.hide_specific = p.hide_specific;
+    f.hide_items = p.hide_items.clone();
+    f.hide_without_response = p.hide_without_response;
+    f.only_parameterized = p.only_parameterized;
+}
+
+/// The comparison window is derived: the saved choice is which items, which
+/// unit, Text or Hex, and whether it was open. The diff is computed again.
+fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
+    // A restore switches projects: clear the previous project's comparison
+    // before deciding whether this one had any window to rebuild.
+    app.comparer.window = None;
+    app.comparer.result = None;
+    app.comparer.scroll = egui::Vec2::ZERO;
+    let n = app.comparer.items.len();
+    app.comparer.sel1 = view.sel1.filter(|i| *i < n);
+    app.comparer.sel2 = view.sel2.filter(|i| *i < n);
+    app.comparer.sync = view.sync;
+    app.comparer.hex = view.hex;
+    app.comparer.unit_label = match view.unit.as_str() {
+        "Bytes" => "Bytes",
+        "Characters" => "Characters",
+        _ => "Words",
+    };
+    if !view.window_open {
+        return;
+    }
+    let (Some(a), Some(b)) = (app.comparer.sel1, app.comparer.sel2) else {
+        return;
+    };
+    let unit = match app.comparer.unit_label {
+        "Bytes" => crate::compare::Unit::Bytes,
+        "Characters" => crate::compare::Unit::Chars,
+        _ => crate::compare::Unit::Words,
+    };
+    app.comparer_state.left = app.comparer.items.get(a).cloned().unwrap_or_default();
+    app.comparer_state.right = app.comparer.items.get(b).cloned().unwrap_or_default();
+    app.comparer_state.recompute();
+    app.comparer.result = Some(crate::compare::compare(
+        &app.comparer.bytes_of(a),
+        &app.comparer.bytes_of(b),
+        unit,
+    ));
+    app.comparer.window = Some((a, b, view.bytes));
+}
+
+pub fn project_controls(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Project file")
+                .size(12.0)
+                .color(theme::ink_faint()),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut app.proj.path)
+                .desired_width(330.0)
+                .font(egui::TextStyle::Monospace),
+        );
+        if ui.button("Save project").clicked() {
+            let _ = save_project(app, false);
+        }
+        if ui.button("Restore project").clicked() {
+            restore_project(app, false);
+        }
+    });
+    if !app.proj.status.is_empty() {
+        hint(ui, &app.proj.status);
+    }
+    burp_options_json(app, ui);
+}

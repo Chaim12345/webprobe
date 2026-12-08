@@ -1,0 +1,10 @@
+# Nothing machine-local belongs in this file: a path to a tool that is not
+# installed makes every cargo command fail before it compiles anything.
+#
+# For faster local builds (sccache, and the mold or lld linker when they are
+# installed) run, in the shell you build from:
+#
+#     . scripts/fast-build-env.sh
+#
+# It looks for each tool, keeps only the ones that work, and falls back to
+# the plain defaults. See AGENTS.md.

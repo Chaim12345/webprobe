@@ -1,0 +1,230 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-user-actions
+source_files:
+  - app/src/main.rs
+  - app/src/ui/mod.rs
+  - app/src/menus.rs
+  - app/src/project_start.rs
+  - app/src/recovery.rs
+  - app/src/shortcuts.rs
+  - app/src/tools.rs
+
+flows:
+  - id: shell.navigation
+    title: Navigate every built-in surface and shared shell control
+    entry: Any open project
+    preconditions:
+      - Use a disposable temporary project.
+      - Keep the window at 1440x900 for the base pass; resize only in the dedicated layout case.
+    cases:
+      - id: shell.navigation.visible-tabs
+        status: partially_exercised
+        actions:
+          - control: top-level tab labels
+            do: 'Activate each visible tab: Dashboard, Target, Proxy, Intruder, Repeater, Collaborator, Sequencer, Decoder, Comparer, Logger, Organizer, Extensions, Discover.'
+            expect: The selected tab changes, active underline follows it, and each page remains responsive.
+            risk: ui_only
+          - control: View menu
+            do: Open each listed tab from View, including Sessions, Search, and Burp AI.
+            expect: The selected page matches the menu item; menu closes after selection.
+            risk: ui_only
+          - control: WebProbe menu > WebProbe Collaborator client
+            do: Choose the menu item.
+            expect: Collaborator becomes the selected page.
+            risk: ui_only
+          - control: header WebProbe AI pill
+            do: Activate the pill.
+            expect: The Burp AI/WebProbe AI page opens; do not submit a prompt.
+            risk: ui_only
+          - control: View > Restore default tab layout
+            do: Activate the item.
+            expect: Dashboard becomes selected.
+            risk: ui_only
+        known_history:
+          - "All 13 visible tabs opened in the 2026-11-29 sweep; alternate View-menu tabs are source-mapped but need separate retest."
+
+      - id: shell.navigation.header-status
+        status: partially_exercised
+        actions:
+          - control: header Settings gear
+            do: Open Settings, then close with its Close control.
+            expect: Settings opens above the active page and close returns to the same page.
+            risk: ui_only
+          - control: header Search icon and WebProbe > Search
+            do: Open Search from each entry point, then close.
+            expect: The same Search window opens and dismisses without changing the selected tool.
+            risk: ui_only
+          - control: header Command palette icon and Ctrl+K
+            do: Open palette, filter by "Go to Intruder", press Return; reopen and press Escape.
+            expect: Filter leaves the matching command; Return navigates; Escape dismisses without navigation.
+            risk: ui_only
+          - control: header Open browser icon
+            do: In a disposable environment with a local fixture only, launch the preconfigured browser and close it from the app.
+            expect: Browser uses the WebProbe proxy/CA profile; app reports launch errors; no public navigation occurs.
+            risk: network_gated
+          - control: status bar Event log
+            do: Toggle the Event log window open and closed.
+            expect: Window visibility toggles and rows remain readable.
+            risk: ui_only
+          - control: status bar All issues
+            do: Activate the link.
+            expect: Scanner/All issues opens.
+            risk: ui_only
+          - control: status bar proxy/listener/interception, held count, scan progress, memory gauge
+            do: Observe in idle and controlled local-intercept states.
+            expect: Port, listener, intercept, held-message, scan, and memory indicators reflect actual state; they are not action buttons.
+            risk: localhost_network
+
+      - id: shell.menus
+        status: not_run
+        actions:
+          - control: WebProbe > Configuration library
+            do: Open configuration library.
+            expect: Settings opens at the Configuration library page.
+            risk: ui_only
+          - control: WebProbe > WebProbe Infiltrator / WebProbe Clickbandit
+            do: Inspect the disabled entries without activating them.
+            expect: Both unsupported entries remain visibly disabled.
+            risk: ui_only
+          - control: WebProbe > Exit
+            do: On a disposable temporary project, choose Exit only after all evidence is saved.
+            expect: App closes through its normal exit path and no unrelated process is stopped.
+            risk: destructive_gated
+          - control: Project > New temporary project
+            do: Choose New temporary project and inspect the resulting title/state.
+            expect: A new in-memory project opens; no saved project is overwritten.
+            risk: destructive_gated
+          - control: Project > New or open project
+            do: Open the chooser; cancel it; open it again and select only a disposable fixture.
+            expect: Cancel preserves the current project; opening a fixture changes the title and project state.
+            risk: destructive_gated
+          - control: Project > Open recent project
+            do: Inspect enabled/disabled entries; open only a disposable fixture if available.
+            expect: Missing recent files are disabled; valid selection loads that project.
+            risk: destructive_gated
+          - control: Project > Save copy
+            do: Save a copy only to a fresh QA-owned temporary path.
+            expect: A new project file is created and the current project is not overwritten.
+            risk: destructive_gated
+          - control: Project > Import project file / Project file
+            do: Open each project-file dialog; cancel first, then import a disposable fixture.
+            expect: Cancel leaves state unchanged; valid import applies the documented project data.
+            risk: destructive_gated
+          - control: Project > Rename
+            do: Inspect the disabled menu item.
+            expect: Rename remains disabled.
+            risk: ui_only
+          - control: Intruder menu
+            do: Exercise each enabled menu action listed in the Intruder flow; verify disabled states separately.
+            expect: Menu commands act on the current Intruder context only.
+            risk: ui_only
+          - control: Repeater menu
+            do: Exercise each enabled menu action in the Repeater flow using a local-only request.
+            expect: Menu commands act on the selected Repeater tab/request.
+            risk: localhost_network
+          - control: Help menu
+            do: Open Getting started, Keyboard shortcuts, Diagnostics, browser health check, and License views; dismiss each.
+            expect: Each view opens and closes; external help destinations are not followed.
+            risk: ui_only
+
+      - id: shell.window-layout
+        # The narrow-window collision was fixed in #395 (header overflow) and
+        # #397 / #396 (Discover, issue filter, Settings > Sessions rows). Not
+        # re-run since; the status stays not_run until it is.
+        status: not_run
+        actions:
+          - control: window resize
+            do: Inspect 1440x900, 1024x768, and 800x600; restore the original size.
+            expect: Menu, tool tabs, utilities, and active-page controls remain reachable without overlap or clipping.
+            risk: ui_only
+        known_findings: []
+        fixed_findings:
+          - narrow-window navigation collision at 1024x768 and 800x600 (#395, #397, #396)
+
+  - id: project.lifecycle
+    title: Start, recover, save, import, and restore project state
+    entry: Startup chooser, Project menu, or Settings > Project
+    cases:
+      - id: project.startup-chooser
+        status: not_run
+        actions:
+          - control: Continue with this project
+            do: Select the enabled continuation action in the startup chooser.
+            expect: The current project opens and the chooser closes.
+            risk: ui_only
+          - control: New temporary project
+            do: Create a temporary project from the chooser.
+            expect: Empty in-memory state opens; no user project is loaded or saved.
+            risk: ui_only
+          - control: open/select project file
+            do: Select only a QA fixture project.
+            expect: Valid fixture loads; invalid/unreadable path reports a recoverable error.
+            risk: destructive_gated
+      - id: project.crash-recovery
+        status: not_run
+        actions:
+          - control: Restore the autosaved project
+            do: Choose only with a QA-owned autosave fixture.
+            expect: Autosaved state is restored and recovery dialog closes.
+            risk: destructive_gated
+          - control: Temporary project in memory
+            do: Choose the temporary option.
+            expect: Autosave remains untouched and a temporary session opens.
+            risk: ui_only
+          - control: Start clean
+            do: Choose only in an isolated QA data directory.
+            expect: Old state is moved to a backup and a clean session opens.
+            risk: destructive_gated
+      - id: project.persistence-controls
+        status: not_run
+        actions:
+          - control: Save project
+            do: Save a changed disposable project.
+            expect: File is written successfully and project status updates.
+            risk: destructive_gated
+          - control: Restore project
+            do: Restore from a known QA fixture.
+            expect: Project options/state match fixture; invalid file leaves current state recoverable.
+            risk: destructive_gated
+          - control: Save project options / Load project options
+            do: Round-trip project options through a QA-owned file.
+            expect: Only project-scoped options round-trip.
+            risk: destructive_gated
+          - control: Save user options / Load user options
+            do: Round-trip only with isolated XDG_CONFIG_HOME and QA-owned files.
+            expect: User options round-trip without touching the operator's config.
+            risk: destructive_gated
+          - control: Save settings / Load settings / Restore defaults
+            do: Exercise with isolated configuration and record before/after settings.
+            expect: Save/load applies settings; Restore defaults resets only the settings model described by the UI.
+            risk: destructive_gated
+
+  - id: shell.command-palette-shortcuts
+    title: Exercise the command palette and keyboard action catalog
+    entry: Ctrl+K, header terminal icon, or Help > Keyboard shortcuts
+    cases:
+      - id: shell.palette.filter-run-dismiss
+        status: observed_pass
+        evidence:
+          - qa/mcp-uat-shots/62-command-palette.png
+          - qa/mcp-uat-shots/63-command-palette-filter.png
+          - qa/mcp-uat-shots/64-command-palette-navigate-intruder.png
+          - qa/mcp-uat-shots/138-command-palette.png
+          - qa/mcp-uat-shots/139-command-palette-proxy.png
+          - qa/mcp-uat-shots/140-proxy-via-palette.png
+        actions:
+          - control: Hotkeys settings table, capture action, conflict validation, Escape cancellation
+            do: For every `shortcuts::ACTIONS` row, verify label/category/default/support; capture a QA-only Ctrl/Cmd chord; test duplicate rejection; cancel with Escape; restore the original setting.
+            expect: Wired actions dispatch once; editor-native keys remain available to focused editors; Missing actions are disclosed and do not claim success; duplicate chords are rejected; Escape cancels capture.
+            risk: destructive_gated
+            source_data: app/src/shortcuts.rs::ACTIONS
+          - control: direct navigation/send shortcuts
+            do: Test Ctrl+Shift+D/T/P/I/R, Ctrl+Minus, Ctrl+Equals, Ctrl+K, Ctrl+R, Ctrl+I, Ctrl+F, Ctrl+T, and Ctrl+Space with a selected local fixture.
+            expect: Each wired shortcut performs the same action as its UI control; send/forward actions only use the local fixture.
+            risk: localhost_network
+          - control: editor-native shortcut matrix
+            do: In a scratch editor, test cut, copy, paste, undo, redo, select all, backspace/delete word, word and paragraph navigation, and document start/end with and without selection.
+            expect: Text editing follows the editor's native behavior without triggering a global shortcut.
+            risk: ui_only
+        known_gaps:
+          - "The source catalog marks several Burp hotkeys as Missing; verify the Hotkeys UI labels them honestly and does not report an action as wired."

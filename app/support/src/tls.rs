@@ -1,0 +1,1346 @@
+// The proxy's certificate authority and per-host TLS server configurations for
+// CONNECT. Like Burp's CA (kept in its user settings), the CA persists across
+// restarts so a browser or OS that trusts it keeps trusting it: the key and
+// certificate parameters live in ~/.config/webprobe/ca.json (mode 0600; set
+// WEBPROBE_CA_DIR to move it). No operating-system trust store is touched.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::sync::Mutex;
+
+use rand::RngCore;
+use rcgen::{
+    BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair, KeyUsagePurpose, PKCS_RSA_SHA256, SerialNumber,
+};
+use rsa::pkcs8::EncodePrivateKey;
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use time::{Duration, OffsetDateTime};
+
+const RSA_BITS: usize = 2048;
+const CA_SERIAL_BITS: usize = 32;
+const CA_NOT_BEFORE_YEAR: i32 = 2014;
+const CA_VALIDITY_YEARS: i32 = 10;
+const LEAF_BACKDATE_DAYS: i64 = 14;
+const LEAF_VALIDITY_DAYS: i64 = 199;
+
+/// PEM or DER input: the first PEM block's contents, or the bytes as they are.
+fn der_of(input: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(input);
+    if let (Some(a), Some(b)) = (text.find("-----BEGIN "), text.find("-----END ")) {
+        let body_start = text[a..].find('\n').map(|i| a + i + 1).unwrap_or(a);
+        // END before the line after BEGIN: not a PEM block (no reversed range).
+        let b64: String = text
+            .get(body_start..b)
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if let Ok(d) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64) {
+            return d;
+        }
+    }
+    input.to_vec()
+}
+
+/// Check that `cert_der` is a CA certificate and `key_pkcs8` its private key.
+fn check_ca_pair(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<(Vec<u8>, KeyPair), String> {
+    let (_, cert) = x509_parser::parse_x509_certificate(cert_der)
+        .map_err(|e| format!("not an X.509 certificate: {e}"))?;
+    let is_ca = cert
+        .basic_constraints()
+        .ok()
+        .flatten()
+        .is_some_and(|b| b.value.ca);
+    if !is_ca {
+        return Err(
+            "the certificate is not a CA certificate (basicConstraints CA:TRUE missing)".into(),
+        );
+    }
+    let key =
+        KeyPair::try_from(key_pkcs8).map_err(|e| format!("private key (PKCS#8 expected): {e}"))?;
+    if key.public_key_der() != cert.public_key().raw {
+        return Err("the private key does not belong to the certificate".into());
+    }
+    Ok((cert_der.to_vec(), key))
+}
+
+/// Import a CA certificate and its private key (PEM or DER; PKCS#8 key),
+/// as Burp's "Import certificate and key". It replaces the saved CA in `dir`
+/// and takes effect on the next start. Returns the new CA's SHA-256
+/// fingerprint.
+pub fn import_ca(dir: &std::path::Path, cert: &[u8], key: &[u8]) -> Result<String, String> {
+    let (cert_der, key_der) = (der_of(cert), Zeroizing::new(der_of(key)));
+    check_ca_pair(&cert_der, &key_der)?;
+    let enc = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
+    // Built as text, not as a JSON value: every copy of the key made here
+    // is wiped when it goes out of scope. Base64 needs no JSON escaping.
+    let key_b64 = Zeroizing::new(enc(&key_der));
+    let saved = Zeroizing::new(format!(
+        r#"{{"imported":true,"cert_der":"{}","key_pkcs8":"{}"}}"#,
+        enc(&cert_der),
+        key_b64.as_str()
+    ));
+    let _lock = lock_ca(dir).map_err(|e| format!("cannot lock CA directory: {e}"))?;
+    let file = dir.join("ca.json");
+    write_private(dir, &file, saved.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+    use sha2::Digest;
+    Ok(sha2::Sha256::digest(&cert_der)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":"))
+}
+
+/// The operating system's random source, in the shape `rsa` 0.10 takes
+/// (rand_core 0.10). The rest of the workspace is on rand 0.8, whose `OsRng`
+/// does the actual work.
+pub struct OsRandom;
+
+impl rsa::rand_core::TryRng for OsRandom {
+    type Error = rand::Error;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut b = [0u8; 4];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut b = [0u8; 8];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        rand::RngCore::try_fill_bytes(&mut rand::rngs::OsRng, dst)
+    }
+}
+
+impl rsa::rand_core::TryCryptoRng for OsRandom {}
+
+fn generate_rsa_key() -> Result<KeyPair, String> {
+    let key = rsa::PrivateKey::new(&mut OsRandom, RSA_BITS)
+        .map_err(|e| format!("generate RSA key: {e}"))?;
+    let der = key
+        .to_pkcs8_der()
+        .map_err(|e| format!("encode RSA key: {e}"))?;
+    KeyPair::from_pkcs8_der_and_sign_algo(
+        &PrivatePkcs8KeyDer::from(der.as_bytes()),
+        &PKCS_RSA_SHA256,
+    )
+    .map_err(|e| format!("import RSA key: {e}"))
+}
+
+fn add_calendar_years(value: OffsetDateTime, years: i32) -> Result<OffsetDateTime, String> {
+    let year = value.year() + years;
+    value
+        .replace_year(year)
+        .or_else(|_| value.replace_day(28).and_then(|v| v.replace_year(year)))
+        .map_err(|e| format!("set certificate year: {e}"))
+}
+
+// burp.Zg88.Z_: set CA notBefore to 2014 only when the current year is later.
+fn ca_not_before_year(current_year: i32) -> i32 {
+    current_year.min(CA_NOT_BEFORE_YEAR)
+}
+
+struct CaSeed {
+    serial: u64,
+    not_before: i64,
+    not_after: i64,
+}
+
+/// Where the CA is kept: $WEBPROBE_CA_DIR, else $XDG_CONFIG_HOME/webprobe or
+/// ~/.config/webprobe.
+pub fn default_ca_dir() -> Option<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("WEBPROBE_CA_DIR") {
+        return Some(d.into());
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("webprobe"))
+}
+
+/// "Regenerate CA certificate": set the stored CA aside (renamed, not
+/// deleted) so the next start creates a new one. Like Burp, the running
+/// session keeps the old CA until restart. Returns the backup path.
+pub fn retire_ca(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let _lock = lock_ca(dir).map_err(|e| format!("cannot lock CA directory: {e}"))?;
+    let file = dir.join("ca.json");
+    if !file.exists() {
+        return Err(format!("No stored CA at {}", file.display()));
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup = dir.join(format!("ca.json.retired-{secs}"));
+    std::fs::rename(&file, &backup).map_err(|e| format!("Could not set the CA aside: {e}"))?;
+    Ok(backup)
+}
+
+/// Serialize CA creation/import/retirement across processes. Keep the lock
+/// file in place; removing it could give waiters different inodes to lock.
+fn lock_ca(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join(".ca.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Write a private key via a fresh, exclusive, owner-only temporary file.
+/// A stale `ca.tmp`, including a symlink, is never opened or truncated.
+fn write_private(
+    dir: &std::path::Path,
+    file: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let mut random = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut random);
+    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = dir.join(format!(".ca-{}-{suffix}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(&tmp)?;
+    let result = f.write_all(bytes).and_then(|()| f.sync_all());
+    drop(f);
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, file) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Per-host TLS configurations kept in memory at most.
+const MAX_CACHED_HOSTS: usize = 4096;
+
+pub struct MitmAuthority {
+    ca_cert: Certificate,
+    ca_key: KeyPair,
+    ca_der: CertificateDer<'static>,
+    ca_pem: String,
+    next_serial: AtomicI32,
+    hosts: Mutex<HashMap<String, Arc<ServerConfig>>>,
+    /// One key pair for every per-host certificate, made on first use: a
+    /// fresh 2048-bit RSA key per host cost a key generation on every new
+    /// site (Burp's generated certificates share one key too).
+    leaf_key: std::sync::OnceLock<KeyPair>,
+    /// False for a CA held only in memory (tests): it touched no path.
+    persisted: bool,
+}
+
+/// The parsed `ca.json`. It holds the private key as a string, which is
+/// wiped when this drops.
+struct SavedCa(serde_json::Value);
+
+impl Drop for SavedCa {
+    fn drop(&mut self) {
+        if let Some(serde_json::Value::String(key)) = self.0.get_mut("key_pkcs8") {
+            key.zeroize();
+        }
+    }
+}
+
+/// The CA's and the shared leaf's private keys do not outlive the authority
+/// in memory.
+impl Drop for MitmAuthority {
+    fn drop(&mut self) {
+        self.ca_key.zeroize();
+        if let Some(key) = self.leaf_key.get_mut() {
+            key.zeroize();
+        }
+    }
+}
+
+impl MitmAuthority {
+    /// The persistent CA (created on first run), or an in-memory one in tests.
+    pub fn new() -> Result<Self, String> {
+        if cfg!(test) || cfg!(feature = "test-ca") {
+            return Self::load_or_create(None);
+        }
+        Self::load_or_create(default_ca_dir())
+    }
+
+    /// True when this CA exists only in memory, so no path was read or
+    /// written. Tests assert this to prove the test CA is isolated.
+    pub fn is_in_memory(&self) -> bool {
+        !self.persisted
+    }
+
+    /// A CA held only in memory. Test harnesses use this so no test can read
+    /// or create the real user CA (`$WEBPROBE_CA_DIR` / `$XDG_CONFIG_HOME` /
+    /// `~/.config`), whatever crate boundary the test binary lives on.
+    pub fn in_memory() -> Result<Self, String> {
+        Self::load_or_create(None)
+    }
+
+    /// Load the CA saved in `dir`, or create one and save it there.
+    pub fn load_or_create(dir: Option<std::path::PathBuf>) -> Result<Self, String> {
+        // Lock before checking for the file and retain the lock until the
+        // newly generated authority is installed. Concurrent first launches
+        // therefore load the same CA rather than replacing each other's key.
+        // A directory that cannot hold the lock (read-only) is not fatal: an
+        // existing CA still loads, and a new one lives for this run only.
+        let _lock = dir.as_ref().and_then(|d| match lock_ca(d) {
+            Ok(lock) => Some(lock),
+            Err(_e) => {
+                tracing::warn!(target: "webprobe", event_code = "tls.ca.lock_failed", "Could not lock the CA directory; continuing without the lock");
+                None
+            }
+        });
+        let file = dir.as_ref().map(|d| d.join("ca.json"));
+        if let Some(f) = &file
+            && let Ok(text) =
+                crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES)
+        {
+            // The file holds the private key: wipe this copy after use.
+            let text = Zeroizing::new(text);
+            match Self::from_saved(&text) {
+                Ok(mut ca) => {
+                    ca.persisted = dir.is_some();
+                    return Ok(ca);
+                }
+                Err(_) => {
+                    tracing::warn!(target: "webprobe", event_code = "tls.ca.unreadable", "Ignoring unreadable CA file");
+                }
+            }
+        }
+        let now = OffsetDateTime::now_utc();
+        let mut rng = rand::rngs::OsRng;
+        let mut serial_bytes = [0u8; CA_SERIAL_BITS / 8];
+        rng.fill_bytes(&mut serial_bytes);
+        let seed = CaSeed {
+            serial: u64::from(u32::from_be_bytes(serial_bytes)),
+            not_before: add_calendar_years(now, ca_not_before_year(now.year()) - now.year())?
+                .unix_timestamp(),
+            not_after: add_calendar_years(now, CA_VALIDITY_YEARS)?.unix_timestamp(),
+        };
+        let ca_key = generate_rsa_key()?;
+        if let (Some(d), Some(f)) = (&dir, &file) {
+            let key_der = Zeroizing::new(ca_key.serialize_der());
+            let key_b64 = Zeroizing::new(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                key_der.as_slice(),
+            ));
+            // Text, not a JSON value, so each copy of the key is wiped.
+            let saved = Zeroizing::new(format!(
+                r#"{{"serial":{},"not_before":{},"not_after":{},"key_pkcs8":"{}"}}"#,
+                seed.serial,
+                seed.not_before,
+                seed.not_after,
+                key_b64.as_str()
+            ));
+            // Not fatal: a read-only config directory must not stop the
+            // app from starting. The CA then lives for this run only.
+            if let Err(_e) = write_private(d, f, saved.as_bytes()) {
+                tracing::error!(target: "webprobe", event_code = "tls.ca.save_failed", "Could not persist CA; it will change on next start");
+            }
+        }
+        let mut ca = Self::from_seed(&seed, ca_key)?;
+        ca.persisted = dir.is_some();
+        Ok(ca)
+    }
+
+    fn from_saved(text: &str) -> Result<Self, String> {
+        let v = SavedCa(serde_json::from_str(text).map_err(|e| e.to_string())?);
+        let v = &v.0;
+        if v["imported"].as_bool() == Some(true) {
+            let b64 = |k: &str| {
+                base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    v[k].as_str().unwrap_or_default(),
+                )
+                .map_err(|e| format!("{k}: {e}"))
+            };
+            let key = Zeroizing::new(b64("key_pkcs8")?);
+            return Self::from_imported(&b64("cert_der")?, &key);
+        }
+        let seed = CaSeed {
+            serial: v["serial"].as_u64().ok_or("no serial")?,
+            not_before: v["not_before"].as_i64().ok_or("no not_before")?,
+            not_after: v["not_after"].as_i64().ok_or("no not_after")?,
+        };
+        let der = Zeroizing::new(
+            base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                v["key_pkcs8"].as_str().ok_or("no key")?,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+        let key = KeyPair::from_pkcs8_der_and_sign_algo(
+            &PrivatePkcs8KeyDer::from(der.as_slice()),
+            &PKCS_RSA_SHA256,
+        )
+        .map_err(|e| format!("CA key: {e}"))?;
+        Self::from_seed(&seed, key)
+    }
+
+    /// The CA certificate is rebuilt from its saved parameters and key; RSA
+    /// PKCS#1 v1.5 signatures are deterministic, so it is byte-identical to
+    /// the one a browser or OS was told to trust.
+    fn from_seed(seed: &CaSeed, ca_key: KeyPair) -> Result<Self, String> {
+        let mut params = CertificateParams::default();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "WebProbe Local CA");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+        ];
+        params.serial_number = Some(SerialNumber::from(seed.serial));
+        params.not_before =
+            OffsetDateTime::from_unix_timestamp(seed.not_before).map_err(|e| e.to_string())?;
+        params.not_after =
+            OffsetDateTime::from_unix_timestamp(seed.not_after).map_err(|e| e.to_string())?;
+        let ca_cert = params
+            .self_signed(&ca_key)
+            .map_err(|e| format!("generate CA: {e}"))?;
+        let ca_der = ca_cert.der().clone();
+        let ca_pem = ca_cert.pem();
+        let now = OffsetDateTime::now_utc();
+        let leaf_seed = (now.unix_timestamp_nanos() / 1_000_000) as i32;
+        Ok(Self {
+            ca_cert,
+            ca_key,
+            ca_der,
+            ca_pem,
+            next_serial: AtomicI32::new(leaf_seed),
+            hosts: Mutex::new(HashMap::new()),
+            leaf_key: std::sync::OnceLock::new(),
+            persisted: false,
+        })
+    }
+
+    /// A CA the user imported: leaf certificates are issued under its own
+    /// subject and key, and the original certificate is the one exported
+    /// and trusted.
+    fn from_imported(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<Self, String> {
+        let (_, key) = check_ca_pair(cert_der, key_pkcs8)?;
+        let params = CertificateParams::from_ca_cert_der(&CertificateDer::from(cert_der.to_vec()))
+            .map_err(|e| format!("CA certificate: {e}"))?;
+        let issuer = params
+            .self_signed(&key)
+            .map_err(|e| format!("CA certificate: {e}"))?;
+        let ca_der = CertificateDer::from(cert_der.to_vec());
+        let ca_pem = crate::tls::pem_armor(cert_der, "CERTIFICATE");
+        let leaf_seed = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i32;
+        Ok(Self {
+            ca_cert: issuer,
+            ca_key: key,
+            ca_der,
+            ca_pem,
+            next_serial: AtomicI32::new(leaf_seed),
+            hosts: Mutex::new(HashMap::new()),
+            leaf_key: std::sync::OnceLock::new(),
+            persisted: false,
+        })
+    }
+
+    pub fn ca_pem(&self) -> &str {
+        &self.ca_pem
+    }
+
+    /// SHA-256 of the CA certificate, as colon-separated hex (what browsers
+    /// show as the certificate fingerprint).
+    pub fn ca_fingerprint(&self) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(self.ca_der.as_ref())
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(":")
+    }
+
+    pub fn ca_der(&self) -> CertificateDer<'static> {
+        self.ca_der.clone()
+    }
+
+    pub fn server_config(&self, host: &str) -> Result<Arc<ServerConfig>, String> {
+        self.listener_config(host, false)
+    }
+
+    /// The MITM config for a client of the proxy listener: with `http2`
+    /// (the listener's "Support HTTP/2" option, Burp default on) ALPN offers
+    /// `h2` before `http/1.1`; without, no ALPN (HTTP/1.1).
+    pub fn listener_config(&self, host: &str, http2: bool) -> Result<Arc<ServerConfig>, String> {
+        // Built under the cache lock: with the shared leaf key a build is one
+        // signature, and two connections to a new host no longer both build.
+        let key = if http2 {
+            format!("{host}\0h2")
+        } else {
+            host.to_string()
+        };
+        let mut hosts = self.hosts.lock();
+        if let Some(config) = hosts.get(&key) {
+            return Ok(config.clone());
+        }
+        let alpn = if http2 {
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        } else {
+            Vec::new()
+        };
+        let config = self.build_config(host, alpn)?;
+        // Bounded: a crawl over many hosts must not grow this forever.
+        if hosts.len() >= MAX_CACHED_HOSTS {
+            hosts.clear();
+        }
+        hosts.insert(key, config.clone());
+        Ok(config)
+    }
+
+    /// A fresh server config (not cached) advertising the given ALPN protocols,
+    /// e.g. `h2` for an HTTP/2 upstream test server.
+    pub fn server_config_with_alpn(
+        &self,
+        host: &str,
+        alpn: Vec<Vec<u8>>,
+    ) -> Result<Arc<ServerConfig>, String> {
+        self.build_config(host, alpn)
+    }
+
+    /// A server config that requires and verifies client certificates signed by
+    /// the given roots (upstream mTLS test servers).
+    pub fn server_config_with_client_auth(
+        &self,
+        host: &str,
+        client_roots: RootCertStore,
+    ) -> Result<Arc<ServerConfig>, String> {
+        use rustls::server::WebPkiClientVerifier;
+        let verifier = WebPkiClientVerifier::builder(Arc::new(client_roots))
+            .build()
+            .map_err(|e| format!("configure client verifier: {e}"))?;
+        let mut params = CertificateParams::new(vec![host.to_string()])
+            .map_err(|e| format!("invalid host for certificate: {e}"))?;
+        params.distinguished_name.push(DnType::CommonName, host);
+        params.use_authority_key_identifier_extension = true;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let not_before = OffsetDateTime::now_utc() - Duration::days(LEAF_BACKDATE_DAYS);
+        params.not_before = not_before;
+        params.not_after = not_before + Duration::days(LEAF_VALIDITY_DAYS);
+        let serial = self
+            .next_serial
+            .fetch_add(1, Ordering::Relaxed)
+            .unsigned_abs();
+        params.serial_number = Some(SerialNumber::from(u64::from(serial)));
+        let leaf_key = generate_rsa_key()?;
+        let leaf = params
+            .signed_by(&leaf_key, &self.ca_cert, &self.ca_key)
+            .map_err(|e| format!("sign host certificate: {e}"))?;
+        let chain = vec![leaf.der().clone(), self.ca_der.clone()];
+        let key = PrivatePkcs8KeyDer::from(leaf_key.serialize_der());
+        let config = ServerConfig::builder()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(chain, key.into())
+            .map_err(|e| format!("configure host TLS: {e}"))?;
+        Ok(Arc::new(config))
+    }
+
+    /// A client certificate signed by this CA, returned as PEM strings
+    /// (certificate, PKCS8 private key) for upstream mTLS.
+    pub fn client_certificate(&self, common_name: &str) -> Result<(String, String), String> {
+        let mut params = CertificateParams::new(Vec::new())
+            .map_err(|e| format!("invalid client certificate name: {e}"))?;
+        params
+            .distinguished_name
+            .push(DnType::CommonName, common_name);
+        params.use_authority_key_identifier_extension = true;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let not_before = OffsetDateTime::now_utc() - Duration::days(LEAF_BACKDATE_DAYS);
+        params.not_before = not_before;
+        params.not_after = not_before + Duration::days(LEAF_VALIDITY_DAYS);
+        let serial = self
+            .next_serial
+            .fetch_add(1, Ordering::Relaxed)
+            .unsigned_abs();
+        params.serial_number = Some(SerialNumber::from(u64::from(serial)));
+        let key = generate_rsa_key()?;
+        let cert = params
+            .signed_by(&key, &self.ca_cert, &self.ca_key)
+            .map_err(|e| format!("sign client certificate: {e}"))?;
+        Ok((cert.pem(), pem_armor(&key.serialize_der(), "PRIVATE KEY")))
+    }
+
+    fn build_config(&self, host: &str, alpn: Vec<Vec<u8>>) -> Result<Arc<ServerConfig>, String> {
+        let mut params = CertificateParams::new(vec![host.to_string()])
+            .map_err(|e| format!("invalid host for certificate: {e}"))?;
+        params.distinguished_name.push(DnType::CommonName, host);
+        params.use_authority_key_identifier_extension = true;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let not_before = OffsetDateTime::now_utc() - Duration::days(LEAF_BACKDATE_DAYS);
+        params.not_before = not_before;
+        params.not_after = not_before + Duration::days(LEAF_VALIDITY_DAYS);
+        // Java uses Math.abs(previous), then wrapping increment. rcgen only emits positive serials;
+        // unsigned_abs deliberately maps Java's negative MIN_VALUE overflow to +2147483648.
+        let serial = self
+            .next_serial
+            .fetch_add(1, Ordering::Relaxed)
+            .unsigned_abs();
+        params.serial_number = Some(SerialNumber::from(u64::from(serial)));
+        let leaf_key = match self.leaf_key.get() {
+            Some(k) => k,
+            None => {
+                let k = generate_rsa_key()?;
+                let _ = self.leaf_key.set(k);
+                self.leaf_key.get().ok_or("leaf key unavailable")?
+            }
+        };
+        let leaf = params
+            .signed_by(leaf_key, &self.ca_cert, &self.ca_key)
+            .map_err(|e| format!("sign host certificate: {e}"))?;
+        let chain = vec![leaf.der().clone(), self.ca_der.clone()];
+        let key = PrivatePkcs8KeyDer::from(leaf_key.serialize_der());
+        let mut config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(chain, key.into())
+            .map_err(|e| format!("configure host TLS: {e}"))?;
+        config.alpn_protocols = alpn;
+        Ok(Arc::new(config))
+    }
+}
+
+/// TLS to the targets the proxy and tools talk to. Like Burp (which does not
+/// validate upstream server certificates by default), any certificate is
+/// accepted: self-signed, private-CA, expired or wrong-name servers are
+/// exactly what gets tested. The handshake signatures are still checked, so
+/// the peer must hold the key of the certificate it presents.
+pub fn upstream_config() -> Arc<ClientConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("TLS versions")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert(provider)))
+        .with_no_client_auth();
+    // Offer HTTP/2 via ALPN; servers without it fall back to HTTP/1.1.
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Arc::new(config)
+}
+
+/// WebPKI roots, optionally extended with one or more PEM-encoded roots.
+/// A malformed or empty configured file is an error, never a reason to fall
+/// back to accepting unverified target certificates.
+pub fn upstream_roots(extra_pem: Option<&str>) -> Result<RootCertStore, String> {
+    let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(mut rest) = extra_pem {
+        let mut count = 0;
+        const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+        const END: &str = "-----END CERTIFICATE-----";
+        while let Some(start) = rest.find(BEGIN) {
+            rest = &rest[start + BEGIN.len()..];
+            let end = rest.find(END).ok_or("incomplete upstream CA PEM")?;
+            let encoded: String = rest[..end].chars().filter(|c| !c.is_whitespace()).collect();
+            let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+                .map_err(|e| format!("invalid upstream CA PEM: {e}"))?;
+            roots
+                .add(CertificateDer::from(der))
+                .map_err(|e| format!("invalid upstream CA certificate: {e}"))?;
+            count += 1;
+            rest = &rest[end + END.len()..];
+        }
+        if count == 0 {
+            return Err("upstream CA file contains no certificates".into());
+        }
+    }
+    Ok(roots)
+}
+
+/// A verified client for targets or external services, with caller-supplied
+/// roots. Certificate chain, hostname and validity are all checked.
+pub fn verified_client_config_with_roots(roots: RootCertStore) -> Arc<ClientConfig> {
+    let mut config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Arc::new(config)
+}
+
+/// TLS to WebProbe's own external services (the public OAST server), which
+/// must be the real thing: verified against the WebPKI roots.
+pub fn verified_client_config() -> Arc<ClientConfig> {
+    verified_client_config_with_roots(upstream_roots(None).expect("built-in roots"))
+}
+
+/// Environment variable naming a PEM file of extra roots for verified
+/// service connections: a private Collaborator server whose certificate
+/// chains to a private CA rather than the WebPKI roots (#610). The file is
+/// read once per process; see `app/docs/collaborator-private-server.md`.
+pub const EXTRA_CA_ENV: &str = "WEBPROBE_EXTRA_CA";
+
+/// Why the verified service config could not be built. Typed rather than a
+/// `String` (ADR 0002 phase 6 direction), and never a reason to fall back
+/// to WebPKI-only or unverified TLS.
+#[derive(Clone, Debug)]
+pub enum ServiceConfigError {
+    /// The [`EXTRA_CA_ENV`] file could not be read. The io error is kept
+    /// as its rendered form so the cached result stays `Clone`.
+    ReadExtraCa { path: String, reason: String },
+    /// The extra-roots PEM is malformed or empty (`upstream_roots`).
+    ExtraCa(String),
+}
+
+impl std::fmt::Display for ServiceConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadExtraCa { path, reason } => {
+                write!(f, "read extra CA file {path}: {reason}")
+            }
+            Self::ExtraCa(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceConfigError {}
+
+/// The production verified config for WebProbe's own services: WebPKI roots
+/// plus the operator-configured extra roots from [`EXTRA_CA_ENV`], if set.
+/// Cached, because polls would otherwise rebuild the root store (and reread
+/// the file) on every request. A configured-but-unreadable or malformed CA
+/// file is an error surfaced to the caller — never a fall back to
+/// WebPKI-only, and never to unverified TLS.
+pub fn verified_service_config() -> Result<Arc<ClientConfig>, ServiceConfigError> {
+    static CONFIG: std::sync::OnceLock<Result<Arc<ClientConfig>, ServiceConfigError>> =
+        std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| match std::env::var_os(EXTRA_CA_ENV) {
+            None => verified_service_config_from(None),
+            Some(path) => {
+                let pem = std::fs::read_to_string(&path).map_err(|e| {
+                    ServiceConfigError::ReadExtraCa {
+                        path: path.to_string_lossy().into_owned(),
+                        reason: e.to_string(),
+                    }
+                })?;
+                verified_service_config_from(Some(&pem))
+            }
+        })
+        .clone()
+}
+
+/// The verified service config for a PEM supplied directly (tests, and the
+/// [`EXTRA_CA_ENV`] wrapper above).
+pub fn verified_service_config_from(
+    extra_pem: Option<&str>,
+) -> Result<Arc<ClientConfig>, ServiceConfigError> {
+    upstream_roots(extra_pem)
+        .map(verified_client_config_with_roots)
+        .map_err(ServiceConfigError::ExtraCa)
+}
+
+#[derive(Debug)]
+struct AcceptAnyServerCert(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+pub fn pem_armor(der: &[u8], label: &str) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::new();
+    for chunk in der.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        b64.push(TBL[(n >> 18) as usize & 63] as char);
+        b64.push(TBL[(n >> 12) as usize & 63] as char);
+        if chunk.len() > 1 {
+            b64.push(TBL[(n >> 6) as usize & 63] as char);
+        }
+        if chunk.len() > 2 {
+            b64.push(TBL[n as usize & 63] as char);
+        }
+    }
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for line in b64.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(line).unwrap());
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
+}
+
+/// A client config that presents a client certificate (mTLS) to upstream
+/// servers.
+pub fn client_auth_config(
+    cert_pem: &str,
+    key_pem: &str,
+    roots: RootCertStore,
+) -> Result<Arc<ClientConfig>, String> {
+    let (chain, key) = client_identity(cert_pem, key_pem)?;
+    // The server is accepted on the same terms as without a client
+    // certificate (`upstream_config`): a host that asks for one is usually
+    // behind a private CA, and checking it against the public roots made
+    // every such handshake fail with "UnknownIssuer". `roots` still tells
+    // one policy from another for connection reuse.
+    let _ = roots;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("TLS versions: {e}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert(provider)))
+        .with_client_auth_cert(chain, key)
+        .map_err(|e| format!("configure client certificate: {e}"))?;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
+/// A client certificate and its key from PEM text. The certificate text may
+/// hold a chain (leaf first). The key is PKCS#8, PKCS#1 (RSA) or SEC1 (EC),
+/// and may sit in the certificate text when no separate key is given.
+pub fn client_identity(
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<
+    (
+        Vec<rustls::pki_types::CertificateDer<'static>>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+    ),
+    String,
+> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    // A PEM pasted into JSON arrives with its line breaks escaped.
+    let cert_pem = cert_pem.replace("\\n", "\n");
+    let key_pem = key_pem.replace("\\n", "\n");
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("certificate: {e}"))?;
+    if chain.is_empty() {
+        return Err("no certificate found (a PEM \"BEGIN CERTIFICATE\" block is needed)".into());
+    }
+    let key_text = if key_pem.trim().is_empty() {
+        &cert_pem
+    } else {
+        &key_pem
+    };
+    let key = PrivateKeyDer::from_pem_slice(key_text.as_bytes())
+        .map_err(|e| format!("private key: {e} (a PEM PKCS#8, RSA or EC private key is needed)"))?;
+    Ok((chain, key))
+}
+
+/// A client certificate and its key from a PKCS#12 / PFX archive. `password`
+/// may be empty. The leaf is first when the archive ties it to the key; the
+/// key is PKCS#8 PEM, which [`client_identity`] already accepts.
+pub fn pkcs12_to_pem(der: &[u8], password: &str) -> Result<(String, String), String> {
+    let archive = p12_keystore::Pkcs12Archive::from_pkcs12(der, password)
+        .map_err(|e| format!("PKCS#12: {e}"))?;
+    let key = archive
+        .keys
+        .first()
+        .ok_or_else(|| "PKCS#12: no private key".to_string())?;
+    if archive.certs.is_empty() {
+        return Err("PKCS#12: no certificate".into());
+    }
+    let matched: Vec<&[u8]> = key
+        .local_key_id
+        .as_ref()
+        .map(|id| {
+            archive
+                .certs
+                .iter()
+                .filter(|cert| cert.local_key_id.as_deref() == Some(id.as_ref()))
+                .map(|cert| cert.cert.as_der())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut ordered = matched;
+    if ordered.is_empty() {
+        ordered.extend(archive.certs.iter().map(|cert| cert.cert.as_der()));
+    } else {
+        for cert in &archive.certs {
+            let der = cert.cert.as_der();
+            if !ordered.contains(&der) {
+                ordered.push(der);
+            }
+        }
+    }
+    let mut cert_pem = String::new();
+    for der in ordered {
+        cert_pem.push_str(&pem_armor(der, "CERTIFICATE"));
+    }
+    Ok((cert_pem, pem_armor(key.key.as_der(), "PRIVATE KEY")))
+}
+
+/// The subject common name and SHA-256 fingerprint of the first certificate
+/// in PEM text, for listing a configured client certificate.
+pub fn describe_certificate(cert_pem: &str) -> Option<(String, String)> {
+    use rustls::pki_types::pem::PemObject;
+    use sha2::Digest;
+    let pem = cert_pem.replace("\\n", "\n");
+    let der = rustls::pki_types::CertificateDer::pem_slice_iter(pem.as_bytes())
+        .next()?
+        .ok()?;
+    let (_, cert) = x509_parser::parse_x509_certificate(der.as_ref()).ok()?;
+    let name = cert
+        .subject()
+        .iter_common_name()
+        .next()
+        .and_then(|cn| cn.as_str().ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| cert.subject().to_string());
+    let fingerprint = sha2::Sha256::digest(der.as_ref())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    Some((name, fingerprint))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Drive one in-memory TLS handshake between a server config and a
+    /// client config; true only if both sides complete it.
+    fn handshake(
+        server_config: std::sync::Arc<rustls::ServerConfig>,
+        client_config: std::sync::Arc<rustls::ClientConfig>,
+        name: &'static str,
+    ) -> bool {
+        let mut client =
+            rustls::ClientConnection::new(client_config, name.try_into().unwrap()).unwrap();
+        let mut server = rustls::ServerConnection::new(server_config).unwrap();
+        for _ in 0..10 {
+            let mut out = Vec::new();
+            client.write_tls(&mut out).unwrap();
+            server.read_tls(&mut out.as_slice()).unwrap();
+            if server.process_new_packets().is_err() {
+                return false;
+            }
+            let mut back = Vec::new();
+            server.write_tls(&mut back).unwrap();
+            client.read_tls(&mut back.as_slice()).unwrap();
+            if client.process_new_packets().is_err() {
+                return false;
+            }
+            if !client.is_handshaking() && !server.is_handshaking() {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn verified_upstream_rejects_untrusted_and_wrong_hostname() {
+        let ca = super::MitmAuthority::in_memory().unwrap();
+        let server = ca.server_config("service.test").unwrap();
+        let custom = super::upstream_roots(Some(ca.ca_pem())).unwrap();
+        assert!(super::upstream_roots(Some("not a certificate")).is_err());
+        assert!(super::upstream_roots(Some("-----BEGIN CERTIFICATE-----bad")).is_err());
+        assert!(handshake(
+            server.clone(),
+            super::verified_client_config_with_roots(custom.clone()),
+            "service.test"
+        ));
+        assert!(!handshake(
+            server.clone(),
+            super::verified_client_config_with_roots(custom),
+            "wrong.test"
+        ));
+        assert!(!handshake(
+            server.clone(),
+            super::verified_client_config(),
+            "service.test"
+        ));
+        assert!(handshake(
+            server.clone(),
+            super::upstream_config(),
+            "wrong.test"
+        ));
+    }
+
+    /// #610: the production service config chains to an operator-supplied
+    /// private CA (the `WEBPROBE_EXTRA_CA` path), WebPKI-only mode still
+    /// rejects the fixture server, and a malformed CA is an error.
+    #[test]
+    fn service_config_from_extra_pem_chains_to_the_fixture_ca() {
+        let ca = super::MitmAuthority::in_memory().unwrap();
+        let server = ca.server_config("service.test").unwrap();
+
+        let with_ca = super::verified_service_config_from(Some(ca.ca_pem())).unwrap();
+        assert!(handshake(server.clone(), with_ca, "service.test"));
+
+        let webpki_only = super::verified_service_config_from(None).unwrap();
+        assert!(!handshake(server.clone(), webpki_only, "service.test"));
+
+        assert!(super::verified_service_config_from(Some("not a certificate")).is_err());
+        assert!(
+            super::verified_service_config_from(Some("-----BEGIN CERTIFICATE-----bad")).is_err()
+        );
+    }
+
+    /// An imported CA (certificate + PKCS#8 key, PEM) is used after the next
+    /// load: the trusted certificate is the original one, and host
+    /// certificates it issues validate against it in a real TLS handshake.
+    #[test]
+    fn imported_ca_issues_host_certificates_that_chain_to_it() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("wp-ca-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::default();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "Engagement Test CA");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = params.self_signed(&key).unwrap();
+        // Not a CA, and a key from elsewhere: both refused.
+        let leafish = CertificateParams::new(vec!["x.test".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        assert!(
+            super::import_ca(
+                &dir,
+                leafish.pem().as_bytes(),
+                key.serialize_pem().as_bytes()
+            )
+            .unwrap_err()
+            .contains("not a CA")
+        );
+        let other = KeyPair::generate().unwrap();
+        assert!(
+            super::import_ca(&dir, ca.pem().as_bytes(), other.serialize_pem().as_bytes())
+                .unwrap_err()
+                .contains("does not belong")
+        );
+        let fp =
+            super::import_ca(&dir, ca.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap();
+        let auth = super::MitmAuthority::load_or_create(Some(dir.clone())).unwrap();
+        assert_eq!(
+            auth.ca_der().as_ref(),
+            ca.der().as_ref(),
+            "the imported certificate is the trusted one"
+        );
+        assert_eq!(auth.ca_fingerprint(), fp);
+        // Handshake: client trusts only the imported CA.
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca.der().clone()).unwrap();
+        let client_cfg = Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let mut client =
+            rustls::ClientConnection::new(client_cfg, "shop.example.test".try_into().unwrap())
+                .unwrap();
+        let mut server =
+            rustls::ServerConnection::new(auth.server_config("shop.example.test").unwrap())
+                .unwrap();
+        for _ in 0..10 {
+            let mut buf = Vec::new();
+            client.write_tls(&mut buf).unwrap();
+            server.read_tls(&mut buf.as_slice()).unwrap();
+            server.process_new_packets().unwrap();
+            let mut back = Vec::new();
+            server.write_tls(&mut back).unwrap();
+            client.read_tls(&mut back.as_slice()).unwrap();
+            client
+                .process_new_packets()
+                .expect("host certificate chains to the imported CA");
+            if !client.is_handshaking() && !server.is_handshaking() {
+                break;
+            }
+        }
+        assert!(!client.is_handshaking());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retiring_the_ca_renames_it_and_a_new_one_is_made_on_next_load() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-ca-retire-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Nothing stored yet.
+        assert!(super::retire_ca(&dir).is_err());
+        let first = super::MitmAuthority::load_or_create(Some(dir.clone()))
+            .unwrap()
+            .ca_pem()
+            .to_string();
+        let again = super::MitmAuthority::load_or_create(Some(dir.clone()))
+            .unwrap()
+            .ca_pem()
+            .to_string();
+        assert_eq!(first, again, "the stored CA is reused");
+        let backup = super::retire_ca(&dir).unwrap();
+        assert!(backup.exists() && !dir.join("ca.json").exists());
+        let fresh = super::MitmAuthority::load_or_create(Some(dir.clone()))
+            .unwrap()
+            .ca_pem()
+            .to_string();
+        assert_ne!(first, fresh, "a new CA after retiring the old one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_first_launches_reuse_one_authority() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-ca-concurrent-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let dir = dir.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    super::MitmAuthority::load_or_create(Some(dir))
+                        .unwrap()
+                        .ca_pem()
+                        .to_string()
+                })
+            })
+            .collect();
+        let authorities: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(authorities.iter().all(|pem| pem == &authorities[0]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_temporary_symlink_is_never_followed_and_new_key_is_private() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!(
+            "wp-ca-symlink-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"unchanged").unwrap();
+        symlink(&victim, dir.join("ca.tmp")).unwrap();
+        let file = dir.join("ca.json");
+        std::fs::write(&file, b"old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write_private(&dir, &file, b"new private material").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"unchanged");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(
+            std::fs::symlink_metadata(dir.join("ca.tmp"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ca_persists_byte_identical_across_restarts() {
+        let d = std::env::temp_dir().join(format!("wp-ca-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let a = super::MitmAuthority::load_or_create(Some(d.clone())).unwrap();
+        let b = super::MitmAuthority::load_or_create(Some(d.clone())).unwrap();
+        assert_eq!(a.ca_der(), b.ca_der(), "same CA after a restart");
+        assert_eq!(a.ca_pem(), b.ca_pem());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(d.join("ca.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "private key file is owner-only");
+        }
+        // A leaf issued after the restart chains to the saved CA.
+        assert!(b.server_config("example.test").is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+        let c = super::MitmAuthority::load_or_create(None).unwrap();
+        assert_ne!(c.ca_der(), a.ca_der(), "no directory: a fresh in-memory CA");
+    }
+
+    use super::{CA_NOT_BEFORE_YEAR, ca_not_before_year};
+
+    /// #251: a `ca.json` written by a build on `rsa` 0.9 still loads on 0.10.
+    /// The fixture (`tests/fixtures/ca-rsa-0-9.json`) was generated by a build
+    /// pinned to `rsa` 0.9.10 with the shape the 0.9 build wrote: the key as
+    /// base64 PKCS#8 DER plus the certificate parameters.
+    #[test]
+    fn ca_written_by_rsa_0_9_still_loads() {
+        let fixture = include_str!("../tests/fixtures/ca-rsa-0-9.json");
+        let dir = std::env::temp_dir().join(format!("wp-ca-rsa09-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ca.json");
+        std::fs::write(&path, fixture).unwrap();
+
+        let auth = super::MitmAuthority::load_or_create(Some(dir.clone())).unwrap();
+
+        // A failed parse would create and save a new CA, replacing the fixture.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            fixture,
+            "the saved CA was loaded, not regenerated"
+        );
+        // The loaded certificate carries the fixture key.
+        let saved: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let der = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            saved["key_pkcs8"].as_str().unwrap(),
+        )
+        .unwrap();
+        let fixture_key = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
+            &rustls::pki_types::PrivatePkcs8KeyDer::from(der),
+            &rcgen::PKCS_RSA_SHA256,
+        )
+        .unwrap();
+        let ca_der = auth.ca_der();
+        let (_, cert) = x509_parser::parse_x509_certificate(ca_der.as_ref()).unwrap();
+        assert_eq!(
+            fixture_key.public_key_der().as_slice(),
+            cert.public_key().raw,
+            "the CA certificate is the fixture key's"
+        );
+        // And it still issues host certificates.
+        assert!(auth.server_config("legacy.example.test").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ca_not_before_uses_original_year_clamp() {
+        assert_eq!(ca_not_before_year(2026), CA_NOT_BEFORE_YEAR);
+        assert_eq!(ca_not_before_year(2013), 2013);
+    }
+
+    fn client_pair() -> (String, String) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["client.test".into()]).unwrap();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "client one");
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    #[test]
+    fn a_client_certificate_loads_from_separate_files_or_one_combined_file() {
+        let (cert, key) = client_pair();
+        let (chain, _) = super::client_identity(&cert, &key).unwrap();
+        assert_eq!(chain.len(), 1);
+        let combined = format!("{key}{cert}");
+        let (chain, _) = super::client_identity(&combined, "").unwrap();
+        assert_eq!(chain.len(), 1);
+        assert!(super::client_auth_config(&cert, &key, rustls::RootCertStore::empty()).is_ok());
+    }
+
+    #[test]
+    fn a_certificate_chain_is_sent_whole() {
+        let (leaf, key) = client_pair();
+        let (issuer, _) = client_pair();
+        let (chain, _) = super::client_identity(&format!("{leaf}{issuer}"), &key).unwrap();
+        assert_eq!(chain.len(), 2);
+    }
+
+    #[test]
+    fn a_missing_certificate_or_key_says_which() {
+        let (cert, key) = client_pair();
+        assert!(
+            super::client_identity(&key, &key)
+                .unwrap_err()
+                .contains("no certificate")
+        );
+        assert!(
+            super::client_identity(&cert, "")
+                .unwrap_err()
+                .starts_with("private key")
+        );
+        assert!(
+            super::client_identity(&cert, "garbage")
+                .unwrap_err()
+                .starts_with("private key")
+        );
+    }
+
+    #[test]
+    fn a_configured_certificate_is_listed_by_its_common_name() {
+        let (cert, _) = client_pair();
+        let (name, fingerprint) = super::describe_certificate(&cert).unwrap();
+        assert_eq!(name, "client one");
+        assert_eq!(fingerprint.len(), 32 * 3 - 1);
+        assert!(super::describe_certificate("nothing").is_none());
+    }
+}

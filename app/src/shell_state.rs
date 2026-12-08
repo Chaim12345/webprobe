@@ -1,0 +1,45 @@
+//! The window's chrome: toasts, shortcuts and the command palette, Settings and onboarding state.
+//! Owned as one value of `App`.
+
+use crate::*;
+
+pub struct ShellState {
+    /// Transient toasts (M-04).
+    pub toasts: feedback::Toasts,
+    /// User hotkey bindings (M-06). Burp stores these as user settings, so they
+    /// live in `~/.config/webprobe/hotkeys.json`, not the project file.
+    pub shortcuts: shortcuts::Shortcuts,
+    /// Command palette state (Ctrl+K).
+    pub palette: shortcuts::Palette,
+    /// Action index waiting for a key press in the hotkey settings table.
+    pub hotkey_capture: Option<usize>,
+    /// Last hotkey-settings message (conflict, save error).
+    pub hotkey_notice: Option<String>,
+    /// Burp's Settings window (appearance + hotkeys).
+    pub settings_open: bool,
+    pub settings_help: ui::SettingsPane,
+    /// First-run setup panel dismissed for this session (M-07).
+    pub onboarding_hidden: bool,
+    /// The user's order of the top-level tool tabs (drag to reorder).
+    pub tab_order: crate::tab_order::TabOrder,
+}
+
+impl Default for ShellState {
+    fn default() -> Self {
+        ShellState {
+            toasts: feedback::Toasts::new(),
+            shortcuts: shortcuts::Shortcuts::load(),
+            palette: shortcuts::Palette {
+                open: false,
+                query: String::new(),
+                sel: 0,
+            },
+            hotkey_capture: None,
+            hotkey_notice: None,
+            settings_open: false,
+            settings_help: ui::SettingsPane::Appearance,
+            onboarding_hidden: false,
+            tab_order: crate::tab_order::TabOrder::load(&ui::tab_names()),
+        }
+    }
+}

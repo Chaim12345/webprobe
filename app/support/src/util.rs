@@ -1,0 +1,1222 @@
+// Utilities: codecs, HTTP parsing, PNG writing. No external crates.
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+// ---------- Base64 ----------
+/// Standard base64 with padding (the `base64` crate).
+pub fn b64_encode(data: &[u8]) -> String {
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data)
+}
+
+/// Lenient standard base64, for text a user pastes or a server sends:
+/// whitespace and `=` are ignored wherever they are, padding is optional
+/// and a dangling final character is dropped. Any other character outside
+/// the alphabet is an error.
+pub fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let mut cleaned: String = s
+        .chars()
+        .filter(|c| *c != '=' && !c.is_whitespace())
+        .collect();
+    if let Some(bad) = cleaned
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || *c == '+' || *c == '/'))
+    {
+        return Err(format!("not a base64 character: {bad}"));
+    }
+    // One character alone carries six bits: not a byte.
+    if cleaned.len() % 4 == 1 {
+        cleaned.pop();
+    }
+    base64::Engine::decode(&LENIENT, cleaned).map_err(|e| e.to_string())
+}
+
+// ---------- Hex ----------
+pub fn hex_encode(data: &[u8]) -> String {
+    let mut s = String::with_capacity(data.len() * 2);
+    for b in data {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+pub fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
+    let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if !cleaned.len().is_multiple_of(2) {
+        return Err("hex string has an odd number of digits".into());
+    }
+    let mut out = Vec::with_capacity(cleaned.len() / 2);
+    let bytes = cleaned.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = (bytes[i] as char)
+            .to_digit(16)
+            .ok_or_else(|| format!("bad hex at {i}"))?;
+        let lo = (bytes[i + 1] as char)
+            .to_digit(16)
+            .ok_or_else(|| format!("bad hex at {}", i + 1))?;
+        out.push(((hi << 4) | lo) as u8);
+        i += 2;
+    }
+    Ok(out)
+}
+
+// ---------- URL ----------
+fn is_url_safe(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')
+}
+
+pub fn url_encode_key(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for b in s.bytes() {
+        if is_url_safe(b as char) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn url_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // Work on bytes: slicing the &str at i+1..i+3 panicked when a
+        // multi-byte character followed the '%' (found by the fuzz test).
+        if bytes[i] == b'%'
+            && i + 3 <= bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            let hex = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(hex(bytes[i + 1]) << 4 | hex(bytes[i + 2]));
+            i += 3;
+        } else if bytes[i] == b'%' {
+            out.push(b'%');
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// ---------- HTML entities ----------
+pub fn html_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c if (c as u32) > 127 => out.push_str(&format!("&#{:04};", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn html_decode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&'
+            && let Some(end) = s[i..].find(';')
+        {
+            let entity = &s[i + 1..i + end];
+            let decoded = if let Some(num) = entity.strip_prefix('#') {
+                let (digits, radix) =
+                    if num.len() > 1 && (num.starts_with('x') || num.starts_with('X')) {
+                        (&num[1..], 16u32)
+                    } else {
+                        (num, 10u32)
+                    };
+                u32::from_str_radix(digits, radix)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(|c| c.to_string())
+            } else {
+                match entity {
+                    "amp" => Some("&".to_string()),
+                    "lt" => Some("<".to_string()),
+                    "gt" => Some(">".to_string()),
+                    "quot" => Some("\"".to_string()),
+                    "apos" => Some("'".to_string()),
+                    "nbsp" => Some("\u{00a0}".to_string()),
+                    _ => None,
+                }
+            };
+            if let Some(d) = decoded {
+                out.push_str(&d);
+                i += end + 1;
+                continue;
+            }
+        }
+        let c = s[i..].chars().next().unwrap_or('\u{fffd}');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+// ---------- HTTP parsing ----------
+#[derive(Clone, Debug, Default)]
+pub struct HttpParts {
+    pub first: String,
+    pub method: String,
+    pub path: String,
+    pub status: String,
+    pub headers: Vec<(String, String)>,
+    pub head_len: usize,
+}
+
+pub fn parse_http(raw: &[u8]) -> HttpParts {
+    let mut p = HttpParts::default();
+    let head_end = find_sub(raw, b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or_else(|| find_sub(raw, b"\n\n").map(|i| i + 2).unwrap_or(raw.len()));
+    p.head_len = head_end.min(raw.len());
+    let head = String::from_utf8_lossy(&raw[..p.head_len]);
+    let mut lines = head.lines();
+    if let Some(first) = lines.next() {
+        p.first = first.trim().to_string();
+        let mut it = p.first.split_whitespace();
+        let t1 = it.next().unwrap_or("");
+        let t2 = it.next().unwrap_or("");
+        if t1.starts_with("HTTP/") {
+            p.status = t2.to_string();
+            p.method = "RESPONSE".into();
+        } else {
+            p.method = t1.to_string();
+            p.path = t2.to_string();
+            p.status = String::new();
+        }
+    }
+    let mut last_header: Option<usize> = None;
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        // Obsolete line folding (RFC 9112 §5.2): a continuation line belongs to
+        // the previous header, separated by a single space.
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if let Some(i) = last_header {
+                let extra = line.trim();
+                p.headers[i].1.push(' ');
+                p.headers[i].1.push_str(extra);
+            }
+            continue;
+        }
+        if let Some(colon) = line.find(':') {
+            p.headers.push((
+                line[..colon].trim().to_string(),
+                line[colon + 1..].trim().to_string(),
+            ));
+            last_header = Some(p.headers.len() - 1);
+        }
+    }
+    p
+}
+
+pub fn get_header(headers: &[(String, String)], name: &str) -> Option<String> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+}
+
+pub fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return None;
+    }
+    // SIMD substring search: this runs over every message.
+    memchr::memmem::find(hay, needle)
+}
+
+/// Byte offset just past the CRLFCRLF (or LFLF) that ends the message head.
+pub fn find_head_end(raw: &[u8]) -> Option<usize> {
+    find_sub(raw, b"\r\n\r\n")
+        .map(|i| i + 4)
+        .or_else(|| find_sub(raw, b"\n\n").map(|i| i + 2))
+}
+
+/// Replace or add an arbitrary request header.
+pub fn patch_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
+    let head_end = find_sub(raw, b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or(raw.len());
+    let head = String::from_utf8_lossy(&raw[..head_end]);
+    let mut lines = head.lines();
+    // The request or status line is kept as it is; only header lines are
+    // candidates for removal. (An empty message used to panic here, and a
+    // first line starting with the header name was dropped; found by the
+    // fuzz test.)
+    let first = lines.next().unwrap_or_default().to_string();
+    let prefix = format!("{}:", name.to_ascii_lowercase());
+    // The blank line that ends the head is not a header: re-emitting it put
+    // the patched header into the body.
+    let rest: Vec<&str> = lines
+        .filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with(&prefix))
+        .collect();
+    let mut out = Vec::with_capacity(raw.len() + 32);
+    out.extend_from_slice(first.as_bytes());
+    out.extend_from_slice(b"\r\n");
+    for line in &rest {
+        out.extend_from_slice(line.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(&raw[head_end..]);
+    out
+}
+
+/// Convert an absolute-form request URI (proxy form) to origin form before
+/// sending to an origin server (HTTP/1.1 spec §5.3.2).
+pub fn origin_form(raw: &[u8]) -> Vec<u8> {
+    let line_end = match raw.iter().position(|&b| b == b'\n') {
+        Some(i) => i + 1,
+        None => return raw.to_vec(),
+    };
+    let line = String::from_utf8_lossy(&raw[..line_end])
+        .trim_end()
+        .to_string();
+    let mut it = line.split_whitespace();
+    let method = it.next().unwrap_or("");
+    let uri = it.next().unwrap_or("");
+    let ver = it.next().unwrap_or("HTTP/1.1");
+    if method.is_empty() || uri.is_empty() || method.eq_ignore_ascii_case("CONNECT") {
+        return raw.to_vec();
+    }
+    let new_uri = if let Some(rest) = uri.strip_prefix("http://") {
+        match rest.find('/') {
+            Some(i) => rest[i..].to_string(),
+            None => "/".to_string(),
+        }
+    } else {
+        return raw.to_vec();
+    };
+    let mut out = Vec::with_capacity(raw.len());
+    out.extend_from_slice(format!("{method} {new_uri} {ver}\r\n").as_bytes());
+    out.extend_from_slice(&raw[line_end.min(raw.len())..]);
+    out
+}
+
+// ---------- Hex viewer ----------
+pub fn hex_view(data: &[u8], limit: usize) -> String {
+    let data = &data[..data.len().min(limit)];
+    let mut s = String::new();
+    for (i, chunk) in data.chunks(16).enumerate() {
+        s.push_str(&format!("{:04x}  ", i * 16));
+        for b in chunk {
+            s.push_str(&format!("{b:02x} "));
+        }
+        let pad = 16 - chunk.len();
+        for _ in 0..pad {
+            s.push_str("   ");
+        }
+        s.push_str(" |");
+        for b in chunk {
+            let c = if b.is_ascii_graphic() || *b == b' ' {
+                *b as char
+            } else {
+                '.'
+            };
+            s.push(c);
+        }
+        s.push_str("|\n");
+    }
+    s
+}
+
+// ---------- PNG writer ----------
+/// Encode an RGBA8 image as a compressed PNG (the `png` crate). A buffer
+/// shorter than `w * h * 4` is padded with transparent pixels; an image
+/// with no pixels gives no bytes.
+pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let mut pixels = rgba.to_vec();
+    pixels.resize(w as usize * h as usize * 4, 0);
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let written = encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&pixels));
+    match written {
+        Ok(()) => out,
+        Err(_) => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    fn binary_request(path: &str, body: &[u8]) -> Vec<u8> {
+        let mut raw = format!("POST {path} HTTP/1.1\r\nHost: h\r\n\r\n").into_bytes();
+        raw.extend_from_slice(body);
+        raw
+    }
+
+    /// The editor text of a captured request: what a tool shows and sends back.
+    fn editor_text(raw: &[u8]) -> Vec<u8> {
+        String::from_utf8_lossy(raw).into_owned().into_bytes()
+    }
+
+    /// AR-09: two binary bodies whose lossy text is the same (`ff` and `fe`
+    /// both read as one replacement character) come back as their own bytes
+    /// when their requests differ, not as whichever was captured last.
+    #[test]
+    fn binary_bodies_with_the_same_lossy_text_keep_their_own_bytes() {
+        let a = binary_request("/ar09-collide-a", &[0xff]);
+        let b = binary_request("/ar09-collide-b", &[0xfe]);
+        remember_binary_body(&a);
+        remember_binary_body(&b);
+        assert_eq!(
+            editor_text(&a)[editor_text(&a).len() - 3..],
+            editor_text(&b)[editor_text(&b).len() - 3..]
+        );
+        assert_eq!(restore_binary_body(&editor_text(&a)), a);
+        assert_eq!(restore_binary_body(&editor_text(&b)), b);
+        assert_eq!(binary_body_of(&editor_text(&a)), Some(vec![0xff]));
+        // Edit the head of one: it still gets a body (the newest for that text).
+        let edited = editor_text(&binary_request("/ar09-collide-edited", &[0xff]));
+        assert_eq!(restore_binary_body(&edited).last(), Some(&0xfe));
+    }
+
+    /// AR-09: a project with many binary tabs (each remembered again on load)
+    /// keeps every tab's bytes; the table is not a 64-entry cache.
+    #[test]
+    fn many_binary_bodies_are_all_remembered() {
+        let raws: Vec<Vec<u8>> = (0..300)
+            .map(|i| binary_request(&format!("/ar09-many-{i}"), &[0xff, 0x80 + (i % 100) as u8]))
+            .collect();
+        for raw in &raws {
+            remember_binary_body(raw);
+        }
+        for raw in &raws {
+            assert_eq!(restore_binary_body(&editor_text(raw)), *raw);
+        }
+    }
+    use super::*;
+
+    #[test]
+    fn content_length_is_restamped() {
+        assert_eq!(
+            update_content_length(b"POST / HTTP/1.1\r\nContent-Length: 1\r\n\r\nabc"),
+            b"POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc".to_vec()
+        );
+        assert_eq!(
+            update_content_length(b"POST / HTTP/1.1\r\nHost: h\r\n\r\nab"),
+            b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\nab".to_vec()
+        );
+        assert_eq!(
+            update_content_length(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"),
+            b"GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_vec()
+        );
+    }
+
+    /// A-04: obsolete line folding (RFC 9112 §5.2) is joined into one value.
+    #[test]
+    fn folded_header_lines_are_joined() {
+        let raw =
+            b"HTTP/1.1 200 OK\r\nX-Long: first\r\n\tsecond\r\n  third\r\nContent-Length: 0\r\n\r\n";
+        let p = parse_http(raw);
+        let long = get_header(&p.headers, "X-Long").unwrap();
+        assert_eq!(long, "first second third");
+        assert_eq!(get_header(&p.headers, "Content-Length").unwrap(), "0");
+    }
+
+    /// A-04: repeated headers are all preserved in order (get_header reads the first).
+    #[test]
+    fn duplicate_headers_are_preserved() {
+        let raw = b"GET / HTTP/1.1\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nHost: x\r\n\r\n";
+        let p = parse_http(raw);
+        let cookies: Vec<&str> = p
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(cookies, ["a=1", "b=2"]);
+        assert_eq!(get_header(&p.headers, "Set-Cookie").unwrap(), "a=1");
+    }
+
+    /// A-04: absolute-form is reduced to origin-form for the upstream.
+    #[test]
+    fn absolute_form_becomes_origin_form() {
+        let raw = b"GET http://example.com/path?q=1 HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let out = origin_form(raw);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("GET /path?q=1 HTTP/1.1\r\n"));
+        assert!(text.contains("Host: example.com"));
+        // origin-form input passes through untouched
+        let direct = b"POST /submit HTTP/1.1\r\nHost: x\r\n\r\nbody";
+        assert_eq!(origin_form(direct).as_slice(), &direct[..]);
+    }
+
+    #[test]
+    fn millis_text_is_whole_above_a_millisecond_and_decimal_below() {
+        use std::time::Duration;
+        assert_eq!(millis_text(Duration::from_millis(21)), "21");
+        assert_eq!(millis_text(Duration::from_micros(1_999)), "1");
+        assert_eq!(millis_text(Duration::from_millis(1)), "1");
+        assert_eq!(millis_text(Duration::from_micros(400)), "0.4");
+        assert_eq!(millis_text(Duration::from_micros(960)), "1.0");
+        assert_eq!(millis_text(Duration::from_micros(30)), "0.1");
+        assert_eq!(millis_text(Duration::ZERO), "0.1");
+    }
+}
+
+/// Start a child in its own process group, so it and everything it forks
+/// (a browser's zygotes, renderers, GPU and crash handlers) can be ended
+/// together. Killing only the main browser process leaves the rest orphaned
+/// and running: dozens of processes and gigabytes per browser.
+pub fn own_process_group(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+}
+
+/// End a process group started with `own_process_group` (SIGTERM, then
+/// SIGKILL after `grace`), plus any stragglers that still carry `marker` in
+/// their command line (a browser's unique --user-data-dir), which catches
+/// helpers that moved to another group.
+pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Duration) {
+    #[cfg(unix)]
+    {
+        let group = format!("-{pid}");
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", "--", &group])
+            .output();
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < grace {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", "--", &group])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &group])
+            .output();
+        if let Some(m) = marker
+            && let Ok(entries) = std::fs::read_dir("/proc")
+        {
+            for e in entries.flatten() {
+                let Ok(p) = e.file_name().to_string_lossy().parse::<u32>() else {
+                    continue;
+                };
+                if p == std::process::id() {
+                    continue;
+                }
+                let cmdline = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+                if String::from_utf8_lossy(&cmdline).contains(m) {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-KILL", &p.to_string()])
+                        .output();
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, marker, grace);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod process_tree_tests {
+    fn alive_with(marker: &str) -> usize {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+            .filter(|p| *p != std::process::id())
+            .filter(|p| {
+                let c = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+                let st = std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap_or_default();
+                String::from_utf8_lossy(&c).contains(marker) && !st.contains(") Z ")
+            })
+            .count()
+    }
+
+    fn live_in_group(pgid: u32) -> usize {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+            .filter(|p| *p != std::process::id())
+            .filter(|p| {
+                let st = std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap_or_default();
+                let Some(rest) = st.rfind(')').map(|i| &st[i + 1..]) else {
+                    return false;
+                };
+                let mut fields = rest.split_whitespace();
+                let state = fields.next().unwrap_or("");
+                let _ppid = fields.next();
+                let pgrp: u32 = fields.next().unwrap_or("0").parse().unwrap_or(0);
+                pgrp == pgid && state != "Z"
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_forking_child_is_ended_with_all_its_descendants() {
+        let marker = format!("wp-tree-test-{}", std::process::id());
+        // dash has no `exec -a`; bash does. Prefer a shell that can set
+        // argv[0], and skip where none can rather than fail on the shell.
+        let Some(shell) = ["bash", "sh"].into_iter().find(|s| {
+            std::process::Command::new(s)
+                .args(["-c", "exec -a wp-probe true"])
+                .status()
+                .map(|st| st.success())
+                .unwrap_or(false)
+        }) else {
+            eprintln!("skipping: no shell supports `exec -a`");
+            return;
+        };
+        let mut cmd = std::process::Command::new(shell);
+        cmd.args([
+            "-c",
+            &format!("sleep 300 & sleep 300 & exec -a {marker} sleep 300"),
+        ]);
+        super::own_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        super::kill_process_tree(child.id(), Some(&marker), std::time::Duration::from_secs(2));
+        let _ = child.wait();
+        // Killed orphans reparented to a PID 1 that does not reap stay as
+        // zombies; a zombie still answers `kill -0`, so count live members.
+        assert_eq!(
+            live_in_group(child.id()),
+            0,
+            "the background sleeps must be gone too"
+        );
+        assert_eq!(alive_with(&marker), 0);
+    }
+}
+
+/// Burp's "Update Content-Length": restamp the header to the body length
+/// (added when the message has a body but no header). Messages without a
+/// head/body separator are returned unchanged.
+pub fn update_content_length(raw: &[u8]) -> Vec<u8> {
+    let Some(head_end) = find_sub(raw, b"\r\n\r\n").map(|i| i + 4) else {
+        return raw.to_vec();
+    };
+    let body_len = raw.len() - head_end;
+    let head = String::from_utf8_lossy(&raw[..head_end]);
+    let has_cl = head
+        .lines()
+        .any(|l| l.to_ascii_lowercase().starts_with("content-length:"));
+    let chunked = head.lines().any(|l| {
+        l.to_ascii_lowercase().starts_with("transfer-encoding:")
+            && l.to_ascii_lowercase().contains("chunked")
+    });
+    if chunked || (!has_cl && body_len == 0) {
+        return raw.to_vec();
+    }
+    replace_or_add_header(raw, "Content-Length", &body_len.to_string())
+}
+
+/// Read until EOF, at most `cap` bytes: more is an error naming `what`
+/// ("<what> exceeded N bytes"), so a peer, child process or file that
+/// keeps sending cannot grow memory without bound. Bytes read before an
+/// error other than the cap come back as Ok when there are any and the
+/// error is an unexpected EOF (servers closing without TLS close_notify).
+pub fn read_capped<R: std::io::Read + ?Sized>(
+    r: &mut R,
+    cap: usize,
+    what: &str,
+) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 16384];
+    loop {
+        match r.read(&mut chunk) {
+            Ok(0) => return Ok(out),
+            Ok(n) => {
+                if out.len() + n > cap {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("{what} exceeded {cap} bytes"),
+                    ));
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !out.is_empty() => {
+                return Ok(out);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Default ceiling for local JSON, text resource and request-seed files.
+pub const MAX_TEXT_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Read a UTF-8 file with a hard allocation ceiling. The metadata check
+/// rejects oversized regular files before reading; `read_capped` still
+/// enforces the limit if the file grows or is not a regular file.
+pub fn read_text_file_capped(path: &std::path::Path, cap: usize) -> std::io::Result<String> {
+    let what = path.display().to_string();
+    let mut file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > cap as u64 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{what} exceeded {cap} bytes"),
+        ));
+    }
+    let bytes = read_capped(&mut file, cap, &what)?;
+    String::from_utf8(bytes).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{what} is not UTF-8: {e}"),
+        )
+    })
+}
+
+#[cfg(test)]
+mod bounded_file_tests {
+    #[test]
+    fn text_file_limit_rejects_before_reading_and_allows_exact_limit() {
+        let path =
+            std::env::temp_dir().join(format!("webprobe-bounded-file-{}", std::process::id()));
+        std::fs::write(&path, b"1234").unwrap();
+        assert_eq!(super::read_text_file_capped(&path, 4).unwrap(), "1234");
+        std::fs::write(&path, b"12345").unwrap();
+        assert_eq!(
+            super::read_text_file_capped(&path, 4).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Lines from a reader (LF-terminated, CR dropped), each cut at `cap`
+/// bytes: the rest of an over-long line is skipped up to its newline, so a
+/// process writing without newlines cannot grow memory. Ends at EOF or on
+/// an error.
+pub fn capped_lines<R: std::io::BufRead>(r: R, cap: usize) -> CappedLines<R> {
+    CappedLines {
+        r,
+        cap,
+        done: false,
+    }
+}
+
+pub struct CappedLines<R> {
+    r: R,
+    cap: usize,
+    done: bool,
+}
+
+impl<R: std::io::BufRead> Iterator for CappedLines<R> {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        if self.done {
+            return None;
+        }
+        let mut line: Vec<u8> = Vec::new();
+        loop {
+            let (used, end) = match self.r.fill_buf() {
+                Ok([]) => {
+                    self.done = true;
+                    return (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned());
+                }
+                Ok(buf) => {
+                    let (take, end) = match buf.iter().position(|&b| b == b'\n') {
+                        Some(i) => (i, Some(i + 1)),
+                        None => (buf.len(), None),
+                    };
+                    let room = self.cap.saturating_sub(line.len());
+                    line.extend_from_slice(&buf[..take.min(room)]);
+                    (end.unwrap_or(buf.len()), end.is_some())
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    self.done = true;
+                    return (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned());
+                }
+            };
+            self.r.consume(used);
+            if end {
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                return Some(String::from_utf8_lossy(&line).into_owned());
+            }
+        }
+    }
+}
+
+/// The worker threads now running: every thread started through
+/// [`spawn_named`] is entered here and leaves when its closure returns or
+/// panics (AR-06). The condition variable is signalled on every exit.
+/// The acceptance bar is the shipped behaviour (a project switch ends the
+/// old session's work), not one shared cancel-token type.
+struct Workers {
+    live: std::sync::Mutex<Vec<(u64, String, std::time::Instant)>>,
+    left: std::sync::Condvar,
+}
+
+static WORKERS: Workers = Workers {
+    live: std::sync::Mutex::new(Vec::new()),
+    left: std::sync::Condvar::new(),
+};
+static NEXT_WORKER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Leaves the registry when dropped, so a panicking worker leaves too.
+struct WorkerEntry(u64);
+
+impl Drop for WorkerEntry {
+    fn drop(&mut self) {
+        WORKERS
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|w| w.0 != self.0);
+        WORKERS.left.notify_all();
+    }
+}
+
+/// Enter the calling thread in the worker registry under `name` until the
+/// returned guard is dropped: for threads not started by [`spawn_named`]
+/// (scoped threads).
+pub fn enter_worker(name: &str) -> impl Drop + use<> {
+    let id = NEXT_WORKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((id, name.to_owned(), std::time::Instant::now()));
+    WorkerEntry(id)
+}
+
+/// The running workers as (name, time since it started), oldest first.
+pub fn live_workers() -> Vec<(String, std::time::Duration)> {
+    WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|(_, name, since)| (name.clone(), since.elapsed()))
+        .collect()
+}
+
+/// [`live_workers`] as one line, same-named workers counted together:
+/// "net x3, passive-audit, ui".
+pub fn live_workers_summary() -> String {
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for (name, _) in live_workers() {
+        *counts.entry(name).or_default() += 1;
+    }
+    let parts: Vec<String> = counts
+        .into_iter()
+        .map(|(name, n)| if n == 1 { name } else { format!("{name} x{n}") })
+        .collect();
+    if parts.is_empty() {
+        "none".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// Block until no running worker has a name `wanted` accepts, or `at_most`
+/// passes; true when they are all gone. This is the join of a worker whose
+/// handle was not kept: it waits on the exit signal, it does not poll.
+pub fn wait_for_workers(wanted: impl Fn(&str) -> bool, at_most: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + at_most;
+    let mut live = WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        if !live.iter().any(|w| wanted(&w.1)) {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        live = WORKERS
+            .left
+            .wait_timeout(live, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+}
+
+/// Spawn a thread with a name (visible in debuggers, panic messages and
+/// `ps -L`) and enter it in the worker registry ([`live_workers`]). Like
+/// `std::thread::spawn`, failing to create it panics.
+pub fn spawn_named<F, T>(name: &str, f: F) -> std::thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    try_spawn_named(name, f).expect("failed to spawn thread")
+}
+
+/// [`spawn_named`] for callers that handle the thread not being created
+/// (the proxy sheds the connection, a save runs on the calling thread).
+pub fn try_spawn_named<F, T>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<T>>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    // Entered before the thread starts, so a caller that spawns and then
+    // waits cannot miss it.
+    let id = NEXT_WORKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((id, name.to_owned(), std::time::Instant::now()));
+    let entry = WorkerEntry(id);
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let _entry = entry;
+            f()
+        })
+}
+
+#[cfg(test)]
+mod worker_registry_tests {
+    use super::*;
+
+    /// AR-06: a spawned worker is listed while it runs, leaves when it
+    /// returns or panics, and can be waited for without its handle.
+    #[test]
+    fn workers_are_listed_while_running_and_can_be_waited_for() {
+        let name = "ar06-registry-test";
+        let mine = |n: &str| n == name;
+        let count = || live_workers().iter().filter(|w| w.0 == name).count();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let held = spawn_named(name, move || {
+            let _ = wait.recv();
+        });
+        let panics = spawn_named(name, || panic!("contained by the test"));
+        assert!(panics.join().is_err());
+        assert_eq!(count(), 1, "the panicked worker left, the held one runs");
+        assert!(live_workers_summary().contains(name));
+        assert!(!wait_for_workers(
+            mine,
+            std::time::Duration::from_millis(30)
+        ));
+        go.send(()).unwrap();
+        assert!(wait_for_workers(mine, std::time::Duration::from_secs(5)));
+        assert_eq!(count(), 0);
+        held.join().unwrap();
+    }
+}
+
+/// Spawn a worker thread that contains panics (panic policy "contain and
+/// continue", issue #32): a panicking closure is logged as a warning and the
+/// thread ends, instead of the panic going unnoticed or poisoning shared
+/// state. The policy's loud part: every containment raises a notice.
+pub fn spawn_contained<F>(name: &'static str, f: F) -> std::thread::JoinHandle<()>
+where
+    F: FnOnce() + Send + 'static,
+{
+    spawn_named(name, move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+            crate::notice::toast(
+                crate::notice::Level::Warn,
+                format!("worker thread '{name}' panicked; the thread ended, the session continues"),
+            );
+        }
+    })
+}
+
+/// Insert or replace a header in a raw HTTP message, keeping head order and
+/// the body intact. Public: the scanner's header-manipulation probe reuses it.
+/// (Moved from net/match_replace.rs in the Stage A split, #37.)
+pub fn replace_or_add_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
+    let p = parse_http(raw);
+    let body = &raw[p.head_len.min(raw.len())..];
+    let mut out = String::with_capacity(raw.len() + name.len() + value.len() + 4);
+    out.push_str(&p.first);
+    out.push_str("\r\n");
+    let mut replaced = false;
+    for (k, v) in &p.headers {
+        if k.eq_ignore_ascii_case(name) {
+            out.push_str(name);
+            out.push_str(": ");
+            out.push_str(value);
+            replaced = true;
+        } else {
+            out.push_str(k);
+            out.push_str(": ");
+            out.push_str(v);
+        }
+        out.push_str("\r\n");
+    }
+    if !replaced {
+        out.push_str(name);
+        out.push_str(": ");
+        out.push_str(value);
+        out.push_str("\r\n");
+    }
+    out.push_str("\r\n");
+    let mut bytes = out.into_bytes();
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+/// `raw` without the header `name` (all occurrences), framing unchanged.
+/// The entity-expansion probe drops Content-Encoding / Transfer-Encoding
+/// this way before sending its raw XML body.
+pub fn remove_header(raw: &[u8], name: &str) -> Vec<u8> {
+    let p = parse_http(raw);
+    let body = &raw[p.head_len.min(raw.len())..];
+    let mut out = String::with_capacity(raw.len());
+    out.push_str(&p.first);
+    out.push_str("\r\n");
+    for (k, v) in &p.headers {
+        if k.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        out.push_str(k);
+        out.push_str(": ");
+        out.push_str(v);
+        out.push_str("\r\n");
+    }
+    out.push_str("\r\n");
+    let mut bytes = out.into_bytes();
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+/// A random id in the a-z0-9 alphabet (the id Burp's Zie.ZS hands out when
+/// no Collaborator rewrites it). Moved from core active_checks (L8, #38).
+/// An elapsed time as Repeater's result line prints it before "millis":
+/// whole milliseconds, and one decimal below a millisecond (`0.4`, never
+/// `0.0`), so a request that finished in microseconds does not read as a
+/// missing measurement (#384).
+pub fn millis_text(elapsed: std::time::Duration) -> String {
+    let ms = elapsed.as_secs_f64() * 1000.0;
+    if ms >= 1.0 {
+        elapsed.as_millis().to_string()
+    } else {
+        format!("{:.1}", ms.max(0.1))
+    }
+}
+
+pub fn rnd_id(n: usize) -> String {
+    use rand::Rng;
+    const ALNUM36: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut g = rand::thread_rng();
+    (0..n)
+        .map(|_| ALNUM36[g.gen_range(0..ALNUM36.len())] as char)
+        .collect()
+}
+
+/// Write a file only its owner can read, replacing any existing file
+/// atomically. For files that hold credentials (API keys). On Unix the mode
+/// is 0600 from creation; an existing file's looser mode is not kept. The
+/// temporary file is created exclusively; if its name is taken the write
+/// fails and nothing is touched.
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp-{}", std::process::id()));
+    let tmp = path.with_file_name(name);
+    // Exclusive create: a name someone else planted (a symlink, say) is
+    // never opened, followed or truncated.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Bodies that are not valid UTF-8, remembered when a captured request is
+/// turned into editor text (AR-09). The tools edit text; the lossy text of
+/// such a body is not the body. A send looks its body text up here and puts
+/// the captured bytes back, so an unedited binary body reaches the wire
+/// exactly, whatever was edited in the head. An edited body no longer
+/// matches and is sent as typed.
+///
+/// Two different binary bodies can have the same lossy text (`ff` and `fe`
+/// both read "\u{fffd}"), so an entry also keeps the head of the request it
+/// came from: a lookup prefers the entry whose head matches the request being
+/// sent, and falls back to the newest entry for that body text (the head may
+/// have been edited since).
+struct BinaryBody {
+    head: Vec<u8>,
+    text: String,
+    body: Vec<u8>,
+}
+
+static BINARY_BODIES: std::sync::Mutex<std::collections::VecDeque<BinaryBody>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+/// Bounds on what is remembered: enough for every tab of a large project
+/// (each persisted tab is remembered again when the project loads), without
+/// letting captured traffic grow without limit. The oldest entries go first.
+const BINARY_BODIES_MAX_ENTRIES: usize = 4096;
+const BINARY_BODIES_MAX_BYTES: usize = 64 << 20;
+
+fn body_start(raw: &[u8]) -> Option<usize> {
+    raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+}
+
+/// The body of raw request bytes when it is binary (its text view would
+/// lose bytes), else `None`. Used where the exact wire bytes are at hand,
+/// so a saved entry keeps its own body instead of a lookup by text.
+pub fn binary_body_of_raw(raw: &[u8]) -> Option<Vec<u8>> {
+    let start = body_start(raw)?;
+    let body = &raw[start..];
+    (!body.is_empty() && std::str::from_utf8(body).is_err()).then(|| body.to_vec())
+}
+
+/// Remember `raw`'s body when its text form would lose bytes.
+pub fn remember_binary_body(raw: &[u8]) {
+    let Some(start) = body_start(raw) else { return };
+    let body = &raw[start..];
+    // Text that itself holds U+FFFD is remembered too: without an entry of
+    // its own, a lookup would hand it the bytes of a binary body that reads
+    // the same.
+    if body.is_empty() || std::str::from_utf8(body).is_ok_and(|t| !t.contains('\u{fffd}')) {
+        return;
+    }
+    let text = String::from_utf8_lossy(body).into_owned();
+    let head = raw[..start].to_vec();
+    let mut known = BINARY_BODIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The same head and text: this capture replaces the earlier one.
+    known.retain(|k| !(k.text == text && k.head == head));
+    known.push_back(BinaryBody {
+        head,
+        text,
+        body: body.to_vec(),
+    });
+    let mut bytes: usize = known.iter().map(|k| k.body.len() + k.head.len()).sum();
+    while known.len() > BINARY_BODIES_MAX_ENTRIES
+        || (bytes > BINARY_BODIES_MAX_BYTES && known.len() > 1)
+    {
+        if let Some(old) = known.pop_front() {
+            bytes -= old.body.len() + old.head.len();
+        }
+    }
+}
+
+/// The remembered entry for `request` (editor text as bytes), when its body
+/// is the lossy view of a binary body that was captured: the newest entry
+/// whose head is the request's own head, else the newest for that body text.
+fn lookup_binary_body(request: &[u8]) -> Option<(usize, Vec<u8>)> {
+    let start = body_start(request)?;
+    let text = std::str::from_utf8(&request[start..]).ok()?;
+    if !text.contains('\u{fffd}') {
+        return None;
+    }
+    let known = BINARY_BODIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let same_text = || known.iter().rev().filter(|k| k.text == text);
+    same_text()
+        .find(|k| k.head == request[..start])
+        .or_else(|| same_text().next())
+        .map(|k| (start, k.body.clone()))
+}
+
+/// The remembered bytes of `request`'s body, when its text is the lossy view
+/// of a binary body that was captured. Used to store those bytes with a
+/// saved tab, so they survive a restart.
+pub fn binary_body_of(request: &[u8]) -> Option<Vec<u8>> {
+    lookup_binary_body(request).map(|(_, body)| body)
+}
+
+/// `request` (editor text as bytes) with a remembered binary body put back.
+pub fn restore_binary_body(request: &[u8]) -> Vec<u8> {
+    match lookup_binary_body(request) {
+        Some((start, body)) => [&request[..start], body.as_slice()].concat(),
+        None => request.to_vec(),
+    }
+}
+
+/// burp.Zc1o, the URL-parameter encoder (URL / body parameters, cookies and
+/// parameter names): space " # % & + , / : ; < = > ? \ ^ ` { | } and every
+/// byte outside printable ASCII are percent-encoded. Its "leave as is" set
+/// (Zc1o.Zr) is configuration Burp fills at runtime; WebProbe assumes it
+/// empty. Used for the new point kinds and for nested content; the existing
+/// kinds keep [`encode_query_payload`].
+pub fn encode_url_param(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        let special = matches!(
+            b,
+            b' ' | b'"'
+                | b'#'
+                | b'%'
+                | b'&'
+                | b'+'
+                | b','
+                | b'/'
+                | b':'
+                | b';'
+                | b'<'
+                | b'='
+                | b'>'
+                | b'?'
+                | b'\\'
+                | b'^'
+                | b'`'
+                | b'{'
+                | b'|'
+                | b'}'
+        );
+        if special || !(0x21..0x7f).contains(&b) {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}

@@ -1,0 +1,790 @@
+//! The Sequencer tab: live capture, token extraction and the analysis views.
+
+use eframe::egui::{self, RichText, Ui};
+
+use crate::App;
+use crate::analysis;
+use crate::net;
+use crate::theme::{self};
+use crate::tools::hint;
+
+const SEQUENCER_MAX_LENGTH_DEVIATION: usize = 5; // ProjectDefaults.json sequencer.live_capture
+
+// ================= Sequencer =================
+
+fn extract_token(response: &[u8], mode: usize, selector: &str) -> Option<Vec<u8>> {
+    let parts = crate::util::parse_http(response);
+    match mode {
+        0 => crate::util::get_header(&parts.headers, selector).map(|v| v.into_bytes()),
+        1 => parts
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
+            .find_map(|(_, cookie)| {
+                let first = cookie.split(';').next().unwrap_or("");
+                let (name, value) = first.split_once('=')?;
+                name.trim()
+                    .eq_ignore_ascii_case(selector)
+                    .then(|| value.trim().as_bytes().to_vec())
+            }),
+        _ => {
+            let body = String::from_utf8_lossy(&response[parts.head_len.min(response.len())..])
+                .into_owned();
+            // The first capture group is the token (whole match when the
+            // expression has no group).
+            let re = regex::Regex::new(selector).ok()?;
+            let caps = re.captures(&body)?;
+            caps.get(1)
+                .or_else(|| caps.get(0))
+                .map(|m| m.as_str().as_bytes().to_vec())
+        }
+    }
+}
+
+fn add_sequencer_sample(app: &mut App, sample: Vec<u8>) {
+    if app.sequencer.ignore_abnormal
+        && let Some(first) = app.sequencer.samples.first()
+    {
+        let deviation = sample.len().abs_diff(first.len());
+        if deviation > SEQUENCER_MAX_LENGTH_DEVIATION {
+            app.sequencer.status = format!(
+                "ignored token with length deviation {deviation} (> {SEQUENCER_MAX_LENGTH_DEVIATION})"
+            );
+            return;
+        }
+    }
+    app.sequencer.samples.push(sample);
+}
+
+/// Cookie names set by a response (Sequencer's "Cookie:" token locations).
+fn set_cookie_names(resp: &[u8]) -> Vec<String> {
+    let parts = crate::util::parse_http(resp);
+    let mut v: Vec<String> = parts
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+        .filter_map(|(_, val)| val.split('=').next().map(|n| n.trim().to_string()))
+        .filter(|n| !n.is_empty())
+        .collect();
+    v.dedup();
+    v
+}
+
+/// Hidden/form input names in an HTML response (Sequencer's "Form field:").
+fn form_field_names(resp: &[u8]) -> Vec<String> {
+    let parts = crate::util::parse_http(resp);
+    let body = String::from_utf8_lossy(&resp[parts.head_len.min(resp.len())..]).to_string();
+    let re = regex::Regex::new(r#"(?i)<input[^>]*\bname=["']?([^"' >]+)"#).unwrap();
+    let mut v: Vec<String> = re.captures_iter(&body).map(|c| c[1].to_string()).collect();
+    v.dedup();
+    v
+}
+
+pub fn sequencer(app: &mut App, ui: &mut Ui) {
+    // Burp's Sequencer (live 52685): Live capture | Manual load | Sequencer
+    // settings. Live capture lists requests sent here, then the token
+    // location (Cookie / Form field / Custom location) and Start live capture.
+    // Drain samples gathered by a running live capture.
+    if let Some(buf) = &app.sequencer.live_buf {
+        let got: Vec<Vec<u8>> = std::mem::take(&mut *buf.lock());
+        let before = app.sequencer.samples.len();
+        for t in got {
+            add_sequencer_sample(app, t);
+        }
+        // Burp's "Auto analyze": refresh the results every 100 tokens while
+        // the capture runs (from the 100 the bit-level tests need).
+        let after = app.sequencer.samples.len();
+        if app.sequencer.auto_analyze
+            && after >= crate::seq_bits::MIN_SAMPLES
+            && after / 100 != before / 100
+        {
+            app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
+            app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
+            let tokens: Vec<String> = app
+                .sequencer
+                .samples
+                .iter()
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .collect();
+            app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
+            app.sequencer.status = format!("analyzed {after} sample(s)");
+        }
+    }
+    // Drain the capture thread's outcome (auto-stop reason / final
+    // count) so the status line never keeps claiming "running" after
+    // the thread has exited (#577).
+    if let Some(outcome) = &app.sequencer.live_outcome
+        && let Some(msg) = outcome.lock().take()
+    {
+        app.sequencer.status = msg;
+    }
+    let live_running = app
+        .sequencer
+        .live_stop
+        .as_ref()
+        .map(|f| !f.load(std::sync::atomic::Ordering::SeqCst))
+        .unwrap_or(false);
+    if let Some(v) = crate::ui::sub_tabs_pub(
+        ui,
+        &["Live capture", "Manual load", "\u{E270} Sequencer settings"],
+        app.sequencer.sub,
+    ) {
+        app.sequencer.sub = v;
+    }
+    ui.add_space(8.0);
+    let section = |ui: &mut Ui, title: &str, sub: &str| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(crate::theme::icon::QUESTION)
+                    .size(16.0)
+                    .color(theme::ink_dim()),
+            );
+            ui.label(RichText::new(title).strong().size(14.0).color(theme::ink()));
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(28.0);
+            ui.label(RichText::new(sub).size(12.5).color(theme::ink_dim()));
+        });
+        ui.add_space(6.0);
+    };
+    match app.sequencer.sub {
+        0 => {
+            section(
+                ui,
+                "Select live capture request",
+                "Send requests here from other tools to configure a live capture. Select the request to use, configure the other options below, then click \"Start live capture\".",
+            );
+            ui.horizontal_top(|ui| {
+                ui.add_space(28.0);
+                ui.vertical(|ui| {
+                    ui.set_width(96.0);
+                    if ui
+                        .add_sized(
+                            [92.0, 22.0],
+                            egui::Button::new(RichText::new("Remove").strong()),
+                        )
+                        .clicked()
+                        && let Some(i) = app.sequencer.req_sel.take()
+                        && i < app.sequencer.requests.len()
+                    {
+                        app.sequencer.requests.remove(i);
+                    }
+                    if ui
+                        .add_sized(
+                            [92.0, 22.0],
+                            egui::Button::new(RichText::new("Clear").strong()),
+                        )
+                        .clicked()
+                    {
+                        app.sequencer.requests.clear();
+                        app.sequencer.req_sel = None;
+                    }
+                });
+                let cols = [
+                    crate::table::Column::new("#", 70.0),
+                    crate::table::Column::new("Host", 150.0),
+                    crate::table::Column::new("Request", 260.0),
+                ];
+                let mut rows: Vec<(usize, net::HistEntry)> =
+                    app.sequencer.requests.iter().cloned().enumerate().collect();
+                let mut st = app.sequencer.table.clone();
+                crate::table::sort_rows(&mut rows, &st, |(i, e), col| match col {
+                    0 => format!("{i:020}"),
+                    1 => e.host.clone(),
+                    _ => format!("{} {}", e.method, e.path),
+                });
+                let mut pick = None;
+                let sel = app.sequencer.req_sel;
+                ui.allocate_ui(egui::vec2(500.0, 150.0), |ui| {
+                    crate::table::table_body(
+                        ui,
+                        "seq_reqs",
+                        &cols,
+                        &rows,
+                        &mut st,
+                        19.0,
+                        120.0,
+                        &mut |(i, e), ui| {
+                            let rr = egui::Rect::from_min_size(
+                                ui.cursor().min,
+                                egui::vec2(ui.available_width(), 19.0),
+                            );
+                            if sel == Some(*i) {
+                                ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                            }
+                            let row = ui
+                                .horizontal(|ui| {
+                                    crate::table::cells(
+                                        ui,
+                                        &cols,
+                                        &crate::table::TableState::default(),
+                                        19.0,
+                                        &[
+                                            (0, (i + 1).to_string(), None),
+                                            (1, crate::ui::history_host(e), None),
+                                            (2, format!("{} {}", e.method, e.path), None),
+                                        ],
+                                    );
+                                })
+                                .response
+                                .interact(egui::Sense::click());
+                            if row.clicked() {
+                                pick = Some(*i);
+                            }
+                        },
+                    );
+                });
+                app.sequencer.table = st;
+                if pick.is_some() {
+                    app.sequencer.req_sel = pick;
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(28.0);
+                let chosen = app
+                    .sequencer
+                    .req_sel
+                    .and_then(|i| app.sequencer.requests.get(i).cloned());
+                if live_running {
+                    if ui
+                        .add(egui::Button::new(
+                            RichText::new(format!(
+                                "Stop live capture ({} tokens)",
+                                app.sequencer.samples.len()
+                            ))
+                            .strong(),
+                        ))
+                        .clicked()
+                        && let Some(f) = &app.sequencer.live_stop
+                    {
+                        f.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                } else if ui
+                    .add_enabled(
+                        chosen.is_some(),
+                        egui::Button::new(RichText::new("Start live capture").strong()),
+                    )
+                    .clicked()
+                    && let Some(e) = chosen
+                {
+                    start_live_capture(app, e);
+                }
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Stop after")
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut app.sequencer.capture_limit)
+                        .range(100..=20_000)
+                        .speed(50.0),
+                );
+                ui.label(RichText::new("tokens").size(12.5).color(theme::ink_dim()));
+                ui.checkbox(&mut app.sequencer.auto_analyze, "Auto analyze");
+                if !app.sequencer.samples.is_empty() {
+                    ui.add_space(10.0);
+                    if ui
+                        .button(format!(
+                            "Analyze now ({} tokens)",
+                            app.sequencer.samples.len()
+                        ))
+                        .clicked()
+                    {
+                        app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
+                        app.sequencer.stats =
+                            Some(analysis::analyze_tokens(&app.sequencer.samples));
+                        let tokens: Vec<String> = app
+                            .sequencer
+                            .samples
+                            .iter()
+                            .map(|s| String::from_utf8_lossy(s).into_owned())
+                            .collect();
+                        app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
+                        app.sequencer.status =
+                            format!("analyzed {} sample(s)", app.sequencer.samples.len());
+                    }
+                    if ui.button("Clear tokens").clicked() {
+                        app.sequencer.samples.clear();
+                        app.sequencer.stats = None;
+                        app.sequencer.report = None;
+                        app.sequencer.bits = None;
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            let r = ui.cursor();
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                r.top(),
+                egui::Stroke::new(1.0, theme::line()),
+            );
+            ui.add_space(10.0);
+            section(
+                ui,
+                "Token location within response",
+                "Select the location in the response where the token appears.",
+            );
+            let resp = app
+                .sequencer
+                .req_sel
+                .and_then(|i| app.sequencer.requests.get(i))
+                .and_then(|e| e.resp_raw.clone())
+                .unwrap_or_default();
+            let cookies = set_cookie_names(&resp);
+            let fields = form_field_names(&resp);
+            // Like Burp, pick a token the selected response actually carries
+            // instead of keeping a name it does not set.
+            if !cookies.is_empty() && !cookies.contains(&app.sequencer.selector) {
+                app.sequencer.selector = cookies[0].clone();
+            }
+            if !fields.is_empty() && !fields.contains(&app.sequencer.field) {
+                app.sequencer.field = fields[0].clone();
+            }
+            egui::Grid::new("seq_loc")
+                .num_columns(3)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(28.0);
+                        if ui.radio(app.sequencer.loc == 0, "Cookie:").clicked() {
+                            app.sequencer.loc = 0;
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("seq_cookie")
+                        .width(340.0)
+                        .selected_text(if app.sequencer.loc == 0 {
+                            app.sequencer.selector.clone()
+                        } else {
+                            String::new()
+                        })
+                        .show_ui(ui, |ui| {
+                            for n in &cookies {
+                                if ui
+                                    .selectable_label(*n == app.sequencer.selector, n)
+                                    .clicked()
+                                {
+                                    app.sequencer.loc = 0;
+                                    app.sequencer.selector = n.clone();
+                                }
+                            }
+                        });
+                    ui.label("");
+                    ui.end_row();
+                    ui.horizontal(|ui| {
+                        ui.add_space(28.0);
+                        if ui.radio(app.sequencer.loc == 1, "Form field:").clicked() {
+                            app.sequencer.loc = 1;
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("seq_field")
+                        .width(340.0)
+                        .selected_text(if app.sequencer.loc == 1 {
+                            app.sequencer.field.clone()
+                        } else {
+                            String::new()
+                        })
+                        .show_ui(ui, |ui| {
+                            for n in &fields {
+                                if ui.selectable_label(*n == app.sequencer.field, n).clicked() {
+                                    app.sequencer.loc = 1;
+                                    app.sequencer.field = n.clone();
+                                }
+                            }
+                        });
+                    ui.label("");
+                    ui.end_row();
+                    ui.horizontal(|ui| {
+                        ui.add_space(28.0);
+                        if ui
+                            .radio(app.sequencer.loc == 2, "Custom location:")
+                            .clicked()
+                        {
+                            app.sequencer.loc = 2;
+                        }
+                    });
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut app.sequencer.custom)
+                                .hint_text("regex with one capture group")
+                                .desired_width(340.0),
+                        )
+                        .changed()
+                    {
+                        app.sequencer.loc = 2;
+                    }
+                    if ui
+                        .button(RichText::new("Configure").strong())
+                        .on_hover_text(
+                            "The first capture group of this regular expression is the token",
+                        )
+                        .clicked()
+                    {
+                        app.sequencer.loc = 2;
+                    }
+                    ui.end_row();
+                });
+            if live_running {
+                // Burp's capture results show requests/tokens/errors
+                // live; keep repainting while the capture runs so the
+                // counts stay fresh without further input (#577).
+                ui.ctx().request_repaint();
+                let (reqs, errs) = app
+                    .sequencer
+                    .live_counts
+                    .as_ref()
+                    .map(|c| {
+                        (
+                            c.0.load(std::sync::atomic::Ordering::SeqCst),
+                            c.1.load(std::sync::atomic::Ordering::SeqCst),
+                        )
+                    })
+                    .unwrap_or_default();
+                ui.add_space(6.0);
+                hint(
+                    ui,
+                    &format!(
+                        "live capture running: {reqs} requests, {} tokens, {errs} errors",
+                        app.sequencer.samples.len()
+                    ),
+                );
+            } else if !app.sequencer.status.is_empty() {
+                ui.add_space(6.0);
+                hint(ui, &app.sequencer.status);
+            }
+        }
+        1 => {
+            section(
+                ui,
+                "Manual load",
+                "Paste or load a list of tokens (one per line), then click \"Analyze now\".",
+            );
+            ui.horizontal_top(|ui| {
+                ui.add_space(28.0);
+                ui.vertical(|ui| {
+                    if ui
+                        .add_sized(
+                            [92.0, 22.0],
+                            egui::Button::new(RichText::new("Load ...").strong()),
+                        )
+                        .clicked()
+                    {
+                        match std::fs::read_to_string(app.sequencer.load_path.trim()) {
+                            Ok(t) => app.sequencer.manual.push_str(&t),
+                            Err(_) => crate::feedback::toast(
+                                crate::feedback::Level::Error,
+                                "Could not read the token file",
+                            ),
+                        }
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.sequencer.load_path)
+                            .hint_text("file")
+                            .desired_width(92.0),
+                    );
+                    if ui
+                        .add_sized(
+                            [92.0, 22.0],
+                            egui::Button::new(RichText::new("Clear").strong()),
+                        )
+                        .clicked()
+                    {
+                        app.sequencer.manual.clear();
+                    }
+                });
+                // A loaded token file can run to thousands of lines: the box
+                // scrolls inside a fixed height, so the Analyze button and the
+                // results below it stay on screen.
+                egui::ScrollArea::vertical()
+                    .id_salt("seq_manual_tokens")
+                    .max_height(170.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut app.sequencer.manual)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_rows(10)
+                                .desired_width(500.0),
+                        );
+                    });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(28.0);
+                if ui
+                    .add_enabled(
+                        !app.sequencer.manual.trim().is_empty(),
+                        egui::Button::new(RichText::new("Analyze now").strong()),
+                    )
+                    .clicked()
+                {
+                    app.sequencer.samples.clear();
+                    for line in app
+                        .sequencer
+                        .manual
+                        .clone()
+                        .lines()
+                        .filter(|l| !l.trim().is_empty())
+                    {
+                        add_sequencer_sample(app, line.trim().as_bytes().to_vec());
+                    }
+                    app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
+                    app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
+                    let tokens: Vec<String> = app
+                        .sequencer
+                        .samples
+                        .iter()
+                        .map(|s| String::from_utf8_lossy(s).into_owned())
+                        .collect();
+                    app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "{} tokens",
+                        app.sequencer
+                            .manual
+                            .lines()
+                            .filter(|l| !l.trim().is_empty())
+                            .count()
+                    ))
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+                );
+            });
+        }
+        _ => {
+            section(ui, "Token handling", "Settings applied to captured tokens.");
+            ui.horizontal(|ui| {
+                ui.add_space(28.0);
+                ui.checkbox(
+                    &mut app.sequencer.ignore_abnormal,
+                    "Ignore tokens whose length deviates by more than 5 characters",
+                );
+            });
+        }
+    }
+    if let Some(stats) = &app.sequencer.stats {
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new("Summary")
+                .strong()
+                .size(14.0)
+                .color(theme::ink()),
+        );
+        egui::Grid::new("seq_stats")
+            .striped(true)
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (k, v) in [
+                    ("Samples", stats.sample_count.to_string()),
+                    ("Token length", stats.token_length.to_string()),
+                    (
+                        "Pooled byte entropy (bits/byte)",
+                        format!("{:.4}", stats.bits_per_character),
+                    ),
+                ] {
+                    ui.label(RichText::new(k).size(12.5).color(theme::ink()));
+                    ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
+                    ui.end_row();
+                }
+            });
+    }
+    if app.sequencer.stats.is_some() {
+        hint(
+            ui,
+            "Pooled character statistics describe the alphabet, not token unpredictability. See the bit-level result below.",
+        );
+    }
+    if let Some(report) = &app.sequencer.report {
+        ui.add_space(8.0);
+        crate::analysis_ui::show_sequencer_report(ui, report);
+    }
+    // Each Analyze action computes bit-level results from its exact samples;
+    // two unrelated manual batches may have the same sample count.
+    match &app.sequencer.stats {
+        Some(_) => match &app.sequencer.bits {
+            Some(bits) => crate::analysis_ui::show_bit_report(
+                ui,
+                bits,
+                &app.sequencer.samples,
+                &mut app.sequencer.export_path,
+            ),
+            None => {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Bit-level analysis needs at least {} tokens of non-zero length.",
+                        crate::seq_bits::MIN_SAMPLES
+                    ))
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+                );
+            }
+        },
+        None => app.sequencer.bits = None,
+    }
+}
+
+/// Burp's live capture: re-issue the request in the background and collect
+/// the token from each response until stopped (or 20,000 tokens).
+fn start_live_capture(app: &mut App, e: net::HistEntry) {
+    let (mode, selector) = match app.sequencer.loc {
+        0 => (1, app.sequencer.selector.clone()),
+        1 => (
+            2,
+            format!(
+                r#"(?i)name=["']?{}["']?[^>]*value=["']?([^"' >]*)"#,
+                regex::escape(&app.sequencer.field)
+            ),
+        ),
+        _ => (2, app.sequencer.custom.clone()),
+    };
+    if selector.trim().is_empty() {
+        app.sequencer.status =
+            "choose where the token is (cookie, form field or custom location)".into();
+        return;
+    }
+    let parts = crate::util::parse_http(&e.req_raw);
+    let host = crate::util::get_header(&parts.headers, "Host").unwrap_or_default();
+    if host.is_empty() {
+        app.sequencer.status = "request has no Host header".into();
+        return;
+    }
+    let (h, p) = net::split_h_p(&host, e.port);
+    let req = crate::util::origin_form(&e.req_raw);
+    let https = e.https;
+    let buf = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let counts = std::sync::Arc::new((
+        std::sync::atomic::AtomicUsize::new(0),
+        std::sync::atomic::AtomicUsize::new(0),
+    ));
+    let outcome = std::sync::Arc::new(crate::sync::Mutex::new(None));
+    app.sequencer.live_buf = Some(buf.clone());
+    app.sequencer.live_stop = Some(stop.clone());
+    app.sequencer.live_counts = Some(counts.clone());
+    app.sequencer.live_outcome = Some(outcome.clone());
+    app.sequencer.samples.clear();
+    app.sequencer.status = "live capture running".into();
+    let shared = app.shared.clone();
+    // Burp captures at most 20,000 tokens; fewer when the user asks.
+    let limit = app.sequencer.capture_limit.clamp(100, 20_000);
+    webprobe_core::util::spawn_contained("tools", move || {
+        let _tool = net::tool_scope("Sequencer");
+        let mut n = 0;
+        let mut misses = 0;
+        let outcome_msg = loop {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break format!("live capture stopped ({n} tokens)");
+            }
+            if n >= limit {
+                break format!("live capture stopped: token limit reached ({n} tokens)");
+            }
+            let up = if https {
+                net::send_tls_raw(&shared, &h, p, &req)
+            } else {
+                net::send_raw(&shared, &h, p, &req)
+            };
+            if let Some(err) = &up.error {
+                counts.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                break format!("live capture stopped: request failed ({err})");
+            }
+            // Requests count successful sends; a failed send is an error,
+            // not another request (#593).
+            counts.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(t) = up.resp.and_then(|r| extract_token(&r, mode, &selector)) {
+                buf.lock().push(t);
+                n += 1;
+                misses = 0;
+            } else {
+                // A token location that never matches must not hammer the
+                // target: give up after 20 consecutive misses.
+                misses += 1;
+                if misses >= 20 {
+                    shared.log("Sequencer live capture stopped: token not found in the responses");
+                    break "live capture stopped: token not found in the responses".to_string();
+                }
+            }
+        };
+        *outcome.lock() = Some(outcome_msg);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+#[cfg(test)]
+mod seq_tests {
+    use super::*;
+
+    /// #593: "requests" counts successful sends only; a send that fails at
+    /// the transport level is an error, not another request.
+    #[test]
+    fn live_capture_counts_requests_on_success_only() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        // Three good token responses, then the listener goes away so the
+        // fourth send is refused: 4 sends, 3 successes, 1 error.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let body = "token=abc123";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            for _ in 0..3 {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                            .ok();
+                        let mut buf = [0u8; 8192];
+                        let _ = s.read(&mut buf);
+                        let _ = s.write_all(resp.as_bytes());
+                        let _ = s.shutdown(std::net::Shutdown::Write);
+                    }
+                    Err(_) => break,
+                }
+            }
+            // The listener drops here: the next connect is refused.
+        });
+
+        let mut app = App::new(net::Shared::in_memory());
+        app.sequencer.loc = 2;
+        app.sequencer.custom = "token=([a-z0-9]+)".into();
+        let entry = net::HistEntry {
+            host: "127.0.0.1".into(),
+            port,
+            https: false,
+            req_raw: format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        start_live_capture(&mut app, entry);
+        let counts = app.sequencer.live_counts.clone().unwrap();
+        let outcome = app.sequencer.live_outcome.clone().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while outcome.lock().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(outcome.lock().is_some(), "capture thread did not finish");
+        assert_eq!(counts.1.load(Ordering::SeqCst), 1, "errors");
+        assert_eq!(
+            counts.0.load(Ordering::SeqCst),
+            3,
+            "requests must count successful sends, not attempts"
+        );
+    }
+
+    #[test]
+    fn regex_token_uses_the_first_capture_group() {
+        let r = b"HTTP/1.1 200 OK\r\n\r\n{\"answer\":\"16\"}";
+        assert_eq!(
+            super::extract_token(r, 2, r#""answer":"([0-9]+)""#),
+            Some(b"16".to_vec())
+        );
+        assert_eq!(
+            super::extract_token(r, 2, r#"[0-9]+"#),
+            Some(b"16".to_vec())
+        );
+    }
+}

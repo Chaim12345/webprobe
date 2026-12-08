@@ -1,0 +1,108 @@
+// Split from scan.rs (L5, issue #35): scan is now a module directory.
+
+use crate::net::{self, HistEntry, Shared};
+pub use insertion::{InsertionPoint, IpKind, audit_points, inject, inject_payload};
+pub mod audit_ranges;
+pub use insertion::{NameSite, SYNTH_REFERER, insertion_points};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use webprobe_support::util;
+
+/// Burp active-check families ported for D-02 (PHP echo-based code
+/// injection, stored XSS, client-side template injection, the out-of-band
+/// half of XML injection): pure functions over send closures.
+#[path = "../active_checks.rs"]
+pub mod active_checks;
+/// The active-scan check interface (`PointCheck`, `RequestCheck`), the check
+/// registries and the scan context `start_active_scan` drives them with.
+#[path = "../scan_checks/mod.rs"]
+pub mod checks;
+#[path = "../csp.rs"]
+pub mod csp;
+/// Insertion points: Burp's point types, builder, vetoes, payload placement
+/// and point wording (burp.Zbg8, Zuq, Zwez, Zfw9, Zsg0).
+#[path = "../insertion.rs"]
+pub mod insertion;
+/// Content security policy issues (burp.Zxr9 / Zupz / Zifp).
+#[path = "../passive_pack.rs"]
+pub mod pack;
+/// Passive checks, one registered unit each (R-04), and the metadata
+/// catalogue derived from that registry.
+#[path = "../passive_checks.rs"]
+pub mod passive_checks;
+pub use passive_checks::check_library;
+#[path = "../retirejs.rs"]
+pub mod retirejs;
+
+mod passive_library;
+pub use passive_library::*;
+
+/// The one metadata record every check registry exposes (AR-10 / F14).
+mod registry;
+pub use registry::*;
+
+mod issue_types;
+pub use issue_types::mk_point;
+pub use issue_types::*;
+
+mod passive_merge;
+pub use passive_merge::*;
+
+mod passive_helpers;
+pub use passive_helpers::*;
+
+mod passive_entry;
+pub use passive_entry::*;
+
+pub mod bcheck_checks;
+mod engine;
+mod hooks;
+mod state;
+pub use engine::*;
+pub use hooks::*;
+pub use state::*;
+
+mod checks_header_redirect;
+pub use checks_header_redirect::*;
+
+mod checks_traversal;
+pub use checks_traversal::*;
+
+mod checks_xxe;
+pub use checks_xxe::*;
+
+mod checks_csrf;
+pub use checks_csrf::*;
+
+mod checks_link_file;
+pub use checks_link_file::*;
+
+mod checks_ssi_ssti;
+pub use checks_ssi_ssti::*;
+
+mod checks_sql;
+pub use checks_sql::*;
+
+mod checks_transform;
+pub use checks_transform::*;
+
+mod checks_ldap_xml;
+pub use checks_ldap_xml::*;
+
+mod detect_misc;
+pub use detect_misc::*;
+pub use webprobe_support::tasks::SmtpOob;
+
+mod request_builders;
+pub use request_builders::reflected_xss_severity;
+pub use request_builders::*;
+
+#[cfg(test)]
+mod passive_helpers_tests;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod manual_issue_tests;
+#[cfg(test)]
+mod passive_library_tests;

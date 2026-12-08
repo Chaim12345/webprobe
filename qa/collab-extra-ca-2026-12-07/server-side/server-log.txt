@@ -1,0 +1,11 @@
+READY listening 127.0.0.1:18443
+CONN-ERROR ConnectionResetError: [Errno 104] Connection reset by peer
+HTTP-OK POST /register HTTP/1.1
+HTTP-OK GET /poll?id=<session-id>&secret=<session-secret> HTTP/1.1
+HTTP-OK GET /poll?id=<session-id>&secret=<session-secret> HTTP/1.1
+HTTP-OK GET /poll?id=<session-id>&secret=<session-secret> HTTP/1.1
+HTTP-OK GET /poll?id=<session-id>&secret=<session-secret> HTTP/1.1
+HTTP-OK GET /poll?id=<session-id>&secret=<session-secret> HTTP/1.1
+HTTP-OK GET /poll?id=<session-id>&secret=<session-secret> HTTP/1.1
+HTTP-OK POST /deregister HTTP/1.1
+TLS-ERROR [SSL: TLSV1_ALERT_UNKNOWN_CA] tlsv1 alert unknown ca (_ssl.c:1033)

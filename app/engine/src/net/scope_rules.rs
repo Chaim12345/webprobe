@@ -1,0 +1,1100 @@
+// Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
+// to pub where siblings across the split need access.
+
+/// Target scope entry. Include=false excludes a matching location.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScopeRule {
+    pub enabled: bool,
+    pub include: bool,
+    pub pattern: String,
+    pub is_regex: bool,
+}
+
+impl ScopeRule {
+    pub fn include(pattern: impl Into<String>, is_regex: bool) -> Self {
+        Self {
+            enabled: true,
+            include: true,
+            pattern: pattern.into(),
+            is_regex,
+        }
+    }
+}
+
+/// The protocol an advanced scope rule applies to (Burp's `burp.Zik7.ZcT`
+/// index: 0 any, 1 HTTP, 2 HTTPS; build 51467).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScopeProtocol {
+    #[default]
+    Any,
+    Http,
+    Https,
+    /// A name that is none of the three (a hand-edited file). Not offered in
+    /// the rule table. An include rule with it matches nothing; an exclude
+    /// rule with it matches every protocol, so neither widens the scope.
+    Unknown,
+}
+
+impl ScopeProtocol {
+    pub const ALL: [ScopeProtocol; 3] = [Self::Any, Self::Http, Self::Https];
+
+    /// The name shown in the rule table.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Any",
+            Self::Http => "HTTP",
+            Self::Https => "HTTPS",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    /// The lower-case name stored in a project and in Burp's options JSON.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Http => "http",
+            Self::Https => "https",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// None for a name that is none of the three: reading it as `Any`
+    /// would widen a rule from a hand-edited file.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.to_ascii_lowercase().as_str() {
+            "any" => Some(Self::Any),
+            "http" => Some(Self::Http),
+            "https" => Some(Self::Https),
+            _ => None,
+        }
+    }
+}
+
+/// One rule of "Use advanced scope control" (Target > Scope): a protocol and
+/// three expressions, all of which must match. An empty expression matches
+/// anything.
+///
+/// Matching follows Burp build 51467 (`burp.Zx84.ZE`, `burp.Zw_3.Zq`):
+/// - host: an IPv4 range when the text parses as one (`burp.Zchq`), else a
+///   case-insensitive regex searched in the host;
+/// - port: a case-insensitive regex searched in the decimal port;
+/// - file: a case-insensitive regex searched in the path with its query
+///   string. No IP range: only the host field is labelled "Host or IP range"
+///   in Burp's UI (UI label basis, not confirmed against Burp; #737 H5).
+///
+/// Two deliberate differences. Burp resolves a host name to test it against
+/// an IP range; here only a literal IPv4 host matches one, so looking at the
+/// scope never waits on DNS. And an expression that is not a valid regex
+/// matches nothing here (Burp falls back to matching everything), as for the
+/// simple rules: a typo must not widen the scope. For an exclude rule of the
+/// advanced list that means the invalid expression matches everything, so the
+/// rule excludes on its other fields (#737 H2). The simple list keeps the
+/// #246 ruling: an invalid exclude excludes nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdvancedScopeRule {
+    pub enabled: bool,
+    pub include: bool,
+    pub protocol: ScopeProtocol,
+    pub host: String,
+    pub port: String,
+    pub file: String,
+}
+
+impl AdvancedScopeRule {
+    /// The rule Burp makes from a URL (`burp.Zwq.Zt`): that protocol, exactly
+    /// that host and port, and every file under that path.
+    pub fn from_url(url: &str, include: bool) -> Option<Self> {
+        let parts = UrlParts::parse(url)?;
+        let path = parts.file.split('?').next().unwrap_or_default();
+        Some(Self {
+            enabled: true,
+            include,
+            protocol: if parts.secure {
+                ScopeProtocol::Https
+            } else {
+                ScopeProtocol::Http
+            },
+            host: format!("^{}$", regex::escape(&parts.host)),
+            port: format!("^{}$", parts.port),
+            file: format!("^{}.*", regex::escape(path)),
+        })
+    }
+}
+
+/// What an advanced rule looks at in a URL.
+#[derive(Debug, PartialEq, Eq)]
+struct UrlParts {
+    secure: bool,
+    host: String,
+    port: u16,
+    /// Path and query string; "/" when the URL has none.
+    file: String,
+}
+
+impl UrlParts {
+    fn parse(url: &str) -> Option<Self> {
+        let (scheme, rest) = url.trim().split_once("://")?;
+        let secure = match scheme.to_ascii_lowercase().as_str() {
+            "http" | "ws" => false,
+            "https" | "wss" => true,
+            _ => return None,
+        };
+        let rest = rest.split('#').next().unwrap_or_default();
+        let cut = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (authority, file) = rest.split_at(cut);
+        let authority = authority.rsplit('@').next().unwrap_or_default();
+        let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+            let (host, after) = v6.split_once(']')?;
+            (host, after.strip_prefix(':'))
+        } else {
+            match authority.rsplit_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            }
+        };
+        if host.is_empty() {
+            return None;
+        }
+        let port = match port {
+            Some(p) if !p.is_empty() => p.parse().ok()?,
+            _ if secure => 443,
+            _ => 80,
+        };
+        let file = match file {
+            "" => "/".to_string(),
+            f if f.starts_with('?') => format!("/{f}"),
+            f => f.to_string(),
+        };
+        Some(Self {
+            secure,
+            host: host.to_string(),
+            port,
+            file,
+        })
+    }
+}
+
+/// `host` without a trailing `:port` (a recorded host may carry one).
+fn host_without_port(host: &str, port: u16) -> &str {
+    host.strip_suffix(&format!(":{port}")).unwrap_or(host)
+}
+
+/// [`host_without_port`] without the brackets a recorded IPv6 host may carry
+/// (`[::1]`): rules and parsed URLs hold the bare address.
+fn bare_host(host: &str, port: u16) -> &str {
+    let host = host_without_port(host, port);
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// An IPv4 range in Burp's syntax (`burp.Zchq.Zv`): four octets, each `N` or
+/// `N-M` with M above N, and an optional `/prefix` after the fourth. With a
+/// prefix, the octet the prefix ends in is widened to its block and the
+/// octets after it are 0-255. Returns the low and high bound of each octet.
+fn parse_ip_range(text: &str) -> Option<[(u32, u32); 4]> {
+    fn number(b: &[u8], from: usize) -> Option<(u32, usize)> {
+        let end = from + b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let n = std::str::from_utf8(&b[from..end])
+            .ok()?
+            .parse::<u32>()
+            .ok()?;
+        (n <= 255).then_some((n, end))
+    }
+    let b = text.as_bytes();
+    let mut range = [(0u32, 0u32); 4];
+    let (mut pos, mut octet) = (0usize, 0usize);
+    while pos < b.len() {
+        if octet > 3 {
+            return None;
+        }
+        let (low, after) = number(b, pos)?;
+        pos = after;
+        let mut high = low;
+        if b.get(pos) == Some(&b'-') {
+            let (h, after) = number(b, pos + 1)?;
+            if h <= low {
+                return None;
+            }
+            (high, pos) = (h, after);
+        }
+        range[octet] = (low, high);
+        if octet == 3 && b.get(pos) == Some(&b'/') {
+            let digits = &text[pos + 1..];
+            if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let prefix = digits.parse::<usize>().ok().filter(|p| *p <= 32)?;
+            let whole = prefix / 8;
+            if whole < 4 {
+                let block = 1u32 << (8 - prefix % 8);
+                range[whole] = (
+                    block * (range[whole].0 / block),
+                    block * (1 + range[whole].1 / block) - 1,
+                );
+                for later in &mut range[whole + 1..] {
+                    *later = (0, 255);
+                }
+            }
+            return Some(range);
+        }
+        // The fourth octet ends the text; the others end in a dot with more
+        // to follow.
+        let ended = pos == b.len();
+        if (octet == 3) != ended || (!ended && (b[pos] != b'.' || pos + 1 == b.len())) {
+            return None;
+        }
+        pos += 1;
+        octet += 1;
+    }
+    Some(range)
+}
+
+/// One expression of an advanced rule, compiled.
+#[derive(Clone)]
+enum FieldMatcher {
+    Any,
+    Ip([(u32, u32); 4]),
+    Regex(regex::Regex),
+    /// An invalid regex: in an include rule it matches nothing, in an
+    /// exclude rule everything, so a typo never widens the scope (see
+    /// [`AdvancedScopeRule`]). The flag is that answer.
+    Invalid(bool),
+}
+
+impl FieldMatcher {
+    fn new(text: &str, ip_range: bool, include: bool) -> Self {
+        if text.is_empty() {
+            return Self::Any;
+        }
+        if ip_range && let Some(range) = parse_ip_range(text) {
+            return Self::Ip(range);
+        }
+        regex::RegexBuilder::new(text)
+            .case_insensitive(true)
+            .build()
+            .map_or(Self::Invalid(!include), Self::Regex)
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Ip(range) => text.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| {
+                ip.octets()
+                    .iter()
+                    .zip(range)
+                    .all(|(o, (low, high))| (*low..=*high).contains(&u32::from(*o)))
+            }),
+            Self::Regex(re) => re.is_match(text),
+            Self::Invalid(matches) => *matches,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CompiledAdvancedRule {
+    include: bool,
+    protocol: ScopeProtocol,
+    host: FieldMatcher,
+    port: FieldMatcher,
+    file: FieldMatcher,
+}
+
+impl CompiledAdvancedRule {
+    fn new(rule: &AdvancedScopeRule) -> Self {
+        Self {
+            include: rule.include,
+            protocol: rule.protocol,
+            host: FieldMatcher::new(&rule.host, true, rule.include),
+            port: FieldMatcher::new(&rule.port, false, rule.include),
+            // Only the host takes an IP range (Burp's "Host or IP range").
+            file: FieldMatcher::new(&rule.file, false, rule.include),
+        }
+    }
+
+    fn is_match(&self, url: &UrlParts) -> bool {
+        let protocol = match self.protocol {
+            ScopeProtocol::Any => true,
+            ScopeProtocol::Http => !url.secure,
+            ScopeProtocol::Https => url.secure,
+            ScopeProtocol::Unknown => !self.include,
+        };
+        protocol
+            && self.host.is_match(&url.host)
+            && self.port.is_match(&url.port.to_string())
+            && self.file.is_match(&url.file)
+    }
+}
+
+/// One session-handling rule. The local implementation supports the original's
+/// core actions: set a header, reuse a captured cookie, or run a macro first.
+#[derive(Clone)]
+pub struct SessionRule {
+    pub enabled: bool,
+    pub name: String,
+    /// One of [`SESSION_ACTIONS`].
+    pub action: String,
+    pub host_match: String,
+    /// The action's argument: `Name: value`, `name=value`, a cookie name, a
+    /// macro name, or an extension's session handling action.
+    pub value: String,
+    /// Tools the rule applies to (Burp's "Tools scope").
+    pub tools: Vec<String>,
+    /// "check session": the expression looked for in the validation response.
+    pub check: String,
+    /// "check session": true when finding the expression means the session
+    /// is invalid ("Please log in"), false when it means valid.
+    pub check_invalid_on_match: bool,
+}
+
+/// Burp's default tool scope for a new session rule: everything except the
+/// Proxy (which Burp marks "use with caution").
+pub const SESSION_DEFAULT_TOOLS: [&str; 5] =
+    ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
+
+impl SessionRule {
+    pub fn new() -> Self {
+        Self {
+            enabled: true,
+            name: "New session rule".into(),
+            action: "set header".into(),
+            host_match: String::new(),
+            value: String::new(),
+            tools: SESSION_DEFAULT_TOOLS
+                .iter()
+                .map(|t| t.to_string())
+                .collect(),
+            check: String::new(),
+            check_invalid_on_match: true,
+        }
+    }
+}
+
+impl Default for SessionRule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A reusable raw request executed by session rules and from the Sessions tab.
+#[derive(Clone)]
+pub struct Macro {
+    pub name: String,
+    pub request: String,
+}
+
+/// The scope list with its patterns compiled once, when the list is edited.
+///
+/// Readers take an `Arc` clone (`Shared.scope`) and match without holding the
+/// lock; nothing recompiles a regex per URL.
+#[derive(Clone, Default)]
+pub struct ScopeRules {
+    rules: Vec<ScopeRule>,
+    compiled: Vec<CompiledScopeRule>,
+    /// "Use advanced scope control": the advanced rules decide, the simple
+    /// ones are kept but not consulted (Burp keeps the two lists apart too).
+    advanced_mode: bool,
+    advanced: Vec<AdvancedScopeRule>,
+    advanced_compiled: Vec<CompiledAdvancedRule>,
+}
+
+#[derive(Clone)]
+struct CompiledScopeRule {
+    include: bool,
+    matcher: PatternMatcher,
+}
+
+#[derive(Clone)]
+enum PatternMatcher {
+    Literal(String),
+    Regex(regex::Regex),
+    /// An invalid regex: the rule stays in the set and matches nothing, so
+    /// an invalid include does not turn into "no includes, all in scope".
+    Never,
+}
+
+impl PatternMatcher {
+    fn new(pattern: &str, is_regex: bool) -> Option<Self> {
+        if is_regex {
+            Some(regex::Regex::new(pattern).map_or(Self::Never, Self::Regex))
+        } else {
+            Some(Self::Literal(pattern.to_string()))
+        }
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Literal(needle) => text.contains(needle.as_str()),
+            Self::Regex(re) => re.is_match(text),
+            Self::Never => false,
+        }
+    }
+}
+
+impl ScopeRules {
+    /// Compile every enabled, non-blank rule; the rest select nothing.
+    pub fn new(rules: Vec<ScopeRule>) -> Self {
+        let compiled = rules
+            .iter()
+            .filter(|r| r.enabled && !r.pattern.trim().is_empty())
+            .filter_map(|r| {
+                PatternMatcher::new(&r.pattern, r.is_regex).map(|matcher| CompiledScopeRule {
+                    include: r.include,
+                    matcher,
+                })
+            })
+            .collect();
+        Self {
+            rules,
+            compiled,
+            ..Self::default()
+        }
+    }
+
+    /// The whole scope: the simple rules, the advanced rules and which of
+    /// the two lists decides.
+    pub fn with_advanced(
+        rules: Vec<ScopeRule>,
+        advanced: Vec<AdvancedScopeRule>,
+        advanced_mode: bool,
+    ) -> Self {
+        let mut scope = Self::new(rules);
+        scope.advanced_compiled = Self::compile_advanced(&advanced);
+        scope.advanced = advanced;
+        scope.advanced_mode = advanced_mode;
+        scope
+    }
+
+    fn compile_advanced(rules: &[AdvancedScopeRule]) -> Vec<CompiledAdvancedRule> {
+        rules
+            .iter()
+            .filter(|r| r.enabled)
+            .map(CompiledAdvancedRule::new)
+            .collect()
+    }
+
+    pub fn advanced_mode(&self) -> bool {
+        self.advanced_mode
+    }
+
+    pub fn advanced_rules(&self) -> &[AdvancedScopeRule] {
+        &self.advanced
+    }
+
+    pub fn push_advanced(&mut self, rule: AdvancedScopeRule) {
+        if rule.enabled {
+            self.advanced_compiled
+                .push(CompiledAdvancedRule::new(&rule));
+        }
+        self.advanced.push(rule);
+    }
+
+    /// Add a URL to the list that decides (include or exclude). In advanced
+    /// mode the rule is the one Burp makes from a URL
+    /// ([`AdvancedScopeRule::from_url`]); a URL that cannot be read as one
+    /// adds nothing there and false is returned.
+    pub fn add_url(&mut self, url: &str, include: bool) -> bool {
+        if self.advanced_mode {
+            let Some(rule) = AdvancedScopeRule::from_url(url, include) else {
+                return false;
+            };
+            if !self.advanced.contains(&rule) {
+                self.push_advanced(rule);
+            }
+            return true;
+        }
+        let mut rule = ScopeRule::include(url, false);
+        rule.include = include;
+        self.push(rule);
+        true
+    }
+
+    /// Whether the scope narrows what is shown as in scope. Advanced mode
+    /// always narrows: an advanced scope with no enabled include rule holds
+    /// nothing (#853). Simple mode narrows only once an enabled include
+    /// rule exists; with none, everything is in scope (the Burp default).
+    pub fn narrows(&self) -> bool {
+        self.advanced_mode || self.has_includes()
+    }
+
+    /// The site-map tree's depth-0 shading: a host shows in scope unless
+    /// the scope narrows and leaves it out (#853 tree shading).
+    pub fn tree_host_in_scope(&self, url: &str) -> bool {
+        !self.narrows() || self.in_scope(url)
+    }
+
+    /// An enabled include rule exists in the list that decides.
+    pub fn has_includes(&self) -> bool {
+        if self.advanced_mode {
+            self.advanced.iter().any(|r| r.enabled && r.include)
+        } else {
+            self.rules.iter().any(|r| r.enabled && r.include)
+        }
+    }
+
+    /// Enabled rules in the list that decides.
+    pub fn enabled_count(&self) -> usize {
+        if self.advanced_mode {
+            self.advanced.iter().filter(|r| r.enabled).count()
+        } else {
+            self.rules.iter().filter(|r| r.enabled).count()
+        }
+    }
+
+    pub fn rules(&self) -> &[ScopeRule] {
+        &self.rules
+    }
+
+    pub fn into_rules(self) -> Vec<ScopeRule> {
+        self.rules
+    }
+
+    pub fn len(&self) -> usize {
+        self.rules.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub fn push(&mut self, rule: ScopeRule) {
+        if rule.enabled
+            && !rule.pattern.trim().is_empty()
+            && let Some(matcher) = PatternMatcher::new(&rule.pattern, rule.is_regex)
+        {
+            self.compiled.push(CompiledScopeRule {
+                include: rule.include,
+                matcher,
+            });
+        }
+        self.rules.push(rule);
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&ScopeRule) -> bool) {
+        let rules = std::mem::take(&mut self.rules);
+        let advanced = std::mem::take(&mut self.advanced);
+        *self = Self::with_advanced(
+            rules.into_iter().filter(|r| keep(r)).collect(),
+            advanced,
+            self.advanced_mode,
+        );
+    }
+
+    /// Advanced mode, as Burp's own scope test: an enabled include rule
+    /// must match and no enabled exclude rule may. With no enabled include
+    /// rule nothing is in scope (#853); an exclude never widens scope.
+    fn advanced_decides(&self, parts: Option<&UrlParts>) -> bool {
+        let hit = |r: &CompiledAdvancedRule| parts.is_some_and(|p| r.is_match(p));
+        if self.advanced_compiled.iter().any(|r| !r.include && hit(r)) {
+            return false;
+        }
+        self.advanced_compiled.iter().filter(|r| r.include).any(hit)
+    }
+
+    /// [`in_scope`](Self::in_scope) for a recorded exchange. The advanced
+    /// rules see its real protocol, host, port and file; the simple rules
+    /// see `scheme://host` and the path, as they always have (a port in the
+    /// URL would stop a literal `https://host/` rule from matching).
+    pub fn in_scope_exchange(&self, https: bool, host: &str, port: u16, path: &str) -> bool {
+        if !self.advanced_mode {
+            let scheme = if https { "https" } else { "http" };
+            return self.in_scope(&format!("{scheme}://{host}{path}"));
+        }
+        self.advanced_decides(Some(&UrlParts {
+            secure: https,
+            host: bare_host(host, port).to_string(),
+            port,
+            file: if path.is_empty() {
+                "/".into()
+            } else {
+                path.to_string()
+            },
+        }))
+    }
+
+    /// Burp's own scope test (burp.Zex.ZU): an include rule must match and
+    /// no exclude rule may, so an empty scope holds nothing. One look at one
+    /// state of the scope.
+    pub fn burp_in_scope(&self, url: &str) -> bool {
+        self.has_includes() && self.in_scope(url)
+    }
+
+    /// "Add to scope" for a recorded exchange's host: the advanced rule for
+    /// that protocol, host and port in advanced mode, else the simple
+    /// `scheme://host` rule. A rule that is already there is not added again.
+    pub fn add_origin(&mut self, https: bool, host: &str, port: u16) {
+        let scheme = if https { "https" } else { "http" };
+        if self.advanced_mode {
+            let host = bare_host(host, port);
+            let host = if host.contains(':') {
+                format!("[{host}]")
+            } else {
+                host.to_string()
+            };
+            self.add_url(&format!("{scheme}://{host}:{port}/"), true);
+            return;
+        }
+        let rule = format!("{scheme}://{host}");
+        if !self.rules.iter().any(|r| r.include && r.pattern == rule) {
+            self.push(ScopeRule::include(rule, false));
+        }
+    }
+
+    /// Text that changes whenever the scope does: a cache that depends on
+    /// the scope keys on it.
+    pub fn cache_key(&self) -> String {
+        let simple: Vec<String> = self
+            .rules
+            .iter()
+            .map(|r| format!("{}{}{}{}", r.enabled, r.include, r.is_regex, r.pattern))
+            .collect();
+        format!(
+            "{}|{}|{:?}",
+            self.advanced_mode,
+            simple.join("|"),
+            self.advanced
+        )
+    }
+
+    /// True when the URL is in target scope. In simple mode no include
+    /// entries means everything is in scope; in advanced mode an enabled
+    /// include rule must match, so an empty scope holds nothing (#853).
+    /// An exclude entry always wins.
+    pub fn in_scope(&self, url: &str) -> bool {
+        if self.advanced_mode {
+            // A URL that cannot be read has no protocol, host or port to
+            // match: no rule selects it.
+            return self.advanced_decides(UrlParts::parse(url).as_ref());
+        }
+        if self
+            .compiled
+            .iter()
+            .any(|r| !r.include && r.matcher.is_match(url))
+        {
+            return false;
+        }
+        let mut includes = self.compiled.iter().filter(|r| r.include);
+        let Some(first) = includes.next() else {
+            return true;
+        };
+        first.matcher.is_match(url) || includes.any(|r| r.matcher.is_match(url))
+    }
+}
+
+impl std::ops::Deref for ScopeRules {
+    type Target = [ScopeRule];
+
+    fn deref(&self) -> &Self::Target {
+        &self.rules
+    }
+}
+
+impl From<Vec<ScopeRule>> for ScopeRules {
+    fn from(rules: Vec<ScopeRule>) -> Self {
+        Self::new(rules)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiled_scope_keeps_the_include_exclude_semantics() {
+        let rules = ScopeRules::new(vec![
+            ScopeRule::include("example\\.com", true),
+            ScopeRule {
+                enabled: true,
+                include: false,
+                pattern: "/logout".into(),
+                is_regex: false,
+            },
+            ScopeRule {
+                enabled: false,
+                include: true,
+                pattern: "never".into(),
+                is_regex: false,
+            },
+            ScopeRule {
+                enabled: true,
+                include: true,
+                pattern: "   ".into(),
+                is_regex: true,
+            },
+        ]);
+        assert!(rules.in_scope("https://example.com/a"));
+        assert!(!rules.in_scope("https://example.com/logout"));
+        assert!(!rules.in_scope("https://other.test/a"));
+        assert!(ScopeRules::default().in_scope("anything"));
+    }
+
+    fn advanced(
+        include: bool,
+        protocol: ScopeProtocol,
+        host: &str,
+        port: &str,
+        file: &str,
+    ) -> AdvancedScopeRule {
+        AdvancedScopeRule {
+            enabled: true,
+            include,
+            protocol,
+            host: host.into(),
+            port: port.into(),
+            file: file.into(),
+        }
+    }
+
+    /// Burp's IPv4 range syntax (burp.Zchq.Zv, build 51467).
+    #[test]
+    fn ip_ranges_parse_as_burp_does() {
+        let full = (0, 255);
+        assert_eq!(
+            parse_ip_range("10.1.2.3"),
+            Some([(10, 10), (1, 1), (2, 2), (3, 3)])
+        );
+        assert_eq!(
+            parse_ip_range("10.1.2-20.3"),
+            Some([(10, 10), (1, 1), (2, 20), (3, 3)])
+        );
+        assert_eq!(
+            parse_ip_range("10.1.2.3/32"),
+            Some([(10, 10), (1, 1), (2, 2), (3, 3)])
+        );
+        assert_eq!(
+            parse_ip_range("10.1.2.3/24"),
+            Some([(10, 10), (1, 1), (2, 2), full])
+        );
+        assert_eq!(
+            parse_ip_range("10.1.2.77/26"),
+            Some([(10, 10), (1, 1), (2, 2), (64, 127)])
+        );
+        assert_eq!(
+            parse_ip_range("172.16.5.9/12"),
+            Some([(172, 172), (16, 31), full, full])
+        );
+        assert_eq!(parse_ip_range("1.2.3.4/0"), Some([full, full, full, full]));
+        for bad in [
+            "10.1.2",
+            "10.1.2.",
+            "10.1.2.3.4",
+            "10.1.2.256",
+            "10.1.2.5-5",
+            "10.1.2.9-3",
+            "10.1.2.3/33",
+            "10.1.2.3/",
+            "10.1.2.3/x",
+            "10.1.2.3 ",
+            "a.b.c.d",
+            "10..2.3",
+            "example.com",
+            "^10\\.1\\.2\\.3$",
+            "10.1.2/24",
+        ] {
+            assert_eq!(parse_ip_range(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn urls_split_into_protocol_host_port_and_file() {
+        let p = UrlParts::parse("https://User@Example.com/a/b?x=1#frag").unwrap();
+        assert_eq!(
+            (p.secure, p.host.as_str(), p.port, p.file.as_str()),
+            (true, "Example.com", 443, "/a/b?x=1")
+        );
+        let p = UrlParts::parse("http://10.0.0.5:8080").unwrap();
+        assert_eq!(
+            (p.secure, p.host.as_str(), p.port, p.file.as_str()),
+            (false, "10.0.0.5", 8080, "/")
+        );
+        let p = UrlParts::parse("wss://[::1]:9443?x").unwrap();
+        assert_eq!(
+            (p.secure, p.host.as_str(), p.port, p.file.as_str()),
+            (true, "::1", 9443, "/?x")
+        );
+        for bad in [
+            "example.com/a",
+            "ftp://example.com/",
+            "http:///a",
+            "http://h:port/",
+        ] {
+            assert_eq!(UrlParts::parse(bad), None, "{bad}");
+        }
+    }
+
+    /// Every part of a rule must match; an empty expression matches anything
+    /// (burp.Zx84.ZE, burp.Zw_3.Zq).
+    #[test]
+    fn an_advanced_rule_matches_on_protocol_host_port_and_file() {
+        let scope = |rule| ScopeRules::with_advanced(Vec::new(), vec![rule], true);
+        let s = scope(advanced(
+            true,
+            ScopeProtocol::Https,
+            "^example\\.com$",
+            "^443$",
+            "^/app/.*",
+        ));
+        assert!(s.in_scope("https://example.com/app/x?y=1"));
+        assert!(s.in_scope("https://EXAMPLE.com/APP/x"), "case-insensitive");
+        assert!(!s.in_scope("http://example.com:443/app/x"), "protocol");
+        assert!(!s.in_scope("https://sub.example.com/app/x"), "host");
+        assert!(!s.in_scope("https://example.com:8443/app/x"), "port");
+        assert!(!s.in_scope("https://example.com/other"), "file");
+        assert!(!s.in_scope("not a url"));
+        // Expressions are searched, not anchored, and the file includes the query.
+        let s = scope(advanced(true, ScopeProtocol::Any, "example", "", "id=7"));
+        assert!(s.in_scope("http://www.example.org:81/item?id=7"));
+        assert!(!s.in_scope("http://www.example.org:81/item?id=8"));
+        // An IP range selects literal IPv4 hosts only.
+        let s = scope(advanced(true, ScopeProtocol::Any, "10.0.0-3.0/24", "", ""));
+        assert!(s.in_scope("http://10.0.2.200/"));
+        assert!(!s.in_scope("http://10.0.4.1/"));
+        assert!(!s.in_scope("http://ten.example/"));
+        // An invalid regex matches nothing, so it cannot widen the scope.
+        let s = scope(advanced(true, ScopeProtocol::Any, "(", "", ""));
+        assert!(!s.in_scope("http://example.com/"));
+    }
+
+    /// An invalid regex in the advanced list must not widen the scope (#737
+    /// H2), and an IP-like file expression is a regex over the path (#737 H5).
+    #[test]
+    fn a_bad_expression_never_widens_and_file_is_a_regex() {
+        // Invalid exclude host: the exclude still applies, to its other fields.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![
+                advanced(true, ScopeProtocol::Any, "", "", ""),
+                advanced(false, ScopeProtocol::Any, "(", "", "^/admin"),
+            ],
+            true,
+        );
+        assert!(
+            !s.in_scope("https://a.test/admin/x"),
+            "bad exclude still excludes"
+        );
+        assert!(
+            s.in_scope("https://a.test/home"),
+            "other fields still narrow it"
+        );
+        // Invalid include still matches nothing.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, "(", "", "")],
+            true,
+        );
+        assert!(!s.in_scope("https://a.test/"));
+        // A file expression that reads as an IP range is searched as a regex.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, "", "", "10.1.2.3")],
+            true,
+        );
+        assert!(s.in_scope("https://a.test/v10.1.2.3/x"));
+        assert!(!s.in_scope("https://a.test/other"));
+    }
+
+    #[test]
+    fn advanced_mode_with_no_enabled_include_holds_nothing() {
+        // #853: advanced on and no rules at all: every URL is out of scope,
+        // as in Burp.
+        let empty = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        assert!(!empty.in_scope("https://example.com/"));
+        assert!(!empty.in_scope("http://a.test:81/x?y=1"));
+        assert!(!empty.in_scope("not a url"));
+        // An exclude rule alone never widens scope.
+        let exclude_only = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(false, ScopeProtocol::Any, "example", "", "")],
+            true,
+        );
+        assert!(!exclude_only.in_scope("https://example.com/"));
+        assert!(!exclude_only.in_scope("https://other.test/"));
+        // A disabled include rule does not count as an include.
+        let mut disabled = advanced(true, ScopeProtocol::Any, "example", "", "");
+        disabled.enabled = false;
+        let s = ScopeRules::with_advanced(Vec::new(), vec![disabled], true);
+        assert!(!s.in_scope("https://example.com/"));
+        // Enabled includes are unchanged: match decides, exclude still wins.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![
+                advanced(true, ScopeProtocol::Any, "example", "", ""),
+                advanced(false, ScopeProtocol::Any, "example", "", "logout"),
+            ],
+            true,
+        );
+        assert!(s.in_scope("https://example.com/a"));
+        assert!(!s.in_scope("https://example.com/logout"));
+        assert!(!s.in_scope("https://other.test/a"));
+        // Simple mode is unchanged by #853: no includes, everything in scope.
+        assert!(ScopeRules::default().in_scope("https://example.com/"));
+    }
+
+    #[test]
+    fn the_tree_shades_an_advanced_empty_scope_as_out_of_scope() {
+        // #853 tree shading: the site map used to mark every host in scope
+        // under an advanced scope with no enabled include, shading by
+        // has_includes() alone, while History showed zero rows.
+        let empty = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        assert!(!empty.has_includes(), "no enabled include rule exists");
+        assert!(empty.narrows(), "an advanced scope always narrows");
+        assert!(!empty.tree_host_in_scope("https://example.com/"));
+        let exclude_only = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(false, ScopeProtocol::Any, "example", "", "")],
+            true,
+        );
+        assert!(!exclude_only.tree_host_in_scope("https://example.com/"));
+        // Advanced with an enabled include: matching hosts show in scope.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, "example", "", "")],
+            true,
+        );
+        assert!(s.tree_host_in_scope("https://example.com/"));
+        assert!(!s.tree_host_in_scope("https://other.test/"));
+        // Simple mode is unchanged: no includes, everything shows in scope.
+        let simple = ScopeRules::default();
+        assert!(!simple.narrows());
+        assert!(simple.tree_host_in_scope("https://example.com/"));
+    }
+
+    #[test]
+    fn advanced_mode_decides_which_list_is_used() {
+        let simple = vec![ScopeRule::include("simple.test", false)];
+        let rules = vec![
+            advanced(true, ScopeProtocol::Any, "^adv\\.test$", "", ""),
+            advanced(false, ScopeProtocol::Any, "", "", "^/logout"),
+            AdvancedScopeRule {
+                enabled: false,
+                ..advanced(true, ScopeProtocol::Any, "off\\.test", "", "")
+            },
+        ];
+        let on = ScopeRules::with_advanced(simple.clone(), rules.clone(), true);
+        assert!(on.in_scope("http://adv.test/a"));
+        assert!(!on.in_scope("http://adv.test/logout"), "exclude wins");
+        assert!(!on.in_scope("http://simple.test/"));
+        assert!(!on.in_scope("http://off.test/"), "disabled rule");
+        assert!(on.has_includes());
+        assert_eq!(on.enabled_count(), 2);
+        let off = ScopeRules::with_advanced(simple, rules, false);
+        assert!(off.in_scope("http://simple.test/"));
+        assert!(!off.in_scope("http://adv.test/a"));
+        assert_eq!(off.enabled_count(), 1);
+        assert_eq!(off.advanced_rules().len(), 3, "kept while not in use");
+        // No include rule: everything not excluded is in scope, as for simple rules.
+        let only_exclude = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(false, ScopeProtocol::Http, "", "", "")],
+            true,
+        );
+        // #853: an exclude-only advanced scope holds nothing at all now
+        // (was: everything not excluded).
+        assert!(!only_exclude.in_scope("https://any.test/"));
+        assert!(!only_exclude.in_scope("http://any.test/"));
+        assert!(!only_exclude.has_includes());
+    }
+
+    /// The rule Burp makes from a URL (burp.Zwq.Zt): exact host and port,
+    /// everything under the path, query not included.
+    #[test]
+    fn a_url_becomes_an_advanced_rule_in_advanced_mode() {
+        let rule =
+            AdvancedScopeRule::from_url("https://a.example.com:8443/shop/cart?x=1", true).unwrap();
+        assert_eq!(
+            rule,
+            advanced(
+                true,
+                ScopeProtocol::Https,
+                "^a\\.example\\.com$",
+                "^8443$",
+                "^/shop/cart.*"
+            )
+        );
+        let mut scope = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        assert!(scope.add_url("http://b.test/x", true));
+        assert!(
+            scope.add_url("http://b.test/x", true),
+            "a repeat is accepted"
+        );
+        assert_eq!(scope.advanced_rules().len(), 1, "and not added twice");
+        assert!(!scope.add_url("b.test", true), "not a URL");
+        assert!(scope.in_scope("http://b.test/x/y") && !scope.in_scope("https://b.test/x"));
+        assert!(scope.rules().is_empty());
+        let mut simple = ScopeRules::default();
+        assert!(simple.add_url("b.test", false));
+        assert_eq!(
+            (simple.rules().len(), simple.rules()[0].include),
+            (1, false)
+        );
+        // retain keeps the advanced side.
+        scope.retain(|_| false);
+        assert!(scope.advanced_mode() && scope.advanced_rules().len() == 1);
+    }
+
+    /// A recorded exchange is tested on its real port in advanced mode and
+    /// on scheme://host/path in simple mode; adding its host to the scope
+    /// puts the rule in the list that decides.
+    #[test]
+    fn recorded_exchanges_use_their_real_port() {
+        let mut adv = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        adv.add_origin(true, "app.test", 8443);
+        adv.add_origin(true, "app.test:8443", 8443);
+        assert_eq!(adv.advanced_rules().len(), 1);
+        assert!(adv.rules().is_empty());
+        assert!(adv.in_scope_exchange(true, "app.test", 8443, "/x?y"));
+        assert!(adv.in_scope_exchange(true, "app.test:8443", 8443, ""));
+        assert!(!adv.in_scope_exchange(true, "app.test", 443, "/x"));
+        assert!(!adv.in_scope_exchange(false, "app.test", 8443, "/x"));
+        assert!(
+            adv.burp_in_scope("https://app.test:8443/") && !adv.burp_in_scope("https://b.test/")
+        );
+        let mut simple = ScopeRules::default();
+        assert!(
+            !simple.burp_in_scope("https://app.test/"),
+            "an empty scope holds nothing"
+        );
+        let before = simple.cache_key();
+        simple.add_origin(true, "app.test", 8443);
+        simple.add_origin(true, "app.test", 8443);
+        assert_eq!(simple.rules().len(), 1);
+        assert!(simple.in_scope_exchange(true, "app.test", 8443, "/x"));
+        assert!(!simple.in_scope_exchange(true, "other.test", 443, "/x"));
+        assert_ne!(simple.cache_key(), before);
+        assert_ne!(
+            adv.cache_key(),
+            ScopeRules::with_advanced(Vec::new(), Vec::new(), true).cache_key()
+        );
+        assert_eq!(ScopeProtocol::from_key("HTTPS"), Some(ScopeProtocol::Https));
+        assert_eq!(ScopeProtocol::from_key("ftp"), None);
+    }
+
+    /// A recorded IPv6 host may carry its brackets, with or without the port
+    /// (#737 H3): the rule must read `https://[::1]:9443/`, not `[[::1]]`.
+    #[test]
+    fn a_bracketed_ipv6_origin_is_added_once_and_matches() {
+        for host in ["::1", "[::1]", "[::1]:9443"] {
+            let mut adv = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+            adv.add_origin(true, host, 9443);
+            assert_eq!(adv.advanced_rules().len(), 1, "{host}");
+            assert!(adv.in_scope("https://[::1]:9443/"), "{host}");
+            assert!(adv.in_scope_exchange(true, host, 9443, "/x"), "{host}");
+            assert!(!adv.in_scope("https://[::1]:9444/"), "{host}");
+            assert!(!adv.in_scope("https://other.test:9443/"), "{host}");
+        }
+    }
+
+    #[test]
+    fn push_and_retain_recompile() {
+        let mut rules = ScopeRules::default();
+        rules.push(ScopeRule::include("^https://a\\.test/", true));
+        assert!(rules.in_scope("https://a.test/x"));
+        assert!(!rules.in_scope("https://b.test/x"));
+        rules.retain(|r| r.pattern.contains("b.test"));
+        assert!(rules.in_scope("https://b.test/x"));
+        assert!(
+            rules.in_scope("https://a.test/x"),
+            "no include, all in scope"
+        );
+    }
+}

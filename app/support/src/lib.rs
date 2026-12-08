@@ -1,0 +1,38 @@
+//! webprobe-support: acyclic leaf modules extracted from webprobe-core
+//! (Stage A, issue #37). Pure helpers with no dependency on the engine:
+//! HTTP utilities, MIME, bodies, TLS, passive-check support and the
+//! poison-tolerant sync wrappers.
+
+pub mod body;
+pub mod charset;
+pub mod compare;
+pub mod dedup;
+pub mod diagnostics;
+pub mod dns;
+pub mod ext;
+pub mod haraka;
+mod haraka_tables;
+pub mod hash_list;
+pub mod hist;
+pub mod hotkey;
+pub mod insertion;
+pub mod intercept_rules;
+pub mod io_traits;
+pub mod issues;
+pub mod jwt;
+pub mod logger;
+pub mod math;
+pub mod mime;
+pub mod notice;
+pub mod organizer;
+pub mod paths;
+#[cfg(test)]
+mod property_tests;
+pub mod sandbox;
+pub mod scan_filter;
+pub mod seq_bits;
+pub mod streaming;
+pub mod sync;
+pub mod tasks;
+pub mod tls;
+pub mod util;
