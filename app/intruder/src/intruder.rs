@@ -2691,7 +2691,10 @@ mod tests {
         assert_eq!(sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
         // Outside the BMP: U+1F600 is the Java chars D83D DE00, so the
         // bytes 3D 00.
-        assert_eq!(sha1("\u{1F600}"), "1fa13ca565dc9b5105d70a528d26a6fc7a57049e");
+        assert_eq!(
+            sha1("\u{1F600}"),
+            "1fa13ca565dc9b5105d70a528d26a6fc7a57049e"
+        );
     }
 
     #[test]
