@@ -205,6 +205,8 @@ final class Legacy {
          .on("removeProxyListener", a -> { synchronized (REGISTRATIONS) { PROXY_LISTENERS.remove(a[0]); dereg("proxy", a[0]); } return null; })
          .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
          .on("removeScannerCheck", a -> { synchronized (REGISTRATIONS) { SCANNER_CHECKS.remove(a[0]); dereg("scanner", a[0]); } return null; })
+         .on("addSuiteTab", a -> { synchronized (REGISTRATIONS) { registerSuiteTab(a[0]); } return null; })
+         .on("removeSuiteTab", a -> { synchronized (REGISTRATIONS) { dereg("tab", a[0]); } return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
          .on("customizeUiComponent", a -> null)
          .on("getCommandLineArguments", a -> new String[0])
@@ -489,6 +491,29 @@ final class Legacy {
         // no-op, and a removal cannot slip in between the engine registration
         // and the handle being stored.
         install("processor", processor, () -> Engine.intruder().registerPayloadProcessor(p));
+    }
+
+    /** A legacy ITab as a suite tab (#656): the caption and the component
+     *  the old interface returns go to the same tab strip a Montoya
+     *  registerSuiteTab uses. Registered once per ITab object. */
+    private static void registerSuiteTab(Object tab) {
+        Method caption;
+        Method component;
+        try {
+            Class<?> iface = cls("burp.ITab");
+            caption = iface.getMethod("getTabCaption");
+            component = iface.getMethod("getUiComponent");
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
+        install("tab", tab, () -> {
+            String title = String.valueOf(call(caption, tab));
+            java.awt.Component c = (java.awt.Component) call(component, tab);
+            Ui.addTab(title, c);
+            if (!Ui.startup) Ui.show();
+            Ui.pushState();
+            return Api.registration(() -> { Ui.TABS.remove(title); Ui.pushState(); });
+        });
     }
 
     private static void dereg(String hook, Object legacy) {

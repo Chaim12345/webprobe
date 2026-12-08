@@ -2617,6 +2617,44 @@ mod tests {
         assert_eq!(out, Ok(vec!["p1!".to_string()]), "{log:#?}");
     }
 
+    /// #656: a legacy ITab added with addSuiteTab is a suite tab (once, also
+    /// when added twice), and removeSuiteTab takes it out.
+    #[test]
+    fn legacy_add_suite_tab_registers_a_suite_tab() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacySuiteTabExtension", &legacy)
+            .expect("suite tab extension compiles");
+        let opts = SidecarOptions {
+            headless: true,
+            startup: false,
+            data: None,
+            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-tab")),
+        };
+        let sc =
+            JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts).expect("extension loads");
+        let mut ui = None;
+        for _ in 0..100 {
+            ui = sc.ui().filter(|u| !u.tabs.is_empty());
+            if ui.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let log = sc.errors();
+        let u = ui.unwrap_or_else(|| panic!("no tab reported: {log:#?}"));
+        sc.unload();
+        assert_eq!(u.tabs, vec!["Legacy keep".to_string()], "{log:#?}");
+        assert!(
+            log.iter().any(|l| l == "[out] tabs added"),
+            "registration did not return: {log:#?}"
+        );
+    }
+
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
         let Some(legacy) = legacy_burp_jar() else {
