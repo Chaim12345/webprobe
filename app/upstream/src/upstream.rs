@@ -64,7 +64,13 @@ pub fn choose(rules: &[UpstreamRule], default: &UpstreamConfig, host: &str) -> U
 /// it, could not be made. The text is what the UI and the event log show.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UpstreamError {
-    /// No address, or every TCP connect attempt failed.
+    /// The destination's name did not resolve, or resolved to no address
+    /// (#650: told apart from a refused connection). Only a direct
+    /// connection reports it; an upstream proxy's name that does not
+    /// resolve is a `Connect`.
+    #[error("{0}")]
+    Resolve(String),
+    /// Every TCP connect attempt failed.
     #[error("{0}")]
     Connect(String),
     /// The upstream proxy settings cannot be used (empty host, bad port).
@@ -85,11 +91,27 @@ impl From<UpstreamError> for String {
     }
 }
 
+/// A failed lookup: `Resolve` when the name has no address, `Connect` when
+/// the lookup itself did not finish (a timeout, or the resolver's "try
+/// again"), since the name may well exist (#650 review). The system
+/// resolver gives only text, so the text decides.
+fn resolve_error(text: String) -> UpstreamError {
+    let lower = text.to_ascii_lowercase();
+    let transient = ["timed out", "temporary failure", "try again", "eai_again"]
+        .iter()
+        .any(|t| lower.contains(t));
+    if transient {
+        UpstreamError::Connect(text)
+    } else {
+        UpstreamError::Resolve(text)
+    }
+}
+
 fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
-    let addrs = webprobe_support::dns::resolve(host, port, DNS_TIMEOUT_MS)
-        .map_err(UpstreamError::Connect)?;
+    let addrs =
+        webprobe_support::dns::resolve(host, port, DNS_TIMEOUT_MS).map_err(resolve_error)?;
     if addrs.is_empty() {
-        return Err(UpstreamError::Connect(format!(
+        return Err(UpstreamError::Resolve(format!(
             "no address for {host}:{port}"
         )));
     }
@@ -266,7 +288,12 @@ pub fn connect_target(
             if config.host.trim().is_empty() {
                 return Err(UpstreamError::Config("upstream proxy host is empty".into()));
             }
-            let stream = connect_socket(config.host.trim(), proxy_port)?;
+            // The destination is resolved by the upstream proxy, so a name
+            // that does not resolve here is the proxy's own: not reaching it.
+            let stream = connect_socket(config.host.trim(), proxy_port).map_err(|e| match e {
+                UpstreamError::Resolve(text) => UpstreamError::Connect(text),
+                other => other,
+            })?;
             if config.kind == UpstreamKind::Socks5 {
                 socks_negotiate(stream, config, host, port)
             } else {
@@ -456,6 +483,26 @@ pub fn absolute_form_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #650 review: only a name with no address is an unknown host; a
+    /// lookup that timed out or asked to try again is a connection failure.
+    #[test]
+    fn a_lookup_that_did_not_finish_is_not_an_unknown_host() {
+        for text in [
+            "dns a.test: timed out after 5000 ms",
+            "dns a.test: failed to lookup address information: Temporary failure in name resolution",
+        ] {
+            assert!(
+                matches!(resolve_error(text.into()), UpstreamError::Connect(_)),
+                "{text}"
+            );
+        }
+        let gone = "dns a.invalid: failed to lookup address information: Name or service not known";
+        assert!(matches!(
+            resolve_error(gone.into()),
+            UpstreamError::Resolve(_)
+        ));
+    }
 
     /// Second review, finding 16: an IPv6 target is bracketed in the
     /// absolute-form URI sent to an HTTP upstream proxy.
