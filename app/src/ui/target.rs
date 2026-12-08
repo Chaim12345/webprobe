@@ -1360,7 +1360,9 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             )
         })
         .collect();
-    let scope_set = app.shared.scope.lock().has_includes();
+    // Advanced mode narrows even with no enabled include rule (the scope
+    // then holds nothing, #853); simple mode narrows only with includes.
+    let scope_set = app.shared.scope.lock().narrows();
     if entries.is_empty() && links.is_empty() {
         ui.add_space(ui.available_height() * 0.25);
         ui.vertical_centered(|ui| {
