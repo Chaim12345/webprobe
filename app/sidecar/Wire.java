@@ -86,6 +86,12 @@ final class Wire {
             return null;
         } catch (Exception e) {
             PENDING.remove(sid);
+            // The host may still hold the send in its queue: take it back,
+            // so a request nobody waits for never reaches the target. A
+            // send already on the wire cannot be interrupted (the pooled
+            // connection has no abort handle); its late answer is
+            // discarded with the unknown sid (#713 q).
+            send("{\"type\":\"abort\",\"sid\":" + sid + "}");
             error[0] = "WebProbe did not answer: " + e;
             return null;
         }
