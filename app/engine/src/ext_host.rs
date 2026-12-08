@@ -2539,10 +2539,30 @@ mod tests {
                 .any(|l| l == "[out] point a 1 0123456789 length-fixed extension-type"),
             "makeScannerInsertionPoint: {log:#?}"
         );
-        // #838: doPassiveScan reaches WebProbe's audit.
+        assert!(
+            log.iter()
+                .any(|l| l == "[out] framing ok ok chunked-refused"),
+            "insertion point framing: {log:#?}"
+        );
+        // #838: doPassiveScan reaches WebProbe's audit: the call returned
+        // and the audit is a task in WebProbe's queue.
         assert!(
             log.iter().any(|l| l == "[out] passive queued"),
             "doPassiveScan: {log:#?}"
+        );
+        assert!(
+            shared
+                .tasks
+                .lock()
+                .iter()
+                .any(|t| t.name.starts_with("Extension audit of") && t.name.ends_with("/passive")),
+            "doPassiveScan queued no audit: {:?}",
+            shared
+                .tasks
+                .lock()
+                .iter()
+                .map(|t| t.name.clone())
+                .collect::<Vec<_>>()
         );
         let issues = shared.issues.lock();
         let issue = issues

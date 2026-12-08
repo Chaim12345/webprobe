@@ -52,10 +52,40 @@ public class LegacyAddScanIssueExtension implements BurpExtension, IBurpExtender
             String text = new String(built, iso);
             cb.printOutput("point " + ip.getInsertionPointName() + " " + ip.getBaseValue() + " "
                     + new String(built, off[0], off[1] - off[0], iso) + " "
-                    + (text.contains("Content-Length: 16\r\n") && text.endsWith("a=0123456789&b=2") ? "length-fixed" : "length-wrong:" + text)
+                    + (text.toLowerCase().split("content-length:", -1).length == 2 && text.contains("Content-Length: 16\r\n") && text.endsWith("a=0123456789&b=2") ? "length-fixed" : "length-wrong:" + text)
                     + (ip.getInsertionPointType() == IScannerInsertionPoint.INS_EXTENSION_PROVIDED ? " extension-type" : " other-type"));
         } catch (Throwable t) {
             cb.printOutput("makeScannerInsertionPoint failed: " + t);
+        }
+        // #1102 review: every body point leaves exactly one Content-Length,
+        // with the new length, whether the request had none or two; a body
+        // point in a chunked request is refused.
+        try {
+            java.nio.charset.Charset iso = java.nio.charset.StandardCharsets.ISO_8859_1;
+            String[] bases = {
+                "POST /p HTTP/1.1\r\nHost: legacy.test\r\n\r\na=1&b=2",
+                "POST /p HTTP/1.1\r\nHost: legacy.test\r\nContent-Length: 7\r\ncontent-length: 7\r\n\r\na=1&b=2",
+            };
+            StringBuilder framing = new StringBuilder("framing");
+            for (String b : bases) {
+                byte[] req = b.getBytes(iso);
+                int from = b.indexOf("a=1") + 2;
+                String text = new String(cb.getHelpers().makeScannerInsertionPoint("a", req, from, from + 1)
+                        .buildRequest("0123456789".getBytes(iso)), iso);
+                int lengths = text.toLowerCase().split("content-length:", -1).length - 1;
+                framing.append(lengths == 1 && text.contains("Content-Length: 16\r\n") && text.endsWith("a=0123456789&b=2") ? " ok" : " bad:" + text);
+            }
+            String chunked = "POST /p HTTP/1.1\r\nHost: legacy.test\r\nTransfer-Encoding: chunked\r\n\r\n7\r\na=1&b=2\r\n0\r\n\r\n";
+            try {
+                int from = chunked.indexOf("a=1") + 2;
+                cb.getHelpers().makeScannerInsertionPoint("a", chunked.getBytes(iso), from, from + 1);
+                framing.append(" chunked-accepted");
+            } catch (IllegalArgumentException e) {
+                framing.append(" chunked-refused");
+            }
+            cb.printOutput(framing.toString());
+        } catch (Throwable t) {
+            cb.printOutput("framing failed: " + t);
         }
         // #838: a passive scan of a request and response sends nothing.
         try {

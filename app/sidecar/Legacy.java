@@ -812,7 +812,12 @@ final class Legacy {
     private static Object scanQueueItem(burp.api.montoya.scanner.audit.Audit audit) {
         return proxy("burp.IScanQueueItem", Api.obj()
                 .on("getStatus", a -> audit.statusMessage())
-                .on("getPercentageComplete", a -> (byte) ("Audit finished".equals(audit.statusMessage()) ? 100 : 0))
+                .on("getPercentageComplete", a -> {
+                    // Finished is any status but these two: a finished
+                    // audit with a note reports the note (#1102 review).
+                    String s = audit.statusMessage();
+                    return (byte) ("Auditing".equals(s) || "Waiting for requests".equals(s) ? 0 : 100);
+                })
                 .on("getNumRequests", a -> audit.requestCount())
                 .on("getNumErrors", a -> audit.errorCount())
                 .on("getNumInsertionPoints", a -> audit.insertionPointCount())
@@ -834,6 +839,9 @@ final class Legacy {
     static Object scannerInsertionPoint(String name, byte[] base, int from, int to) {
         if (base == null || from < 0 || to < from || to > base.length)
             throw new IllegalArgumentException("makeScannerInsertionPoint: offsets " + from + ".." + to + " are outside the request");
+        int body = bodyStart(base);
+        if (body >= 0 && from >= body && hasHeader(base, body, "transfer-encoding"))
+            throw new IllegalArgumentException("makeScannerInsertionPoint: a body insertion point in a request with Transfer-Encoding is not supported");
         String baseValue = new String(base, from, to - from, java.nio.charset.StandardCharsets.ISO_8859_1);
         java.util.function.Function<byte[], byte[]> build = payload -> spliceRequest(base, from, to, payload == null ? new byte[0] : payload);
         return proxy("burp.IScannerInsertionPoint", Api.obj()
@@ -849,9 +857,20 @@ final class Legacy {
                 .text("IScannerInsertionPoint " + name));
     }
 
-    /** base with bytes from..to replaced by payload; a body point also sets
-     *  an existing Content-Length to the new body length (the header comes
-     *  before the body, so the payload moves by the header's change). */
+    /** Whether the head (bytes before body) has a header called name. */
+    private static boolean hasHeader(byte[] req, int body, String name) {
+        for (String l : new String(req, 0, body, java.nio.charset.StandardCharsets.ISO_8859_1).split("\r?\n")) {
+            int c = l.indexOf(':');
+            if (c > 0 && l.substring(0, c).trim().equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
+    /** base with bytes from..to replaced by payload. A body point also
+     *  replaces every Content-Length header with one carrying the new body
+     *  length, adding it when there was none (#1102 review: a missing or
+     *  repeated header leaves the body misframed). The header comes before
+     *  the body, so the payload moves by the header's change. */
     static byte[] spliceRequest(byte[] base, int from, int to, byte[] payload) {
         byte[] out = new byte[base.length - (to - from) + payload.length];
         System.arraycopy(base, 0, out, 0, from);
@@ -860,10 +879,15 @@ final class Legacy {
         int body = bodyStart(out);
         if (body < 0 || from < body) return out;
         String head = new String(out, 0, body, java.nio.charset.StandardCharsets.ISO_8859_1);
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?im)^(content-length[ \\t]*:[ \\t]*)\\d*").matcher(head);
-        if (!m.find()) return out;
-        String fixed = head.substring(0, m.start()) + m.group(1) + (out.length - body) + head.substring(m.end());
-        byte[] h = fixed.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        String eol = head.endsWith("\r\n\r\n") ? "\r\n" : "\n";
+        StringBuilder fixed = new StringBuilder();
+        for (String l : head.substring(0, head.length() - 2 * eol.length()).split("\r?\n", -1)) {
+            int c = l.indexOf(':');
+            if (c > 0 && l.substring(0, c).trim().equalsIgnoreCase("content-length")) continue;
+            fixed.append(l).append(eol);
+        }
+        fixed.append("Content-Length: ").append(out.length - body).append(eol).append(eol);
+        byte[] h = fixed.toString().getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
         byte[] res = new byte[h.length + out.length - body];
         System.arraycopy(h, 0, res, 0, h.length);
         System.arraycopy(out, body, res, h.length, out.length - body);
