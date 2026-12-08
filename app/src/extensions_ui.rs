@@ -38,6 +38,7 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
                     .color(theme::ink()),
             );
             ui.label(RichText::new("WebProbe extension API v1: any program speaking JSON lines on stdin/stdout can edit or drop requests and responses, report issues of its own declared types and show a tab (docs/extensions.md; example: extensions/examples/marker_reflection.py). Montoya API: Java extensions run against Burp's own Montoya classes through the sidecar JVM (initialize, logging, request/response continue-or-drop). Rust extensions implement ProxyHooks in-process.").size(12.5).color(theme::ink_dim()));
+            api_doc_links(ui);
         }
         3 => bcheck_checks(app, ui),
         4 => crate::bambda_ui::show(app, ui),
@@ -61,6 +62,39 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// The public Montoya API javadoc (#1006).
+pub(crate) const MONTOYA_JAVADOC_URL: &str =
+    "https://portswigger.github.io/burp-extensions-montoya-api/javadoc/";
+/// The public BApp Store page, for downloading a BApp by hand (#1005).
+pub(crate) const BAPP_STORE_URL: &str = "https://portswigger.net/bappstore";
+/// WebProbe's own extension API guide, built in so it reads offline (#1006).
+const EXTENSION_API_GUIDE: &str = include_str!("../docs/extensions.md");
+
+/// Extensions > APIs: where the full API documentation is (#1006): the
+/// public Montoya javadoc, and WebProbe's own guide shown in place. No
+/// source browser.
+fn api_doc_links(ui: &mut Ui) {
+    ui.add_space(8.0);
+    ui.hyperlink_to(
+        "Montoya API reference (javadoc, opens in your browser)",
+        MONTOYA_JAVADOC_URL,
+    );
+    egui::CollapsingHeader::new("WebProbe extension API guide")
+        .id_salt("ext_api_guide")
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(EXTENSION_API_GUIDE)
+                            .monospace()
+                            .size(12.0)
+                            .color(theme::ink_dim()),
+                    );
+                });
+        });
+}
+
 /// Extensions > BApp Store: the installable catalogue
 /// (extensions/catalogue.json), with each entry's runtime dependencies and
 /// whether they are available, and Install (loads in the background and
@@ -74,6 +108,21 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
             .color(theme::ink()),
     );
     ui.label(RichText::new("Extensions in this installation's catalogue. Install starts one in the background and keeps it in your extension list. Burp .jar extensions (BApps) load through Installed > Add > Java.").size(12.5).color(theme::ink_dim()));
+    // #1005: no online catalogue; point to the public page for a manual
+    // download, then Installed > Add. WebProbe fetches nothing from it.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("More BApps:")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        ui.hyperlink_to("download one from the BApp Store web page", BAPP_STORE_URL);
+        ui.label(
+            RichText::new("and add the file under Installed.")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+    });
     ui.add_space(6.0);
     let Some(dir) = ext_store::catalogue_dir() else {
         ui.label(RichText::new("The extension catalogue could not be written out to WebProbe's data directory (set WEBPROBE_EXTENSIONS_DIR or WEBPROBE_DATA_DIR).").size(12.5).color(theme::ink_dim()));
@@ -1026,6 +1075,21 @@ fn bambda_checks(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1005, #1006: the links are public HTTPS pages and the built-in
+    /// guide is WebProbe's own API document.
+    #[test]
+    fn extension_doc_links_are_public_pages_and_the_guide_is_built_in() {
+        assert_eq!(
+            MONTOYA_JAVADOC_URL,
+            "https://portswigger.github.io/burp-extensions-montoya-api/javadoc/"
+        );
+        assert_eq!(BAPP_STORE_URL, "https://portswigger.net/bappstore");
+        assert!(
+            EXTENSION_API_GUIDE.contains("JSON"),
+            "the guide is the extension API document"
+        );
+    }
 
     #[test]
     fn bcheck_ui_cache_summarizes_valid_and_invalid_sources() {
