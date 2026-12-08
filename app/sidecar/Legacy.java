@@ -586,14 +586,16 @@ final class Legacy {
     /** The span of the payload in a request built with it, found by diffing
      *  against the same request built with an empty payload. A payload in the
      *  body also changes Content-Length, which sits before the body: when the
-     *  two requests have the same headers apart from Content-Length, only the
-     *  bodies are compared, so the span does not stretch back into the
-     *  header (#968). Anything else (a payload in the URL or a header) is
+     *  two requests have the same headers apart from Content-Length and the
+     *  bodies differ, only the bodies are compared, so the span does not
+     *  stretch back into the header (#968). Anything else (a payload in the
+     *  URL or a header, a Content-Length point with the same body) is
      *  compared over the whole request. */
     static int[] payloadSpan(byte[] built, byte[] empty) {
         int bb = bodyStart(built), eb = bodyStart(empty);
         int from = 0, emptyFrom = 0;
         if (bb >= 0 && eb >= 0
+                && !java.util.Arrays.equals(built, bb, built.length, empty, eb, empty.length)
                 && stripLength(new String(built, 0, bb, java.nio.charset.StandardCharsets.ISO_8859_1))
                         .equals(stripLength(new String(empty, 0, eb, java.nio.charset.StandardCharsets.ISO_8859_1)))) {
             from = bb;
@@ -615,7 +617,10 @@ final class Legacy {
     }
 
     private static String stripLength(String headers) {
-        return headers.replaceAll("(?im)^content-length:[^\r\n]*", "");
+        // The whole field line, line ending included, so a Content-Length that
+        // is on one side only (a bodyless request has none) does not make the
+        // headers differ.
+        return headers.replaceAll("(?im)^content-length:[^\r\n]*(\r\n)?", "");
     }
 
     private static final java.util.Set<String> WARNED_POINT_TYPES = java.util.concurrent.ConcurrentHashMap.newKeySet();
