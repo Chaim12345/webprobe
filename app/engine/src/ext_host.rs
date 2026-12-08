@@ -2456,6 +2456,31 @@ mod tests {
         assert_eq!(out, Ok(vec!["p1|p1|b".to_string()]), "{log:#?}");
     }
 
+    /// #965, #966: one legacy object registered for two hook types. The
+    /// processor registration is not dropped because the object is already an
+    /// HTTP listener, and removing the HTTP listener leaves it registered.
+    #[test]
+    fn legacy_object_registered_for_two_hooks_keeps_both_registrations() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyTwoHooksExtension", &legacy)
+            .expect("two-hooks extension compiles");
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("extension loads");
+        let out = ProxyHooks::process_payloads(&sc, "Both hooks", &["p1".to_string()], "b");
+        let log = sc.errors();
+        sc.unload();
+        assert!(
+            log.iter()
+                .any(|l| l == "[out] both registered, http removed"),
+            "registration did not return: {log:#?}"
+        );
+        assert_eq!(out, Ok(vec!["p1!".to_string()]), "{log:#?}");
+    }
+
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
         let Some(legacy) = legacy_burp_jar() else {

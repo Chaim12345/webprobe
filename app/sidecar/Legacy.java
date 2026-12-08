@@ -71,7 +71,26 @@ final class Legacy {
     static final List<Object> MENU_FACTORIES = new CopyOnWriteArrayList<>();
     static final List<Object> PROXY_LISTENERS = new CopyOnWriteArrayList<>();
     static final List<Object> SCANNER_CHECKS = new CopyOnWriteArrayList<>();
-    private static final java.util.Map<Object, Object> REGISTRATIONS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The key of a hook registration: one legacy object may be registered
+     *  for several hook types (a class implementing both IHttpListener and
+     *  IScannerCheck), so the hook type is part of the key (#965, #966). */
+    private record RegKey(String hook, Object legacy) {}
+
+    /** Guarded by itself: install and dereg are atomic with each other. */
+    private static final java.util.Map<RegKey, Object> REGISTRATIONS = new java.util.HashMap<>();
+
+    /** Registers `legacy` for `hook` once: the registration is made and
+     *  stored under one lock, so a removal cannot slip in between and a second
+     *  call for the same (hook, object) is a no-op. False when it was already
+     *  registered. */
+    private static boolean install(String hook, Object legacy, java.util.function.Supplier<Object> register) {
+        synchronized (REGISTRATIONS) {
+            RegKey key = new RegKey(hook, legacy);
+            if (REGISTRATIONS.containsKey(key)) return false;
+            REGISTRATIONS.put(key, register.get());
+            return true;
+        }
+    }
 
     // ------------------------------------------------------------ lookup
 
@@ -159,15 +178,15 @@ final class Legacy {
          .on("printError", a -> { Logs.error(String.valueOf(a[0])); return null; })
          .on("registerExtensionStateListener", a -> { addUnique(STATE_LISTENERS, a[0]); registerState(a[0]); return null; })
          .on("getExtensionStateListeners", a -> new ArrayList<>(STATE_LISTENERS))
-         .on("removeExtensionStateListener", a -> { STATE_LISTENERS.remove(a[0]); dereg(a[0]); return null; })
+         .on("removeExtensionStateListener", a -> { STATE_LISTENERS.remove(a[0]); dereg("state", a[0]); return null; })
          .on("registerIntruderPayloadProcessor", a -> { registerPayloadProcessor(a[0]); return null; })
-         .on("removeIntruderPayloadProcessor", a -> { dereg(a[0]); return null; })
+         .on("removeIntruderPayloadProcessor", a -> { dereg("processor", a[0]); return null; })
          .on("registerHttpListener", a -> { addUnique(HTTP_LISTENERS, a[0]); registerHttp(a[0]); return null; })
          .on("getHttpListeners", a -> new ArrayList<>(HTTP_LISTENERS))
-         .on("removeHttpListener", a -> { HTTP_LISTENERS.remove(a[0]); dereg(a[0]); return null; })
+         .on("removeHttpListener", a -> { HTTP_LISTENERS.remove(a[0]); dereg("http", a[0]); return null; })
          .on("registerContextMenuFactory", a -> { addUnique(MENU_FACTORIES, a[0]); registerMenu(a[0]); return null; })
          .on("getContextMenuFactories", a -> new ArrayList<>(MENU_FACTORIES))
-         .on("removeContextMenuFactory", a -> { MENU_FACTORIES.remove(a[0]); dereg(a[0]); return null; })
+         .on("removeContextMenuFactory", a -> { MENU_FACTORIES.remove(a[0]); dereg("menu", a[0]); return null; })
          .on("registerScannerCheck", a -> { addUnique(SCANNER_CHECKS, a[0]); registerScanner(a[0]); return null; })
          .on("registerProxyListener", a -> {
              addUnique(PROXY_LISTENERS, a[0]);
@@ -175,9 +194,9 @@ final class Legacy {
              return null;
          })
          .on("getProxyListeners", a -> new ArrayList<>(PROXY_LISTENERS))
-         .on("removeProxyListener", a -> { PROXY_LISTENERS.remove(a[0]); dereg(a[0]); return null; })
+         .on("removeProxyListener", a -> { PROXY_LISTENERS.remove(a[0]); dereg("proxy", a[0]); return null; })
          .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
-         .on("removeScannerCheck", a -> { SCANNER_CHECKS.remove(a[0]); dereg(a[0]); return null; })
+         .on("removeScannerCheck", a -> { SCANNER_CHECKS.remove(a[0]); dereg("scanner", a[0]); return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
          .on("customizeUiComponent", a -> null)
          .on("getCommandLineArguments", a -> new String[0])
@@ -405,8 +424,7 @@ final class Legacy {
         // One registration per listener object; registration and removal are
         // atomic with each other, and the request handler is withdrawn again if
         // the response handler cannot be registered.
-        synchronized (REGISTRATIONS) {
-            if (REGISTRATIONS.containsKey(listener)) return;
+        install("proxy", listener, () -> {
             burp.api.montoya.core.Registration a = Bridge.proxy().registerRequestHandler(requests);
             burp.api.montoya.core.Registration b;
             try {
@@ -415,8 +433,8 @@ final class Legacy {
                 a.deregister();
                 throw e;
             }
-            REGISTRATIONS.put(listener, Api.registration(() -> { a.deregister(); b.deregister(); }));
-        }
+            return Api.registration(() -> { a.deregister(); b.deregister(); });
+        });
     }
 
     /** The IInterceptedProxyMessage handed to a legacy proxy listener. */
@@ -462,16 +480,13 @@ final class Legacy {
         // are atomic with each other: registering the same object again is a
         // no-op, and a removal cannot slip in between the engine registration
         // and the handle being stored.
-        synchronized (REGISTRATIONS) {
-            if (REGISTRATIONS.containsKey(processor)) return;
-            REGISTRATIONS.put(processor, Engine.intruder().registerPayloadProcessor(p));
-        }
+        install("processor", processor, () -> Engine.intruder().registerPayloadProcessor(p));
     }
 
-    private static void dereg(Object legacy) {
+    private static void dereg(String hook, Object legacy) {
         Object reg;
         synchronized (REGISTRATIONS) {
-            reg = REGISTRATIONS.remove(legacy);
+            reg = REGISTRATIONS.remove(new RegKey(hook, legacy));
         }
         if (reg instanceof burp.api.montoya.core.Registration r) r.deregister();
     }
@@ -548,11 +563,9 @@ final class Legacy {
                 return v < 0 ? ConsolidationAction.KEEP_EXISTING : v > 0 ? ConsolidationAction.KEEP_NEW : ConsolidationAction.KEEP_BOTH;
             }
         };
-        if (REGISTRATIONS.containsKey(legacy)) {
+        if (!install("scanner", legacy, () -> Engine.reg(Engine.LEGACY, check))) {
             Logs.error("[bridge] registerScannerCheck: this check is already registered; ignoring the second registration");
-            return;
         }
-        REGISTRATIONS.put(legacy, Engine.reg(Engine.LEGACY, check));
     }
 
     private static Object invokeLegacy(Method m, Object target, Object... args) {
@@ -842,7 +855,7 @@ final class Legacy {
                 throw new RuntimeException(e);
             }
         };
-        REGISTRATIONS.put(listener, Bridge.register(Bridge.UNLOADING, h));
+        install("state", listener, () -> Bridge.register(Bridge.UNLOADING, h));
     }
 
     private static void registerHttp(Object listener) {
@@ -884,7 +897,7 @@ final class Legacy {
                 return ResponseReceivedAction.continueWith(resp, ann);
             }
         };
-        REGISTRATIONS.put(listener, Bridge.register(Bridge.HTTP_HANDLERS, h));
+        install("http", listener, () -> Bridge.register(Bridge.HTTP_HANDLERS, h));
     }
 
     private static String highlightName(HighlightColor c) {
@@ -931,8 +944,10 @@ final class Legacy {
                 return out;
             }
         };
-        Ui.MENUS.add(p);
-        REGISTRATIONS.put(factory, Api.registration(() -> Ui.MENUS.remove(p)));
+        install("menu", factory, () -> {
+            Ui.MENUS.add(p);
+            return Api.registration(() -> Ui.MENUS.remove(p));
+        });
     }
 
     /** Montoya InvocationType / editor context to the old context codes. */
