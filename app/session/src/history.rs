@@ -16,6 +16,10 @@ pub struct ProxyHistory {
     /// Largest id ever held (0 when empty), maintained on writes so readers
     /// answer "was anything added?" in O(1) instead of scanning every row.
     max_id: AtomicU64,
+    /// Bumped by every in-place change (notes, highlight, replace, clear),
+    /// so a cache keyed on the history also sees edits that keep its
+    /// length and newest id (#952 review).
+    edits: AtomicU64,
 }
 
 impl ProxyHistory {
@@ -41,11 +45,13 @@ impl ProxyHistory {
         let max = entries.iter().map(|e| e.id).max().unwrap_or(0);
         self.max_id.store(max, Ordering::SeqCst);
         *self.rows.lock() = entries;
+        self.edits.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn clear(&self) {
         self.rows.lock().clear();
         self.max_id.store(0, Ordering::SeqCst);
+        self.edits.fetch_add(1, Ordering::SeqCst);
     }
 
     /// The largest id in the history (0 when empty), maintained on writes.
@@ -83,6 +89,13 @@ impl ProxyHistory {
 
     /// (number of entries, id of the newest): changes whenever entries are
     /// added or removed, for caches keyed on the history.
+    pub fn edits(&self) -> u64 {
+        self.edits.load(Ordering::SeqCst)
+    }
+
+    /// (number of entries, id of the newest): changes whenever entries are
+    /// added or removed, for caches keyed on the history. In-place edits
+    /// are counted by [`Self::edits`].
     pub fn stamp(&self) -> (usize, u64) {
         let rows = self.rows.lock();
         (rows.len(), rows.last().map(|e| e.id).unwrap_or(0))
@@ -131,6 +144,7 @@ impl ProxyHistory {
         };
         f(e);
         *e = std::mem::take(e).spilled();
+        self.edits.fetch_add(1, Ordering::SeqCst);
         true
     }
 
@@ -147,6 +161,9 @@ impl ProxyHistory {
             *e = std::mem::take(e).spilled();
             n += 1;
         }
+        if n > 0 {
+            self.edits.fetch_add(1, Ordering::SeqCst);
+        }
         n
     }
 }
@@ -154,6 +171,19 @@ impl ProxyHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_place_edits_are_counted() {
+        let h = ProxyHistory::default();
+        h.push(HistEntry {
+            id: 1,
+            ..Default::default()
+        });
+        let before = h.edits();
+        assert!(h.update(1, |e| e.note = Some("n".into())));
+        assert!(h.edits() > before, "a note edit changes the edit count");
+        assert!(!h.update(9, |_| {}));
+    }
 
     #[test]
     fn writes_spill_and_reads_are_scoped() {
