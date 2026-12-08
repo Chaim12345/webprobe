@@ -1230,17 +1230,6 @@ pub(crate) fn path_segments(path: &str) -> Vec<String> {
     v
 }
 
-/// Whether a request path belongs under the site map node `node` (its
-/// path from the root): a folder holds everything below it; a file holds
-/// itself with any query, but not a longer name (`/app` is not `/apple`).
-pub(crate) fn node_holds(path: &str, node: &str) -> bool {
-    if node.is_empty() || node.ends_with('/') {
-        return path.starts_with(node);
-    }
-    path.strip_prefix(node)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['?', '#']))
-}
-
 pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // Burp's Target: Site map | Scope | Issues (live 52685 reference).
     if let Some(v) = sub_tabs(ui, &["Site map", "Scope", "Issues"], app.target.sub) {
@@ -1532,7 +1521,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         entries
                             .iter()
                             .enumerate()
-                            .filter(|(_, e)| origin.is_empty() || (node_holds(&e.path, &prefix) && history_host(e) == origin))
+                            .filter(|(_, e)| origin.is_empty() || (crate::site_map::node_holds(&e.path, &prefix) && history_host(e) == origin))
                             .map(|(i, _)| i)
                             .collect(),
                     );
@@ -1671,10 +1660,13 @@ mod site_selection_tests {
             assert_eq!(path_segments(&format!("/mr-probe{q}")), ["mr-probe"]);
         }
         assert_eq!(path_segments("/a/b.php?x=1#f"), ["a/", "b.php"]);
-        assert!(node_holds("/mr-probe?case=alpha", "/mr-probe"));
-        assert!(node_holds("/mr-probe", "/mr-probe"));
-        assert!(!node_holds("/mr-probe2", "/mr-probe"));
-        assert!(node_holds("/a/b?x", "/a/"));
+        assert!(crate::site_map::node_holds(
+            "/mr-probe?case=alpha",
+            "/mr-probe"
+        ));
+        assert!(crate::site_map::node_holds("/mr-probe", "/mr-probe"));
+        assert!(!crate::site_map::node_holds("/mr-probe2", "/mr-probe"));
+        assert!(crate::site_map::node_holds("/a/b?x", "/a/"));
     }
 
     #[test]
