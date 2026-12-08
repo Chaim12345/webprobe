@@ -458,9 +458,11 @@ pub struct Annotations {
     /// or an HTTP/2 stream, which has no socket of its own).
     pub source_ip: String,
     /// Input, not an annotation: the host the exchange really goes to
-    /// (after a listener redirect), which InterceptedHttpMessage's
-    /// destinationIpAddress resolves (#885). Empty when an upstream proxy
-    /// carries the exchange and resolves the target itself.
+    /// (after a listener redirect), for InterceptedHttpMessage's
+    /// destinationIpAddress (#885). The engine replaces it with its own DNS
+    /// answer, an IP literal, before the hooks run (#1095 review). Empty
+    /// when an upstream proxy carries the exchange and resolves the target
+    /// itself.
     pub destination_host: String,
 }
 

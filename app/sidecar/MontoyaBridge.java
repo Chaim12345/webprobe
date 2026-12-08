@@ -475,53 +475,32 @@ public class MontoyaBridge {
     record Verdict(boolean drop, byte[] raw) {}
 
     /** The addresses of one intercepted message (#885). The source is the
-     *  client's address as WebProbe saw it, an IP literal, so no lookup is
-     *  made; null when unknown. The destination is the host the exchange
-     *  really goes to (WebProbe applies a listener redirect first; empty
-     *  when an upstream proxy resolves the target), resolved when an
-     *  extension first asks, once per message. The lookup runs off the
-     *  message thread and gives up after DNS_WAIT_MS, so a slow resolver
-     *  answers null instead of stalling the hook (#1095 review). */
+     *  client's address as WebProbe saw it; the destination is the address
+     *  the exchange really goes to (after a listener redirect; empty when an
+     *  upstream proxy resolves the target). Both come from the engine as IP
+     *  literals, the destination from the engine's own DNS answer (#1095
+     *  review): nothing here resolves a host name, so anything that is not
+     *  a literal reads as unknown (null). */
     static final class Net {
-        static final long DNS_WAIT_MS = 1000;
-        private static final java.util.concurrent.ExecutorService DNS =
-                Executors.newCachedThreadPool(r -> {
-                    Thread t = new Thread(r, "webprobe-dns");
-                    t.setDaemon(true);
-                    return t;
-                });
         private final String source;
-        private final String host;
-        private java.net.InetAddress dest;
-        private boolean looked;
+        private final String destination;
 
-        Net(String source, String host) {
+        Net(String source, String destination) {
             this.source = source;
-            this.host = host;
+            this.destination = destination;
         }
 
-        java.net.InetAddress source() {
-            if (source.isEmpty()) return null;
-            try { return java.net.InetAddress.getByName(source); } catch (Exception e) { return null; }
-        }
+        java.net.InetAddress source() { return literal(source); }
 
-        synchronized java.net.InetAddress destination() {
-            if (!looked) {
-                looked = true;
-                dest = resolve(host);
-            }
-            return dest;
-        }
+        java.net.InetAddress destination() { return literal(destination); }
 
-        static java.net.InetAddress resolve(String host) {
-            if (host.isEmpty()) return null;
-            java.util.concurrent.Future<java.net.InetAddress> f = DNS.submit(() -> java.net.InetAddress.getByName(host));
-            try {
-                return f.get(DNS_WAIT_MS, TimeUnit.MILLISECONDS);
-            } catch (Exception e) {
-                f.cancel(true);
-                return null;
-            }
+        /** An IPv4 dotted quad or an IPv6 literal, never a DNS lookup. */
+        static java.net.InetAddress literal(String s) {
+            if (s == null || s.isEmpty()) return null;
+            boolean v4 = s.matches("\\d{1,3}(\\.\\d{1,3}){3}");
+            boolean v6 = s.indexOf(':') >= 0 && s.matches("[0-9A-Fa-f:.%\\[\\]]+");
+            if (!v4 && !v6) return null;
+            try { return java.net.InetAddress.getByName(s); } catch (Exception e) { return null; }
         }
     }
 
