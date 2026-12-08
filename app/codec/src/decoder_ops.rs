@@ -849,7 +849,9 @@ mod tests {
         assert!(err.contains("mixed"), "escape then bare is rejected: {err}");
         assert!(apply(Op::AsciiHexDecode, "\\x4").is_err(), "truncated");
         assert!(apply(Op::AsciiHexDecode, "\\xzz").is_err(), "not hex");
-        assert_eq!(apply(Op::HexEncode, "AB").unwrap(), "4142");
+        // Hex encode converts a leading decimal run; "AB" has none,
+        // so it passes through unchanged (qa/decoder-r1b).
+        assert_eq!(apply(Op::HexEncode, "AB").unwrap(), "AB");
         // Hex decode reads one hexadecimal integer and shows its decimal
         // value; pairs-as-bytes lives in ASCII hex decode.
         assert_eq!(apply(Op::HexDecode, "4142").unwrap(), "16706");
@@ -891,6 +893,28 @@ mod tests {
             apply(Op::AsciiHexDecode, "41\u{a0}42").unwrap(),
             "A\u{fffd}B"
         );
+    }
+
+    #[test]
+    fn hex_encode_converts_a_leading_decimal_run() {
+        // qa/decoder-r1b: Hex encode parses the leading run of ASCII
+        // decimal digits and shows it as lowercase hex; the rest of the
+        // input passes through unchanged, and no error is surfaced.
+        // Probe A: exact inverse of the r1 decode probe.
+        assert_eq!(apply(Op::HexEncode, "448378203247").unwrap(), "68656c6c6f");
+        // Probes C and G: the remainder passes through unchanged.
+        assert_eq!(apply(Op::HexEncode, "12abc").unwrap(), "cabc");
+        assert_eq!(apply(Op::HexEncode, "120abc").unwrap(), "78abc");
+        // Probe D: `0x` is not special-cased; the leading run is `0`.
+        assert_eq!(apply(Op::HexEncode, "0x1F").unwrap(), "0x1F");
+        // Probe E: zero stays zero.
+        assert_eq!(apply(Op::HexEncode, "0").unwrap(), "0");
+        // Probe F: a leading minus sign is not part of the integer.
+        assert_eq!(apply(Op::HexEncode, "-5").unwrap(), "-5");
+        // Probe H: leading zeros are accepted and dropped (decimal).
+        assert_eq!(apply(Op::HexEncode, "0123").unwrap(), "7b");
+        // Probe B: no leading digit run, input unchanged, no error.
+        assert_eq!(apply(Op::HexEncode, "hello").unwrap(), "hello");
     }
 
     #[test]
