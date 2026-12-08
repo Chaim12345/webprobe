@@ -407,7 +407,7 @@ final class Legacy {
                 byte[] before = m.request.clone();
                 Messages.Svc svcBefore = m.svc;
                 int[] action = { 0 };
-                call(process, listener, true, interceptedMessage(r.messageId(), r.listenerInterface(), message(m), action));
+                call(process, listener, true, interceptedMessage(r.messageId(), r.listenerInterface(), r.sourceIpAddress(), message(m), action));
                 Annotations ann = edited(r.annotations(), m);
                 HttpRequest out = Arrays.equals(before, m.request) && java.util.Objects.equals(svcBefore, m.svc) ? r : (HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class);
                 return switch (action[0] & 0x0f) {
@@ -434,7 +434,7 @@ final class Legacy {
                 m.highlight = highlightName(r.annotations().highlightColor());
                 byte[] before = m.response.clone();
                 int[] action = { 0 };
-                call(process, listener, false, interceptedMessage(r.messageId(), r.listenerInterface(), message(m), action));
+                call(process, listener, false, interceptedMessage(r.messageId(), r.listenerInterface(), r.sourceIpAddress(), message(m), action));
                 Annotations ann = edited(r.annotations(), m);
                 HttpResponse out = m.response == null || Arrays.equals(before, m.response) ? r : (HttpResponse) Messages.response(m.response, null, HttpResponse.class);
                 return switch (action[0] & 0x0f) {
@@ -467,14 +467,16 @@ final class Legacy {
     }
 
     /** The IInterceptedProxyMessage handed to a legacy proxy listener. */
-    private static Object interceptedMessage(int id, String listenerInterface, Object info, int[] action) {
+    private static Object interceptedMessage(int id, String listenerInterface, java.net.InetAddress client, Object info, int[] action) {
         return proxy("burp.IInterceptedProxyMessage", Api.obj()
                 .on("getMessageReference", a -> id)
                 .on("getMessageInfo", a -> info)
                 .on("getInterceptAction", a -> action[0])
                 .on("setInterceptAction", a -> { action[0] = ((Number) a[0]).intValue(); return null; })
                 .on("getListenerInterface", a -> listenerInterface)
-                .on("getClientIpAddress", a -> java.net.InetAddress.getLoopbackAddress()));
+                // The proxied client's address (#885); loopback when it is
+                // not known, as before.
+                .on("getClientIpAddress", a -> client != null ? client : java.net.InetAddress.getLoopbackAddress()));
     }
 
     /** A legacy IIntruderPayloadProcessor as a Montoya PayloadProcessor, so

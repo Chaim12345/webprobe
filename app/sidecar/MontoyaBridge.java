@@ -394,6 +394,9 @@ public class MontoyaBridge {
         // The proxy listener the message arrived on, in the Proxy Listeners
         // UI format ("127.0.0.1:8080"): InterceptedHttpMessage.listenerInterface().
         String listener = Wire.str(msg, "listener", "");
+        // The proxied client's address (the connection's peer), and the
+        // target host: sourceIpAddress() / destinationIpAddress() (#885).
+        Net net = new Net(Wire.str(msg, "source", ""), svc.host());
         byte[] original = Wire.unb64(Wire.str(msg, "raw", ""));
         byte[] initiating = isRequest ? null : Wire.unb64(Wire.str(msg, "request", ""));
         Annotations[] ann = { Messages.annotations(Wire.str(msg, "notes", ""), color(Wire.str(msg, "highlight", ""))) };
@@ -405,7 +408,7 @@ public class MontoyaBridge {
                 boolean proxy = tool.equalsIgnoreCase("proxy");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
                     for (ProxyRequestHandler h : Bridge.PROXY_REQUEST) {
-                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(id, ann, tool, null, listener), InterceptedRequest.class);
+                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(id, ann, tool, null, listener, net), InterceptedRequest.class);
                         Object act = pass == 0 ? h.handleRequestReceived(ir) : h.handleRequestToBeSent(ir);
                         Verdict v = verdict(act, ann);
                         if (v.drop) { drop = true; break; }
@@ -413,7 +416,7 @@ public class MontoyaBridge {
                     }
                 }
                 for (HttpHandler h : drop ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
-                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(id, ann, tool, null, listener), HttpRequestToBeSent.class);
+                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(id, ann, tool, null, listener, net), HttpRequestToBeSent.class);
                     Verdict v = verdict(h.handleHttpRequestToBeSent(r), ann);
                     if (v.drop) { drop = true; break; }
                     if (v.raw != null) raw = v.raw;
@@ -421,14 +424,14 @@ public class MontoyaBridge {
             } else {
                 HttpRequest init = (HttpRequest) Messages.request(initiating, svc, null, HttpRequest.class);
                 for (HttpHandler h : Bridge.HTTP_HANDLERS) {
-                    HttpResponseReceived r = (HttpResponseReceived) Messages.response(raw, extras(id, ann, tool, init, listener), HttpResponseReceived.class);
+                    HttpResponseReceived r = (HttpResponseReceived) Messages.response(raw, extras(id, ann, tool, init, listener, net), HttpResponseReceived.class);
                     Verdict v = verdict(h.handleHttpResponseReceived(r), ann);
                     if (v.raw != null) raw = v.raw;
                 }
                 boolean proxy = tool.equalsIgnoreCase("proxy");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
                     for (ProxyResponseHandler h : Bridge.PROXY_RESPONSE) {
-                        InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(id, ann, tool, init, listener), InterceptedResponse.class);
+                        InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(id, ann, tool, init, listener, net), InterceptedResponse.class);
                         Object act = pass == 0 ? h.handleResponseReceived(ir) : h.handleResponseToBeSent(ir);
                         Verdict v = verdict(act, ann);
                         if (v.drop) { drop = true; break; }
@@ -455,12 +458,14 @@ public class MontoyaBridge {
 
     /** The subtype methods of a handler's message: id, annotations, tool,
      *  initiating request. */
-    static Api.Obj extras(int id, Annotations[] ann, String tool, HttpRequest initiating, String listener) {
+    static Api.Obj extras(int id, Annotations[] ann, String tool, HttpRequest initiating, String listener, Net net) {
         Api.Obj o = Api.obj()
                 .on("messageId", a -> id)
                 .on("annotations", a -> ann[0])
                 .on("toolSource", a -> Messages.tool(tool))
-                .on("listenerInterface", a -> listener);
+                .on("listenerInterface", a -> listener)
+                .on("sourceIpAddress", a -> net.source())
+                .on("destinationIpAddress", a -> net.destination());
         if (initiating != null) {
             o.on("initiatingRequest", a -> initiating).on("request", a -> initiating);
         }
@@ -468,6 +473,37 @@ public class MontoyaBridge {
     }
 
     record Verdict(boolean drop, byte[] raw) {}
+
+    /** The addresses of one intercepted message (#885). The source is the
+     *  client's address as WebProbe saw it, an IP literal, so no lookup is
+     *  made; null when unknown (an HTTP/2 stream). The destination is the
+     *  target host resolved when an extension first asks, once per message,
+     *  the way the proxy resolves it for the upstream connection; null when
+     *  it does not resolve. */
+    static final class Net {
+        private final String source;
+        private final String host;
+        private java.net.InetAddress dest;
+        private boolean looked;
+
+        Net(String source, String host) {
+            this.source = source;
+            this.host = host;
+        }
+
+        java.net.InetAddress source() {
+            if (source.isEmpty()) return null;
+            try { return java.net.InetAddress.getByName(source); } catch (Exception e) { return null; }
+        }
+
+        synchronized java.net.InetAddress destination() {
+            if (!looked) {
+                looked = true;
+                try { dest = host.isEmpty() ? null : java.net.InetAddress.getByName(host); } catch (Exception e) { dest = null; }
+            }
+            return dest;
+        }
+    }
 
     /** A handler result: drop, or the message to continue with; its
      *  annotations become the exchange's. */

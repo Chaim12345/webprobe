@@ -452,6 +452,11 @@ pub struct Annotations {
     /// ("127.0.0.1:8080"), reported as InterceptedHttpMessage's
     /// listenerInterface (#880). Empty away from the proxy.
     pub listener: String,
+    /// Input, not an annotation: the proxied client's IP address (the
+    /// connection's peer), reported as InterceptedHttpMessage's
+    /// sourceIpAddress (#885). Empty when not known (away from the proxy,
+    /// or an HTTP/2 stream, which has no socket of its own).
+    pub source_ip: String,
 }
 
 /// Montoya `HighlightColor` names, in the order of [`Annotations::highlight`].

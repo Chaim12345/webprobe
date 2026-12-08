@@ -1031,20 +1031,40 @@ fn stream_head_reusable(head: &[u8], method: &str) -> bool {
 /// an unmatched port is "127.0.0.1:<port>". A stream with no socket of its
 /// own (an HTTP/2 stream) falls back to this thread's listener port (#880,
 /// #895 review).
+///
+/// Two listeners can share a port on different binds: the one whose bind is
+/// the address the connection reached wins, then a wildcard bind on that
+/// port, then the first on the port (#897).
 pub(crate) fn listener_name<S: ProxyIo>(stream: &S, shared: &Shared) -> String {
-    let port = stream
-        .socket()
-        .and_then(|s| s.local_addr().ok())
+    let local = stream.socket().and_then(|s| s.local_addr().ok());
+    let port = local
         .map(|a| a.port())
         .unwrap_or_else(|| listener_port(shared));
-    shared
-        .listen
-        .all
-        .lock()
-        .iter()
-        .find(|l| l.spec.port == port)
+    let reached = local.map(|a| a.ip().to_canonical());
+    let all = shared.listen.all.lock();
+    let on_port = || all.iter().filter(|l| l.spec.port == port);
+    let bind_ip = |bind: &str| {
+        bind.parse::<std::net::IpAddr>()
+            .ok()
+            .map(|ip| ip.to_canonical())
+    };
+    reached
+        .and_then(|ip| on_port().find(|l| bind_ip(&l.spec.bind) == Some(ip)))
+        .or_else(|| on_port().find(|l| bind_ip(&l.spec.bind).is_some_and(|ip| ip.is_unspecified())))
+        .or_else(|| on_port().next())
         .map(|l| format!("{}:{}", l.spec.bind, l.spec.port))
         .unwrap_or_else(|| format!("127.0.0.1:{port}"))
+}
+
+/// The proxied client's IP address, the connection's peer, for
+/// InterceptedHttpMessage.sourceIpAddress (#885). Empty for a stream with
+/// no socket of its own (an HTTP/2 stream).
+pub(crate) fn client_ip<S: ProxyIo>(stream: &S) -> String {
+    stream
+        .socket()
+        .and_then(|s| s.peer_addr().ok())
+        .map(|a| a.ip().to_canonical().to_string())
+        .unwrap_or_default()
 }
 
 pub fn upstream_and_deliver<S: ProxyIo>(
@@ -1111,9 +1131,11 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // Extension hooks run after the built-in chain (session rules, M&R).
     // Burp returns a local HTML error page when an extension drops a request;
     // this is not an origin success, and must not initiate an upstream request.
-    // Input for InterceptedHttpMessage.listenerInterface (#880).
+    // Input for InterceptedHttpMessage.listenerInterface (#880) and
+    // sourceIpAddress (#885).
     let mut ann = webprobe_support::ext::Annotations {
         listener: listener_name(stream, shared),
+        source_ip: client_ip(stream),
         ..Default::default()
     };
     if !shared.ext_handle_request(
