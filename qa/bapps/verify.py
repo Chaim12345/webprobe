@@ -116,14 +116,6 @@ class Harness(Exception):
     pass
 
 
-class Inconclusive(Exception):
-    """The harness gathered evidence but cannot honestly call PASS: for
-    scan-type BApps, plant traffic alone does not attribute probes or
-    findings to the extension (WebProbe's own scanner sends the same
-    payload shapes). A control run without the jar is owed (#706)."""
-    pass
-
-
 def mcp(*args, timeout=90):
     """One mcp.py call. A subprocess or tool failure raises Harness: an
     ignored failure would read as 'element not found' downstream and turn
@@ -161,6 +153,33 @@ def wait_plant(pred, timeout_s, desc, after=0):
             return hits
         time.sleep(0.5)
     raise Harness(f"planted servers saw no {desc} within {timeout_s}s")
+
+
+def wait_plant_best_effort(pred, timeout_s, after=0, quiet_s=8):
+    """Collect ALL matching records until no new hit arrives for quiet_s
+    (or the deadline), [] on none. A first-hit return undercounts: each
+    poll then snapshots the burst at a different depth and the COMPARISON
+    between two passes becomes poll-timing noise (#706 item 19 - observed
+    2026-12-08: identical runs compared as 26 extra 'shapes'). Returns
+    data, not a harness failure; plant liveness is guarded by the
+    startup preflight."""
+    deadline = time.monotonic() + timeout_s
+    seen = []
+    last_hit = time.monotonic()
+    while time.monotonic() < deadline:
+        try:
+            with open(PLANT_LOG) as fh:
+                recs = [json.loads(line) for line in fh if line.strip()]
+        except FileNotFoundError:
+            recs = []
+        hits = [r for r in recs[after:] if pred(r)]
+        if len(hits) > len(seen):
+            seen = hits
+            last_hit = time.monotonic()
+        elif seen and time.monotonic() - last_hit >= quiet_s:
+            break
+        time.sleep(0.5)
+    return seen
 
 
 def seed_traffic(paths=("/reflect?input=hello", "/pm", "/")):
@@ -240,9 +259,11 @@ def verify_jar(name):
 
 
 def up(name, jar_path, tab="proxy"):
-    sh("bash", QA_SH, "up", f"WEBPROBE_TAB={tab}", "WEBPROBE_PROXY_SUB=1",
-       f"WEBPROBE_EXT_JAR={jar_path}",
-       f"WEBPROBE_JAVA={JAVA}",
+    args = ["bash", QA_SH, "up", f"WEBPROBE_TAB={tab}", "WEBPROBE_PROXY_SUB=1",
+            f"WEBPROBE_JAVA={JAVA}"]
+    if jar_path is not None:  # None = no-jar control run (scan-type gate)
+        args.append(f"WEBPROBE_EXT_JAR={jar_path}")
+    sh(*args,
        env={"QA_PORT": PROXY, "QA_WM": WM, "QA_DISPLAY": DISPLAY},
        timeout=120, check=True)
 
@@ -335,28 +356,41 @@ def extensions_pane_errors():
 
 # ---- per-BApp drivers: (steps, criterion) -------------------------------
 
-def drive_backslash(name):
-    """D1 #625 criterion: >=1 scan check fires on planted traffic, finding
-    visible, no unsupported calls. Extension scanner checks only run inside
-    a scan, so the driver starts an active scan on the seeded /reflect row
-    (seeding alone measures nothing)."""
+def shape_template(q):
+    """Random-canary-insensitive probe shape. The scanner embeds random
+    nonces in otherwise identical payloads (SQLi digits, XSS canaries,
+    .local subdomains, SSI var names, even the XML tag), so exact strings
+    never match across two runs of the SAME baseline (observed 2026-12-08:
+    35 vs 35 shapes, 26 'different' each way, all token-only). Structure
+    survives, alnum tokens collapse; backslash probes keep their '\\'.
+    """
+    return re.sub(r"[a-z0-9]{3,}", "#", q.lower())
+
+
+def backslash_evidence(name, control=False):
+    """D1 #625 evidence as data: the probe shapes on /reflect and the
+    scanner's issue count. Extension scanner checks only run inside a
+    scan, so the driver starts an active scan on the seeded /reflect row
+    (seeding alone measures nothing). The control pass (control=True, no
+    jar loaded) measures the baseline the jar pass is compared against:
+    attribution is the DIFFERENCE (#666, #706 item 7)."""
     seed_traffic(("/reflect?input=hello",))
     off = plant_offset()
     start_active_scan()
-    hits = wait_plant(
+    hits = wait_plant_best_effort(
         lambda r: r.get("kind") == "http"
         and r.get("path") == "/reflect"
         and re.search(r"input=[^&]*[<\"'\\\\]", probe_query(r)),
-        120, "Backslash probe payloads on /reflect", after=off)
-    errs = [e for e in extensions_pane_errors() if UNSUPPORTED in e]
-    if errs:
-        raise Harness(f"unsupported calls logged: {errs[0][:120]}")
-    detail = f"{len(hits)} probe request(s) with payload shapes on /reflect"
-    # Criterion 2 evidence (CTO follow-up): the Event log's
-    # scan.issues.reported lines and the All issues view, captured either
-    # way. The no-jar control run shows WebProbe's own scanner produces
-    # identical traffic and findings, so none of this attributes to the
-    # extension (#625, #706) - the verdict stays INCONCLUSIVE.
+        120, after=off)
+    shapes = {shape_template(probe_query(r)) for r in hits}
+    raw = sorted({probe_query(r) for r in hits})
+    captured = False
+    if not control:
+        errs = [e for e in extensions_pane_errors() if UNSUPPORTED in e]
+        if errs:
+            raise Harness(f"unsupported calls logged: {errs[0][:120]}")
+    # Criterion 2 evidence: the Event log's scan.issues.reported lines in
+    # both passes; the All-issues view is captured on the jar pass only.
     sh("bash", QA_SH, "click", "37", "880")  # Event log
     time.sleep(1.5)
     rep = mcp("call", "find_by_label",
@@ -371,37 +405,46 @@ def drive_backslash(name):
         pass
     sh("bash", QA_SH, "click", "797", "118")  # close Event log
     time.sleep(1)
-    sh("bash", QA_SH, "click", "110", "881")  # All issues (bottom bar)
-    time.sleep(2)
-    shot(name, "all-issues")
-    # mcp() raises on a failed call or a tool error. The tree file must
-    # also be the one this call wrote: an older file left by an earlier
-    # step would be saved as this view's evidence.
-    tree_path = os.environ.get("UAR_TREE", "/tmp/uar/tree.json")
-    before = os.path.getmtime(tree_path) if os.path.exists(tree_path) else 0
-    mcp("tree", timeout=60)
-    captured = (os.path.exists(tree_path)
-                and os.path.getmtime(tree_path) > before)
-    if captured:
-        with open(os.path.join(RESULTS, f"{name}-all-issues-tree.json"),
-                  "w") as fh:
-            fh.write(open(tree_path, errors="replace").read())
-    detail += (f"; scanner reported {n_reported} issue(s) (Event log "
-               f"scan.issues.reported), All issues view "
-               + ("captured" if captured
-                  else "screenshot taken, tree not captured"))
-    raise Inconclusive(
-        f"{detail} - but attribution is unproven: the no-jar control "
-        "shows identical traffic and findings from WebProbe's own "
-        "scanner (#706, #625)")
+    if not control:
+        sh("bash", QA_SH, "click", "110", "881")  # All issues (bottom bar)
+        time.sleep(2)
+        shot(name, "all-issues")
+        # mcp() raises on a failed call or a tool error. The tree file must
+        # also be the one this call wrote: an older file left by an earlier
+        # step would be saved as this view's evidence.
+        tree_path = os.environ.get("UAR_TREE", "/tmp/uar/tree.json")
+        before = os.path.getmtime(tree_path) if os.path.exists(tree_path) else 0
+        mcp("tree", timeout=60)
+        captured = (os.path.exists(tree_path)
+                    and os.path.getmtime(tree_path) > before)
+        if captured:
+            with open(os.path.join(RESULTS, f"{name}-all-issues-tree.json"),
+                      "w") as fh:
+                fh.write(open(tree_path, errors="replace").read())
+    return {"shapes": shapes, "shapes_raw": raw, "issues": n_reported,
+            "tree_captured": captured}
 
 
-def drive_smuggler(name):
-    """D1 #622 criterion: probe sends probes to the planted target and
-    reaches a verdict. Pre-fix signatures: menu items render as
-    'uninitialised >...' and LiveScan NPEs on every response."""
+def smuggler_clte_pred(r):
+    blob = json.dumps(r.get("headers", {})).lower()
+    return (r.get("kind") == "http"
+            and "transfer-encoding" in blob
+            and "content-length" in blob)
+
+
+def smuggler_evidence(name, control=False):
+    """D1 #622 evidence as data: probe sends probes to the planted target
+    and reaches a verdict. Pre-fix signatures: menu items render as
+    'uninitialised >...' and LiveScan NPEs on every response. The control
+    pass (no jar) only measures whether the baseline itself ever sends
+    CL+TE-shaped requests - 20s is ample: the jar pass's probes, when it
+    sends any, land within seconds of the menu click, and this flow starts
+    no scan that could emit late baseline traffic."""
     seed_traffic(("/",))
     off = plant_offset()
+    if control:
+        hits = wait_plant_best_effort(smuggler_clte_pred, 20, after=off)
+        return {"flyout": None, "clte": len(hits)}
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row "
                       "(#622: smuggler contributes no usable items)")
@@ -411,16 +454,53 @@ def drive_smuggler(name):
         raise Harness("menu items render as 'uninitialised >...' "
                       "(#622: legacy globalSettings null)")
     key("Return")  # invoke the first probe item
-    hits = wait_plant(
-        lambda r: r.get("kind") == "http"
-        and "transfer-encoding" in json.dumps(r.get("headers", {})).lower()
-        and "content-length" in json.dumps(r.get("headers", {})).lower(),
-        90, "smuggle probes (CL+TE shaped requests)", after=off)
-    raise Inconclusive(
-        f"{len(hits)} CL+TE probe request(s) seen, but attribution is "
-        "unproven: plant traffic alone cannot show the extension sent "
-        "them. Control run without smuggler.jar owed, or require an "
-        "extension marker in the probe (#706, #622)")
+    hits = wait_plant_best_effort(smuggler_clte_pred, 90, after=off)
+    return {"flyout": True, "clte": len(hits)}
+
+
+def gate_backslash(jar_ev, ctl_ev):
+    """PASS only when the jar pass differs from the no-jar control in an
+    extension-attributable way (#666, #706 items 6-7)."""
+    extra = jar_ev["shapes"] - ctl_ev["shapes"]
+    if not jar_ev["shapes"]:
+        return False, ("no probe payloads on /reflect with the jar loaded "
+                       "(the scan produced nothing; the no-jar control "
+                       f"baseline is {len(ctl_ev['shapes'])} shape(s), "
+                       f"issues={ctl_ev['issues']})")
+    if extra or jar_ev["issues"] > ctl_ev["issues"]:
+        bits = []
+        if extra:
+            bits.append(f"{len(extra)} probe shape(s) the control never sent")
+        if jar_ev["issues"] > ctl_ev["issues"]:
+            bits.append(f"issues {ctl_ev['issues']} -> {jar_ev['issues']}")
+        return True, ("attributable vs the no-jar control: "
+                      + ", ".join(bits))
+    if (jar_ev["shapes"] == ctl_ev["shapes"]
+            and jar_ev["issues"] == ctl_ev["issues"]):
+        return None, (f"jar pass and no-jar control identical: "
+                      f"{len(jar_ev['shapes'])} probe shape(s) on /reflect, "
+                      f"issues={jar_ev['issues']} in each - nothing attributes "
+                      "to the extension (#625)")
+    return None, (f"jar pass weaker than the control (jar "
+                  f"{len(jar_ev['shapes'])} shape(s)/issues={jar_ev['issues']}, "
+                  f"control {len(ctl_ev['shapes'])} shape(s)/"
+                  f"issues={ctl_ev['issues']}); nothing attributes to the "
+                  "extension (#625)")
+
+
+def gate_smuggler(jar_ev, ctl_ev):
+    """CL+TE shapes are extension-attributable only if the no-jar baseline
+    never sends them (#666)."""
+    if ctl_ev["clte"]:
+        return None, (f"the no-jar baseline itself sent {ctl_ev['clte']} "
+                      "CL+TE-shaped request(s); plant-side attribution void")
+    if jar_ev["clte"]:
+        return True, (f"{jar_ev['clte']} CL+TE probe request(s) reached the "
+                      "plant with the jar loaded; the no-jar control sent "
+                      "none - attributable to the extension (#622)")
+    return False, ("planted servers saw no smuggle probes (CL+TE shaped "
+                   "requests) within 90s with the jar loaded (#622); the "
+                   "no-jar control sent none either")
 
 
 def drive_paramminer(name):
@@ -791,24 +871,96 @@ def open_history_extensions(row_y=217):
     return True
 
 
+# Scan-type BApps (active-scan / probe checks): plant traffic and scanner
+# findings never attribute to the extension on their own - WebProbe's own
+# scanner sends the same shapes (#706 items 6-7). These run their driver
+# twice, with the jar and without (the control), and the gate verdict is
+# the comparison: PASS only on an attributable difference.
+SCAN_TYPE = {
+    "backslash": (backslash_evidence, gate_backslash),
+    "smuggler": (smuggler_evidence, gate_smuggler),
+}
+
+# The app persists its project on exit (qa.sh down), and scan state
+# DEDUPLICATES across scans of one project: a second pass over the same
+# seed audits nothing, so a control pass run after the jar pass measures
+# an empty baseline and the gate reports a false PASS (observed
+# 2026-12-08: '26 shapes the control never sent'). Each gate pass gets a
+# fresh project; the QA project is stashed for the gate and restored
+# after.
+PROJECT = os.path.expanduser(
+    "~/.local/share/webprobe/webprobe-project.json")
+
+
+def run_scan_type(name):
+    tag = {"bapp": name, "jar": BAPPS[name][0], "loaded": "no"}
+    collect, gate = SCAN_TYPE[name]
+    stash = PROJECT + f".stash-{name}-{int(time.time())}"
+    stashed = False
+    try:
+        jar = verify_jar(name)  # a bad jar fails THIS case, not the sweep
+        if os.path.exists(PROJECT):
+            os.replace(PROJECT, stash)
+            stashed = True
+        up(name, jar)
+        time.sleep(8)  # sidecar + extension settle
+        load_check(name)
+        tag["loaded"] = "yes"
+        shot(name, "loaded")
+        jar_ev = collect(name)
+        shot(name, "final")
+        down()
+        if os.path.exists(PROJECT):
+            os.remove(PROJECT)  # the jar pass's own writes, not the stash
+        up(name, None)  # control pass: same driver, no jar
+        time.sleep(8)
+        ctl_ev = collect(name, control=True)
+        shot(name, "control-final")
+        with open(os.path.join(RESULTS, f"{name}-gate.json"), "w") as fh:
+            def _plain(ev):
+                return {k: (sorted(v) if isinstance(v, (set, frozenset))
+                            else v) for k, v in ev.items()}
+            json.dump({"jar": _plain(jar_ev), "control": _plain(ctl_ev)},
+                      fh, indent=1)
+        ok, detail = gate(jar_ev, ctl_ev)
+        return ok, f"[control-run gate] {detail}", tag
+    except Harness as e:
+        try:
+            shot(name, "fail")
+        except Exception:
+            pass
+        return False, str(e), tag
+    except Exception as e:  # keep the sweep going
+        try:
+            shot(name, "error")
+        except Exception:
+            pass
+        return False, f"HARNESS: {type(e).__name__}: {e}", tag
+    finally:
+        down()
+        if stashed and os.path.exists(stash):
+            if os.path.exists(PROJECT):
+                os.remove(PROJECT)  # the control pass's fresh project
+            os.replace(stash, PROJECT)
+
+
 def run_bapp(name):
-    tag = {"bapp": name, "jar": BAPPS[name][0]}
+    tag = {"bapp": name, "jar": BAPPS[name][0], "loaded": "no"}
+    if name in SCAN_TYPE:
+        return run_scan_type(name)
     try:
         jar = verify_jar(name)  # a bad jar fails THIS case, not the sweep
         up(name, jar)
         time.sleep(8)  # sidecar + extension settle
         if name != "sharpener":  # its own driver reads the #627 signature
             load_check(name)
+            tag["loaded"] = "yes"
+        else:
+            tag["loaded"] = "driver"
         shot(name, "loaded")
         detail = DRIVERS[name](name)
         shot(name, "final")
         return True, detail, tag
-    except Inconclusive as e:
-        try:
-            shot(name, "inconclusive")
-        except Exception:
-            pass
-        return None, str(e), tag
     except Harness as e:
         best_effort_shot(name, "fail")
         return False, str(e), tag
@@ -820,8 +972,6 @@ def run_bapp(name):
 
 
 DRIVERS = {
-    "backslash": drive_backslash,
-    "smuggler": drive_smuggler,
     "paramminer": drive_paramminer,
     "turbointruder": drive_turbointruder,
     "wsturbointruder": drive_wsturbointruder,
@@ -894,7 +1044,7 @@ def main():
         for n in names:
             print(f"[{n}] running...", flush=True)
             ok, detail, tag = run_bapp(n)
-            rows.append((n, ok, detail))
+            rows.append((n, ok, detail, tag))
             verdict = "PASS" if ok is True else "INCONCLUSIVE" if ok is None else "FAIL"
             print(f"[{n}] {verdict}: {detail}", flush=True)
     finally:
@@ -904,13 +1054,14 @@ def main():
         fh.write("# BApp exercise harness results\n\n")
         fh.write(f"display {DISPLAY}, proxy 127.0.0.1:{PROXY}, "
                  f"plant http:{PLANT_HTTP} ws:{PLANT_WS}\n\n")
-        fh.write("| BApp | jar | exercised | result |\n|---|---|---|---|\n")
-        for n, ok, detail in rows:
+        fh.write("| BApp | jar | loaded | exercised | result |\n"
+                 "|---|---|---|---|---|\n")
+        for n, ok, detail, tag in rows:
             verdict = "PASS" if ok is True else "INCONCLUSIVE" if ok is None else "FAIL"
-            fh.write(f"| {n} | {BAPPS[n][0]} | {verdict} "
+            fh.write(f"| {n} | {BAPPS[n][0]} | {tag['loaded']} | {verdict} "
                      f"| {detail} |\n")
     print(f"report: {report}")
-    return 0 if all(ok for _, ok, _ in rows) else 1
+    return 0 if all(ok for _, ok, _, _ in rows) else 1
 
 
 if __name__ == "__main__":
