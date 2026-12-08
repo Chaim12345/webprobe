@@ -361,10 +361,16 @@ fn xss_variants(payload: &str) -> Vec<String> {
 /// Burp's HTML re-parse, burp.Zi_x/Zw8c). Appended first, then replaced
 /// (burp.Zguu APPEND then REPLACE).
 /// Whether a browser would parse this response as markup, so that markup
-/// echoed in it can run. A response declared as JSON, plain text, script or
-/// a style sheet is shown or used as that: a `<script>` inside a JSON
-/// string is data. No declared type leaves the browser to sniff, so it
-/// counts as markup.
+/// echoed in it can run. A response declared as JSON, script or a style
+/// sheet is used as that: a `<script>` inside a JSON string is data. No
+/// declared type leaves the browser to sniff, so it counts as markup.
+///
+/// `text/plain` counts as markup too. Burp reports there: build 52685
+/// raised reflected and stored XSS, confidence certain, on three
+/// `text/plain` answers of a labelled target (an HTML fragment that a page
+/// script inserts), and such a fragment is exactly where the type says
+/// nothing about how the text is used. Whether Burp also reports on the
+/// types still excluded here was not measured.
 pub fn renders_as_markup(response: &[u8]) -> bool {
     let parts = webprobe_support::util::parse_http(response);
     let Some(declared) = webprobe_support::util::get_header(&parts.headers, "Content-Type") else {
@@ -378,7 +384,6 @@ pub fn renders_as_markup(response: &[u8]) -> bool {
         .to_ascii_lowercase();
     !(kind == "application/json"
         || kind.ends_with("+json")
-        || kind == "text/plain"
         || kind == "text/css"
         || kind == "text/javascript"
         || kind == "application/javascript"
@@ -633,7 +638,6 @@ mod tests {
         for json in [
             "application/json",
             "application/problem+json; charset=utf-8",
-            "text/plain",
         ] {
             assert!(
                 run_xss_check("bob", |p| Some(reply(json, p))).is_none(),
@@ -641,6 +645,17 @@ mod tests {
             );
         }
         assert!(run_xss_check("bob", |p| Some(reply("text/html", p))).is_some());
+        // A fragment served as text/plain that a page script inserts: Burp
+        // reports it, so it is reported.
+        let fragment = |v: &str| {
+            Some(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n<p>{v}</p>"
+                )
+                .into_bytes(),
+            )
+        };
+        assert!(run_xss_check("bob", fragment).is_some());
         assert!(
             renders_as_markup(b"HTTP/1.1 200 OK\r\n\r\n<p>x</p>"),
             "no type: sniffed"
