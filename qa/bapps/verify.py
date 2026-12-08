@@ -442,10 +442,23 @@ def backslash_evidence(name, control=False):
 
 
 def smuggler_clte_pred(r):
-    blob = json.dumps(r.get("headers", {})).lower()
+    # Header NAMES, not a substring of the serialised headers: a value that
+    # merely mentions "transfer-encoding" must not count (#1090 review).
+    # planted_server.py logs headers as a dict keyed by lower-cased name.
+    names = {str(k).lower() for k in (r.get("headers") or {})}
     return (r.get("kind") == "http"
-            and "transfer-encoding" in blob
-            and "content-length" in blob)
+            and "transfer-encoding" in names
+            and "content-length" in names)
+
+
+def smuggler_sample(r):
+    """What a gate JSON keeps of one CL+TE-shaped request: the request line
+    and the two header values the predicate matched on (#1071 item 6). The
+    predicate reads headers only, so nothing is claimed about the body."""
+    headers = {str(k).lower(): v for k, v in (r.get("headers") or {}).items()}
+    return {"method": r.get("method"), "path": r.get("path"),
+            "content-length": headers.get("content-length"),
+            "transfer-encoding": headers.get("transfer-encoding")}
 
 
 def smuggler_evidence(name, control=False):
@@ -460,7 +473,8 @@ def smuggler_evidence(name, control=False):
     off = plant_offset()
     if control:
         hits = wait_plant_best_effort(smuggler_clte_pred, 20, after=off)
-        return {"flyout": None, "clte": len(hits)}
+        return {"flyout": None, "clte": len(hits), "window_s": 20,
+                "clte_samples": [smuggler_sample(r) for r in hits[:3]]}
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row "
                       "(#622: smuggler contributes no usable items)")
@@ -471,7 +485,8 @@ def smuggler_evidence(name, control=False):
                       "(#622: legacy globalSettings null)")
     key("Return")  # invoke the first probe item
     hits = wait_plant_best_effort(smuggler_clte_pred, 90, after=off)
-    return {"flyout": True, "clte": len(hits)}
+    return {"flyout": True, "clte": len(hits), "window_s": 90,
+            "clte_samples": [smuggler_sample(r) for r in hits[:3]]}
 
 
 def gate_backslash(jar_ev, ctl_ev):
@@ -507,16 +522,24 @@ def gate_backslash(jar_ev, ctl_ev):
 def gate_smuggler(jar_ev, ctl_ev):
     """CL+TE shapes are extension-attributable only if the no-jar baseline
     never sends them (#666)."""
+    # "CL+TE-shaped" means a request whose headers carry both
+    # Content-Length and Transfer-Encoding (smuggler_clte_pred); the gate
+    # makes no claim about the body (#1071 item 6). The samples in the gate
+    # JSON show the header values that matched.
     if ctl_ev["clte"]:
         return None, (f"the no-jar baseline itself sent {ctl_ev['clte']} "
-                      "CL+TE-shaped request(s); plant-side attribution void")
+                      "request(s) with both Content-Length and "
+                      "Transfer-Encoding headers; plant-side attribution void")
     if jar_ev["clte"]:
-        return True, (f"{jar_ev['clte']} CL+TE probe request(s) reached the "
-                      "plant with the jar loaded; the no-jar control sent "
-                      "none - attributable to the extension (#622)")
-    return False, ("planted servers saw no smuggle probes (CL+TE shaped "
-                   "requests) within 90s with the jar loaded (#622); the "
-                   "no-jar control sent none either")
+        return True, (f"{jar_ev['clte']} request(s) with both Content-Length "
+                      "and Transfer-Encoding headers reached the plant with "
+                      "the jar loaded; the no-jar control sent none in "
+                      f"{ctl_ev.get('window_s', 20)}s - attributable to the "
+                      "extension (#622)")
+    return False, ("planted servers saw no request with both Content-Length "
+                   "and Transfer-Encoding headers within "
+                   f"{jar_ev.get('window_s', 90)}s with the jar loaded "
+                   "(#622); the no-jar control sent none either")
 
 
 def drive_paramminer(name):
