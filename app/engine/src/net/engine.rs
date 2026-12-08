@@ -1201,8 +1201,15 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             return true;
         }
     };
+    // #939: with "Only apply to in-scope items", out-of-scope traffic
+    // passes both rule lists untouched.
+    let mr_on = mr_applies(shared, &host, port, use_tls, &req_session);
     let req_rules = shared.mr_request.lock().clone();
-    let mut req_out = req_rules.apply(&req_session);
+    let mut req_out = if mr_on {
+        req_rules.apply(&req_session)
+    } else {
+        req_session.clone()
+    };
     // Extension hooks run after the built-in chain (session rules, M&R).
     // Burp returns a local HTML error page when an extension drops a request;
     // this is not an origin success, and must not initiate an upstream request.
@@ -1317,7 +1324,11 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             // the incomplete record keeps the bytes as received.
             let received = incomplete_note.is_some().then(|| resp.clone());
             let resp_rules = shared.mr_response.lock().clone();
-            let mut resp = resp_rules.apply(&resp);
+            let mut resp = if mr_on {
+                resp_rules.apply(&resp)
+            } else {
+                resp.clone()
+            };
             if !shared.ext_handle_response(
                 &webprobe_support::ext::HttpService::new(&host, port, use_tls),
                 &parts.method,

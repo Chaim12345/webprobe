@@ -1459,6 +1459,10 @@ pub struct ProjectProxy {
     pub ws_match_replace_rules: Vec<webprobe_session::ws_rules::WsRule>,
     #[serde(default)]
     pub ws_match_replace_disable_out_of_scope: bool,
+    /// Match and replace > "Only apply to in-scope items" for the HTTP
+    /// rules (#939), off by default as in Burp.
+    #[serde(default)]
+    pub match_replace_disable_out_of_scope: bool,
     /// proxy.intercept_web_sockets_messages.intercept_in_scope_only.
     #[serde(default)]
     pub ws_intercept_in_scope_only: bool,
@@ -1484,6 +1488,7 @@ impl Default for ProjectProxy {
             http1_keep_alive: false,
             ws_match_replace_rules: Vec::new(),
             ws_match_replace_disable_out_of_scope: false,
+            match_replace_disable_out_of_scope: false,
             ws_intercept_in_scope_only: false,
             strip_sec_websocket_extensions: true,
         }
@@ -2863,6 +2868,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         data.proxy.ws_match_replace_disable_out_of_scope,
         Ordering::SeqCst,
     );
+    crate::net::set_mr_in_scope_only(shared, data.proxy.match_replace_disable_out_of_scope);
     shared
         .ws
         .strip_extensions
@@ -3944,6 +3950,7 @@ mod tests {
                     true, "a", "b",
                 )],
                 ws_match_replace_disable_out_of_scope: true,
+                match_replace_disable_out_of_scope: true,
                 ws_intercept_in_scope_only: true,
                 strip_sec_websocket_extensions: false,
             },
