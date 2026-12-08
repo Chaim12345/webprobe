@@ -1421,7 +1421,37 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    /// #985: Decoder operations from the command line, chained left to right.
+    /// #1026 (1): a default build installs no OS key store, so a project's
+    /// key reference reads as missing on open, the note names the
+    /// reference, and no key is loaded in its place.
+    #[cfg(not(feature = "keychain"))]
+    #[test]
+    fn a_default_build_reports_a_key_reference_as_missing() {
+        let shared = net::Shared::in_memory();
+        let (cert_pem, _key) = shared.mitm.client_certificate("client").unwrap();
+        let reference =
+            webprobe_core::keystore::new_client_cert_key_reference("kc.test", &cert_pem).unwrap();
+        let mut data = project::ProjectData::default();
+        data.proxy.client_certificates = vec![project::ProjectClientCertificate {
+            host: "kc.test".into(),
+            certificate_pem: cert_pem,
+            key_keychain: reference.clone(),
+            ..Default::default()
+        }];
+        let load = project::apply_engine_settings(&shared, &data);
+        assert_eq!(
+            load.keychain_missing,
+            vec![("kc.test".to_string(), reference.clone())]
+        );
+        assert!(load.rules[0].key_pem.is_empty());
+        assert_eq!(
+            load.rules[0].key_keychain, reference,
+            "the reference is kept"
+        );
+        let notes = project::notes_for_client_cert_load(&load);
+        assert!(notes.iter().any(|n| n.contains(&reference)), "{notes:?}");
+    }
+
     #[test]
     fn config_file_certificates_replace_the_matching_project_entry() {
         // #886 item 4: a --config-file certificate drops the project entry
@@ -1448,6 +1478,7 @@ mod tests {
         );
     }
 
+    /// #985: Decoder operations from the command line, chained left to right.
     #[test]
     fn decode_runs_the_named_operations_in_order() {
         assert_eq!(run_decode("hex-encode", "255"), Ok("ff".into()));
