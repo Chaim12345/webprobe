@@ -2476,6 +2476,13 @@ fn active_scan_finds_stored_xss_and_cookie_xss_on_a_local_server() {
         })
         .unwrap_or_else(|| panic!("no cookie XSS: {names:?}"));
     assert_eq!(cookie_xss.sev, "medium");
+    // The text says the payload came back unencoded, not that it ran (#1062).
+    assert!(
+        cookie_xss.detail.contains("was reflected unencoded")
+            && !cookie_xss.detail.contains("executed"),
+        "{}",
+        cookie_xss.detail
+    );
     drop(stored);
 }
 
