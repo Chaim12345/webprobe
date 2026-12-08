@@ -115,9 +115,10 @@ pub fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The longest text between `<` and `>` of a safe tag ("/strong", or the
-/// longest name plus one for the slash), derived from [`SAFE_TAGS`] so adding
-/// a longer tag widens the search window for its '>' with it (#979).
+/// The longest text between `<` and `>` of a safe tag: the longest name plus
+/// room for a slash and a space ("strong /", "/strong"), derived from
+/// [`SAFE_TAGS`] so adding a longer tag widens the search window for its '>'
+/// with it (#979, #981).
 const MAX_TAG_INNER: usize = {
     let mut max = 0;
     let mut k = 0;
@@ -127,11 +128,12 @@ const MAX_TAG_INNER: usize = {
         }
         k += 1;
     }
-    max + 1
+    max + 2
 };
 
-/// The longest entity name kept between `&` and `;`.
-const MAX_ENTITY: usize = 10;
+/// The longest entity name kept between `&` and `;`: HTML's longest named
+/// entity, CounterClockwiseContourIntegral, has 31 letters (#981).
+const MAX_ENTITY: usize = 32;
 
 /// Tags an extension's issue text may keep, with no attributes.
 const SAFE_TAGS: &[&str] = &[
@@ -160,10 +162,12 @@ pub fn sanitize_issue_html(s: &str) -> String {
                     .position(|&c| c == b'>')
                     .map(|e| i + 1 + e);
                 let tag = end.and_then(|e| {
-                    let inner = &s[i + 1..e];
+                    // Space before the closing bracket or the self-closing slash
+                    // ("<br />", "<p >") is harmless and common (#981).
+                    let inner = s[i + 1..e].trim_end();
                     let (closing, name) = match inner.strip_prefix('/') {
-                        Some(n) => (true, n),
-                        None => (false, inner.strip_suffix('/').unwrap_or(inner)),
+                        Some(n) => (true, n.trim_end()),
+                        None => (false, inner.strip_suffix('/').map_or(inner, str::trim_end)),
                     };
                     let lower = name.to_ascii_lowercase();
                     (SAFE_TAGS.contains(&lower.as_str())
@@ -532,6 +536,20 @@ mod tests {
             "a &amp; b &amp; c &#39; d &amp;bogus e &lt; f"
         );
         assert_eq!(sanitize_issue_html("unterminated <b"), "unterminated &lt;b");
+        // #981: a space before the closing bracket or the slash is harmless;
+        // a space inside the name, or an attribute, is not.
+        assert_eq!(
+            sanitize_issue_html("a<br />b<p >c</p >d<b / >e"),
+            "a<br>b<p>c</p>d<b>e"
+        );
+        assert_eq!(sanitize_issue_html("< b>x<b y>"), "&lt; b&gt;x&lt;b y&gt;");
+        // #981: long named entities are kept (up to the longest HTML has).
+        assert_eq!(
+            sanitize_issue_html(
+                "&CounterClockwiseContourIntegral; &notanentitynamethatisfarlongerthanany;"
+            ),
+            "&CounterClockwiseContourIntegral; &amp;notanentitynamethatisfarlongerthanany;"
+        );
         assert_eq!(sanitize_issue_html("naïve <é>"), "naïve &lt;é&gt;");
     }
 

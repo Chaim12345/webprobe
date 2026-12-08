@@ -45,7 +45,6 @@ use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
 mod ext_menu;
-use webprobe_core::ext_host;
 mod feedback;
 use webprobe_core::interactsh;
 use webprobe_core::intercept_rules;
@@ -63,6 +62,7 @@ use webprobe_core::macros;
 mod msgpane;
 use webprobe_core::net;
 use webprobe_core::notice;
+mod browser_launch_task;
 mod onboarding;
 pub(crate) use webprobe_browser as browser_launch;
 use webprobe_core::organizer;
@@ -108,8 +108,6 @@ use std::sync::atomic::Ordering;
 use crate::sync::Mutex;
 
 use eframe::egui::{self, ViewportCommand};
-
-use crate::ext_host::ProxyHooks as _;
 
 /// The history and issue rows the site map tree is built from.
 /// The third member says, per entry, whether it is a crawler item (its id comes
@@ -409,6 +407,7 @@ impl eframe::App for App {
         // Held messages (HTTP and WebSocket) go on as they are: no proxy
         // thread stays blocked waiting for a verdict.
         webprobe_core::net::intercept_release_all(&self.shared, false);
+        crate::browser_launch_task::wait_for_pending_launch(&self.shared);
         browser_launch::close_launched_browsers(&self.shared);
         // A background save still writing finishes first: the process must
         // not end in the middle of it, nor race the save below (AR-06).
@@ -735,61 +734,6 @@ impl App {
 /// Set by SIGTERM / SIGINT (see `main`); the next frame closes the window.
 static TERMINATE: std::sync::LazyLock<Arc<std::sync::atomic::AtomicBool>> =
     std::sync::LazyLock::new(Default::default);
-
-/// All extension startup paths share this gate, including development hooks.
-/// The injected environment reader keeps the disabled-path test free of global
-/// environment mutation and proves that no startup source is inspected.
-fn load_startup_extensions(
-    shared: &Arc<net::Shared>,
-    disable_extensions: bool,
-    env: impl Fn(&str) -> Option<String>,
-) {
-    if disable_extensions {
-        return;
-    }
-    // Test hook: register the built-in example extension, e.g. WEBPROBE_EXT_TEST=1
-    if env("WEBPROBE_EXT_TEST").is_some() {
-        ext_host::with_host(shared, |h| {
-            h.extensions.push(ext_host::LoadedExtension::new(
-                ext_host::ExampleHeaderExtension,
-            ));
-        });
-        shared.log("Registered example extension: Example header add (ProxyRequestHandler)");
-    }
-    // Path B: load a real Montoya .jar extension through the sidecar JVM,
-    // e.g. WEBPROBE_EXT_JAR=app/sidecar/demo-ext/demo-ext.jar
-    if let Some(ext_jar) = env("WEBPROBE_EXT_JAR") {
-        let opts = ext_host::SidecarOptions {
-            startup: true,
-            ..ext_host::SidecarOptions::for_this_session()
-        };
-        match ext_host::JavaSidecar::spawn_opts(
-            &ext_jar,
-            Some(webprobe_core::ext_calls::host_link(shared)),
-            opts,
-        ) {
-            Ok(sidecar) => {
-                shared.log(&format!(
-                    "Sidecar JVM loaded Montoya extension: {} ({})",
-                    sidecar.extension_name(),
-                    sidecar.hooks_registered()
-                ));
-                ext_host::with_host(shared, |h| {
-                    h.extensions.push(ext_host::LoadedExtension::new(sidecar));
-                });
-            }
-            Err(e) => shared.log(&format!("Sidecar JVM failed to load {ext_jar}: {e}")),
-        }
-    }
-    // Extensions the user installed earlier (Extensions > Installed), loaded
-    // in the background. Burp's --disable-extensions skips them, and so does
-    // WEBPROBE_NO_EXTENSIONS=1 (QA runs).
-    if env("WEBPROBE_NO_EXTENSIONS").is_none() {
-        webprobe_core::ext_store::load_all(shared);
-        // S-03: the enabled active Bambda scan checks run as extensions.
-        webprobe_core::bambda_active::load_enabled_in_background(shared);
-    }
-}
 
 fn startup_settings_pane(value: &str) -> ui::SettingsPane {
     match value {
@@ -1146,7 +1090,9 @@ fn main() {
                 std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(list));
         }
     }
-    load_startup_extensions(&shared, disable_extensions, |k| std::env::var(k).ok());
+    webprobe_core::ext_store::load_startup_extensions(&shared, disable_extensions, |k| {
+        std::env::var(k).ok()
+    });
     // The desktop Collaborator pump (started with App) is the payload
     // supplier. Mark it before the window exists so a scan at startup waits
     // for the pool instead of skipping out-of-band probes.
@@ -1450,26 +1396,6 @@ mod tests {
             startup_settings_pane(""),
             ui::SettingsPane::Appearance
         ));
-    }
-
-    #[test]
-    fn disable_extensions_blocks_all_startup_sources() {
-        let shared = net::Shared::in_memory();
-        load_startup_extensions(&shared, true, |key| {
-            panic!("disabled extensions must not inspect startup source {key}")
-        });
-        ext_host::with_host(&shared, |host| assert!(host.extensions.is_empty()));
-        assert!(!shared.events.lock().iter().any(|e| e.contains("extension")));
-    }
-
-    #[test]
-    fn enabled_startup_can_load_example_hook() {
-        let shared = net::Shared::in_memory();
-        load_startup_extensions(&shared, false, |key| match key {
-            "WEBPROBE_EXT_TEST" | "WEBPROBE_NO_EXTENSIONS" => Some("1".into()),
-            _ => None,
-        });
-        ext_host::with_host(&shared, |host| assert_eq!(host.extensions.len(), 1));
     }
 
     fn row(id: u64, path: &str) -> HistRow {

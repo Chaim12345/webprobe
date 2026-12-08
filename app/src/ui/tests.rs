@@ -3,6 +3,32 @@
 
 use super::*;
 
+#[test]
+fn history_arrow_navigation_moves_and_clamps_selection() {
+    let rows = [
+        net::HistEntry {
+            id: 11,
+            ..Default::default()
+        },
+        net::HistEntry {
+            id: 22,
+            ..Default::default()
+        },
+        net::HistEntry {
+            id: 33,
+            ..Default::default()
+        },
+    ];
+    let move_selection = super::history::history_selection_after_arrow;
+
+    assert_eq!(move_selection(&rows, None, false, true), Some(11));
+    assert_eq!(move_selection(&rows, Some(11), false, true), Some(22));
+    assert_eq!(move_selection(&rows, Some(22), true, false), Some(11));
+    assert_eq!(move_selection(&rows, Some(11), true, false), Some(11));
+    assert_eq!(move_selection(&rows, Some(33), false, true), Some(33));
+    assert_eq!(move_selection(&rows, Some(99), false, true), Some(11));
+}
+
 // test-ca-exempt: this test asserts the constructor itself never persists.
 #[test]
 fn app_tests_use_an_in_memory_ca() {
