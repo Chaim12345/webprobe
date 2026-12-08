@@ -2420,6 +2420,89 @@ mod save_restore_tests {
         assert!(!back.key_pem.is_empty());
     }
 
+    /// #1112: a reset publishes the certificate list with the kept rules
+    /// already in it: a connection looking the host up while resets run
+    /// always finds the kept key.
+    #[test]
+    fn a_reset_never_publishes_the_list_without_the_kept_keys() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        // No file to come back from: kept across a reset.
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "kept.test".into(),
+                cert_pem,
+                key_pem,
+                ..Default::default()
+            });
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (looks, misses) = (
+            std::sync::Arc::new(AtomicUsize::new(0)),
+            std::sync::Arc::new(AtomicUsize::new(0)),
+        );
+        let looking = std::sync::Arc::new(AtomicBool::new(false));
+        let reader = {
+            let (shared, stop, looks, misses, looking) = (
+                app.shared.clone(),
+                stop.clone(),
+                looks.clone(),
+                misses.clone(),
+                looking.clone(),
+            );
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    looking.store(true, Ordering::SeqCst);
+                    let rule = net::client_cert_rule_for(&shared, "kept.test");
+                    looking.store(false, Ordering::SeqCst);
+                    if rule.is_none_or(|r| r.key_pem.is_empty()) {
+                        misses.fetch_add(1, Ordering::SeqCst);
+                    }
+                    looks.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        // Review: every reset holds its window open until the reader is in a
+        // lookup, so each window is sampled (with the gate the lookup waits
+        // for the reset; without it, it runs and sees the reset list).
+        let reader_in_a_lookup = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !looking.load(Ordering::SeqCst) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the reader never looked"
+                );
+                std::thread::yield_now();
+            }
+        };
+        for _ in 0..25 {
+            let n = crate::project_io::reset_keeping_client_keys(&mut app, |app| {
+                let current = crate::project_io::project_snapshot(app);
+                let reset = crate::project::with_section_defaults(
+                    &current,
+                    crate::project::SettingsSection::Network,
+                );
+                crate::project_io::apply_project(app, &reset, false);
+                reader_in_a_lookup();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(n, 1, "the key is put back each time");
+        }
+        stop.store(true, Ordering::SeqCst);
+        reader.join().unwrap();
+        assert!(looks.load(Ordering::SeqCst) > 0);
+        assert_eq!(
+            misses.load(Ordering::SeqCst),
+            0,
+            "a lookup saw the list without the kept key"
+        );
+    }
+
     /// #698 c: Restore defaults keeps the in-memory client-certificate keys
     /// that have no file to come back from (PKCS#12 archives, legacy
     /// file-less entries); keys that reload from a file are not kept.

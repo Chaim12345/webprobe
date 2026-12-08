@@ -1030,14 +1030,35 @@ pub fn dispatch(
             shared.wake();
             Ok(Value::Null)
         }
-        "scanner.issues" => Ok(Value::Array(
-            shared
+        // Every issue, or with `tasks` only the issues those scan tasks
+        // reported (#1105: an extension audit's own findings, not every
+        // issue on the hosts it audited).
+        "scanner.issues" => {
+            let tasks: Option<std::collections::HashSet<u64>> = args["tasks"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_u64).collect());
+            // Issues first, then owners: writers record an issue's owner
+            // before the issue is visible, so every issue read here has its
+            // owner in the later snapshot (#1105 review).
+            let listed: Vec<(u64, Value)> = shared
                 .issues
                 .lock()
                 .iter()
-                .map(|i| json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": format!("https://{}{}", i.host, i.path)}))
-                .collect(),
-        )),
+                .map(|i| (i.id, json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": format!("https://{}{}", i.host, i.path)})))
+                .collect();
+            let owners = tasks.as_ref().map(|_| crate::scan::issue_owners(shared));
+            let mine = |id: u64| match (&tasks, &owners) {
+                (Some(tasks), Some(owners)) => owners.get(&id).is_some_and(|t| tasks.contains(t)),
+                _ => true,
+            };
+            Ok(Value::Array(
+                listed
+                    .into_iter()
+                    .filter(|(id, _)| mine(*id))
+                    .map(|(_, v)| v)
+                    .collect(),
+            ))
+        }
         "scanner.add-issues" => {
             let issues = args["issues"].as_array().map(|a| a.iter().map(|i| issue_of(i, extension)).collect()).unwrap_or_default();
             crate::scan::add_issues(shared, issues);
@@ -2053,6 +2074,65 @@ mod tests {
             .is_err()
         );
         dispatch(&shared, "x", "ws.close", &json!({"socket": 9})).unwrap();
+    }
+
+    /// #1105: `scanner.issues` with `tasks` lists only the issues those
+    /// scan tasks reported, not every issue on the same host; a passive
+    /// audit's own findings are recorded as its task's.
+    #[test]
+    fn scanner_issues_for_tasks_are_only_their_own() {
+        let shared = crate::net::Shared::new();
+        let issue = |name: &str, path: &str| webprobe_support::issues::ScanIssue {
+            sev: "low".into(),
+            name: name.into(),
+            host: "same.test".into(),
+            path: path.into(),
+            confidence: "Firm".into(),
+            ..Default::default()
+        };
+        crate::scan::add_issues(
+            &shared,
+            vec![issue("A", "/a"), issue("B", "/b"), issue("C", "/c")],
+        );
+        let ids: Vec<u64> = shared.issues.lock().iter().map(|i| i.id).collect();
+        crate::scan::record_issue_owner(&shared, &ids[..1], 5);
+        crate::scan::record_issue_owner(&shared, &ids[1..2], 6);
+        let names = |args: Value| -> Vec<String> {
+            dispatch(&shared, "x", "scanner.issues", &args)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            names(json!(null)),
+            ["A", "B", "C"],
+            "no filter: every issue"
+        );
+        assert_eq!(names(json!({"tasks": [5]})), ["A"]);
+        assert_eq!(names(json!({"tasks": [5, 6]})), ["A", "B"]);
+        assert!(
+            names(json!({"tasks": [7]})).is_empty(),
+            "another audit's task"
+        );
+        assert!(names(json!({"tasks": []})).is_empty());
+
+        // A passive audit's findings are its task's; one already listed is
+        // merged and stays with whoever reported it first.
+        let passive = issue("Strict transport security not enforced", "/");
+        assert!(crate::scan::is_burp_issue(&passive.name));
+        crate::scan::add_passive_issues_owned(&shared, vec![passive.clone()], Some(9));
+        assert_eq!(
+            names(json!({"tasks": [9]})),
+            ["Strict transport security not enforced"]
+        );
+        crate::scan::add_passive_issues_owned(&shared, vec![passive], Some(10));
+        assert!(
+            names(json!({"tasks": [10]})).is_empty(),
+            "merged into the listed one"
+        );
     }
 
     /// #650 item 3: ws.proxy-port names the port the listener is bound to,

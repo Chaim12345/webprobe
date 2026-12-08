@@ -5286,6 +5286,50 @@ fn issues_are_attributed_to_the_scan_that_reported_them() {
     assert!(issue_owners(&shared).is_empty());
 }
 
+/// #1105 review: a Collaborator finding belongs to the scan that embedded
+/// the payload, also when its interaction arrives after that scan ended
+/// and while another runs.
+#[test]
+fn a_late_collaborator_finding_belongs_to_the_scan_that_sent_the_payload() {
+    use webprobe_collab::collaborator::{DnsInteraction, Interaction, InteractionDetail};
+    let shared = net::Shared::in_memory();
+    let base = ScanIssue {
+        host: "127.0.0.1:1".into(),
+        path: "/".into(),
+        ..Default::default()
+    };
+    {
+        let _scan = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        shared.scan.running_task.store(7, Ordering::SeqCst);
+        shared.oob.register("tok7".to_string(), None, base.clone());
+        shared.scan.running_task.store(0, Ordering::SeqCst);
+    }
+    shared.oob.register("tokidle".to_string(), None, base);
+    let dns = |id, token: &str| Interaction {
+        id,
+        at: 0,
+        source: "127.0.0.1".into(),
+        token: Some(token.into()),
+        detail: InteractionDetail::Dns(DnsInteraction {
+            qname: format!("{token}.oob.invalid"),
+            qtype: 1,
+            raw_query: Vec::new(),
+        }),
+    };
+    // Another scan runs when the interactions arrive.
+    let _scan = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+    shared.scan.running_task.store(9, Ordering::SeqCst);
+    assert_eq!(
+        match_oob_interactions(&shared, &[dns(1, "tok7"), dns(2, "tokidle")]),
+        2
+    );
+    let owners = issue_owners(&shared);
+    let issues = shared.issues.lock().clone();
+    assert_eq!(issues.len(), 2);
+    assert_eq!(owners.get(&issues[0].id), Some(&7), "the sending scan's");
+    assert_eq!(owners.get(&issues[1].id), None, "sent outside a scan");
+}
+
 /// A page that prints the request URL echoes the payload URL-encoded. The
 /// boolean checks compare responses with the payload's echo removed, in
 /// whichever form it comes back, so an echo alone is no finding.

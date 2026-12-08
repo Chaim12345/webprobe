@@ -491,8 +491,15 @@ final class Engine {
 
     @SuppressWarnings("unchecked")
     static List<AuditIssue> issues() {
+        return issues(null);
+    }
+
+    /** The scanner's issues; with {@code args} {"tasks":[...]}, only those
+     *  the given scan tasks reported (#1105). */
+    @SuppressWarnings("unchecked")
+    static List<AuditIssue> issues(String args) {
         List<AuditIssue> out = new ArrayList<>();
-        Object r = Wire.call("scanner.issues", null);
+        Object r = Wire.call("scanner.issues", args);
         if (r instanceof List<?> l) {
             for (Object o : l) {
                 Map<String, Object> m = (Map<String, Object>) o;
@@ -827,7 +834,7 @@ final class Engine {
      *  requestCount counts audited items, not probe requests;
      *  insertionPointCount is the points attacked; errorCount is the probe
      *  requests that got no response (connect, TLS, timeout, reset);
-     *  issues() lists the scanner issues on the hosts added. */
+     *  issues() lists the issues this audit's own tasks reported. */
     @SuppressWarnings("unchecked")
     static Object startAudit(Object configuration) {
         // The built-in configuration decides what the audit may send. Only
@@ -839,7 +846,6 @@ final class Engine {
                 : "LEGACY_ACTIVE_AUDIT_CHECKS".equals(name) ? "active" : name;
         Wire.call("scanner.audit-start", "{\"mode\":" + Wire.Json.esc(mode) + "}");
         List<Long> tasks = new CopyOnWriteArrayList<>();
-        java.util.Set<String> hosts = java.util.concurrent.ConcurrentHashMap.newKeySet();
         java.util.function.Supplier<String> ids = () -> {
             StringBuilder b = new StringBuilder("{\"ids\":[");
             for (int i = 0; i < tasks.size(); i++) b.append(i > 0 ? "," : "").append(tasks.get(i));
@@ -867,8 +873,6 @@ final class Engine {
             }
             Object id = Wire.call("scanner.audit-add", m.substring(0, m.length() - 1) + extra + "}");
             tasks.add((long) Wire.num(id));
-            HttpService s = q.httpService();
-            if (s != null) hosts.add(s.host());
             return null;
         };
         return Api.obj()
@@ -877,14 +881,10 @@ final class Engine {
                 .on("requestCount", a -> (int) Wire.num(status.get().get("requests")))
                 .on("errorCount", a -> (int) Wire.num(status.get().get("errors")))
                 .on("insertionPointCount", a -> (int) Wire.num(status.get().get("points")))
-                .on("issues", a -> {
-                    List<AuditIssue> out = new ArrayList<>();
-                    for (AuditIssue i : issues()) {
-                        HttpService s = i.httpService();
-                        if (s != null && hosts.contains(s.host())) out.add(i);
-                    }
-                    return out;
-                })
+                // Only what this audit's own tasks found (#1105), not every
+                // issue on the hosts it audited.
+                .on("issues", a -> tasks.isEmpty() ? new ArrayList<AuditIssue>()
+                        : issues(ids.get().replace("{\"ids\":", "{\"tasks\":")))
                 .on("statusMessage", a -> {
                     if (tasks.isEmpty()) return "Waiting for requests";
                     Object note = status.get().get("note");

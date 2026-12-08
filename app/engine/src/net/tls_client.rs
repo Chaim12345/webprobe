@@ -412,14 +412,8 @@ pub fn tls_client_config(shared: &Shared, host: &str) -> std::sync::Arc<rustls::
 }
 
 pub fn tls_client_config_base(shared: &Shared, host: &str) -> std::sync::Arc<rustls::ClientConfig> {
-    let rule = shared
-        .egress
-        .client_certs
-        .lock()
-        .iter()
-        .find(|r| host_matches(&r.host_pattern, host))
-        .cloned();
-    if let Some(rule) = rule {
+    // Through the publish gate, like every lookup (#1112 review).
+    if let Some(rule) = client_cert_rule_for(shared, host) {
         let roots = shared.egress.tls_roots.lock().clone();
         match webprobe_support::tls::client_auth_config(&rule.cert_pem, &rule.key_pem, roots) {
             Ok(config) => return config,
@@ -457,17 +451,24 @@ pub struct EffectiveTlsPolicy {
     roots: rustls::RootCertStore,
 }
 
+/// The client-certificate rule a connection to `host` presents: the first
+/// match. Waits while a reset rebuilds the list (#1112), so a lookup never
+/// sees it without the rules the reset keeps.
+pub fn client_cert_rule_for(shared: &Shared, host: &str) -> Option<ClientCertRule> {
+    let _published = shared.egress.client_certs_publish.read();
+    shared
+        .egress
+        .client_certs
+        .lock()
+        .iter()
+        .find(|r| host_matches(&r.host_pattern, host))
+        .cloned()
+}
+
 impl EffectiveTlsPolicy {
     pub fn capture(shared: &Shared, host: &str) -> Self {
-        let certs = shared.egress.client_certs.lock();
-        let roots_guard = shared.egress.tls_roots.lock();
-        let rule = certs
-            .iter()
-            .find(|r| host_matches(&r.host_pattern, host))
-            .cloned();
-        let roots = roots_guard.clone();
-        drop(roots_guard);
-        drop(certs);
+        let rule = client_cert_rule_for(shared, host);
+        let roots = shared.egress.tls_roots.lock().clone();
         let fallback = || {
             (
                 shared.egress.tls_upstream.clone(),

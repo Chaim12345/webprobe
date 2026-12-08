@@ -1127,6 +1127,22 @@ pub(crate) fn restore_kept_client_keys(app: &App, kept: KeptClientKeys) -> usize
     n
 }
 
+/// A settings reset that keeps the client-certificate keys with no way back
+/// (#698 c) and publishes the result at once (#1112): connections wait at
+/// the publish gate while `reset` installs its list and the kept rules go
+/// back in, so none sees the list without them. Returns how many rules were
+/// put back.
+pub(crate) fn reset_keeping_client_keys(
+    app: &mut App,
+    reset: impl FnOnce(&mut App) -> Result<(), String>,
+) -> Result<usize, String> {
+    let shared = app.shared.clone();
+    let _publishing = shared.egress.client_certs_publish.write();
+    let kept = keep_unrecoverable_client_keys(app);
+    reset(app)?;
+    Ok(restore_kept_client_keys(app, kept))
+}
+
 /// `--config-file` client certificates go in front of the project's.
 /// The first matching rule wins. Rules already present (a project saved
 /// while they were prepended, or this function running again) are kept
