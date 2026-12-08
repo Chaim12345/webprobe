@@ -36,6 +36,8 @@ public class RequestEngineExtension implements BurpExtension {
     private static final AtomicInteger MAX = new AtomicInteger();
     private static final Map<String, AtomicInteger> HITS = new ConcurrentHashMap<>();
     private static final Map<String, CountDownLatch> GATES = new ConcurrentHashMap<>();
+    /** When each tag's request reached the server (System.nanoTime). */
+    private static final Map<String, Long> ARRIVED = new ConcurrentHashMap<>();
 
     private static CountDownLatch gate(String tag) {
         return GATES.computeIfAbsent(tag, k -> new CountDownLatch(1));
@@ -91,6 +93,7 @@ public class RequestEngineExtension implements BurpExtension {
             boolean gated = parts.length > 2 && parts[1].equals("g");
             long ms = !gated && parts.length > 2 ? Long.parseLong(parts[2]) : 0;
             String tag = gated ? parts[2] : parts.length > 3 ? parts[3] : "";
+            ARRIVED.putIfAbsent(tag, System.nanoTime());
             HITS.computeIfAbsent(tag, k -> new AtomicInteger()).incrementAndGet();
             int now = CURRENT.incrementAndGet();
             MAX.accumulateAndGet(now, Math::max);
@@ -234,6 +237,8 @@ public class RequestEngineExtension implements BurpExtension {
         RequestExecutionEngine de = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("deadline").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
         for (int i = 0; i < 6; i++) de.queue(reqGate(svc, "d" + i), "D" + i);
+        // Taken before sendAll, so it is earlier than the run's own clock.
+        long dBefore = System.nanoTime();
         RequestExecution dexec = de.sendAll(Duration.ofMillis(1500));
         check(until(() -> hits("d0") + hits("d1") == 2), "deadline test: first two sends on the wire");
         release("d0");
@@ -242,6 +247,11 @@ public class RequestEngineExtension implements BurpExtension {
         // the final split below says so (two more TIMED_OUT). The time this
         // thread saw them is not when they started, so it is not asserted.
         check(until(() -> hits("d2") + hits("d3") == 2), "deadline test: next two sends on the wire");
+        // They started before the deadline: the server's own arrival times,
+        // not the time this thread noticed them. Measured from before
+        // sendAll, which is stricter than the run's clock.
+        for (String tag : new String[] { "d2", "d3" })
+            check(ARRIVED.get(tag) - dBefore < 1_500_000_000L, "deadline test: " + tag + " reached the server before the deadline");
         // Hold them until the run's own clock is past the deadline: the
         // run starts its clock inside sendAll.
         check(until(() -> dexec.stats().elapsed().toMillis() >= 1600), "deadline test: the run's deadline has passed");
