@@ -955,9 +955,15 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
         .map(|x| x.0)
         .unwrap_or(auth);
     let sev = v["severity"].as_str().unwrap_or("INFORMATION");
-    let mut detail = v["detail"].as_str().unwrap_or_default().to_string();
+    // Extension text is HTML from outside: only plain formatting reaches the
+    // finding (#959).
+    let mut detail =
+        webprobe_support::util::sanitize_issue_html(v["detail"].as_str().unwrap_or_default());
     if let Some(r) = v["remediation"].as_str().filter(|r| !r.is_empty()) {
-        detail.push_str(&format!("<p><b>Remediation:</b> {r}</p>"));
+        detail.push_str(&format!(
+            "<p><b>Remediation:</b> {}</p>",
+            webprobe_support::util::sanitize_issue_html(r)
+        ));
     }
     // S-03: an active Bambda check runs as an extension; what it raises is
     // a Bambda issue, with the script's issue name leading the detail.
@@ -2277,6 +2283,42 @@ mod tests {
                 .any(|l| l.contains("not supported") || l.contains("failed")),
             "{log:#?}"
         );
+    }
+
+    /// #959: an extension's issue detail and remediation are HTML, but only
+    /// plain formatting reaches the finding: script, event handlers, links
+    /// and other markup are encoded, in both fields.
+    #[test]
+    fn extension_issue_detail_and_remediation_are_sanitized() {
+        let v = serde_json::json!({
+            "baseUrl": "http://h/p",
+            "severity": "HIGH",
+            "confidence": "FIRM",
+            "name": "n",
+            "detail": "<p>ok <b>bold</b></p><script>alert(1)</script><img src=x onerror=alert(2)>",
+            "remediation": "<i>fix</i> <a href=\"javascript:alert(3)\">x</a> <iframe src=//e></iframe> a & b",
+        });
+        let i = issue_of(&v, "Ext");
+        let d = i.detail.to_lowercase();
+        for bad in [
+            "<script",
+            "<img",
+            "<a ",
+            "<iframe",
+            "onerror=alert(2)>",
+            "href=\"javascript",
+        ] {
+            assert!(!d.contains(bad), "{bad} survived: {}", i.detail);
+        }
+        for good in [
+            "<p>ok <b>bold</b></p>",
+            "<i>fix</i>",
+            "&lt;script&gt;alert(1)&lt;/script&gt;",
+            "a &amp; b",
+        ] {
+            assert!(i.detail.contains(good), "{good} missing: {}", i.detail);
+        }
+        assert!(i.detail.contains("Reported by the extension Ext."));
     }
 
     /// A failing legacy entry must not stop the Montoya entry.
