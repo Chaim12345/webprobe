@@ -41,6 +41,30 @@ final class Bridge {
 
     /** The annotations of the exchange the current thread is handling. */
     private static final ThreadLocal<Annotations> CURRENT = new ThreadLocal<>();
+    /** Completion handlers run off the engine worker pools: a handler may
+     *  queue and wait on a follow-on run of the same engine, and with one
+     *  bounded worker pool per engine (#713 j) an inline handler can starve
+     *  every worker. Daemon threads; the pool only grows while handlers
+     *  themselves wait. */
+    private static final java.util.concurrent.ExecutorService HANDLERS = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "webprobe-handlers");
+        t.setDaemon(true);
+        return t;
+    });
+    /** Set on a HANDLERS thread while a completion handler runs: inside
+     *  onComplete, awaitCompletion waits only for the run to finish, never
+     *  for the handler batch the caller itself belongs to - it would wait
+     *  on itself forever. As in Burp, that call returns at once there. */
+    private static final ThreadLocal<Boolean> IN_HANDLER = ThreadLocal.withInitial(() -> false);
+    /** Deadline sweeps, on one daemon thread: a run must end at its
+     *  deadline even when every worker of its engine is busy on another
+     *  run's send (#713 j review). */
+    private static final java.util.concurrent.ScheduledExecutorService DEADLINES =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "webprobe-deadlines");
+                t.setDaemon(true);
+                return t;
+            });
 
     static Annotations currentAnnotations() {
         Annotations a = CURRENT.get();
@@ -390,16 +414,48 @@ final class Bridge {
          *  across all its executions. */
         final java.util.concurrent.Semaphore permits;
         final int workers;
+        /** One bounded worker pool per engine (#713 j): overlapping runs
+         *  reuse these threads instead of each starting their own. Created
+         *  on the first sendAll and shut down when the last active run
+         *  ends, so an engine holds no threads while it is idle. Guarded by
+         *  this engine's monitor. */
+        java.util.concurrent.ExecutorService pool;
+        int activeRuns;
         EngineState(String name, int workers, java.util.concurrent.Semaphore permits) {
             this.name = name == null || name.isEmpty() ? "engine" : name;
             this.workers = workers;
             this.permits = permits;
         }
+        /** The shared worker pool, created on first use. Caller holds the lock. */
+        private java.util.concurrent.ExecutorService poolLocked() {
+            if (pool == null) {
+                String prefix = name;
+                // At least ENGINE_WORKERS threads even when the wire limit
+                // is smaller, so a queued run can still sweep itself at its
+                // deadline while every permit is held by a send on the wire.
+                pool = java.util.concurrent.Executors.newFixedThreadPool(Math.max(workers, ENGINE_WORKERS), new java.util.concurrent.ThreadFactory() {
+                    private final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+                    @Override public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "webprobe-" + prefix + "-worker-" + n.incrementAndGet());
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
+            }
+            return pool;
+        }
+        /** A run ended. When none are left the pool shuts down, so an idle
+         *  engine keeps no threads for the JVM's life (#713 j review). */
+        synchronized void runEnded() {
+            if (--activeRuns == 0 && pool != null) {
+                pool.shutdown();
+                pool = null;
+            }
+        }
     }
 
     /** Executions still running, so unloading can stop them. */
     static final List<Run> RUNS = new ArrayList<>();
-    static final java.util.concurrent.atomic.AtomicInteger ENGINE_IDS = new java.util.concurrent.atomic.AtomicInteger();
 
     /**
      * One sendAll: a queue of requests worked by daemon threads named per
@@ -424,6 +480,16 @@ final class Bridge {
         final long deadlineNanos; // Long.MAX_VALUE for none
         int next, inFlight, completed, failed, done;
         boolean paused, cancelled, finished, stopped;
+        /** Completion-handler batches handed out by completeLocked but not
+         *  yet run (or dropped on unload). awaitCompletion waits for them. */
+        int pendingHandlers;
+        /** Worker tasks currently in this run. A paused run holds none:
+         *  its workers exited, so the pool threads serve other runs (#713
+         *  j review). Guarded by this run's lock. */
+        int runningWorkers;
+        /** The deadline sweep; cancelled when the run finishes early, so a
+         *  finished run is not kept alive in the scheduler (#713 j review). */
+        java.util.concurrent.ScheduledFuture<?> sweepFuture;
         long endNanos;
         List<burp.api.montoya.http.execution.CompletionHandler> handlers = new ArrayList<>();
         Object result;
@@ -461,24 +527,48 @@ final class Bridge {
             }
         }
 
-        /** Wait until a request may start (not paused). False when nothing is left. */
-        boolean awaitRunnable() throws InterruptedException {
+        /** May a request start now (not paused, work left)? False when the
+         *  run is finished, swept or paused. A paused run's workers exit
+         *  instead of waiting, so a paused run holds no pool threads and a
+         *  second run on the same engine can start (#713 j review);
+         *  resume() submits replacements. An unstarted request still times
+         *  out at the deadline: the DEADLINES sweeper does not need a
+         *  worker. */
+        boolean awaitRunnable() {
             List<burp.api.montoya.http.execution.CompletionHandler> fire;
             boolean runnable;
             synchronized (this) {
-                while (true) {
-                    sweepLocked();
-                    fire = completeLocked();
-                    if (fire != null || next >= total) { runnable = false; break; }
-                    if (!paused) { runnable = true; break; }
-                    // Paused: wake at the deadline so unstarted requests still time out.
-                    long ms = deadlineNanos == Long.MAX_VALUE ? 0
-                            : Math.max(1, (deadlineNanos - System.nanoTime()) / 1_000_000 + 1);
-                    wait(ms);
-                }
+                sweepLocked();
+                fire = completeLocked();
+                runnable = fire == null && !paused && next < total;
             }
             fireHandlers(fire);
             return runnable;
+        }
+
+        /** A worker task left this run (pause, completion, error). */
+        void workerExited() {
+            synchronized (this) { runningWorkers--; }
+            // The run may have been resumed while this worker was on its
+            // way out (resume counted it as still running): top up here.
+            ensureWorkers();
+        }
+
+        /** Submit replacement workers until one runs per unstarted request,
+         *  up to the engine's worker count. No-op while paused or finished.
+         *  Caller holds no lock. */
+        void ensureWorkers() {
+            int want = 0;
+            synchronized (this) {
+                if (paused || finished) return;
+                want = Math.min(engine.workers, total - next) - runningWorkers;
+                if (want > 0) runningWorkers += want; else return;
+            }
+            // Under the engine monitor, as in sendAll: runEnded takes the
+            // same monitor, so the pool cannot shut down mid-submit.
+            synchronized (engine) {
+                for (int k = 0; k < want; k++) engine.poolLocked().execute(() -> work(this));
+            }
         }
 
         /** Take the next request to send, or -1 (paused again, cancelled, swept).
@@ -544,25 +634,67 @@ final class Bridge {
             if (finished || done < total) return null;
             finished = true;
             endNanos = System.nanoTime();
+            java.util.concurrent.ScheduledFuture<?> f = sweepFuture;
+            if (f != null) f.cancel(false);
             synchronized (RUNS) { RUNS.remove(this); }
             List<burp.api.montoya.http.execution.CompletionHandler> h = handlers;
             handlers = null;
+            if (!h.isEmpty()) pendingHandlers++;
             notifyAll();
+            engine.runEnded();
             return h;
         }
 
         void fireHandlers(List<burp.api.montoya.http.execution.CompletionHandler> hs) {
-            if (hs == null) return;
+            if (hs == null || hs.isEmpty()) return;
             // Unloading: no completion callback into an extension that is
             // being unloaded (#713 b). awaitCompletion still returns.
             boolean unloading;
             synchronized (this) { unloading = stopped; }
             if (unloading) {
-                if (!hs.isEmpty()) Logs.error("request execution ended by unload: " + hs.size() + " completion handler(s) not called");
+                Logs.error("request execution ended by unload: " + hs.size() + " completion handler(s) not called");
+                handlerSettled();
                 return;
             }
             Object r = resultObj(this);
-            for (burp.api.montoya.http.execution.CompletionHandler h : hs) runHandler(h, r);
+            HANDLERS.execute(() -> {
+                IN_HANDLER.set(true);
+                try {
+                    for (burp.api.montoya.http.execution.CompletionHandler h : hs) runHandler(h, r);
+                } finally {
+                    IN_HANDLER.set(false);
+                    handlerSettled();
+                }
+            });
+        }
+
+        /** One batch of completion handlers ran or was dropped on unload;
+         *  awaitCompletion returns only once none are left (#713 j review). */
+        void handlerSettled() {
+            synchronized (this) {
+                pendingHandlers--;
+                notifyAll();
+            }
+        }
+
+        /** At the deadline: every request not yet started is TIMED_OUT and
+         *  the run ends when the sends on the wire finish. Runs on the
+         *  DEADLINES thread, so a worker pool busy with another run of the
+         *  same engine cannot delay it (#713 j review). */
+        void sweepDeadline() {
+            List<burp.api.montoya.http.execution.CompletionHandler> fire;
+            synchronized (this) {
+                if (finished) return;
+                long leftMs = (deadlineNanos - System.nanoTime()) / 1_000_000;
+                if (leftMs > 0) {
+                    DEADLINES.schedule(this::sweepDeadline, leftMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    return;
+                }
+                sweepLocked();
+                fire = completeLocked();
+                notifyAll();
+            }
+            fireHandlers(fire);
         }
 
         static void runHandler(burp.api.montoya.http.execution.CompletionHandler h, Object r) {
@@ -572,7 +704,11 @@ final class Bridge {
 
         void pause() { synchronized (this) { if (!finished) paused = true; } }
 
-        void resume() { synchronized (this) { paused = false; notifyAll(); } }
+        void resume() {
+            synchronized (this) { paused = false; notifyAll(); }
+            // The paused workers exited: submit replacements.
+            ensureWorkers();
+        }
 
         void cancel() {
             List<burp.api.montoya.http.execution.CompletionHandler> fire;
@@ -611,14 +747,19 @@ final class Bridge {
         void onComplete(burp.api.montoya.http.execution.CompletionHandler h) {
             synchronized (this) {
                 if (!finished) { handlers.add(h); return; }
+                // Registered after the run finished: run it through the
+                // same executor, IN_HANDLER marking and pendingHandlers
+                // bookkeeping as a handler registered in time.
+                pendingHandlers++;
             }
-            runHandler(h, resultObj(this));
+            fireHandlers(java.util.List.of(h));
         }
 
         Object await() {
             boolean interrupted = false;
+            boolean fromHandler = IN_HANDLER.get();
             synchronized (this) {
-                while (!finished) {
+                while (!finished || (!fromHandler && pendingHandlers > 0)) {
                     try { wait(); } catch (InterruptedException e) { interrupted = true; }
                 }
             }
@@ -686,6 +827,7 @@ final class Bridge {
         Run run = new Run(st, todo, labels, deadline);
         if (todo.isEmpty()) {
             List<burp.api.montoya.http.execution.CompletionHandler> none;
+            synchronized (st) { st.activeRuns++; }
             synchronized (run) { none = run.completeLocked(); }
             run.fireHandlers(none);
             return run;
@@ -700,12 +842,21 @@ final class Bridge {
         // workers start. Outside the RUNS lock: stop takes the run's lock,
         // and completeLocked takes RUNS while holding it.
         if (startedDuringUnload) run.stop();
+        // #713 j review: the claim and every submit happen under the engine
+        // monitor, and runEnded takes the same monitor, so a fast first
+        // worker cannot end the run and shut the pool before the remaining
+        // submits (which would fail them with RejectedExecutionException).
         int threads = Math.min(st.workers, todo.size());
-        int id = ENGINE_IDS.incrementAndGet();
-        for (int k = 0; k < threads; k++) {
-            Thread t = new Thread(() -> work(run), "webprobe-" + st.name + "-" + id + "-worker-" + (k + 1));
-            t.setDaemon(true);
-            t.start();
+        run.runningWorkers = threads;
+        synchronized (st) {
+            st.activeRuns++;
+            for (int k = 0; k < threads; k++) st.poolLocked().execute(() -> work(run));
+        }
+        if (run.deadlineNanos != Long.MAX_VALUE) {
+            long delay = Math.max(1, run.deadlineNanos - System.nanoTime());
+            // Cancelled when the run ends early (completeLocked), so a
+            // finished run does not sit in the scheduler until its deadline.
+            run.sweepFuture = DEADLINES.schedule(run::sweepDeadline, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
         }
         return run;
     }
@@ -734,6 +885,8 @@ final class Bridge {
             Thread.currentThread().interrupt();
         } catch (Throwable t) {
             Logs.error("request engine worker failed: " + Logs.trace(t));
+        } finally {
+            run.workerExited();
         }
     }
 
