@@ -1243,6 +1243,12 @@ mod tests {
         assert!(out.detail.contains("<b>bold</b>"));
         assert!(out.detail.contains("<b>Remediation:</b>"));
         assert!(
+            out.detail
+                .contains("use &lt;iframe src=r&gt;&lt;/iframe&gt;"),
+            "the remediation text is kept, tags encoded: {}",
+            out.detail
+        );
+        assert!(
             out.detail.starts_with("<b>&lt;script&gt;"),
             "{}",
             out.detail

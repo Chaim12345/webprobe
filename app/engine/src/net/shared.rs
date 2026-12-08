@@ -485,5 +485,12 @@ mod diagnostic_tests {
             "{}",
             issues[0].detail
         );
+        assert!(
+            issues[0]
+                .detail
+                .contains("&lt;script&gt;x()&lt;/script&gt;"),
+            "the disallowed tags are encoded, not dropped: {}",
+            issues[0].detail
+        );
     }
 }
