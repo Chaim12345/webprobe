@@ -115,6 +115,24 @@ pub fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The longest text between `<` and `>` of a safe tag ("/strong", or the
+/// longest name plus one for the slash), derived from [`SAFE_TAGS`] so adding
+/// a longer tag widens the search window for its '>' with it (#979).
+const MAX_TAG_INNER: usize = {
+    let mut max = 0;
+    let mut k = 0;
+    while k < SAFE_TAGS.len() {
+        if SAFE_TAGS[k].len() > max {
+            max = SAFE_TAGS[k].len();
+        }
+        k += 1;
+    }
+    max + 1
+};
+
+/// The longest entity name kept between `&` and `;`.
+const MAX_ENTITY: usize = 10;
+
 /// Tags an extension's issue text may keep, with no attributes.
 const SAFE_TAGS: &[&str] = &[
     "p", "b", "i", "u", "em", "strong", "br", "ul", "ol", "li", "code", "pre", "h1", "h2", "h3",
@@ -133,7 +151,14 @@ pub fn sanitize_issue_html(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'<' => {
-                let end = s[i..].find('>').map(|e| i + e);
+                // A safe tag is at most MAX_TAG_INNER bytes between the
+                // brackets, so look only that far for the '>': an unbounded
+                // search made a run of unmatched '<' quadratic (#979). A longer
+                // '<...>' could never be a safe tag, so the result is the same.
+                let end = b[i + 1..b.len().min(i + 2 + MAX_TAG_INNER)]
+                    .iter()
+                    .position(|&c| c == b'>')
+                    .map(|e| i + 1 + e);
                 let tag = end.and_then(|e| {
                     let inner = &s[i + 1..e];
                     let (closing, name) = match inner.strip_prefix('/') {
@@ -164,15 +189,20 @@ pub fn sanitize_issue_html(s: &str) -> String {
             b'"' => out.push_str("&quot;"),
             b'\'' => out.push_str("&#39;"),
             b'&' => {
+                // An entity is at most MAX_ENTITY bytes before its ';' (#979:
+                // the search is bounded, not a scan of the rest of the input).
                 let rest = &s[i + 1..];
-                let ent = rest.find(';').filter(|&e| {
-                    e > 0
-                        && e <= 10
-                        && rest[..e]
-                            .chars()
-                            .enumerate()
-                            .all(|(k, c)| c.is_ascii_alphanumeric() || (k == 0 && c == '#'))
-                });
+                let ent = rest.as_bytes()[..rest.len().min(MAX_ENTITY + 1)]
+                    .iter()
+                    .position(|&c| c == b';')
+                    .filter(|&e| {
+                        e > 0
+                            && e <= MAX_ENTITY
+                            && rest[..e]
+                                .chars()
+                                .enumerate()
+                                .all(|(k, c)| c.is_ascii_alphanumeric() || (k == 0 && c == '#'))
+                    });
                 match ent {
                     Some(e) => {
                         out.push_str(&s[i..i + e + 2]);
@@ -450,6 +480,41 @@ pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sanitize_issue_html_is_linear_on_unmatched_delimiters() {
+        // #979: each unmatched '<' or '&' used to rescan the rest of the input.
+        // At this size a quadratic scan takes minutes, a linear one well under
+        // a second, so the limit is generous and a slow or loaded host passes.
+        let n = 1_500_000;
+        for unit in ["<", "&", "<a", "&a"] {
+            let input = unit.repeat(n);
+            let started = std::time::Instant::now();
+            let out = sanitize_issue_html(&input);
+            assert!(out.len() >= input.len());
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "{unit:?} x {n} took {:?}",
+                started.elapsed()
+            );
+        }
+        // Unchanged meaning: a far '>' or ';' is not a tag or an entity.
+        assert_eq!(sanitize_issue_html("<b>x</b>"), "<b>x</b>");
+        assert_eq!(
+            sanitize_issue_html("&amp; <script>"),
+            "&amp; &lt;script&gt;"
+        );
+        let far = format!("<{}>", "b".repeat(50));
+        assert_eq!(
+            sanitize_issue_html(&far),
+            format!("&lt;{}&gt;", "b".repeat(50))
+        );
+        let far_entity = format!("&{};", "a".repeat(40));
+        assert_eq!(
+            sanitize_issue_html(&far_entity),
+            format!("&amp;{};", "a".repeat(40))
+        );
+    }
+
     #[test]
     fn sanitize_issue_html_keeps_plain_tags_and_encodes_the_rest() {
         assert_eq!(
