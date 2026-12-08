@@ -1080,9 +1080,11 @@ mod tests {
     /// guide is WebProbe's own API document.
     #[test]
     fn extension_doc_links_are_public_pages_and_the_guide_is_built_in() {
-        for url in [MONTOYA_JAVADOC_URL, BAPP_STORE_URL] {
-            assert!(url.starts_with("https://"), "{url}");
-        }
+        assert_eq!(
+            MONTOYA_JAVADOC_URL,
+            "https://portswigger.github.io/burp-extensions-montoya-api/javadoc/"
+        );
+        assert_eq!(BAPP_STORE_URL, "https://portswigger.net/bappstore");
         assert!(
             EXTENSION_API_GUIDE.contains("JSON"),
             "the guide is the extension API document"
