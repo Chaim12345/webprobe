@@ -1379,10 +1379,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 }
                 let open = egui::Button::new(RichText::new("Open browser").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1));
                 if ui.add(open).clicked() {
-                    match crate::browser_launch::launch_preconfigured_browser(&app.shared) {
-                        Ok(name) => feedback::toast(feedback::Level::Success, format!("Launched {name} with the proxy preconfigured")),
-                        Err(e) => feedback::toast(feedback::Level::Error, e),
-                    }
+                    crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
                 }
             });
         });

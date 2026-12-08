@@ -63,6 +63,7 @@ use webprobe_core::macros;
 mod msgpane;
 use webprobe_core::net;
 use webprobe_core::notice;
+mod browser_launch_task;
 mod onboarding;
 pub(crate) use webprobe_browser as browser_launch;
 use webprobe_core::organizer;
@@ -409,6 +410,7 @@ impl eframe::App for App {
         // Held messages (HTTP and WebSocket) go on as they are: no proxy
         // thread stays blocked waiting for a verdict.
         webprobe_core::net::intercept_release_all(&self.shared, false);
+        crate::browser_launch_task::wait_for_pending_launch(&self.shared);
         browser_launch::close_launched_browsers(&self.shared);
         // A background save still writing finishes first: the process must
         // not end in the middle of it, nor race the save below (AR-06).

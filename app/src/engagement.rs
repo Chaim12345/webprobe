@@ -655,10 +655,9 @@ fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
             ui.label("Log in again in the browser (its traffic goes through the proxy and refreshes the cookie jar), then click Done. The waiting request is then sent with the new session.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Open browser").clicked()
-                    && let Err(e) = crate::browser_launch::launch_preconfigured_browser(&app.shared) {
-                        crate::feedback::toast(crate::feedback::Level::Error, e);
-                    }
+                if ui.button("Open browser").clicked() {
+                    crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
+                }
                 if ui.button("Done").clicked() {
                     app.shared.session.browser_recovery.answer(true);
                 }
