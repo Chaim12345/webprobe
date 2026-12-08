@@ -76,7 +76,13 @@ final class Legacy {
      *  IScannerCheck), so the hook type is part of the key (#965, #966). */
     private record RegKey(String hook, Object legacy) {}
 
-    /** Guarded by itself: install and dereg are atomic with each other. */
+    /** Guarded by itself: install and dereg are atomic with each other, and so
+     *  are the hook lists (HTTP_LISTENERS and the others) with them: the
+     *  register and remove callbacks take this lock around the list change and
+     *  the registration, so the lists and the registrations cannot disagree
+     *  when calls overlap. A registration that removes itself from inside the
+     *  extension code the registration runs (getProcessorName) is not applied
+     *  (the handle does not exist yet). */
     private static final java.util.Map<RegKey, Object> REGISTRATIONS = new java.util.HashMap<>();
 
     /** Registers `legacy` for `hook` once: the registration is made and
@@ -176,27 +182,29 @@ final class Legacy {
          .on("getStderr", a -> Logs.ERR)
          .on("printOutput", a -> { Logs.output(String.valueOf(a[0])); return null; })
          .on("printError", a -> { Logs.error(String.valueOf(a[0])); return null; })
-         .on("registerExtensionStateListener", a -> { addUnique(STATE_LISTENERS, a[0]); registerState(a[0]); return null; })
+         .on("registerExtensionStateListener", a -> { synchronized (REGISTRATIONS) { addUnique(STATE_LISTENERS, a[0]); registerState(a[0]); } return null; })
          .on("getExtensionStateListeners", a -> new ArrayList<>(STATE_LISTENERS))
-         .on("removeExtensionStateListener", a -> { STATE_LISTENERS.remove(a[0]); dereg("state", a[0]); return null; })
+         .on("removeExtensionStateListener", a -> { synchronized (REGISTRATIONS) { STATE_LISTENERS.remove(a[0]); dereg("state", a[0]); } return null; })
          .on("registerIntruderPayloadProcessor", a -> { registerPayloadProcessor(a[0]); return null; })
          .on("removeIntruderPayloadProcessor", a -> { dereg("processor", a[0]); return null; })
-         .on("registerHttpListener", a -> { addUnique(HTTP_LISTENERS, a[0]); registerHttp(a[0]); return null; })
+         .on("registerHttpListener", a -> { synchronized (REGISTRATIONS) { addUnique(HTTP_LISTENERS, a[0]); registerHttp(a[0]); } return null; })
          .on("getHttpListeners", a -> new ArrayList<>(HTTP_LISTENERS))
-         .on("removeHttpListener", a -> { HTTP_LISTENERS.remove(a[0]); dereg("http", a[0]); return null; })
-         .on("registerContextMenuFactory", a -> { addUnique(MENU_FACTORIES, a[0]); registerMenu(a[0]); return null; })
+         .on("removeHttpListener", a -> { synchronized (REGISTRATIONS) { HTTP_LISTENERS.remove(a[0]); dereg("http", a[0]); } return null; })
+         .on("registerContextMenuFactory", a -> { synchronized (REGISTRATIONS) { addUnique(MENU_FACTORIES, a[0]); registerMenu(a[0]); } return null; })
          .on("getContextMenuFactories", a -> new ArrayList<>(MENU_FACTORIES))
-         .on("removeContextMenuFactory", a -> { MENU_FACTORIES.remove(a[0]); dereg("menu", a[0]); return null; })
-         .on("registerScannerCheck", a -> { addUnique(SCANNER_CHECKS, a[0]); registerScanner(a[0]); return null; })
+         .on("removeContextMenuFactory", a -> { synchronized (REGISTRATIONS) { MENU_FACTORIES.remove(a[0]); dereg("menu", a[0]); } return null; })
+         .on("registerScannerCheck", a -> { synchronized (REGISTRATIONS) { addUnique(SCANNER_CHECKS, a[0]); registerScanner(a[0]); } return null; })
          .on("registerProxyListener", a -> {
-             addUnique(PROXY_LISTENERS, a[0]);
-             registerProxyListener(a[0]);
+             synchronized (REGISTRATIONS) {
+                 addUnique(PROXY_LISTENERS, a[0]);
+                 registerProxyListener(a[0]);
+             }
              return null;
          })
          .on("getProxyListeners", a -> new ArrayList<>(PROXY_LISTENERS))
-         .on("removeProxyListener", a -> { PROXY_LISTENERS.remove(a[0]); dereg("proxy", a[0]); return null; })
+         .on("removeProxyListener", a -> { synchronized (REGISTRATIONS) { PROXY_LISTENERS.remove(a[0]); dereg("proxy", a[0]); } return null; })
          .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
-         .on("removeScannerCheck", a -> { SCANNER_CHECKS.remove(a[0]); dereg("scanner", a[0]); return null; })
+         .on("removeScannerCheck", a -> { synchronized (REGISTRATIONS) { SCANNER_CHECKS.remove(a[0]); dereg("scanner", a[0]); } return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
          .on("customizeUiComponent", a -> null)
          .on("getCommandLineArguments", a -> new String[0])

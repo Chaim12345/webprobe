@@ -27,8 +27,28 @@ public class LegacyTwoHooksExtension implements BurpExtension, IBurpExtender {
         Both both = new Both();
         cb.registerHttpListener(both);
         cb.registerIntruderPayloadProcessor(both);
+        int listed = cb.getHttpListeners().size();
         cb.removeHttpListener(both);
         cb.printOutput("both registered, http removed");
+        cb.printOutput("http listed " + listed + " then " + cb.getHttpListeners().size());
+        // Overlapping register and remove of the same object must leave the
+        // list and the registrations in step (#965).
+        Thread[] ts = new Thread[8];
+        for (int t = 0; t < ts.length; t++) {
+            ts[t] = new Thread(() -> {
+                for (int i = 0; i < 200; i++) {
+                    cb.registerHttpListener(both);
+                    cb.registerIntruderPayloadProcessor(both);
+                    cb.removeHttpListener(both);
+                }
+            });
+            ts[t].start();
+        }
+        for (Thread t : ts) {
+            try { t.join(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+        }
+        cb.removeHttpListener(both);
+        cb.printOutput("stress http left " + cb.getHttpListeners().size());
     }
 
     @Override

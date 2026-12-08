@@ -2478,6 +2478,9 @@ mod tests {
                 .any(|l| l == "[out] both registered, http removed"),
             "registration did not return: {log:#?}"
         );
+        for want in ["[out] http listed 1 then 0", "[out] stress http left 0"] {
+            assert!(log.iter().any(|l| l == want), "{want:?} not in {log:#?}");
+        }
         assert_eq!(out, Ok(vec!["p1!".to_string()]), "{log:#?}");
     }
 
