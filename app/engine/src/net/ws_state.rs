@@ -118,7 +118,21 @@ impl WsState {
     /// The history rows are replaced (a project is opened or imported):
     /// connection ids of the old rows mean nothing for the new ones, so the
     /// closed-connection records go too.
-    pub fn replace_history(&self, rows: Vec<webprobe_session::ws_history::WsEntry>) {
+    ///
+    /// The loaded rows' connection ids came from another session, so they
+    /// are moved into a block of ids no connection of this session has had
+    /// or will be given (#1083). Rows of one connection stay together, and a
+    /// row without a connection (0) keeps 0. Without this, a socket that was
+    /// open when the project was opened, or one opened since, could share an
+    /// id with a loaded row and lend it its TLS flag and port.
+    pub fn replace_history(&self, mut rows: Vec<webprobe_session::ws_history::WsEntry>) {
+        let span = rows.iter().map(|r| r.socket).max().unwrap_or(0);
+        if span > 0 {
+            let shift = self.next_socket.fetch_add(span, Ordering::SeqCst) - 1;
+            for r in rows.iter_mut().filter(|r| r.socket != 0) {
+                r.socket += shift;
+            }
+        }
         self.closed.lock().clear();
         self.history.set_all(rows);
     }
@@ -202,6 +216,70 @@ mod closed_tests {
         assert!(ws.live.lock().get(&9).is_none());
         assert_eq!(ws.service_of(9), Some((true, 8443)));
         assert_eq!(ws.known_services().get(&9), Some(&(true, 8443)));
+    }
+
+    fn row(socket: u64) -> webprobe_session::ws_history::WsEntry {
+        webprobe_session::ws_history::WsEntry {
+            id: 0,
+            ts: 0,
+            host: "h".into(),
+            direction: "client -> server".into(),
+            opcode: "text".into(),
+            payload: Default::default(),
+            socket,
+        }
+    }
+
+    /// #1083: a socket open when a project is opened, and one opened after,
+    /// never shares an id with a loaded row, so a row cannot take another
+    /// connection's TLS flag and port.
+    #[test]
+    fn loaded_rows_never_share_a_connection_id_with_this_session() {
+        let ws = WsState::default();
+        let open = ws.next_socket.fetch_add(1, Ordering::SeqCst);
+        ws.live.lock().insert(
+            open,
+            LiveWs {
+                host: "h".into(),
+                port: 8443,
+                tls: true,
+                handshake: Vec::new(),
+                inject: std::sync::mpsc::channel().0,
+                ext_inject: std::sync::mpsc::channel().0,
+            },
+        );
+        ws.replace_history(vec![row(1), row(1), row(2), row(0)]);
+        let sockets: Vec<u64> = ws
+            .history
+            .with_rows(|r| r.iter().map(|e| e.socket).collect());
+        assert_eq!(
+            sockets[0], sockets[1],
+            "rows of one connection stay together"
+        );
+        assert_ne!(sockets[0], sockets[2]);
+        assert_eq!(sockets[3], 0, "a row without a connection keeps 0");
+        for s in &sockets[..3] {
+            assert_ne!(*s, open);
+            assert_eq!(
+                ws.service_of(*s),
+                None,
+                "a loaded row resolves to no live socket"
+            );
+        }
+        let next = ws.next_socket.fetch_add(1, Ordering::SeqCst);
+        assert!(!sockets.contains(&next), "a later socket gets a fresh id");
+    }
+
+    /// In a session that has opened no socket the loaded ids are unchanged.
+    #[test]
+    fn a_fresh_session_keeps_the_loaded_connection_ids() {
+        let ws = WsState::default();
+        ws.replace_history(vec![row(3), row(1)]);
+        let sockets: Vec<u64> = ws
+            .history
+            .with_rows(|r| r.iter().map(|e| e.socket).collect());
+        assert_eq!(sockets, vec![3, 1]);
+        assert_eq!(ws.next_socket.load(Ordering::SeqCst), 4);
     }
 
     /// Replacing the history (a project is opened) forgets the closed
