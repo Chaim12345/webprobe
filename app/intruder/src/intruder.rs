@@ -2037,7 +2037,10 @@ pub struct PayloadProcessError(pub String);
 #[derive(Debug, Clone)]
 pub struct RecursiveWalk {
     kind: AttackType,
-    specs: Vec<SetSpec>,
+    /// Shared and never changed by the walk, so cloning a walk (the
+    /// processor path probes a copy per request, #708 item 6) copies a
+    /// pointer, not every set's payload list.
+    specs: std::sync::Arc<[SetSpec]>,
     rec: usize,
     initial: String,
     extract_index: usize,
@@ -2064,7 +2067,7 @@ impl RecursiveWalk {
         };
         Some(Self {
             kind,
-            specs: specs.to_vec(),
+            specs: specs.into(),
             rec,
             next: Some(initial.clone()),
             initial,
