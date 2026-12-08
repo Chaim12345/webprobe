@@ -448,11 +448,11 @@ final class Engine {
     }
 
     static AuditIssueSeverity severity(String s) {
-        return switch (s.toLowerCase()) { case "high" -> AuditIssueSeverity.HIGH; case "medium" -> AuditIssueSeverity.MEDIUM; case "low" -> AuditIssueSeverity.LOW; default -> AuditIssueSeverity.INFORMATION; };
+        return switch (s.toLowerCase(java.util.Locale.ROOT)) { case "high" -> AuditIssueSeverity.HIGH; case "medium" -> AuditIssueSeverity.MEDIUM; case "low" -> AuditIssueSeverity.LOW; case "false positive" -> AuditIssueSeverity.FALSE_POSITIVE; default -> AuditIssueSeverity.INFORMATION; };
     }
 
     static AuditIssueConfidence confidence(String s) {
-        return switch (s.toLowerCase()) { case "certain" -> AuditIssueConfidence.CERTAIN; case "tentative" -> AuditIssueConfidence.TENTATIVE; default -> AuditIssueConfidence.FIRM; };
+        return switch (s.toLowerCase(java.util.Locale.ROOT)) { case "certain" -> AuditIssueConfidence.CERTAIN; case "tentative" -> AuditIssueConfidence.TENTATIVE; default -> AuditIssueConfidence.FIRM; };
     }
 
     static burp.api.montoya.repeater.Repeater repeater() {

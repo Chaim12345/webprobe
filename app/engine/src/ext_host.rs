@@ -2134,6 +2134,151 @@ mod tests {
         pos("[out] legacy unloaded");
     }
 
+    /// Legacy IScannerCheck in WebProbe's real passive and active scans,
+    /// through the shim's adapter and insertion points. Jar-dependent.
+    #[test]
+    fn legacy_scan_check_runs_in_real_passive_and_active_scans() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
+            .expect("legacy scan extension compiles");
+        let shared = crate::net::Shared::new();
+        let port = echo_responder();
+        let opts = SidecarOptions {
+            headless: true,
+            startup: true,
+            data: None,
+            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan")),
+        };
+        let sc = Arc::new(
+            JavaSidecar::spawn_opts(
+                dir.0.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+                opts,
+            )
+            .expect("legacy scan extension loads"),
+        );
+        let u = eventually(|| {
+            sc.ui()
+                .filter(|u| u.active_checks == 1 && u.passive_checks == 1)
+        });
+        assert_eq!((u.active_checks, u.passive_checks), (1, 1));
+        crate::ext_host::with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+            });
+        });
+        let entry = crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/s?q=abc&r=def".into(),
+            status: "200".into(),
+            req_raw: format!("GET /s?q=abc&r=def HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
+        let issue = eventually_for(240, || {
+            shared
+                .issues
+                .lock()
+                .iter()
+                .find(|i| i.name == "Legacy active r")
+                .cloned()
+        });
+        assert!(
+            issue.detail.contains("base=def found=lgcy7"),
+            "payload offsets point at the payload in the built request: {}",
+            issue.detail
+        );
+        assert!(
+            issue.detail.contains("dupright=true"),
+            "offsets are of the point's own span, not the first equal text: {}",
+            issue.detail
+        );
+        assert!(
+            !issue.detail.contains("enc=no-offsets") && issue.detail.contains("enc="),
+            "an encoded payload still gets its span: {}",
+            issue.detail
+        );
+        assert_eq!(issue.sev, "medium");
+        assert_eq!(issue.confidence, "Firm");
+        // The same check in the passive scan.
+        let passive = crate::scan::passive_check_for(
+            &shared,
+            &crate::net::HistEntry {
+                id: 2,
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port,
+                path: "/p".into(),
+                status: "200".into(),
+                req_raw: format!("GET /p HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            passive
+                .iter()
+                .any(|i| i.name == "Legacy passive" && i.detail.contains("passive /p")),
+            "no Legacy passive issue among {} issues",
+            passive.len()
+        );
+        // Review findings. The check throws on point q; point r still ran.
+        let active = shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.name.starts_with("Legacy active "))
+            .count();
+        assert!(active >= 1, "later points ran after one failed");
+        // consolidateDuplicateIssues says -1 for same-named issues: one is kept.
+        assert_eq!(
+            shared
+                .issues
+                .lock()
+                .iter()
+                .filter(|i| i.name == "Legacy dup")
+                .count(),
+            1,
+            "the legacy consolidation answer is applied"
+        );
+        // "False positive" is not "Information".
+        assert!(
+            passive
+                .iter()
+                .any(|i| i.name == "Legacy fp" && i.false_positive),
+            "false positive severity is kept apart from info"
+        );
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l.contains("legacy scan check failed on insertion point")),
+            "the failure is logged: {log:#?}"
+        );
+        let log: Vec<_> = log
+            .into_iter()
+            .filter(|l| !l.contains("legacy scan check failed on insertion point"))
+            .collect();
+        assert!(
+            !log.iter()
+                .any(|l| l.contains("not supported") || l.contains("failed")),
+            "{log:#?}"
+        );
+    }
+
     /// A failing legacy entry must not stop the Montoya entry.
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {

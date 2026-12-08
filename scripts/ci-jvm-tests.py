@@ -32,6 +32,7 @@ EXPECTED_TESTS = {
 JAR_DEPENDENT_TESTS = (
     "ext_host::tests::legacy_dual_entry_runs_callbacks_then_initialize",
     "ext_host::tests::legacy_entry_failure_does_not_stop_initialize",
+    "ext_host::tests::legacy_scan_check_runs_in_real_passive_and_active_scans",
 )
 
 # The committed demo-ext.jar sidecar check (issue #602). It does not match
