@@ -1432,16 +1432,20 @@ mod tests {
             cert_pem: cert.into(),
             ..Default::default()
         };
-        shared
-            .egress
-            .client_certs
-            .lock()
-            .extend([rule("h.test", "CERT"), rule("other.test", "CERT2")]);
+        shared.egress.client_certs.lock().extend([
+            rule("h.test", "CERT"),
+            rule("other.test", "CERT2"),
+            rule("same-cert.test", "CERT"),
+        ]);
         add_config_certs(&shared, vec![rule("H.test", "CERT")]);
         let rules = shared.egress.client_certs.lock();
-        assert_eq!(rules.len(), 2);
+        assert_eq!(rules.len(), 3);
         assert_eq!(rules[0].host_pattern, "H.test");
         assert_eq!(rules[1].host_pattern, "other.test");
+        assert_eq!(
+            rules[2].host_pattern, "same-cert.test",
+            "another host's rule stays"
+        );
     }
 
     #[test]

@@ -1988,7 +1988,7 @@ impl Default for ProjectData {
         Self {
             sequencer: ProjectSequencer::default(),
             extension_data: Default::default(),
-            version: PROJECT_VERSION,
+            version: PROJECT_VERSION_PLAIN,
             version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 0,
             appearance: Appearance::default(),
@@ -2636,6 +2636,8 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
             c.key_pem.clear();
         }
     }
+    // The format it will be written in, so a save needs no normalized copy.
+    out.version = written_version(&out);
     out
 }
 
@@ -2925,7 +2927,14 @@ fn decode(bytes: &[u8], label: &str) -> Result<ProjectData, ProjectError> {
     // The body carries a version too; the header wins when both are present,
     // so a headerless legacy file is still checked against this build.
     check_supported(data.version, label)?;
-    data.version = PROJECT_VERSION;
+    // `version` keeps the format the file was written in (summaries report
+    // it); a save writes [`written_version`] whatever it holds. The floor
+    // is raised to this build's here, once, so saving what was loaded needs
+    // no normalized copy of the whole project (#1099 review).
+    if let Some(version) = header_version {
+        data.version = version;
+    }
+    data.version_floor = data.version_floor.max(PROJECT_VERSION_FLOOR);
     Ok(data)
 }
 
@@ -3432,7 +3441,7 @@ mod tests {
             )]
             .into_iter()
             .collect(),
-            version: PROJECT_VERSION,
+            version: PROJECT_VERSION_PLAIN,
             version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 1_760_000_002,
             appearance: Appearance {
@@ -3881,7 +3890,7 @@ mod tests {
             serde_json::to_value(&loaded).unwrap(),
             serde_json::to_value(&data).unwrap()
         );
-        assert_eq!(loaded.version, PROJECT_VERSION);
+        assert_eq!(loaded.version, written_version(&data));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -4180,7 +4189,7 @@ mod tests {
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.history.len(), 1);
         assert_eq!(loaded.history[0].host, "old.test");
-        assert_eq!(loaded.version, PROJECT_VERSION);
+        assert_eq!(loaded.version, 1, "the format the file was written in");
         assert!(loaded.logger.is_empty());
         assert!(loaded.organizer.is_empty());
         assert!(loaded.target.is_empty());
@@ -4199,7 +4208,7 @@ mod tests {
         .unwrap();
 
         let loaded = load(&path).unwrap();
-        assert_eq!(loaded.version, PROJECT_VERSION);
+        assert_eq!(loaded.version, 1, "the header's format");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -5004,7 +5013,7 @@ mod tests {
         // Legacy text without a header is accepted too.
         let legacy = import_json("{\"version\":1,\"scope\":[]}").unwrap();
         assert!(legacy.scope.is_empty());
-        assert_eq!(legacy.version, PROJECT_VERSION);
+        assert_eq!(legacy.version, 1, "the format the text was written in");
     }
 
     #[test]

@@ -226,13 +226,16 @@ impl ClientCertRule {
         let mut notes = Vec::new();
         for have in project {
             if config.iter().any(|want| same(have, want)) {
+                // The host and path come from the project file: escaped, so
+                // control characters cannot forge log or terminal output
+                // (#886 item 8, #1099 review).
                 notes.push(format!(
                     "Client certificate for {} ({}): the --config-file rule wins over the project entry with the same host and certificate.",
-                    have.host_pattern,
+                    have.host_pattern.escape_debug(),
                     if have.cert_path.is_empty() {
-                        "no certificate file recorded"
+                        "no certificate file recorded".to_string()
                     } else {
-                        have.cert_path.as_str()
+                        have.cert_path.escape_debug().to_string()
                     },
                 ));
             } else {
@@ -572,11 +575,23 @@ mod tests {
         assert!(!notes[0].contains("CONFIGKEY"), "{notes:?}");
         assert!(!notes[0].contains("key.pem"), "{notes:?}");
         assert!(!notes[0].contains("KEEPKEY"), "{notes:?}");
-        // #886 item 2: host patterns compare case-insensitively.
-        let shouting = vec![rule("H.TEST", "CERT", "K", "/p/cert.pem", "/p/key.pem")];
+        // #886 item 2: host patterns compare case-insensitively; the same
+        // certificate for another host is a different rule and stays.
+        let shouting = vec![
+            rule("H.TEST", "CERT", "K", "/p/cert.pem", "/p/key.pem"),
+            rule("elsewhere.test", "CERT", "K", "/p/cert.pem", "/p/key.pem"),
+        ];
         let (merged, notes) = ClientCertRule::merge_config_rules(&config, &shouting);
-        assert_eq!(merged.len(), 1, "the project copy is dropped");
+        assert_eq!(merged.len(), 2, "only the same-host copy is dropped");
+        assert_eq!(merged[1].host_pattern, "elsewhere.test");
         assert_eq!(notes.len(), 1, "{notes:?}");
+        // A path with control characters is escaped in the note.
+        let crafted = vec![rule("h.test", "CERT", "K", "/p/\u{1b}[2Jx\nforged", "/k")];
+        let (_, notes) = ClientCertRule::merge_config_rules(&config, &crafted);
+        assert!(
+            !notes[0].contains('\u{1b}') && !notes[0].contains('\n'),
+            "{notes:?}"
+        );
     }
 
     struct TempDir(std::path::PathBuf);

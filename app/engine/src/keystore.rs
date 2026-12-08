@@ -2,10 +2,10 @@
 //!
 //! A project entry can name a keychain reference instead of a key file:
 //! the secret stays in the running machine's store and the project carries
-//! only the reference. The engine knows this trait; the desktop wires the
-//! OS store behind the optional `keychain` feature (off by default, off
-//! for headless), and tests and the headless build use
-//! [`InMemoryKeyStore`]. No real keychain is touched in tests.
+//! only the reference. The engine knows this trait; the desktop and the
+//! headless binary install the OS store when built with the optional
+//! `keychain` feature (off by default, #1026), and every other build and
+//! the tests use [`InMemoryKeyStore`]. No real keychain is touched in tests.
 
 use std::collections::HashMap;
 
