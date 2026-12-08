@@ -272,6 +272,10 @@ def up(name, jar_path, tab="proxy", data_dir=None):
         # directory, so a pass with its own directory starts from nothing and
         # never touches the QA project (#1071 items 1, 3, 4).
         args.append(f"WEBPROBE_DATA_DIR={data_dir}")
+        # A gate pass compares the jar against nothing else: extensions the
+        # user installed on this machine would run in both passes and could be
+        # credited to the BApp. WEBPROBE_EXT_JAR is not affected by this.
+        args.append("WEBPROBE_NO_EXTENSIONS=1")
     # An extension jar the harness's own environment names is not part of
     # the run: the jar pass passes its jar above, and the control pass must
     # load none (#1071 item 2).

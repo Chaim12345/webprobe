@@ -37,7 +37,8 @@ Verdicts:
   (the app keeps its project there), removed afterwards, so scan state never
   carries from one pass to the next and the QA project is never moved. A
   `WEBPROBE_EXT_JAR` in the harness's own environment is dropped for every
-  pass; only the jar the pass names is loaded. PASS only on an extension-attributable difference
+  pass; only the jar the pass names is loaded, and installed extensions are off
+  (`WEBPROBE_NO_EXTENSIONS=1`) so they cannot be credited to the BApp. PASS only on an extension-attributable difference
   (probe shapes or findings the control never produced), FAIL when the
   jar pass shows nothing, INCONCLUSIVE when the two are identical or the
   baseline itself voids attribution (#666, #706 items 6-7).
