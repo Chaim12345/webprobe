@@ -862,6 +862,22 @@ pub fn client_auth_config(
 /// A client certificate and its key from PEM text. The certificate text may
 /// hold a chain (leaf first). The key is PKCS#8, PKCS#1 (RSA) or SEC1 (EC),
 /// and may sit in the certificate text when no separate key is given.
+/// The DER public key (SubjectPublicKeyInfo) of the first private key in
+/// `pem`, or None when it holds no key or the key's public half cannot be
+/// worked out. Two keys are one key pair exactly when these are equal,
+/// whatever PEM encoding each file used (#845, #1108 review).
+pub fn private_key_public_half(pem: &str) -> Option<Vec<u8>> {
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::pki_types::pem::PemObject;
+    let pem = pem.replace("\\n", "\n");
+    let key = PrivateKeyDer::from_pem_slice(pem.as_bytes()).ok()?;
+    let signing = rustls::crypto::ring::default_provider()
+        .key_provider
+        .load_private_key(key)
+        .ok()?;
+    signing.public_key().map(|spki| spki.as_ref().to_vec())
+}
+
 pub fn client_identity(
     cert_pem: &str,
     key_pem: &str,
