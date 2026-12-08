@@ -70,7 +70,7 @@
     "title": "Headless entry points never load the sidecar, so legacy checks never run there (scope decision)",
     "decision": "not-a-decision",
     "summary": "Already decided (headless loads extensions, opt-in) and implemented; finish the lane-run staged-jar headless scan test, then close.",
-    "rationale": "The CEO ruled on 2026-12-08 that headless entry points load the sidecar with the #842 opt-in and egress rules. The design note (#1061) is merged and its status says the flags, the shared loader and the decode subcommand (#985) are implemented. Only the staged-jar headless scan test, which needs a JDK, is left.",
+    "rationale": "The CEO ruled on 2026-12-08 that headless entry points load the sidecar with the #842 opt-in and egress rules. The design note (#1061) is merged and its status says the flags, the shared loader and the decode subcommand (PR #1077) are implemented. Only the staged-jar headless scan test, which needs a JDK, is left.",
     "action": "keep-open-implement",
     "implementation": "Run the staged Montoya and legacy IScannerCheck jars through webprobe-headless scan with --extension and record the result in the legacy-shim lane gate; close when it passes.",
     "guardrails": "Keep as built: off by default; --disable-extensions wins; egress note on stderr naming each jar; non-zero exit and no traffic if a requested extension fails to load.",
@@ -116,7 +116,7 @@
     "summary": "Keep \"Send sample traffic\", but send it to WebProbe's own built-in page instead of example.com.",
     "rationale": "Burp has no equivalent; the action is additive (rule 2). But app/src/onboarding.rs sends the sample to http://example.com through the proxy, which is traffic to a host outside any engagement scope from a button on the first screen. On a client engagement that must not happen by accident.",
     "action": "keep-open-implement",
-    "implementation": "Point sample_traffic at the proxy's own http://webprobe page (served locally, like Burp's http://burpsuite) so no request leaves the machine. Acceptance: with no network, the button still toasts a 200 and history grows by one; a recording test shows no outbound connection.",
+    "implementation": "Serve the sample page from a one-shot server WebProbe starts on 127.0.0.1 and send the request through the proxy, so it is recorded like any proxied request and no request leaves the machine. (The proxy's own http://webprobe page is answered by the listener and never enters history, so it cannot be the target.) Acceptance: with no network, the button still toasts a 200 and history grows by one; a recording test shows no outbound connection.",
     "guardrails": "The sample request must never leave the machine. If an external sample is ever offered, it needs an explicit label naming the host.",
     "confidence": "high"
   },
@@ -138,7 +138,7 @@
     "summary": "Keep the original request and response in HTTP history when a match-and-replace rule changed them, with an Original / Auto-modified selector like Burp.",
     "rationale": "Burp shows the pre-rule request and response beside the modified ones; WebProbe keeps only the modified text, so the user cannot see or prove what the client really sent or what the server really answered. That changes evidence in a pentest, not just layout.",
     "action": "keep-open-implement",
-    "implementation": "Store the original bytes only when a rule changed the message (no cost otherwise); show the selector only on such rows; save in the project with #[serde(default)]. Same for headless saved projects. Acceptance: the qa/proxy-matchreplace-r1 case shows Original request \"POST /mr-probe?case=tau9\" and Auto-modified \"case=regexed9\", and the response pair \"body_len\": 8 vs \"bodylen\": 8.",
+    "implementation": "Store the original bytes only when a rule changed the message (no cost otherwise); show the selector only on such rows; save in the project with #[serde(default)]. Same for headless saved projects. The original bytes follow the project file's existing handling: a project file already holds full traffic, credentials included, so a rule that strips a credential does not make a saved project safe to share; redaction belongs to export and sharing, not to this change. Acceptance: the qa/proxy-matchreplace-r1 case shows Original request \"POST /mr-probe?case=tau9\" and Auto-modified \"case=regexed9\", and the response pair \"body_len\": 8 vs \"bodylen\": 8.",
     "guardrails": "",
     "confidence": "high"
   },
@@ -181,7 +181,7 @@
     "decision": "keep-webprobe",
     "summary": "Keep the text summary on the APIs tab; add links to the public Montoya API javadoc and to WebProbe's own API docs instead of building a source browser.",
     "rationale": "Burp's APIs tab browses the Montoya interface source; copying that source into WebProbe is not allowed (rule 4) and the public javadoc covers the same need. WebProbe's extension APIs differ (JSON-lines, sidecar, Rust hooks), so its own docs are what users need there.",
-    "action": "close-not-planned",
+    "action": "keep-open-implement",
     "implementation": "Add two links. No tree, no source viewer.",
     "guardrails": "",
     "confidence": "high"
@@ -280,7 +280,7 @@
     "decision": "keep-webprobe",
     "summary": "Keep the local catalogue; do not build an online BApp Store. Installing a downloaded BApp file (.jar or .bapp) through Installed > Add stays the supported path (see Q-BAPP-STORE).",
     "rationale": "Burp's BApp Store is PortSwigger's online catalogue with ratings and installs from their service. WebProbe cannot copy that content (rule 4) and has no store of its own; BApps already load from files through the sidecar, and the tab already says so.",
-    "action": "close-not-planned",
+    "action": "keep-open-implement",
     "implementation": "Add a line in the BApp Store tab pointing to the public BApp Store web page for manual download. No network fetch of PortSwigger's catalogue.",
     "guardrails": "",
     "confidence": "high"
@@ -710,7 +710,7 @@
     "summary": "Option 1: a running task reads only its own settings snapshot; edits made while it runs apply to later tasks.",
     "rationale": "After #1117 a task starts with the settings of when it was queued, but mid-run edits still reach it. The issue notes that in Burp a task's scan configuration is fixed once created (to confirm). Option 1 gives the predictable result either way; option 2 surprises users who edit for the next scan.",
     "action": "keep-open-implement",
-    "implementation": "Route the about 60 reads of scan_config::shared_config and scan_cfg.speed/accuracy through the task's settings, passed from the task context. Acceptance: start a slow scan, change speed and a check toggle mid-run, the running scan keeps its values (test via a recording server), a new scan uses the new values. Confirm in live Burp that resource pool is the only thing editable mid-run.",
+    "implementation": "Route the about 60 reads of scan_config::shared_config and scan_cfg.speed/accuracy through the task's settings, passed from the task context. Snapshot only the per-scan settings: project-wide settings, namely the HTTP options (HTTP/2, keep-alive) and the BChecks loaded on the Extensions tab, keep reading the live project configuration. Acceptance: start a slow scan, change speed and a check toggle mid-run, the running scan keeps its values (test via a recording server), a new scan uses the new values. Confirm in live Burp that resource pool is the only thing editable mid-run.",
     "guardrails": "",
     "confidence": "medium"
   },

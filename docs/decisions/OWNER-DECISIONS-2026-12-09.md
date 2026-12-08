@@ -24,7 +24,7 @@ Policy used: match Burp where the difference changes what a user can do, what a 
 | #932 | organizer: Notes/About editors rich-text vs plain-text | keep-webprobe | close-not-planned | medium | Keep plain-text Notes and About editors; revisit only if Burp notes round-trip becomes a project-file target. |
 | #1038 | discover: CA copy/export actions exist only in WebProbe Discover | keep-both | keep-open-implement | high | Keep Copy/Export CA on Discover; also make sure the Burp location (Proxy settings) offers the same CA export, and let export choose its folder. |
 | #1028 | dashboard: 'New live task' has no configuration dialog in WebProbe | match-burp | keep-open-implement | medium | Make "New live task" open a dialog with task type (live audit / live passive crawl), tools scope (Proxy, Repeater, Intruder), URL scope (everything, suite scope, custom) and the duplicate-items option, which creates a new task. |
-| #1006 | extensions: APIs tab differs (browsable API source vs plain text) | keep-webprobe | close-not-planned | high | Keep the text summary on the APIs tab; add links to the public Montoya API javadoc and to WebProbe's own API docs instead of building a source browser. |
+| #1006 | extensions: APIs tab differs (browsable API source vs plain text) | keep-webprobe | keep-open-implement | high | Keep the text summary on the APIs tab; add links to the public Montoya API javadoc and to WebProbe's own API docs instead of building a source browser. |
 | #1004 | extensions: Details pane schema differs (provider counts vs status/runtime) | keep-webprobe | close-not-planned | medium | Keep WebProbe's Details fields (status, hooks, runtime); add per-type registration counts only if cheap. |
 | #991 | comparer: Load affordance differs (file chooser vs inline path field) | keep-both | keep-open-implement | medium | Add a native file chooser ("Select file...") beside the Comparer Load path field, through one shared helper used by every file field in the app; keep the typed path. |
 | #973 | repeater: '+' new-tab affordance differs (menu vs direct HTTP tab) | match-burp | keep-open-implement | high | Make the Repeater "+" button open a menu: New HTTP tab, New WebSocket tab, New tab group, Reopen closed tab, Close all tabs. |
@@ -33,7 +33,7 @@ Policy used: match Burp where the difference changes what a user can do, what a 
 | #930 | organizer: Share transport differs (encrypted link vs plain JSON export) | keep-webprobe | keep-open-implement | high | Keep the local JSON export as the Share transport (no upload to any service); add "Share collection" to the collection rail menu, and say plainly in the dialog that nothing is uploaded. |
 | #931 | organizer: Contents table columns differ (parsed metadata vs Item+Notes) | match-burp | keep-open-implement | high | Replace the Contents columns with Burp's: #, Time, Status, Tool, Method, Host, Path, Query, Param count, Status code. |
 | #1030 | dashboard: Issues sub-tab differs (findings table vs embedded scanner controls) | keep-webprobe | close-not-planned | medium | Keep the scanner controls above the Dashboard findings table; no change to the Issues sub-tab now. |
-| #1005 | extensions: BApp Store differs (online catalogue vs local three-item catalogue) | keep-webprobe | close-not-planned | high | Keep the local catalogue; do not build an online BApp Store. Installing a downloaded BApp file (.jar or .bapp) through Installed > Add stays the supported path (see Q-BAPP-STORE). |
+| #1005 | extensions: BApp Store differs (online catalogue vs local three-item catalogue) | keep-webprobe | keep-open-implement | high | Keep the local catalogue; do not build an online BApp Store. Installing a downloaded BApp file (.jar or .bapp) through Installed > Add stays the supported path (see Q-BAPP-STORE). |
 | #1002 | extensions: Add-extension dialog surface differs (output routing vs minimal form) | match-burp | keep-open-implement | medium | Add Burp's load options to the Add extension dialog: output and error routing (Show in UI, Save to file, system console), "Reload extension automatically when file changes", and a result screen with output and errors. |
 | #992 | comparer: Repeater Send-to-Comparer entries split three ways in WebProbe | keep-webprobe | close-not-planned | high | Keep the extra "Send response to Comparer" and "Send request and response to Comparer" entries in the Repeater editor menu. |
 | #989 | comparer: Byte-diff counting differs (3 vs 2 on identical pair) | match-burp | keep-open-design | low | Match Burp's byte-compare counting, but only after a small capture corpus shows a diff rule that reproduces Burp on every case. |
@@ -147,7 +147,7 @@ Implementation: Close after confirming the acceptance tests from the ruling (686
 - Action: keep-open-implement
 - Summary: Already decided (headless loads extensions, opt-in) and implemented; finish the lane-run staged-jar headless scan test, then close.
 
-Rationale: The CEO ruled on 2026-12-08 that headless entry points load the sidecar with the #842 opt-in and egress rules. The design note (#1061) is merged and its status says the flags, the shared loader and the decode subcommand (#985) are implemented. Only the staged-jar headless scan test, which needs a JDK, is left.
+Rationale: The CEO ruled on 2026-12-08 that headless entry points load the sidecar with the #842 opt-in and egress rules. The design note (#1061) is merged and its status says the flags, the shared loader and the decode subcommand (PR #1077) are implemented. Only the staged-jar headless scan test, which needs a JDK, is left.
 
 Implementation: Run the staged Montoya and legacy IScannerCheck jars through webprobe-headless scan with --extension and record the result in the legacy-shim lane gate; close when it passes.
 
@@ -191,7 +191,7 @@ Implementation: Close.
 
 Rationale: Burp has no equivalent; the action is additive (rule 2). But app/src/onboarding.rs sends the sample to http://example.com through the proxy, which is traffic to a host outside any engagement scope from a button on the first screen. On a client engagement that must not happen by accident.
 
-Implementation: Point sample_traffic at the proxy's own http://webprobe page (served locally, like Burp's http://burpsuite) so no request leaves the machine. Acceptance: with no network, the button still toasts a 200 and history grows by one; a recording test shows no outbound connection.
+Implementation: Serve the sample page from a one-shot server WebProbe starts on 127.0.0.1 and send the request through the proxy, so it is recorded like any proxied request and no request leaves the machine. (The proxy's own http://webprobe page is answered by the listener and never enters history, so it cannot be the target.) Acceptance: with no network, the button still toasts a 200 and history grows by one; a recording test shows no outbound connection.
 
 Guard rails: The sample request must never leave the machine. If an external sample is ever offered, it needs an explicit label naming the host.
 
@@ -213,7 +213,7 @@ Implementation: No change. Optional: use the shared file chooser from #991 for t
 
 Rationale: Burp shows the pre-rule request and response beside the modified ones; WebProbe keeps only the modified text, so the user cannot see or prove what the client really sent or what the server really answered. That changes evidence in a pentest, not just layout.
 
-Implementation: Store the original bytes only when a rule changed the message (no cost otherwise); show the selector only on such rows; save in the project with #[serde(default)]. Same for headless saved projects. Acceptance: the qa/proxy-matchreplace-r1 case shows Original request "POST /mr-probe?case=tau9" and Auto-modified "case=regexed9", and the response pair "body_len": 8 vs "bodylen": 8.
+Implementation: Store the original bytes only when a rule changed the message (no cost otherwise); show the selector only on such rows; save in the project with #[serde(default)]. Same for headless saved projects. The original bytes follow the project file's existing handling: a project file already holds full traffic, credentials included, so a rule that strips a credential does not make a saved project safe to share; redaction belongs to export and sharing, not to this change. Acceptance: the qa/proxy-matchreplace-r1 case shows Original request "POST /mr-probe?case=tau9" and Auto-modified "case=regexed9", and the response pair "body_len": 8 vs "bodylen": 8.
 
 ### #932: organizer: Notes/About editors rich-text vs plain-text
 
@@ -250,7 +250,7 @@ Implementation: Slice 1: dialog with the four groups and a scan configuration ch
 ### #1006: extensions: APIs tab differs (browsable API source vs plain text)
 
 - Decision: **keep-webprobe** (confidence high)
-- Action: close-not-planned
+- Action: keep-open-implement
 - Summary: Keep the text summary on the APIs tab; add links to the public Montoya API javadoc and to WebProbe's own API docs instead of building a source browser.
 
 Rationale: Burp's APIs tab browses the Montoya interface source; copying that source into WebProbe is not allowed (rule 4) and the public javadoc covers the same need. WebProbe's extension APIs differ (JSON-lines, sidecar, Rust hooks), so its own docs are what users need there.
@@ -342,7 +342,7 @@ Implementation: Record as an intended difference. If the table lacks a Search fi
 ### #1005: extensions: BApp Store differs (online catalogue vs local three-item catalogue)
 
 - Decision: **keep-webprobe** (confidence high)
-- Action: close-not-planned
+- Action: keep-open-implement
 - Summary: Keep the local catalogue; do not build an online BApp Store. Installing a downloaded BApp file (.jar or .bapp) through Installed > Add stays the supported path (see Q-BAPP-STORE).
 
 Rationale: Burp's BApp Store is PortSwigger's online catalogue with ratings and installs from their service. WebProbe cannot copy that content (rule 4) and has no store of its own; BApps already load from files through the sidecar, and the tab already says so.
@@ -751,7 +751,7 @@ Implementation: Add each missing rule with a test; change Substring to offset + 
 
 Rationale: After #1117 a task starts with the settings of when it was queued, but mid-run edits still reach it. The issue notes that in Burp a task's scan configuration is fixed once created (to confirm). Option 1 gives the predictable result either way; option 2 surprises users who edit for the next scan.
 
-Implementation: Route the about 60 reads of scan_config::shared_config and scan_cfg.speed/accuracy through the task's settings, passed from the task context. Acceptance: start a slow scan, change speed and a check toggle mid-run, the running scan keeps its values (test via a recording server), a new scan uses the new values. Confirm in live Burp that resource pool is the only thing editable mid-run.
+Implementation: Route the about 60 reads of scan_config::shared_config and scan_cfg.speed/accuracy through the task's settings, passed from the task context. Snapshot only the per-scan settings: project-wide settings, namely the HTTP options (HTTP/2, keep-alive) and the BChecks loaded on the Extensions tab, keep reading the live project configuration. Acceptance: start a slow scan, change speed and a check toggle mid-run, the running scan keeps its values (test via a recording server), a new scan uses the new values. Confirm in live Burp that resource pool is the only thing editable mid-run.
 
 ### #909: scope: simple mode with no includes still fails open (separate audited PR, 64 call sites)
 
