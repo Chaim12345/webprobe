@@ -1209,30 +1209,62 @@ fn body_start(raw: &[u8]) -> Option<usize> {
 /// (mode 0600, created with `create_new`, so an existing file or symlink is
 /// never opened), then replaces `path` by rename (a symlink at `path` is
 /// replaced, not followed). For files that hold session tokens or other
-/// secrets, such as the Sequencer's exports.
+/// secrets, such as the Sequencer's exports. Limits: the 0600 mode is Unix
+/// only (elsewhere the file has the folder's permissions), and the write runs
+/// on the calling thread.
 pub fn write_private_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => std::path::Path::new("."),
     };
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?
-        .to_string_lossy()
-        .into_owned();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    if path.file_name().is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no file name",
+        ));
     }
-    let mut file = options.open(&tmp)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    // A short temp name of its own (not built from the destination's name,
+    // which may be near the length limit), unique per call, and another
+    // name when one is taken (a stale or planted file).
+    let mut attempt = 0u32;
+    let (tmp, mut file) = loop {
+        let unique = format!(
+            ".wp-{:x}-{:x}-{:x}.tmp",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            now_secs() ^ u64::from(attempt)
+        );
+        let tmp = dir.join(unique);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| {
+        // The umask can clear owner bits of the mode given at creation.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok::<(), std::io::Error>(())
+    })();
     drop(file);
-    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+    if let Err(e) = result.and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -1408,6 +1440,14 @@ mod private_write_tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+        // A very long destination name does not make the temp name too long,
+        // and a taken temp name is not an error.
+        let long = dir.join("n".repeat(240));
+        write_private_atomic(&long, b"long").unwrap();
+        assert_eq!(std::fs::read(&long).unwrap(), b"long");
+        for i in 0..3 {
+            write_private_atomic(&dir.join(format!("again-{i}")), b"x").unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
