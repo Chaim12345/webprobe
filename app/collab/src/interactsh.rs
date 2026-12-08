@@ -513,7 +513,13 @@ mod tests {
     /// before anything is sent, so it cannot add headers to the request.
     #[test]
     fn a_token_with_a_control_character_is_refused_before_sending() {
-        let (port, hits) = counting_bait();
+        // A listener nobody accepts on: a connection the refusal let
+        // through would already sit in the backlog when register_with
+        // returns (the handshake completes in the kernel), so a
+        // non-blocking accept sees it with no race against a thread.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
         for bad in ["t\r\nX-Evil: 1", "t\nx", "t\u{0}", "t\u{7f}"] {
             let err = Session::register_with(
                 &format!("127.0.0.1:{port}"),
@@ -524,7 +530,10 @@ mod tests {
             .expect("refused");
             assert!(matches!(err, RegisterError::BadToken(_)), "{err:?}");
         }
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        match listener.accept() {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            other => panic!("a connection was made: {other:?}"),
+        }
         assert!(check_token("plain-token_1.2").is_ok());
         assert!(check_token("").is_ok());
     }
