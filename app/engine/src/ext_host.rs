@@ -2432,6 +2432,29 @@ mod tests {
         );
         assert!(matches!(dropped, ProxyAction::Drop), "{log:#?}");
     }
+    /// #656: IBurpExtenderCallbacks.registerIntruderPayloadProcessor makes
+    /// a processor that Intruder runs with the current payload, the original
+    /// payload and the position's base value.
+    #[test]
+    fn legacy_payload_processor_runs_in_intruder() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyPayloadProcessorExtension", &legacy)
+            .expect("payload processor extension compiles");
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("extension loads");
+        let out = ProxyHooks::process_payloads(&sc, "Legacy args", &["p1".to_string()], "b");
+        let log = sc.errors();
+        sc.unload();
+        assert!(
+            log.iter().any(|l| l == "[out] processor registered"),
+            "registration did not return: {log:#?}"
+        );
+        assert_eq!(out, Ok(vec!["p1|p1|b".to_string()]), "{log:#?}");
+    }
 
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
