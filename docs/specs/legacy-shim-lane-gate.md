@@ -122,6 +122,46 @@ Lane gate on this branch (base parity b9cb8529, JDK 21.0.13): `cargo fmt --all -
 exit 0 (11 stage tests + demo test); with `WEBPROBE_BURP_LEGACY_JAR=<burp jar>`,
 `ext_host::tests::legacy_` is 4 passed, 0 failed. Lane-run, not hosted CI.
 
+## #1018: updateParameter delimiters, encoding and bodyless BODY parameters
+
+Real Burp Community 2026.7.1 build 52685, temporary project under Xvfb,
+bundled OpenJDK 26.0.1. The probe was compiled with JDK 25.0.5 against the
+user-supplied Burp jar and printed only `IExtensionHelpers.updateParameter`
+results. No Burp implementation code was read or committed. Raw observed
+output: `legacy-update-parameter-probe-real-burp-2026.7.1-52685.log.txt`.
+
+| Case | Real Burp result |
+| --- | --- |
+| URL `?a=1;b=2`, update `b=3` | `?a=1;b=2&b=3`: semicolon is not a parameter delimiter, so this is an add |
+| URL `?a=1;b=2`, add `c=4` | `?a=1;b=2&c=4` |
+| URL `?a=1&b=2`, update `a=9` | `?b=2&a=9`: the updated parameter moves to the end |
+| Body `a=1;b=2`, update `b=3` | Body `a=1;b=2&b=3`, Content-Length 11 |
+| Add name `a b`, value `x y&z` | Appends `a b=x y&z` verbatim; no percent encoding is inserted |
+| Add name `a%20b`, value `x%26y` | Appends `a%20b=x%26y` verbatim; no double encoding |
+| Existing `a%20b=old`, update with raw name `a b` | Adds a separate `a b=new`; the raw and encoded names are distinct |
+| Existing `a%20b=old`, update with encoded name `a%20b` | Replaces it with `a%20b=new` |
+| Update value with `a b`, `a%20b`, or `a+b` | Preserves each value verbatim |
+| Bodyless GET or POST, add BODY `debug=1` | Adds `Content-Type: application/x-www-form-urlencoded`, `Content-Length: 7`, and body `debug=1` |
+| Existing body `a=1;b=2`, add BODY `debug=1` | Body `a=1;b=2&debug=1`, Content-Length 15 |
+
+The expanded `LegacyParameterHelpersExtension` and
+`ext_host::tests::legacy_update_parameter_adds_a_missing_parameter` carry the
+full observed matrix, including the cases summarized above.
+
+Red first, before the shim change: exactly one assertion failed. For
+`?a=1&b=2` with `a=9`, WebProbe logged `?a=9&b=2`; Burp moves the updated
+parameter to the end as `?b=2&a=9`. Every delimiter, percent-encoding and
+bodyless-BODY assertion already matched in that red run. The only code fix is
+therefore in legacy update mode: an existing parameter is removed and added
+again, rather than updated in place. A missing parameter still uses add mode.
+
+Green command, from `app/`:
+`WEBPROBE_REQUIRE_JAVA=1 WEBPROBE_BURP_LEGACY_JAR=<burp jar> cargo test -p webprobe-engine --lib ext_host::tests::legacy_update_parameter_adds_a_missing_parameter --locked -- --nocapture`
+
+Result: `1 passed; 0 failed`. Jar-dependent lane run; hosted CI does not run
+this test. Duplicate names, cookies, JSON/XML/multipart parameters, and the
+separate addParameter/removeParameter calls were not probed in this slice.
+
 ## #964: headless extension loading (not yet lane-run)
 
 `webprobe-headless proxy|scan --extension JAR` loads the jar through the same

@@ -1401,9 +1401,12 @@ final class Legacy {
             var hp = Messages.parameter(name, value, typeOf(type));
             HttpRequest out = switch (mode) {
                 case 'a' -> req.withAddedParameters(hp);
-                // Burp's updateParameter adds the parameter when the request lacks it
-                // (Param Miner's bulk guess relies on that); Montoya's update does not.
-                case 'u' -> req.hasParameter(name, typeOf(type)) ? req.withUpdatedParameters(hp) : req.withAddedParameters(hp);
+                // Burp's updateParameter adds a missing parameter (Param Miner's
+                // bulk guess relies on that), and moves an updated parameter to
+                // the end; Montoya's update does neither (#631, #1018).
+                case 'u' -> req.hasParameter(name, typeOf(type))
+                        ? req.withRemovedParameters(hp).withAddedParameters(hp)
+                        : req.withAddedParameters(hp);
                 default -> req.withRemovedParameters(hp);
             };
             return out.toByteArray().getBytes();
