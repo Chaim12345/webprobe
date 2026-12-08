@@ -3160,7 +3160,18 @@ mod tests {
     /// the proxy.
     #[test]
     fn montoya_create_websocket_from_inside_a_handler_does_not_stall() {
-        let Some(dir) = stage_extension("HandlerWebSocketExtension") else {
+        handler_websocket_stays_off_the_proxy("HandlerWebSocketExtension");
+    }
+
+    /// #996: the same from a thread the handler starts (the bypass follows the
+    /// handler's threads, not only the handler's own).
+    #[test]
+    fn montoya_create_websocket_from_a_handler_worker_thread_does_not_stall() {
+        handler_websocket_stays_off_the_proxy("HandlerThreadWebSocketExtension");
+    }
+
+    fn handler_websocket_stays_off_the_proxy(extension: &str) {
+        let Some(dir) = stage_extension(extension) else {
             assert!(
                 std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
                 "required Montoya regression cannot run: no JDK or Montoya API jar"
