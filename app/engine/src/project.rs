@@ -169,7 +169,10 @@ const MIN_PROJECT_VERSION: u32 = 1;
 ///
 /// Floor 2: `project_id` (#642). An older build drops it on save, and the
 /// project's Montoya id then changes when the file moves.
-pub const PROJECT_VERSION_FLOOR: u32 = 2;
+/// Floor 3: the scan configuration name on a saved scan task (#830). An
+/// older build drops it on save, and the Dashboard card then says it was
+/// not recorded.
+pub const PROJECT_VERSION_FLOOR: u32 = 3;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
