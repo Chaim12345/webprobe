@@ -692,6 +692,7 @@ pub fn launch_settings(app: &App) -> (webprobe_core::tasks::TaskScanSettings, Ve
             config: a.config,
             speed: a.speed,
             accuracy: a.accuracy,
+            ..current
         },
         chosen.into_iter().map(|c| c.name).collect(),
     )

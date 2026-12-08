@@ -1515,12 +1515,30 @@ pub struct ProjectScanTask {
     pub audit_only: bool,
     #[serde(default)]
     pub paused: bool,
+    /// The scanner settings the task runs with (#875 review). Absent in
+    /// older files: the task then runs with the settings in force when the
+    /// project is opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<crate::scan_config::ProjectScanner>,
 }
 
 impl ProjectScanTask {
-    /// The open tasks of a queue, as saved. Progress inside a task is not
-    /// kept: a task starts again from its first item.
-    pub fn save_all(tasks: &[crate::tasks::ScanTask]) -> Vec<Self> {
+    /// The open tasks of a queue, as saved, each with its scanner settings.
+    /// Progress inside a task is not kept: a task starts again from its
+    /// first item.
+    pub fn save_all(shared: &crate::net::Shared) -> Vec<Self> {
+        let tasks = shared.tasks.lock().clone();
+        let mut saved = Self::save_tasks(&tasks);
+        for (s, t) in saved
+            .iter_mut()
+            .zip(tasks.iter().filter(|t| t.state.is_open()))
+        {
+            s.settings = crate::tasks::settings_of(shared, t.id).map(|x| x.to_saved());
+        }
+        saved
+    }
+
+    fn save_tasks(tasks: &[crate::tasks::ScanTask]) -> Vec<Self> {
         tasks
             .iter()
             .filter(|t| t.state.is_open())
@@ -1533,6 +1551,7 @@ impl ProjectScanTask {
                         urls: Vec::new(),
                         audit_only: true,
                         paused,
+                        settings: None,
                     },
                     crate::tasks::TaskKind::Single { entry, .. } => ProjectScanTask {
                         name: t.name.clone(),
@@ -1540,6 +1559,7 @@ impl ProjectScanTask {
                         urls: Vec::new(),
                         audit_only: true,
                         paused,
+                        settings: None,
                     },
                     crate::tasks::TaskKind::CrawlAudit { urls, audit_only } => ProjectScanTask {
                         name: t.name.clone(),
@@ -1547,6 +1567,7 @@ impl ProjectScanTask {
                         urls: urls.clone(),
                         audit_only: *audit_only,
                         paused,
+                        settings: None,
                     },
                 }
             })
@@ -1566,7 +1587,15 @@ impl ProjectScanTask {
                     audit_only: s.audit_only,
                 }
             };
-            let id = crate::tasks::enqueue(shared, s.name.clone(), kind);
+            let id = match &s.settings {
+                Some(saved) => crate::tasks::enqueue_with(
+                    shared,
+                    s.name.clone(),
+                    kind,
+                    crate::tasks::TaskScanSettings::from_saved(saved),
+                ),
+                None => crate::tasks::enqueue(shared, s.name.clone(), kind),
+            };
             if s.paused {
                 crate::tasks::pause(shared, id);
             }
@@ -3923,6 +3952,7 @@ mod tests {
                     urls: vec!["https://example.com/".into()],
                     audit_only: true,
                     paused: true,
+                    settings: None,
                 }],
             },
             layout: ProjectLayout {
