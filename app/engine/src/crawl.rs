@@ -189,13 +189,7 @@ fn fetch_raw(
 
 /// "Audit selected items": just the URL itself.
 pub fn crawl_single(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
-    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        (false, url)
-    };
+    let (https, rest) = split_scheme(url);
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -252,7 +246,7 @@ pub fn origin_key(url: &str) -> String {
     let (host, port) = net::split_h_p(&rest[..end], if https { 443 } else { 80 });
     // Host names are case-insensitive (RFC 3986 3.2.2): A.test and a.test
     // are one origin with one robots.txt and sitemap.xml (#876).
-    let host = host.to_ascii_lowercase();
+    let host = webprobe_crawl::crawl::lower_host(&host);
     let (scheme, default_port) = if https { ("https", 443) } else { ("http", 80) };
     if port == default_port {
         format!("{scheme}://{host}")
@@ -618,6 +612,33 @@ mod tests {
             split_scheme("é"),
             (false, "é"),
             "no panic on a short multibyte URL"
+        );
+        // #876 review: an IPv6 zone identifier keeps its case; links and
+        // sitemap locations match the origin in any case and port spelling.
+        assert_eq!(
+            origin_key("http://[FE80::1%Eth0]:8080/"),
+            "http://[fe80::1%Eth0]:8080"
+        );
+        assert!(same_origin(
+            "HTTP://H.test:80/x",
+            &origin_key("http://h.test")
+        ));
+        assert!(same_origin(
+            "https://h.test:443/x",
+            &origin_key("https://H.TEST")
+        ));
+        assert!(!same_origin(
+            "http://[fe80::1%eth1]/",
+            "http://[fe80::1%eth0]"
+        ));
+        assert!(!same_origin("http://h.test.evil.tld/", "http://h.test"));
+        assert_eq!(
+            crawl_links(
+                "http://h.test",
+                "/",
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"HTTP://H.Test:80/next\">n</a>"
+            ),
+            vec!["/next".to_string()]
         );
     }
 
