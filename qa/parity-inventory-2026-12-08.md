@@ -30,6 +30,43 @@ on the current head, with the tracking issue where one exists.
 | 11 | Extensions | Installed > Add (Java and process), Details/Output/Errors, six subtabs, Bambda compile-and-preview, BCheck load (#674, #687, #701) | No (Burp docs only; #738 scoped it out) | Suite tabs open in a separate extension-owned window, not embedded. BApp Store is a 3-item local catalogue, not an online store. Both recorded as honest divergences | Open-tab window, Bambda cold compile (#687) |
 | 12 | Discover | Setup checklist live values, Send sample traffic (#674) | No (docs only) | Cards are mostly external-document links; Copy/Export CA certificate not clicked | CA copy and export actions |
 
+## Evidence slices merged since this page was written (#1044)
+
+Each slice left a qa directory with a README, shots and the divergences it
+found. Every slice drove WebProbe and the reference Burp on the same surface
+except the Decoder slices r1b and r1c, which record Burp's behaviour only (known
+answers for the codec work); they are not cross-tool comparisons. The tracking
+issues below are the open "match Burp or keep WebProbe" owner decisions that
+came out of it. The numbered rows above are not rewritten: where a row says
+"Needs a fresh drive" or "docs only", read it together with the slice here.
+
+| Tab | Slice (PR) | Evidence | Open divergence issues |
+|---|---|---|---|
+| Dashboard (row 1) | #1032 tasks rail, summary and configuration surfaces | `qa/dashboard-r1` | #1027 (new scan configuration surface), #1028 (new live task has no dialog), #1029 (task cards), #1030 (Issues sub-tab), #1031 (audit items surface) |
+| Target (row 2) | #957 site map, scope surface and issues | `qa/target-r1` | #951 (leaf label with query string), #952 (contents columns), #953 (scope tab surface), #954 (site map filter), #955 (Issues sub-tab), #956 (Inspector pane absent) |
+| Proxy: match and replace (row 3) | #943 | `qa/proxy-matchreplace-r1` | #938 (rule editing surface), #939 (HTTP in-scope toggle absent), #940 (default rule set), #941 (WebSocket match-and-replace placement), #942 (history keeps the original message) |
+| Repeater (row 5) | #977 send cycle, tabs and send-groups | `qa/repeater-r1` | #969 to #976 (group creation, group strip, group send, untargeted send, new-tab affordance, tab menu, send footer, Inspector cookies) |
+| Decoder (row 8) | #950 ASCII hex decode separator behaviour (part of #926) | `qa/decoder-r1` (both tools); `qa/decoder-r1b` and `qa/decoder-r1c` (Burp only: hex encode known answers, ASCII hex decode separators) | #925 (Smart decode heuristic) and #928 (invalid Smart decode) are intended-difference candidates awaiting the owner decision; #958 (String-based stage cannot hold lone non-UTF-8 bytes) |
+| Comparer (row 9) | #1019 identical-request Repeater menus | `qa/comparer-r1` (and `qa/comparer-2026-12-07`) | #988 (Characters mode), #989 (byte-diff count), #990 (HTML export), #991 (Load affordance), #992 (Send-to-Comparer entries) |
+| Organizer (row 10) | #934 send-to-organizer, collections, status and notes | `qa/organizer-r1` | #930 (Share transport), #931 (Contents table columns), #932 (Notes/About editors), #933 (item context menu) |
+| Extensions (row 11) | #1017 custom-checks tab, loading frame, selected output | `qa/extensions-r1` | #1002 to #1009 (Add dialog, Installed columns, Details schema, BApp Store, APIs tab, custom checks, Bambda library, settings surface) |
+| Discover (row 12) | #1041 hero, setup checklist and CA actions | `qa/discover-r1` | #1036 (hero), #1037 (setup checklist), #1038 (CA actions), #1039 (send sample traffic) |
+
+Intended-difference rows (owner decision pending; WebProbe is kept as it is until
+the owner decides):
+
+| Tab | Issue | What differs | Evidence |
+|---|---|---|---|
+| Decoder | #925 | Smart decode on ambiguous strings: `68656c6c6f` is read as Base64 by Burp and as hex (`hello`) by WebProbe; `deadbeef` is read as a hex integer (`3735928559`) by Burp and rejected by WebProbe (`no decoder layer recognised`). WebProbe keeps its printable-result layer detection | `qa/decoder-r1` (#924) |
+| Decoder | #928 | Invalid Smart decode input: Burp gives empty output (`!!!not-base64!!!`) or a transformed string with no error (`%%%invalid%%%`); WebProbe shows the inline error `no decoder layer recognised` | `qa/decoder-r1` (#924) |
+
+Rows still without a slice: Intruder, Collaborator, Sequencer, and Proxy
+outside match-and-replace (row 3 keeps its own evidence above). Dashboard,
+Extensions and Discover are now driven against Burp, so "docs only" in their
+Live Burp column is out of date; Target already recorded live confirmation of
+its advanced scope fields and is extended by its slice. The slice READMEs say
+what was compared.
+
 ## Extras (WebProbe has it, the live Burp run did not)
 
 - Comparer Characters mode. The live Burp run (#605 comment) found no
