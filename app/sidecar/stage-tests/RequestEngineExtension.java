@@ -490,7 +490,10 @@ public class RequestEngineExtension implements BurpExtension {
         check(count(lateRes, RequestStatus.TIMED_OUT) == 4 && count(lateRes, RequestStatus.RESPONDED) == 4,
                 "sweepj: 4 timed out, 4 answered");
         // #903: and the right four of each: the ones on the wire answered,
-        // the ones that never started timed out and never reached the server.
+        // the ones that never started timed out and never reached the server
+        // (after a drain, so a late wrong send is still counted).
+        Thread.sleep(300);
+        check(lateRes.results().size() == 8, "sweepj: " + lateRes.results().size() + " results for 8 requests");
         for (RequestResult x : lateRes.results()) {
             String tag = tagOf(x);
             boolean onWire = tag.equals("jd0") || tag.equals("jd1") || tag.equals("jd2") || tag.equals("jd3");
@@ -620,6 +623,7 @@ public class RequestEngineExtension implements BurpExtension {
         //     after cancel returned no more than the 4 workers' sends arrive.
         int rounds = 300, wrong = 0, overrun = 0;
         String firstWrong = "";
+        Map<String, RequestStatus> outcome = new java.util.LinkedHashMap<>();
         for (int round = 0; round < rounds; round++) {
             RequestExecutionEngine stressEngine = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                     .withName("stressj"));
@@ -629,19 +633,46 @@ public class RequestEngineExtension implements BurpExtension {
             long spinUntil = System.nanoTime() + (round % 50) * 2_000L;
             while (System.nanoTime() < spinUntil) Thread.onSpinWait();
             run.lifetime().cancel();
-            int atCancel = hitsOf(prefix, 8);
+            long cancelReturned = System.nanoTime();
             RequestExecutionResult stressRes = run.lifetime().awaitCompletion();
-            if (hitsOf(prefix, 8) - atCancel > 4) overrun++;
+            // Every request has exactly one result, DROPPED or RESPONDED: a
+            // missing result or any other status is a failure too.
+            java.util.Set<String> tags = new java.util.HashSet<>();
             for (RequestResult x : stressRes.results()) {
                 String tag = tagOf(x);
-                int expected = x.status() == RequestStatus.DROPPED ? 0 : x.status() == RequestStatus.RESPONDED ? 1 : -1;
-                if (expected >= 0 && hits(tag) != expected) {
-                    if (wrong++ == 0) firstWrong = tag + " " + x.status() + " hits=" + hits(tag);
+                tags.add(tag);
+                outcome.put(tag, x.status());
+                if (x.status() != RequestStatus.DROPPED && x.status() != RequestStatus.RESPONDED) {
+                    if (wrong++ == 0) firstWrong = tag + " " + x.status();
                 }
             }
+            if (stressRes.results().size() != 8 || tags.size() != 8) {
+                if (wrong++ == 0) firstWrong = "round " + round + ": " + stressRes.results().size() + " results";
+            }
+            // Arrivals after cancel returned, by the server's own clock (the
+            // same JVM's nanoTime), not a sample taken after cancel: only a
+            // send already on the wire may still arrive, at most one per
+            // worker.
+            int afterCancel = 0;
+            for (int i = 0; i < 8; i++) {
+                Long at = ARRIVED.get(prefix + i);
+                if (at != null && at - cancelReturned > 0) afterCancel++;
+            }
+            if (afterCancel > 4) overrun++;
         }
-        check(wrong == 0, "stressj: " + wrong + " request(s) whose status disagrees with the server, first: " + firstWrong);
-        check(overrun == 0, "stressj: " + overrun + " round(s) sent more than the in-flight four after cancel returned");
+        // A wrongly sent DROPPED request could still be on its way when its
+        // run completed: let the loopback server drain before the final
+        // per-request count.
+        Thread.sleep(500);
+        for (Map.Entry<String, RequestStatus> e : outcome.entrySet()) {
+            int expected = e.getValue() == RequestStatus.DROPPED ? 0 : 1;
+            if (hits(e.getKey()) != expected) {
+                if (wrong++ == 0) firstWrong = e.getKey() + " " + e.getValue() + " hits=" + hits(e.getKey());
+            }
+        }
+        check(outcome.size() == rounds * 8, "stressj: " + outcome.size() + " results for " + (rounds * 8) + " requests");
+        check(wrong == 0, "stressj: " + wrong + " request(s) missing, failed or disagreeing with the server, first: " + firstWrong);
+        check(overrun == 0, "stressj: " + overrun + " round(s) had more than the in-flight four arrive after cancel returned");
 
         api.logging().logToOutput("request engine regression passed");
     }
