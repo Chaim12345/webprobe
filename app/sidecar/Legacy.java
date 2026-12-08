@@ -584,37 +584,52 @@ final class Legacy {
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("burp.IScannerCheck does not have the expected methods", e);
         }
-        // Issues this check has reported, so a later duplicate can be
-        // consolidated against them as Burp does (bounded).
-        final List<AuditIssue> reported = new ArrayList<>();
-        final boolean[] capLogged = { false };
+        // Issues this check has reported, by URL path, so a later duplicate
+        // can be consolidated against them as Burp does (bounded; #962).
+        final Memory memory = new Memory();
         ScanCheck check = new ScanCheck() {
             /** Applies the legacy consolidateDuplicateIssues answer: KEEP_EXISTING
              *  drops the new issue; KEEP_NEW and KEEP_BOTH report it (an issue
-             *  already handed to WebProbe cannot be taken back). As in Burp, the
-             *  old method is asked only about issues at the same URL (the IScannerCheck
-             *  documentation: "multiple issues are reported for the same URL path
-             *  by the same extension-provided check"); a same-named issue at
-             *  another URL is a different finding (#961, #962). */
-            private AuditResult consolidated(AuditResult r) {
+             *  already handed to WebProbe cannot be taken back), and KEEP_NEW
+             *  makes the new issue the one later duplicates are compared with.
+             *  As in Burp, the old method is asked only about issues at the same
+             *  URL (the IScannerCheck documentation: "multiple issues are
+             *  reported for the same URL path by the same extension-provided
+             *  check"); a same-named issue at another URL is a different finding
+             *  (#961, #962). The method gets the extension's own IScanIssue
+             *  objects, so its type and every other field are the ones it
+             *  returned. What is accepted is remembered only once WebProbe has
+             *  taken it (delivered()); a call whose issues never reach
+             *  WebProbe leaves nothing behind that could drop a later copy. */
+            private AuditResult consolidated(Object legacyIssues) {
                 List<AuditIssue> out = new ArrayList<>();
-                synchronized (reported) {
-                    for (AuditIssue added : r.auditIssues()) {
+                List<Object[]> accepted = new ArrayList<>(); // {path, legacy issue, replaced or null}
+                if (legacyIssues instanceof Iterable<?> it) {
+                    for (Object li : it) {
+                        if (li == null) continue;
+                        String path = urlPath(legacyUrl(li));
+                        List<Object> same = new ArrayList<>(memory.at(path));
+                        for (Object[] a : accepted) if (a[0].equals(path)) same.add(a[1]);
                         boolean drop = false;
-                        String addedPath = urlPath(added.baseUrl());
-                        for (AuditIssue existing : reported) {
-                            if (!addedPath.equals(urlPath(existing.baseUrl()))) continue;
-                            if (consolidateIssues(existing, added) == ConsolidationAction.KEEP_EXISTING) { drop = true; break; }
+                        Object replaced = null;
+                        for (Object existing : same) {
+                            int v;
+                            try {
+                                Object r = invokeLegacy(consolidate, legacy, existing, li);
+                                v = r instanceof Number n ? n.intValue() : 0;
+                            } catch (Throwable t) {
+                                Logs.error("[bridge] legacy consolidateDuplicateIssues failed; both issues are kept: " + t);
+                                v = 0;
+                            }
+                            if (v < 0) { drop = true; break; }
+                            if (v > 0) { replaced = existing; break; }
                         }
                         if (drop) continue;
-                        out.add(added);
-                        if (reported.size() < 10000) reported.add(added);
-                        if (reported.size() >= 10000 && !capLogged[0]) {
-                            capLogged[0] = true;
-                            Logs.error("[bridge] legacy scan check: 10000 issues are remembered for duplicate consolidation; later issues are not compared with each other");
-                        }
+                        out.add(auditIssue(li));
+                        accepted.add(new Object[] { path, li, replaced });
                     }
                 }
+                UNDELIVERED.set(() -> memory.remember(accepted));
                 return AuditResult.auditResult(out);
             }
 
@@ -622,7 +637,7 @@ final class Legacy {
             public AuditResult activeAudit(HttpRequestResponse base, AuditInsertionPoint point) {
                 // One point's failure must not skip the remaining points.
                 try {
-                    return consolidated(issuesOf(invokeLegacy(active, legacy, legacyMessage(base), insertionPoint(point))));
+                    return consolidated(invokeLegacy(active, legacy, legacyMessage(base), insertionPoint(point)));
                 } catch (Throwable t) {
                     Logs.error("[bridge] legacy scan check failed on insertion point " + point.name() + ": " + t);
                     return issuesOf(null);
@@ -632,7 +647,7 @@ final class Legacy {
             @Override
             public AuditResult passiveAudit(HttpRequestResponse base) {
                 try {
-                    return consolidated(issuesOf(invokeLegacy(passive, legacy, legacyMessage(base))));
+                    return consolidated(invokeLegacy(passive, legacy, legacyMessage(base)));
                 } catch (Throwable t) {
                     Logs.error("[bridge] legacy passive scan check failed: " + t);
                     return issuesOf(null);
@@ -649,6 +664,66 @@ final class Legacy {
         if (!install("scanner", legacy, () -> Engine.reg(Engine.LEGACY, check))) {
             Logs.error("[bridge] registerScannerCheck: this check is already registered; ignoring the second registration");
         }
+    }
+
+    /** A legacy check's reported issues by URL path, for duplicate
+     *  consolidation (#962). Bounded at MEMORY_CAP issues: past it the
+     *  paths used least recently are forgotten first, so the issues still
+     *  compared are the ones the scan is working near, not only the first
+     *  ones it found. */
+    static final class Memory {
+        static final int MEMORY_CAP = 10000;
+        private final java.util.LinkedHashMap<String, List<Object>> byPath = new java.util.LinkedHashMap<>(16, 0.75f, true);
+        private int count;
+        private boolean capLogged;
+
+        synchronized List<Object> at(String path) {
+            List<Object> l = byPath.get(path);
+            return l == null ? List.of() : new ArrayList<>(l);
+        }
+
+        /** Adds what one call accepted, each entry {path, issue, replaced}. */
+        synchronized void remember(List<Object[]> accepted) {
+            for (Object[] a : accepted) {
+                List<Object> l = byPath.computeIfAbsent((String) a[0], k -> new ArrayList<>());
+                if (a[2] != null && l.remove(a[2])) count--;
+                l.add(a[1]);
+                count++;
+            }
+            var it = byPath.entrySet().iterator();
+            while (count > MEMORY_CAP && it.hasNext()) {
+                var e = it.next();
+                count -= e.getValue().size();
+                it.remove();
+                if (!capLogged) {
+                    capLogged = true;
+                    Logs.error("[bridge] legacy scan check: more than " + MEMORY_CAP + " issues reported; the least recently used URLs are no longer compared for duplicates");
+                }
+            }
+        }
+    }
+
+    /** The accepted issues of the last legacy check call on this thread, not
+     *  yet handed to WebProbe (#962). */
+    private static final ThreadLocal<Runnable> UNDELIVERED = new ThreadLocal<>();
+
+    /** WebProbe took the issues of the last legacy check call on this thread
+     *  (the engine serialized them into its reply): remember them now. */
+    static void delivered() {
+        Runnable r = UNDELIVERED.get();
+        UNDELIVERED.remove();
+        if (r != null) r.run();
+    }
+
+    /** The last call's issues did not reach WebProbe: forget them. */
+    static void undelivered() {
+        UNDELIVERED.remove();
+    }
+
+    /** An issue's URL as text (empty when it has none). */
+    private static String legacyUrl(Object issue) {
+        Object url = getter(cls("burp.IScanIssue"), issue, "getUrl");
+        return url == null ? "" : url.toString();
     }
 
     /** An issue's URL without query and fragment: the "same URL path" Burp
