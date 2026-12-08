@@ -121,3 +121,17 @@ Lane gate on this branch (base parity b9cb8529, JDK 21.0.13): `cargo fmt --all -
 `python3 scripts/arch-gate.py` ok; `WEBPROBE_BURP_JAR=<montoya 2026.7> WEBPROBE_REQUIRE_JAVA=1 python3 scripts/ci-jvm-tests.py`
 exit 0 (11 stage tests + demo test); with `WEBPROBE_BURP_LEGACY_JAR=<burp jar>`,
 `ext_host::tests::legacy_` is 4 passed, 0 failed. Lane-run, not hosted CI.
+
+## #964: headless extension loading (not yet lane-run)
+
+`webprobe-headless proxy|scan --extension JAR` loads the jar through the same
+loader as the desktop app and waits for it before any traffic. CI covers the
+flag parsing, the egress note, the disable rule and the failure paths
+(`app/tests/headless_extensions.rs`, `ext_store::tests`) without a JVM. The
+row below needs a JDK and a staged check jar, so it is run here and logged
+when it has been run:
+
+| Run | Result |
+| --- | --- |
+| `webprobe-headless scan --extension <staged Montoya check jar> <planted target>` reports the check's issue | not run yet |
+| the same with `--disable-extensions`: no issue, no JVM | not run yet |
