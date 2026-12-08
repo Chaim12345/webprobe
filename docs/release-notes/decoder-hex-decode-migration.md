@@ -4,4 +4,4 @@ Decode as -> Hex changed meaning to match the reference product. Before, it deco
 
 If you relied on pairs-to-bytes decoding, use Decode as -> ASCII hex instead. It accepts bare pairs (`4142` -> `AB`) and `\xNN` escapes, scans for pairs inside other text, and passes everything else through unchanged.
 
-Encode as -> Hex is the inverse of the new decode: it converts a leading run of decimal digits to lowercase hex (`448378203247` -> `68656c6c6f`) and leaves the rest of the input unchanged.
+Encode as -> Hex goes the other way from the new decode, though it is not an exact inverse (`12abc` -> `cabc` does not decode back to `12abc`): it converts a leading run of decimal digits to lowercase hex (`448378203247` -> `68656c6c6f`) and leaves the rest of the input unchanged.
