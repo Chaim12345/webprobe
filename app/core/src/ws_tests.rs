@@ -370,7 +370,7 @@ fn both_directions_survive_random_and_mutated_streams() {
 /// the extension's, then the fragments of the message and its control frame.
 #[test]
 fn an_injected_frame_never_lands_between_a_fragmented_messages_fragments() {
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     // The peer's stream (client -> server) and the extension's own stream for
     // that direction, as relay_ws_tls keeps them apart.
     let mut peer = WsStream::new(&None, 1, None);
