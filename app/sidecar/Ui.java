@@ -62,8 +62,25 @@ final class Ui {
     /** Loaded at WebProbe start: the window opens on demand only. */
     static boolean startup;
 
-    /** Suite tabs and editor tabs, by title, in registration order. */
-    static final Map<String, Component> TABS = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
+    /** A tab of the extension's window. Tabs are told apart by identity, not
+     *  by title: two suite tabs may share a caption, and removing one must not
+     *  take the other (Burp allows it). */
+    static final class Tab {
+        final String title;
+        final Component component;
+        /** Suite tabs always get their own entry; editor and settings tabs
+         *  replace the tab of the same title. */
+        final boolean suite;
+
+        Tab(String title, Component component, boolean suite) {
+            this.title = title;
+            this.component = component;
+            this.suite = suite;
+        }
+    }
+
+    /** Suite tabs and editor tabs, in registration order. */
+    static final List<Tab> TABS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<ContextMenuItemsProvider> MENUS = new CopyOnWriteArrayList<>();
     static final List<HttpRequestEditorProvider> REQUEST_EDITORS = new CopyOnWriteArrayList<>();
     static final List<HttpResponseEditorProvider> RESPONSE_EDITORS = new CopyOnWriteArrayList<>();
@@ -124,41 +141,66 @@ final class Ui {
      *  a JTabbedPane, as Burp's suite tabs do (extensions walk up to it to
      *  select their tab; selecting one brings the window up, like Burp
      *  switching to the tab). */
-    static void addTab(String title, Component c) {
-        TABS.put(title, c);
+    static Tab addTab(String title, Component c) {
+        return add(new Tab(title, c, false));
+    }
+
+    /** Add a suite tab: it never replaces another tab, whatever its caption. */
+    static Tab addSuiteTab(String title, Component c) {
+        return add(new Tab(title, c, true));
+    }
+
+    private static Tab add(Tab t) {
+        synchronized (TABS) {
+            int at = -1;
+            if (!t.suite) {
+                for (int i = 0; i < TABS.size(); i++) {
+                    Tab o = TABS.get(i);
+                    if (!o.suite && o.title.equals(t.title)) { at = i; break; }
+                }
+            }
+            if (at >= 0) TABS.set(at, t);
+            else TABS.add(t);
+        }
         if (!HEADLESS) {
             try {
-                onEdt(() -> rebuildPane(title));
+                onEdt(() -> rebuildPane(t));
             } catch (RuntimeException | Error e) {
                 // A failed add must not leave a tab the extension cannot remove.
-                TABS.remove(title);
+                // The tab it replaced is not restored: that add may itself have
+                // failed, and an editor or settings tab is added again with the
+                // next message.
+                TABS.remove(t);
                 throw e;
             }
         }
+        return t;
     }
 
     /** Take a tab out of the extension's window, also when it is already built. */
-    static void removeTab(String title) {
-        TABS.remove(title);
+    static void removeTab(Tab t) {
+        TABS.remove(t);
         if (!HEADLESS && frame != null) onEdt(() -> rebuildPane(null));
         pushState();
     }
 
-    /** The tab titles now, in order (a copy: the map is changed from several threads). */
+    /** The tab titles now, in order (a copy: the list is changed from several threads). */
     static List<String> tabTitles() {
-        synchronized (TABS) { return new ArrayList<>(TABS.keySet()); }
+        List<String> titles = new ArrayList<>();
+        synchronized (TABS) { for (Tab t : TABS) titles.add(t.title); }
+        return titles;
     }
 
     /** On the EDT: the pane shows the tabs now registered; `select` is selected. */
-    private static void rebuildPane(String select) {
+    private static void rebuildPane(Tab select) {
         ensureFrame();
-        List<Map.Entry<String, Component>> now;
-        synchronized (TABS) { now = new ArrayList<>(TABS.entrySet()); }
+        List<Tab> now;
+        synchronized (TABS) { now = new ArrayList<>(TABS); }
         rebuilding = true;
         try {
             pane.removeAll();
-            for (Map.Entry<String, Component> e : now) pane.addTab(e.getKey(), e.getValue());
-            if (select != null) pane.setSelectedIndex(tabTitles().indexOf(select));
+            for (Tab t : now) pane.addTab(t.title, t.component);
+            if (select != null) pane.setSelectedIndex(now.indexOf(select));
         } finally {
             rebuilding = false;
         }
@@ -206,11 +248,10 @@ final class Ui {
     static UserInterface userInterface() {
         return Api.obj()
                 .on("registerSuiteTab", a -> {
-                    String title = String.valueOf(a[0]);
-                    addTab(title, (Component) a[1]);
+                    Tab tab = addSuiteTab(String.valueOf(a[0]), (Component) a[1]);
                     if (!startup) show();
                     pushState();
-                    return Api.registration(() -> removeTab(title));
+                    return Api.registration(() -> removeTab(tab));
                 })
                 .on("registerContextMenuItemsProvider", a -> {
                     MENUS.add((ContextMenuItemsProvider) a[0]);
@@ -266,10 +307,9 @@ final class Ui {
                 .on("menuBar", a -> menuBar())
                 // Burp's Settings dialog: the panel is a tab of the extension's window.
                 .on("registerSettingsPanel", a -> {
-                    String title = "Settings";
-                    addTab(title, ((burp.api.montoya.ui.settings.SettingsPanel) a[0]).uiComponent());
+                    Tab tab = addTab("Settings", ((burp.api.montoya.ui.settings.SettingsPanel) a[0]).uiComponent());
                     pushState();
-                    return Api.registration(() -> removeTab(title));
+                    return Api.registration(() -> removeTab(tab));
                 })
                 .on("openSettingsWindow", a -> { show(); return null; })
                 .as(UserInterface.class);

@@ -2614,7 +2614,8 @@ mod tests {
     }
 
     /// #656: a legacy ITab added with addSuiteTab is a suite tab (once, also
-    /// when added twice), and removeSuiteTab takes it out.
+    /// when added twice), and removeSuiteTab takes it out. Distinct tabs that
+    /// share a caption and compare equal stay separate registrations.
     #[test]
     fn legacy_add_suite_tab_registers_a_suite_tab() {
         let Some(legacy) = legacy_burp_jar() else {
@@ -2633,18 +2634,25 @@ mod tests {
         };
         let sc =
             JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts).expect("extension loads");
+        // The extension logs "tabs added" after its last registration call.
         let mut ui = None;
-        for _ in 0..100 {
-            ui = sc.ui().filter(|u| !u.tabs.is_empty());
-            if ui.is_some() {
-                break;
+        for _ in 0..200 {
+            if sc.errors().iter().any(|l| l == "[out] tabs added") {
+                ui = sc.ui().filter(|u| !u.tabs.is_empty());
+                if ui.is_some() {
+                    break;
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let log = sc.errors();
         let u = ui.unwrap_or_else(|| panic!("no tab reported: {log:#?}"));
         sc.unload();
-        assert_eq!(u.tabs, vec!["Legacy keep".to_string()], "{log:#?}");
+        assert_eq!(
+            u.tabs,
+            vec!["Legacy keep".to_string(), "Legacy dup".to_string()],
+            "{log:#?}"
+        );
         assert!(
             log.iter().any(|l| l == "[out] tabs added"),
             "registration did not return: {log:#?}"
