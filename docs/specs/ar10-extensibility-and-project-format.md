@@ -21,7 +21,7 @@ Source: `qa/ARCH-REVIEW-2026-11-18.md`, findings F14 and F15 (issue #259).
 | Extension hooks | `ext_host::LoadedExtension` list | `ProxyHooks` trait (request / response / tool call) | proxy pipeline |
 | BChecks | data files named by the scan configuration | parsed script, one per file | scanner |
 | Runtime seams | one `OnceLock` per seam | `register_*` functions | `webprobe_core::register_runtime()` |
-| Project | `ProjectData` | one pretty-JSON document, `PROJECT_VERSION = 2` | load / save / autosave |
+| Project | `ProjectData` | one pretty-JSON document, format 2 (3 when a client-certificate key is named by keychain reference, #1026) | load / save / autosave |
 
 Before this change the passive checks had two lists: the function table
 `PASSIVE_CHECKS` (62 units) and a hand-kept metadata list
@@ -111,8 +111,11 @@ counts and the same two dependency cycles.
 
 ### 5.1 Current format and cost
 
-- One file: `WEBPROBE PROJECT` header line, `PROJECT_VERSION = 2`, then one
-  pretty-JSON `ProjectData` document. History messages are written as text,
+- One file: `WEBPROBE PROJECT` header line with the format version, then one
+  pretty-JSON `ProjectData` document. The version is 2
+  (`PROJECT_VERSION_PLAIN`), or 3 (`PROJECT_VERSION`) when a client
+  certificate names its key by keychain reference, so a build from before
+  references refuses the file instead of dropping them (#1026). History messages are written as text,
   with base64 only when the bytes are not UTF-8.
 - `save` streams the document (bodies are written from their handles, one
   history item at a time), but it still rewrites every byte of every capture.
