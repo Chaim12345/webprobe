@@ -2274,7 +2274,9 @@ fn format_date(secs: u64, format: &str) -> String {
 pub enum Processor {
     AddPrefix(String),
     AddSuffix(String),
-    /// `regex` is a Rust `regex` pattern; `$1`-style group references work.
+    /// `regex` is a Rust `regex` pattern. The replacement follows Java's
+    /// `Matcher.replaceAll`, as Burp's does (#919): `$0`, `$1`, `${name}`,
+    /// `\x` for a literal x; a lone `$` or `\` makes the rule change nothing.
     MatchReplace {
         regex: String,
         replacement: String,
@@ -2310,6 +2312,94 @@ pub enum Processor {
     },
 }
 
+/// Whether `pattern` can be saved as a match/replace or skip rule: Burp's rule
+/// dialog refuses an invalid regex ("Invalid regex", OK disabled; #919 c). The
+/// engine still skips a rule that does not compile, so a saved invalid rule
+/// never changes what is sent.
+pub fn check_regex(pattern: &str) -> Result<(), String> {
+    regex::Regex::new(pattern)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// `Matcher.replaceAll` semantics over `re`, which Burp's Match/replace uses
+/// (captures in `qa/intruder-matchreplace-r1`: `[$1]`, `[$0]`, a lone `$` or `\`
+/// sends the payload unchanged, `x*` -> `-` inserts at every boundary). The
+/// replacement is read per Java's `appendReplacement`:
+///
+/// - `\x` is a literal x;
+/// - `$n` is group n, taking further digits only while the number stays a
+///   valid group (`$1abc` is group 1 then "abc"; the `regex` crate would read
+///   a group named `1abc`); a group that did not take part adds nothing;
+/// - `${name}` is a named group;
+/// - anything else after `$`, a trailing `\`, an unknown group or name is an
+///   error in Java, which Burp reports as no substitution: `None` here (the
+///   payload stays as it is). Java reads the replacement only when something
+///   matches, so a replacement that is never reached is never an error.
+fn java_replace_all(re: &regex::Regex, text: &str, replacement: &str) -> Option<String> {
+    let groups = re.captures_len() - 1;
+    let rep: Vec<char> = replacement.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for caps in re.captures_iter(text) {
+        let whole = caps.get(0)?;
+        out.push_str(&text[last..whole.start()]);
+        let mut i = 0;
+        while i < rep.len() {
+            match rep[i] {
+                '\\' => {
+                    i += 1;
+                    out.push(*rep.get(i)?);
+                    i += 1;
+                }
+                '$' => {
+                    i += 1;
+                    match rep.get(i)? {
+                        '{' => {
+                            let close = rep[i..].iter().position(|c| *c == '}')? + i;
+                            let name: String = rep[i + 1..close].iter().collect();
+                            if name.is_empty()
+                                || !name.chars().all(|c| c.is_ascii_alphanumeric())
+                                || name.chars().next()?.is_ascii_digit()
+                            {
+                                return None;
+                            }
+                            out.push_str(caps.name(&name)?.as_str());
+                            i = close + 1;
+                        }
+                        d if d.is_ascii_digit() => {
+                            let mut n = d.to_digit(10)? as usize;
+                            if n > groups {
+                                return None;
+                            }
+                            i += 1;
+                            while let Some(next) = rep.get(i).and_then(|c| c.to_digit(10)) {
+                                let wider = n * 10 + next as usize;
+                                if wider > groups {
+                                    break;
+                                }
+                                n = wider;
+                                i += 1;
+                            }
+                            if let Some(g) = caps.get(n) {
+                                out.push_str(g.as_str());
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                c => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        last = whole.end();
+    }
+    out.push_str(&text[last..]);
+    Some(out)
+}
+
 /// Apply `rules` in order to one payload. `None` means a skip rule matched.
 /// Invalid regexes and undecodable Base64 leave the payload unchanged instead
 /// of failing the whole attack.
@@ -2320,8 +2410,10 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
             Processor::AddPrefix(prefix) => current = format!("{prefix}{current}"),
             Processor::AddSuffix(suffix) => current = format!("{current}{suffix}"),
             Processor::MatchReplace { regex, replacement } => {
-                if let Ok(re) = regex::Regex::new(regex) {
-                    current = re.replace_all(&current, replacement.as_str()).into_owned();
+                if let Ok(re) = regex::Regex::new(regex)
+                    && let Some(replaced) = java_replace_all(&re, &current, replacement)
+                {
+                    current = replaced;
                 }
             }
             Processor::Substring { start, end } => current = substring(&current, *start, *end),
@@ -2966,6 +3058,49 @@ mod tests {
         }];
         assert_eq!(process("user=123", &rules).unwrap(), "123=user");
         assert_eq!(process("nothing", &rules).unwrap(), "nothing");
+    }
+
+    /// #919 (a)-(c), from the Burp captures in qa/intruder-matchreplace-r1.
+    #[test]
+    fn match_replace_follows_burps_replacement_syntax() {
+        let run = |regex: &str, replacement: &str, payload: &str| {
+            let rules = [Processor::MatchReplace {
+                regex: regex.into(),
+                replacement: replacement.into(),
+            }];
+            process(payload, &rules).unwrap()
+        };
+        // Captured: whole match, group, replace-all, case sensitivity, empty matches.
+        assert_eq!(run("l+", "L", "hello"), "heLo");
+        assert_eq!(run("(l+)", "[$1]", "hello"), "he[ll]o");
+        assert_eq!(run("l+", "[$0]", "hello"), "he[ll]o");
+        assert_eq!(run("L", "X", "hello"), "hello");
+        assert_eq!(run("x*", "-", "hello"), "-h-e-l-l-o-");
+        // (a) captured: a lone $ or \ makes no substitution.
+        assert_eq!(run("l+", "$", "hello"), "hello");
+        assert_eq!(run("l+", "\\", "hello"), "hello");
+        // Java reads a trailing text after a group number as text (b), and a
+        // second digit only while it is still a group.
+        assert_eq!(run("(l+)", "$1x", "hello"), "hellxo");
+        assert_eq!(run("(l+)", "$1abc", "hello"), "hellabco");
+        assert_eq!(run("(l+)", "$12", "hello"), "hell2o");
+        // A named group, an escaped dollar, a group that did not take part.
+        assert_eq!(run("(?P<w>l+)", "<${w}>", "hello"), "he<ll>o");
+        assert_eq!(run("l+", "\\$", "hello"), "he$o");
+        assert_eq!(run("(x)?l+", "[$1]", "hello"), "he[]o");
+        // An unknown group or name, or a bad reference: unchanged, like a lone $.
+        assert_eq!(run("l+", "$1", "hello"), "hello");
+        assert_eq!(run("(l+)", "${nope}", "hello"), "hello");
+        assert_eq!(run("(l+)", "$x", "hello"), "hello");
+        // No match: the replacement is never read, so it is never an error.
+        assert_eq!(run("z", "$", "hello"), "hello");
+    }
+
+    #[test]
+    fn a_rule_dialog_refuses_an_invalid_regex_like_burp() {
+        assert!(check_regex("l+").is_ok());
+        assert!(check_regex("[").is_err());
+        assert!(check_regex("(").is_err());
     }
 
     #[test]
