@@ -151,7 +151,6 @@ final class Ui {
     }
 
     private static Tab add(Tab t) {
-        Tab replaced = null;
         synchronized (TABS) {
             int at = -1;
             if (!t.suite) {
@@ -160,7 +159,7 @@ final class Ui {
                     if (!o.suite && o.title.equals(t.title)) { at = i; break; }
                 }
             }
-            if (at >= 0) replaced = TABS.set(at, t);
+            if (at >= 0) TABS.set(at, t);
             else TABS.add(t);
         }
         if (!HEADLESS) {
@@ -168,11 +167,10 @@ final class Ui {
                 onEdt(() -> rebuildPane(t));
             } catch (RuntimeException | Error e) {
                 // A failed add must not leave a tab the extension cannot remove.
-                synchronized (TABS) {
-                    int at = TABS.indexOf(t);
-                    if (at >= 0 && replaced != null) TABS.set(at, replaced);
-                    else TABS.remove(t);
-                }
+                // The tab it replaced is not restored: that add may itself have
+                // failed, and an editor or settings tab is added again with the
+                // next message.
+                TABS.remove(t);
                 throw e;
             }
         }

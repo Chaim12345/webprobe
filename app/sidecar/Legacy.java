@@ -194,15 +194,15 @@ final class Legacy {
          .on("printError", a -> { Logs.error(String.valueOf(a[0])); return null; })
          .on("registerExtensionStateListener", a -> { synchronized (REGISTRATIONS) { addUnique(STATE_LISTENERS, a[0]); registerState(a[0]); } return null; })
          .on("getExtensionStateListeners", a -> new ArrayList<>(STATE_LISTENERS))
-         .on("removeExtensionStateListener", a -> { synchronized (REGISTRATIONS) { STATE_LISTENERS.remove(a[0]); dereg("state", a[0]); } return null; })
+         .on("removeExtensionStateListener", a -> { synchronized (REGISTRATIONS) { removeIdentity(STATE_LISTENERS, a[0]); dereg("state", a[0]); } return null; })
          .on("registerIntruderPayloadProcessor", a -> { registerPayloadProcessor(a[0]); return null; })
          .on("removeIntruderPayloadProcessor", a -> { dereg("processor", a[0]); return null; })
          .on("registerHttpListener", a -> { synchronized (REGISTRATIONS) { addUnique(HTTP_LISTENERS, a[0]); registerHttp(a[0]); } return null; })
          .on("getHttpListeners", a -> new ArrayList<>(HTTP_LISTENERS))
-         .on("removeHttpListener", a -> { synchronized (REGISTRATIONS) { HTTP_LISTENERS.remove(a[0]); dereg("http", a[0]); } return null; })
+         .on("removeHttpListener", a -> { synchronized (REGISTRATIONS) { removeIdentity(HTTP_LISTENERS, a[0]); dereg("http", a[0]); } return null; })
          .on("registerContextMenuFactory", a -> { synchronized (REGISTRATIONS) { addUnique(MENU_FACTORIES, a[0]); registerMenu(a[0]); } return null; })
          .on("getContextMenuFactories", a -> new ArrayList<>(MENU_FACTORIES))
-         .on("removeContextMenuFactory", a -> { synchronized (REGISTRATIONS) { MENU_FACTORIES.remove(a[0]); dereg("menu", a[0]); } return null; })
+         .on("removeContextMenuFactory", a -> { synchronized (REGISTRATIONS) { removeIdentity(MENU_FACTORIES, a[0]); dereg("menu", a[0]); } return null; })
          .on("registerScannerCheck", a -> { synchronized (REGISTRATIONS) { addUnique(SCANNER_CHECKS, a[0]); registerScanner(a[0]); } return null; })
          .on("registerProxyListener", a -> {
              synchronized (REGISTRATIONS) {
@@ -212,9 +212,9 @@ final class Legacy {
              return null;
          })
          .on("getProxyListeners", a -> new ArrayList<>(PROXY_LISTENERS))
-         .on("removeProxyListener", a -> { synchronized (REGISTRATIONS) { PROXY_LISTENERS.remove(a[0]); dereg("proxy", a[0]); } return null; })
+         .on("removeProxyListener", a -> { synchronized (REGISTRATIONS) { removeIdentity(PROXY_LISTENERS, a[0]); dereg("proxy", a[0]); } return null; })
          .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
-         .on("removeScannerCheck", a -> { synchronized (REGISTRATIONS) { SCANNER_CHECKS.remove(a[0]); dereg("scanner", a[0]); } return null; })
+         .on("removeScannerCheck", a -> { synchronized (REGISTRATIONS) { removeIdentity(SCANNER_CHECKS, a[0]); dereg("scanner", a[0]); } return null; })
          .on("addSuiteTab", a -> { registerSuiteTab(a[0]); return null; })
          .on("removeSuiteTab", a -> { dereg("tab", a[0]); return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
@@ -367,7 +367,16 @@ final class Legacy {
                 .on("setSearchExpression", a -> null));
     }
 
-    private static void addUnique(List<Object> l, Object x) { if (!l.contains(x)) l.add(x); }
+    /** Listener lists match by identity, like the registrations: two distinct
+     *  objects that are equals() are two listeners. */
+    private static void addUnique(List<Object> l, Object x) {
+        for (Object o : l) if (o == x) return;
+        l.add(x);
+    }
+
+    private static void removeIdentity(List<Object> l, Object x) {
+        for (Object o : l) if (o == x) { l.remove(o); return; }
+    }
 
     /** A legacy IProxyListener as Montoya proxy request and response
      *  handlers (#658): it runs for each message the proxy receives, may edit
