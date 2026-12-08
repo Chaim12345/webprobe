@@ -595,6 +595,10 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
             "Pooled character statistics describe the alphabet, not token unpredictability. See the bit-level result below.",
         );
     }
+    if !app.sequencer.samples.is_empty() {
+        ui.add_space(8.0);
+        tokens_bar(app, ui);
+    }
     if let Some(report) = &app.sequencer.report {
         ui.add_space(8.0);
         crate::analysis_ui::show_sequencer_report(ui, report);
@@ -623,6 +627,51 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
         },
         None => app.sequencer.bits = None,
     }
+}
+
+/// The captured tokens as text, one per line (what Burp's "Copy tokens" and
+/// "Save tokens" give). Bytes that are not UTF-8 are shown as U+FFFD, as
+/// everywhere else the editor shows them; a token never holds a line break.
+pub(crate) fn tokens_text(samples: &[Vec<u8>]) -> String {
+    let mut out = String::new();
+    for s in samples {
+        out.push_str(&String::from_utf8_lossy(s).replace(['\r', '\n'], " "));
+        out.push('\n');
+    }
+    out
+}
+
+/// "Copy tokens" and "Save tokens" under the capture and the manual load.
+fn tokens_bar(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        let n = app.sequencer.samples.len();
+        if ui.button("Copy tokens").clicked() {
+            ui.ctx().copy_text(tokens_text(&app.sequencer.samples));
+            crate::feedback::toast(
+                crate::feedback::Level::Success,
+                format!("{n} token(s) copied"),
+            );
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut app.sequencer.tokens_path)
+                .desired_width(320.0)
+                .hint_text("file"),
+        );
+        if ui.button("Save tokens").clicked() {
+            let path = app.sequencer.tokens_path.trim().to_string();
+            match std::fs::write(&path, tokens_text(&app.sequencer.samples)) {
+                Ok(()) => crate::feedback::toast(
+                    crate::feedback::Level::Success,
+                    format!("{n} token(s) saved to {path}"),
+                ),
+                Err(e) => crate::feedback::toast(
+                    crate::feedback::Level::Error,
+                    format!("Could not save the tokens to {path}: {e}"),
+                ),
+            }
+        }
+    });
 }
 
 /// Burp's live capture: re-issue the request in the background and collect
@@ -714,6 +763,21 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
 #[cfg(test)]
 mod seq_tests {
     use super::*;
+
+    /// "Copy tokens" / "Save tokens": one token per line, in capture order,
+    /// and a token with a line break in it cannot split into two lines.
+    #[test]
+    fn tokens_are_written_one_per_line() {
+        assert_eq!(tokens_text(&[]), "");
+        let samples = vec![
+            b"abc123".to_vec(),
+            b"line1\r\nline2".to_vec(),
+            vec![b'x', 0xff, b'y'],
+        ];
+        let text = tokens_text(&samples);
+        assert_eq!(text.lines().count(), 3, "{text:?}");
+        assert_eq!(text, "abc123\nline1  line2\nx\u{fffd}y\n");
+    }
 
     /// #593: "requests" counts successful sends only; a send that fails at
     /// the transport level is an error, not another request.

@@ -193,6 +193,8 @@ pub struct SequencerState {
     /// file its export buttons write to.
     pub bits: Option<seq_bits::BitReport>,
     pub export_path: String,
+    /// The file "Save tokens" writes to.
+    pub tokens_path: String,
     pub status: String,
 }
 impl Default for SequencerState {
@@ -222,6 +224,10 @@ impl Default for SequencerState {
             bits: None,
             export_path: std::env::temp_dir()
                 .join("sequencer-analysis.csv")
+                .display()
+                .to_string(),
+            tokens_path: std::env::temp_dir()
+                .join("sequencer-tokens.txt")
                 .display()
                 .to_string(),
             status: String::new(),
