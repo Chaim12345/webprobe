@@ -2313,9 +2313,10 @@ pub enum Processor {
 }
 
 /// Whether `pattern` can be saved as a match/replace or skip rule: Burp's rule
-/// dialog refuses an invalid regex ("Invalid regex", OK disabled; #919 c). The
-/// engine still skips a rule that does not compile, so a saved invalid rule
-/// never changes what is sent.
+/// dialog refuses an invalid regex ("Invalid regex", OK disabled; #919 c). This
+/// is the check for that dialog; WebProbe has no processing-rules dialog yet
+/// (#891), so nothing calls it from the UI today. The engine still skips a rule
+/// that does not compile, so a saved invalid rule never changes what is sent.
 pub fn check_regex(pattern: &str) -> Result<(), regex::Error> {
     regex::Regex::new(pattern).map(|_| ())
 }
@@ -2362,7 +2363,14 @@ fn java_replace_all(re: &regex::Regex, text: &str, replacement: &str) -> Option<
                             {
                                 return None;
                             }
-                            out.push_str(caps.name(&name)?.as_str());
+                            // Unknown name: an error in Java. A group that exists but
+                            // did not take part adds nothing.
+                            if !re.capture_names().flatten().any(|n| n == name) {
+                                return None;
+                            }
+                            if let Some(g) = caps.name(&name) {
+                                out.push_str(g.as_str());
+                            }
                             i = close + 1;
                         }
                         d if d.is_ascii_digit() => {
@@ -3092,10 +3100,14 @@ mod tests {
         assert_eq!(run("(l+)", "$x", "hello"), "hello");
         // No match: the replacement is never read, so it is never an error.
         assert_eq!(run("z", "$", "hello"), "hello");
+        // A named group that exists but took no part adds nothing; an unknown
+        // name is an error (the payload stays).
+        assert_eq!(run("(?P<a>x)?(l+)", "[${a}]", "hello"), "he[]o");
+        assert_eq!(run("(?P<a>x)?(l+)", "[${zz}]", "hello"), "hello");
     }
 
     #[test]
-    fn a_rule_dialog_refuses_an_invalid_regex_like_burp() {
+    fn check_regex_refuses_what_the_engine_cannot_compile() {
         assert!(check_regex("l+").is_ok());
         assert!(check_regex("[").is_err());
         assert!(check_regex("(").is_err());
