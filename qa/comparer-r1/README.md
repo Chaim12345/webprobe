@@ -1,6 +1,6 @@
 # Comparer — item selection, paste/load and diff windows (part of #605)
 
-Evidence slice for the Comparer tab, next in tab order after
+Evidence slice for the Comparer tab, next in series order after
 Repeater (#977). Both tools are driven live: the same
 gamma/delta request pair is compared in Words and Bytes in
 each tool (with byte-identical 158-byte items), Paste and
@@ -59,7 +59,9 @@ Layout mirrors Burp: Select item 1 / Select item 2 tables
 
 In the Repeater editor, WebProbe's context menu splits the
 destination three ways: "Send to Comparer", "Send response
-to Comparer", "Send request and response to Comparer".
+to Comparer", "Send request and response to Comparer". The last two
+appear only when the tab has a response (`has_response` in
+`repeater_ops::request_menu`).
 
 ## Comparison
 
