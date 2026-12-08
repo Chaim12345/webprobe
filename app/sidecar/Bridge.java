@@ -835,27 +835,36 @@ final class Bridge {
                         "sendAll: this request engine already has an active run; wait for it to finish. Cancelling stops the requests not yet sent, but the engine stays busy until a send already on the wire completes");
             st.activeRuns++;
         }
-        List<HttpRequest> todo = null;
-        List<String> labels = null;
+        List<HttpRequest> todo;
+        List<String> labels;
         Run run;
         try {
+            // Copy both lists before clearing either, under the queue lock,
+            // so a failure here leaves the queue exactly as the caller left
+            // it; only the Run construction can fail after the clear.
+            List<HttpRequest> reqs;
+            List<String> labs;
             synchronized (st.queued) {
-                todo = new ArrayList<>(st.queued);
-                labels = new ArrayList<>(st.labels);
+                reqs = new ArrayList<>(st.queued);
+                labs = new ArrayList<>(st.labels);
                 st.queued.clear();
                 st.labels.clear();
             }
-            run = new Run(st, todo, labels, deadline);
-        } catch (Throwable t) {
-            // Startup failed before a run owned the claim: hand it back and
-            // give the caller's batch back, so the engine is not refused
-            // for good and the queue can be retried (#867 review).
-            if (todo != null) {
+            todo = reqs;
+            labels = labs;
+            try {
+                run = new Run(st, todo, labels, deadline);
+            } catch (Throwable t) {
+                // Both lists were taken: give the caller's batch back.
                 synchronized (st.queued) {
                     st.queued.addAll(0, todo);
                     st.labels.addAll(0, labels);
                 }
+                throw t;
             }
+        } catch (Throwable t) {
+            // Startup failed before a run owned the claim: hand it back, so
+            // the engine is not refused for good (#867 review).
             st.runEnded();
             throw t;
         }
