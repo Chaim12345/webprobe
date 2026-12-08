@@ -71,11 +71,21 @@ final class Ui {
         /** Suite tabs always get their own entry; editor and settings tabs
          *  replace the tab of the same title. */
         final boolean suite;
+        /** The editor provider this tab was made for (null for suite and
+         *  settings tabs): deregistering a provider removes its own tabs only,
+         *  even when another provider shares the same component. */
+        final Object owner;
+        /** For an owned tab: whether the owner is a WebSocket editor provider. */
+        final boolean ws;
 
-        Tab(String title, Component component, boolean suite) {
+        Tab(String title, Component component, boolean suite) { this(title, component, suite, null, false); }
+
+        Tab(String title, Component component, boolean suite, Object owner, boolean ws) {
             this.title = title;
             this.component = component;
             this.suite = suite;
+            this.owner = owner;
+            this.ws = ws;
         }
     }
 
@@ -99,6 +109,14 @@ final class Ui {
 
     /** What WebProbe's Extensions tab shows about this extension's UI. */
     static void pushState() {
+        // Snapshot and send under one lock: two threads pushing at once must not
+        // let the older snapshot reach the host last and show a stale count.
+        synchronized (PUSH) { pushStateLocked(); }
+    }
+
+    private static final Object PUSH = new Object();
+
+    private static void pushStateLocked() {
         StringBuilder s = new StringBuilder("{\"type\":\"ui\",\"tabs\":[");
         int k = 0;
         for (String t : tabTitles()) s.append(k++ > 0 ? "," : "").append(Wire.Json.esc(t));
@@ -108,6 +126,7 @@ final class Ui {
          .append(",\"requestEditors\":").append(REQUEST_EDITORS.size())
          .append(",\"responseEditors\":").append(RESPONSE_EDITORS.size())
          .append(",\"wsEditors\":").append(WS_EDITORS.size())
+         .append(",\"madeEditors\":").append(madeCount())
          .append(",\"activeChecks\":").append(Engine.activeCount())
          .append(",\"passiveChecks\":").append(Engine.passiveCount())
          .append(",\"wsHandlers\":").append(Engine.wsCount());
@@ -134,6 +153,10 @@ final class Ui {
         Wire.send(s.toString());
     }
 
+    private static int madeCount() {
+        synchronized (MADE) { return MADE.size() + WS_MADE.size(); }
+    }
+
     /** Rebuilding the tabs: selection changes are ours, not the extension's. */
     private static boolean rebuilding;
 
@@ -143,6 +166,11 @@ final class Ui {
      *  switching to the tab). */
     static Tab addTab(String title, Component c) {
         return add(new Tab(title, c, false));
+    }
+
+    /** An editor tab: it belongs to `owner`, the provider that made the editor. */
+    static Tab addEditorTab(String title, Component c, Object owner, boolean ws) {
+        return add(new Tab(title, c, false, owner, ws));
     }
 
     /** Add a suite tab: it never replaces another tab, whatever its caption. */
@@ -261,19 +289,19 @@ final class Ui {
                 .on("registerHttpRequestEditorProvider", a -> {
                     REQUEST_EDITORS.add((HttpRequestEditorProvider) a[0]);
                     pushState();
-                    return Api.registration(() -> { REQUEST_EDITORS.remove(a[0]); pushState(); });
+                    return Api.registration(() -> { REQUEST_EDITORS.remove(a[0]); evictEditor(a[0], false); pushState(); });
                 })
                 .on("registerHttpResponseEditorProvider", a -> {
                     RESPONSE_EDITORS.add((HttpResponseEditorProvider) a[0]);
                     pushState();
-                    return Api.registration(() -> { RESPONSE_EDITORS.remove(a[0]); pushState(); });
+                    return Api.registration(() -> { RESPONSE_EDITORS.remove(a[0]); evictEditor(a[0], false); pushState(); });
                 })
                 // Shown like the HTTP editors: a WebSockets history row's
                 // "Open in extension editors" sends its message here.
                 .on("registerWebSocketMessageEditorProvider", a -> {
                     WS_EDITORS.add((burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider) a[0]);
                     pushState();
-                    return Api.registration(() -> { WS_EDITORS.remove(a[0]); pushState(); });
+                    return Api.registration(() -> { WS_EDITORS.remove(a[0]); evictEditor(a[0], true); pushState(); });
                 })
                 .on("createRawEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.RawEditor.class, a))
                 .on("createHttpRequestEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.HttpRequestEditor.class, a))
@@ -501,14 +529,17 @@ final class Ui {
                 boolean[] enabled = { false };
                 String[] caption = { "" };
                 onEdt(() -> {
+                    // Deregistered since the snapshot was taken: make nothing.
+                    if (!holds(WS_EDITORS, p)) return;
                     ed[0] = WS_MADE.computeIfAbsent(p, x -> ((burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider) x).provideMessageEditor(ctx));
                     enabled[0] = ed[0].isEnabledFor(message);
                     caption[0] = ed[0].caption();
                     if (enabled[0]) {
                         ed[0].setMessage(message);
-                        addTab("Editor: " + caption[0], ed[0].uiComponent());
+                        addEditorTab("Editor: " + caption[0], ed[0].uiComponent(), p, true);
                     }
                 });
+                if (ed[0] == null) continue;
                 s.append(k++ > 0 ? "," : "").append("{\"caption\":").append(Wire.Json.esc(caption[0])).append(",\"enabled\":").append(enabled[0])
                  .append(",\"request\":false}");
             } catch (Throwable t) {
@@ -520,7 +551,34 @@ final class Ui {
         return s.append("]}").toString();
     }
 
-    static final Map<Object, burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor> WS_MADE = new LinkedHashMap<>();
+    static final Map<Object, burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor> WS_MADE = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
+
+    /** Whether `p` is still registered in `list` (by identity: one object may
+     *  be registered more than once, or as several kinds of provider). */
+    static boolean holds(List<?> list, Object p) {
+        for (Object o : list) if (o == p) return true;
+        return false;
+    }
+
+    /** An editor provider registration was withdrawn: once the provider has no
+     *  registration of that kind left, drop the editor made for it and its
+     *  tabs, so no stale instance stays referenced or is offered after the
+     *  extension is gone (#994). A provider still registered (a second
+     *  registration, or the other kind: HTTP and WebSocket editors are kept
+     *  apart) keeps its editor, and only tabs the provider owns are removed. */
+    static void evictEditor(Object provider, boolean ws) {
+        onEdt(() -> {
+            boolean gone = ws ? !holds(WS_EDITORS, provider)
+                    : !holds(REQUEST_EDITORS, provider) && !holds(RESPONSE_EDITORS, provider);
+            if (!gone) return;
+            boolean tabs;
+            synchronized (MADE) {
+                if (ws) WS_MADE.remove(provider); else MADE.remove(provider);
+            }
+            synchronized (TABS) { tabs = TABS.removeIf(t -> !t.suite && t.owner == provider && t.ws == ws); }
+            if (tabs && !HEADLESS && frame != null) rebuildPane(null);
+        });
+    }
 
     @SuppressWarnings("unchecked")
     static burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent wsEvent(Map<String, Object> m) {
@@ -643,7 +701,7 @@ final class Ui {
     // ------------------------------------------------------------ extension-provided editors
 
     /** One editor per provider, made on first use and kept. */
-    static final Map<Object, ExtensionProvidedEditor> MADE = new LinkedHashMap<>();
+    static final Map<Object, ExtensionProvidedEditor> MADE = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
 
     /** WebProbe sends its selected message to the extension's editors: each
      *  enabled one gets it and is shown as a tab of the window. */
@@ -662,9 +720,12 @@ final class Ui {
             try {
                 ExtensionProvidedEditor[] ed = new ExtensionProvidedEditor[1];
                 onEdt(() -> {
+                    // Deregistered since the snapshot was taken: make nothing.
+                    if (!holds(REQUEST_EDITORS, p) && !holds(RESPONSE_EDITORS, p)) return;
                     ed[0] = MADE.computeIfAbsent(p, x -> x instanceof HttpRequestEditorProvider q ? q.provideHttpRequestEditor(ctx)
                             : ((HttpResponseEditorProvider) x).provideHttpResponseEditor(ctx));
                 });
+                if (ed[0] == null) continue;
                 boolean[] enabled = { false };
                 String[] caption = { "" };
                 onEdt(() -> {
@@ -673,7 +734,7 @@ final class Ui {
                     if (enabled[0]) {
                         ed[0].setRequestResponse(rr);
                         // "Editor: " keeps an editor apart from a suite tab of the same name.
-                        addTab("Editor: " + caption[0], ed[0].uiComponent());
+                        addEditorTab("Editor: " + caption[0], ed[0].uiComponent(), p, false);
                     }
                 });
                 s.append(k++ > 0 ? "," : "").append("{\"caption\":").append(Wire.Json.esc(caption[0])).append(",\"enabled\":").append(enabled[0])
@@ -691,7 +752,9 @@ final class Ui {
     static String edited(int id) {
         byte[][] got = new byte[1][];
         onEdt(() -> {
-            for (ExtensionProvidedEditor e : MADE.values()) {
+            List<ExtensionProvidedEditor> made;
+            synchronized (MADE) { made = new ArrayList<>(MADE.values()); }
+            for (ExtensionProvidedEditor e : made) {
                 if (e instanceof ExtensionProvidedHttpRequestEditor r && r.isModified()) {
                     HttpRequest q = r.getRequest();
                     if (q != null) { got[0] = Messages.rawOf(q); break; }
