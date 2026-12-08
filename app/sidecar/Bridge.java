@@ -479,7 +479,10 @@ final class Bridge {
         final long startNanos = System.nanoTime();
         final long deadlineNanos; // Long.MAX_VALUE for none
         int next, inFlight, completed, failed, done;
-        boolean paused, cancelled, finished, stopped;
+        boolean paused, cancelled, stopped;
+        /** Set under the run lock; also read under the engine monitor in
+         *  ensureWorkers, so volatile. */
+        volatile boolean finished;
         /** Completion-handler batches handed out by completeLocked but not
          *  yet run (or dropped on unload). awaitCompletion waits for them. */
         int pendingHandlers;
@@ -488,7 +491,8 @@ final class Bridge {
          *  j review). Guarded by this run's lock. */
         int runningWorkers;
         /** The deadline sweep; cancelled when the run finishes early, so a
-         *  finished run is not kept alive in the scheduler (#713 j review). */
+         *  finished run is not kept alive in the scheduler (#713 j review).
+         *  Assigned and read under this run's lock only. */
         java.util.concurrent.ScheduledFuture<?> sweepFuture;
         long endNanos;
         List<burp.api.montoya.http.execution.CompletionHandler> handlers = new ArrayList<>();
@@ -565,8 +569,12 @@ final class Bridge {
                 if (want > 0) runningWorkers += want; else return;
             }
             // Under the engine monitor, as in sendAll: runEnded takes the
-            // same monitor, so the pool cannot shut down mid-submit.
+            // same monitor, so the pool cannot shut down mid-submit. The
+            // run may have ended between the check above and here; without
+            // this re-check poolLocked would recreate a pool no active run
+            // owns, and it would never be shut down.
             synchronized (engine) {
+                if (finished) return;
                 for (int k = 0; k < want; k++) engine.poolLocked().execute(() -> work(this));
             }
         }
@@ -687,7 +695,7 @@ final class Bridge {
                 if (finished) return;
                 long leftMs = (deadlineNanos - System.nanoTime()) / 1_000_000;
                 if (leftMs > 0) {
-                    DEADLINES.schedule(this::sweepDeadline, leftMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    sweepFuture = DEADLINES.schedule(this::sweepDeadline, leftMs, java.util.concurrent.TimeUnit.MILLISECONDS);
                     return;
                 }
                 sweepLocked();
@@ -839,9 +847,15 @@ final class Bridge {
         }
         // #713 h: a run registered after stopEngines took its snapshot (an
         // unloading handler that calls sendAll) is stopped here, before its
-        // workers start. Outside the RUNS lock: stop takes the run's lock,
+        // workers start: claimed, then ended with no submit, so the pool
+        // accounting matches a normal run and no pool is created for a
+        // finished run. Outside the RUNS lock: stop takes the run's lock,
         // and completeLocked takes RUNS while holding it.
-        if (startedDuringUnload) run.stop();
+        if (startedDuringUnload) {
+            synchronized (st) { st.activeRuns++; }
+            run.stop();
+            return run;
+        }
         // #713 j review: the claim and every submit happen under the engine
         // monitor, and runEnded takes the same monitor, so a fast first
         // worker cannot end the run and shut the pool before the remaining
@@ -855,8 +869,12 @@ final class Bridge {
         if (run.deadlineNanos != Long.MAX_VALUE) {
             long delay = Math.max(1, run.deadlineNanos - System.nanoTime());
             // Cancelled when the run ends early (completeLocked), so a
-            // finished run does not sit in the scheduler until its deadline.
-            run.sweepFuture = DEADLINES.schedule(run::sweepDeadline, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
+            // finished run does not sit in the scheduler until its
+            // deadline. Assigned under the run lock, as is every read, so
+            // a fast run's completion never misses the timer.
+            synchronized (run) {
+                run.sweepFuture = DEADLINES.schedule(run::sweepDeadline, delay, java.util.concurrent.TimeUnit.NANOSECONDS);
+            }
         }
         return run;
     }
