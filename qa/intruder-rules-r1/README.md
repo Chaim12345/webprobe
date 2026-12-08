@@ -14,6 +14,16 @@ client-area crops with the top-right toolbar label area blacked out.
 - WebProbe: same request shape sent to Intruder, Auto § positions,
   driven through rerun's in-process `egui_mcp`.
 - Origin: recording echo server on 127.0.0.1:18765 for both runs.
+- Request templates differ by construction, stated here so the captures
+  are not misread: Burp's attack template was authored in its editor
+  during the #613 drive (`POST /two` with Host, Content-Type and
+  Content-Length only — `upstream/01-burp-baseline.bin`), while
+  WebProbe's template was a curl POST proxied through WebProbe and sent
+  to Intruder from HTTP history (curl User-Agent, Accept and
+  `Connection: close` headers — `upstream/10-webprobe-raw-x-a-b-c.bin`).
+  Both place the single payload position in the `x` value of the same
+  form body shape, which is the only part the processing observations
+  depend on.
 
 ## Burp observations
 
