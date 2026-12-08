@@ -2037,15 +2037,20 @@ pub struct PayloadProcessError(pub String);
 #[derive(Debug, Clone)]
 pub struct RecursiveWalk {
     kind: AttackType,
-    specs: Vec<SetSpec>,
+    /// Shared and never changed by the walk, so cloning a walk (the
+    /// processor path probes a copy per request, #708 item 6) copies a
+    /// pointer, not every set's payload list.
+    specs: std::sync::Arc<[SetSpec]>,
     rec: usize,
-    initial: String,
+    /// The walk's strings are shared too: an extracted value or a payload
+    /// can be large, and a probe copy should not copy it (#1110 review).
+    initial: std::sync::Arc<str>,
     extract_index: usize,
     stop_on_duplicate: bool,
     position: usize,
     step: usize,
-    next: Option<String>,
-    previous: Option<String>,
+    next: Option<std::sync::Arc<str>>,
+    previous: Option<std::sync::Arc<str>>,
 }
 
 impl RecursiveWalk {
@@ -2062,9 +2067,10 @@ impl RecursiveWalk {
         else {
             return None;
         };
+        let initial: std::sync::Arc<str> = initial.into();
         Some(Self {
             kind,
-            specs: specs.to_vec(),
+            specs: specs.into(),
             rec,
             next: Some(initial.clone()),
             initial,
@@ -2130,7 +2136,7 @@ impl RecursiveWalk {
             {
                 return Ok(None);
             }
-            let sent = process(&payload, base_position)?;
+            let sent = process(&payload[..], base_position)?;
             let mut values: Vec<Option<&str>> = vec![None; n];
             match self.kind {
                 AttackType::Sniper => values[self.position] = Some(sent.as_str()),
@@ -2152,7 +2158,7 @@ impl RecursiveWalk {
                 }
             }
             let out = attack(template, &values);
-            self.previous = Some(payload.clone());
+            self.previous = Some(payload);
             self.next = None;
             self.step += 1;
             return Ok(Some(out));
@@ -2162,7 +2168,10 @@ impl RecursiveWalk {
     /// Feed the Grep - Extract results of the response to the last request.
     /// A missing item or no match ends the walk (Burp's `Zwi0.Zb` stores null).
     pub fn feed(&mut self, extracts: &[Option<String>]) {
-        self.next = extracts.get(self.extract_index).cloned().flatten();
+        self.next = extracts
+            .get(self.extract_index)
+            .and_then(|v| v.as_deref())
+            .map(std::sync::Arc::from);
     }
 }
 

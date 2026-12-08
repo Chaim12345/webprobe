@@ -1651,6 +1651,8 @@ impl Dispatch<'_> {
         walk: &Mutex<RecursiveWalk>,
         process: &RecursiveProcessor,
     ) -> Result<Option<Attack>, intruder::PayloadProcessError> {
+        // A copy, so a failed call leaves the walk as it was; the specs in
+        // it are shared, so the copy is a few fields (#708 item 6).
         let mut probe = walk.lock().clone();
         let (template, process) = (template.clone(), process.clone());
         let job = tokio::task::spawn_blocking(move || {
