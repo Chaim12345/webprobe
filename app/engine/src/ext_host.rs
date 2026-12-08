@@ -1359,14 +1359,13 @@ impl ProxyHooks for JavaSidecar {
         line["points"] = msg
             .points
             .iter()
-            .enumerate()
-            .map(|(i, (n, b))| {
-                let kind = msg
-                    .point_types
-                    .get(i)
-                    .copied()
-                    .unwrap_or("EXTENSION_PROVIDED");
-                serde_json::json!({"name": n, "base": b, "type": kind})
+            .map(|p| {
+                let kind = if p.kind.is_empty() {
+                    "EXTENSION_PROVIDED"
+                } else {
+                    p.kind
+                };
+                serde_json::json!({"name": p.name, "base": p.base, "type": kind})
             })
             .collect::<Vec<_>>()
             .into();
@@ -4638,8 +4637,7 @@ mod tests {
             request: b"GET /s?q=a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
             response: None,
             service: HttpService::new("h", 80, false),
-            points: vec![("q".into(), "a".into())],
-            point_types: vec!["PARAM_URL"],
+            points: vec![ScanPoint::new("q", "a", "PARAM_URL")],
         };
         assert!(sc.scan_active(&msg, &stopped).is_empty());
         assert_eq!(
@@ -5254,8 +5252,7 @@ mod tests {
             request: b"GET /s?q=a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
             response: None,
             service: HttpService::new("h", 80, false),
-            points: vec![("q".into(), "a".into())],
-            point_types: vec!["PARAM_URL"],
+            points: vec![ScanPoint::new("q", "a", "PARAM_URL")],
         };
         let (hooked, issues) = std::thread::scope(|s| {
             let scan = s.spawn(|| sc.scan_active(&msg, &held));

@@ -320,11 +320,13 @@ pub fn test_run(
             service: crate::ext_host::HttpService::new(&entry.host, entry.port, entry.https),
             points: points
                 .iter()
-                .map(|p| (p.name.clone(), p.decoded_value()))
-                .collect(),
-            point_types: points
-                .iter()
-                .map(|p| p.kind.point_type().montoya_type())
+                .map(|p| {
+                    crate::ext_host::ScanPoint::new(
+                        p.name.clone(),
+                        p.decoded_value(),
+                        p.kind.point_type().montoya_type(),
+                    )
+                })
                 .collect(),
         };
         let issues = sidecar.scan_active(&message, &target);
@@ -493,8 +495,10 @@ return AuditResult.auditResult(AuditIssue.auditIssue("Reflected probe",
             request: b"GET /s?q=a&id=7 HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
             response: Some(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
             service: HttpService::new("h", 80, false),
-            points: vec![("q".into(), "a".into()), ("id".into(), "7".into())],
-            point_types: vec!["PARAM_URL", "PARAM_URL"],
+            points: vec![
+                crate::ext_host::ScanPoint::new("q", "a", "PARAM_URL"),
+                crate::ext_host::ScanPoint::new("id", "7", "PARAM_URL"),
+            ],
         };
         let issues = sidecar.scan_active(&message, &target);
         let sent = target.0.lock().clone();

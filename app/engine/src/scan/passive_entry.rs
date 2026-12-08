@@ -54,7 +54,6 @@ pub fn passive_check_filtered(
             response: e.resp_raw.as_ref().map(|r| r.to_vec()),
             service: crate::ext_host::HttpService::new(&e.host, e.port, e.https),
             points: Vec::new(),
-            point_types: Vec::new(),
         };
         v.extend(x.scan_passive(&msg));
     }
