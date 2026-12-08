@@ -286,15 +286,21 @@ const EXTENSION_TIMEOUT_DEFAULT: u64 = 60;
 
 /// `--extension PATH` (repeatable), `--installed-extensions`,
 /// `--disable-extensions` (wins over both) and `--extension-timeout SECONDS`.
-/// `env_jar` (WEBPROBE_EXT_JAR) counts as one more `--extension`.
-fn take_extension_args(args: &mut Vec<String>, env_jar: Option<String>) -> ExtensionArgs {
+/// `env` reads the environment: WEBPROBE_EXT_JAR counts as one more
+/// `--extension`, and WEBPROBE_NO_EXTENSIONS (the opt-out the desktop app
+/// honours) is the same as `--disable-extensions`.
+fn take_extension_args(
+    args: &mut Vec<String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> ExtensionArgs {
     let mut jars = Vec::new();
     while let Some(path) = take_opt(args, "--extension") {
         jars.push(path);
     }
-    jars.extend(env_jar.filter(|j| !j.trim().is_empty()));
+    jars.extend(env("WEBPROBE_EXT_JAR").filter(|j| !j.trim().is_empty()));
     let installed = take_flag(args, "--installed-extensions");
-    let disabled = take_flag(args, "--disable-extensions");
+    let disabled =
+        take_flag(args, "--disable-extensions") || env("WEBPROBE_NO_EXTENSIONS").is_some();
     let seconds = take_opt(args, "--extension-timeout").map_or(EXTENSION_TIMEOUT_DEFAULT, |v| {
         match v.parse::<u64>() {
             Ok(n) if (1..=3600).contains(&n) => n,
@@ -311,22 +317,34 @@ fn take_extension_args(args: &mut Vec<String>, env_jar: Option<String>) -> Exten
     }
 }
 
-/// Load the requested extensions before any traffic: print the egress note,
-/// wait, and exit 1 with every reason if one did not load. A run that asked
-/// for checks it did not get must not scan without them.
-fn load_extensions_or_exit(shared: &Arc<net::Shared>, ext: &ExtensionArgs) {
+/// Load the requested extensions before any traffic: restore the opened
+/// project's saved extension data first, print the egress note, wait, and exit
+/// 1 with every reason if one did not load. A run that asked for checks it did
+/// not get must not scan without them. Call this after the run's settings
+/// (scope, upstream, certificates) are in place, so an extension's own
+/// start-up requests see them.
+fn load_extensions_or_exit(
+    shared: &Arc<net::Shared>,
+    ext: &ExtensionArgs,
+    project: Option<&project::ProjectData>,
+) {
     use webprobe_core::ext_store;
     if !ext.request.is_requested() {
         return;
     }
-    if let Some(note) = ext.request.egress_note(if ext.request.installed {
-        ext_store::load()
-    } else {
-        Vec::new()
-    }) {
+    // The installed list is read once: the note and the load name the same
+    // extensions, and one that cannot be read stops the run.
+    let plan = ext.request.prepare().unwrap_or_else(|e| {
+        eprintln!("webprobe-headless: cannot read the installed extensions: {e}");
+        std::process::exit(1)
+    });
+    if let Some(data) = project {
+        webprobe_core::ext_host::with_host(shared, |h| h.restore_data(data.extension_data.clone()));
+    }
+    if let Some(note) = ext_store::egress_note(&plan) {
         eprint!("{note}");
     }
-    match ext_store::load_headless(shared, &ext.request, ext.timeout) {
+    match ext_store::load_headless(shared, &plan, ext.timeout) {
         Ok(names) => eprintln!("extensions loaded: {}", names.join(", ")),
         Err(failures) => {
             for failure in failures {
@@ -711,14 +729,13 @@ fn proxy(mut args: Vec<String>) {
     let scan_concurrency = take_scan_concurrency(&mut args);
     let static_js = take_static_js(&mut args);
     let client_certs = take_client_certs(&mut args);
-    let extensions = take_extension_args(&mut args, std::env::var("WEBPROBE_EXT_JAR").ok());
+    let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let opened = open_project(&shared, project_file.as_deref());
-    load_extensions_or_exit(&shared, &extensions);
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
@@ -756,6 +773,9 @@ fn proxy(mut args: Vec<String>) {
         }
     }
     *webprobe_core::burp_config::api_state(&shared).config.lock() = api;
+    // The run's settings, scope and certificates are all in place: extensions
+    // start now, so their own start-up requests see them.
+    load_extensions_or_exit(&shared, &extensions, opened.as_ref());
     shared.listen.proxy_port.store(port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
     let started = Instant::now();
@@ -1017,7 +1037,7 @@ fn scan_urls(mut args: Vec<String>) {
     }
     let request_https = take_flag(&mut args, "--https");
     let client_certs = take_client_certs(&mut args);
-    let extensions = take_extension_args(&mut args, std::env::var("WEBPROBE_EXT_JAR").ok());
+    let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
     if let Some(problem) = leftover_problem(&args, request_files.is_empty()) {
         usage_because(&problem);
     }
@@ -1033,7 +1053,6 @@ fn scan_urls(mut args: Vec<String>) {
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let opened = open_project(&shared, project_file.as_deref());
-    load_extensions_or_exit(&shared, &extensions);
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
@@ -1054,6 +1073,9 @@ fn scan_urls(mut args: Vec<String>) {
     }
     apply_scan_configs(&shared, &scan_configs);
     static_js.apply(&shared);
+    // The run's settings, scope and certificates are all in place: extensions
+    // start now, so their own start-up requests see them.
+    load_extensions_or_exit(&shared, &extensions, opened.as_ref());
     // S-03: enabled active Bambda checks take part in this scan, so they
     // are loaded before it starts.
     let active_checks = webprobe_core::bambda_active::load_enabled(&shared);
@@ -1696,7 +1718,7 @@ mod tests {
     #[test]
     fn extension_flags_default_to_none() {
         let mut args = strings(&["--port", "8080"]);
-        let ext = take_extension_args(&mut args, None);
+        let ext = take_extension_args(&mut args, |_| None);
         assert!(!ext.request.is_requested());
         assert_eq!(ext.timeout, Duration::from_secs(60));
         assert_eq!(args, ["--port", "8080"], "other options are left alone");
@@ -1715,16 +1737,28 @@ mod tests {
             "--extension-timeout",
             "5",
         ]);
-        let ext = take_extension_args(&mut args, Some("env.jar".into()));
+        let ext = take_extension_args(&mut args, |k| {
+            (k == "WEBPROBE_EXT_JAR").then(|| "env.jar".into())
+        });
         assert_eq!(ext.request.jars, ["a.jar", "b.jar", "env.jar"]);
         assert!(ext.request.installed && ext.request.is_requested());
         assert_eq!(ext.timeout, Duration::from_secs(5));
         assert!(args.is_empty(), "{args:?}");
         let mut args = strings(&["--disable-extensions", "--extension", "a.jar"]);
-        let ext = take_extension_args(&mut args, Some("env.jar".into()));
+        let ext = take_extension_args(&mut args, |k| {
+            (k == "WEBPROBE_EXT_JAR").then(|| "env.jar".into())
+        });
         assert!(!ext.request.is_requested(), "disable beats every source");
+        // WEBPROBE_NO_EXTENSIONS is the same opt-out as the flag.
+        let mut args = strings(&["--extension", "a.jar", "--installed-extensions"]);
+        let ext = take_extension_args(&mut args, |k| {
+            (k == "WEBPROBE_NO_EXTENSIONS").then(|| "1".into())
+        });
+        assert!(!ext.request.is_requested(), "the environment opt-out wins");
         // An empty environment value is not an extension.
-        let ext = take_extension_args(&mut Vec::new(), Some("  ".into()));
+        let ext = take_extension_args(&mut Vec::new(), |k| {
+            (k == "WEBPROBE_EXT_JAR").then(|| "  ".into())
+        });
         assert!(ext.request.jars.is_empty());
     }
 

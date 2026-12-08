@@ -36,8 +36,9 @@ first.
      sidecar.
 3. **Egress note.** When any extension is requested, print to stderr before the
    run starts: each extension path, that extension code can send requests of its
-   own, and that those requests go through the same scope and upstream rules
-   as the run. No note and no JVM when nothing is requested.
+   own and open its own connections, and that WebProbe's scope and upstream
+   proxy rules do not restrict what it sends (they are code in a JVM or a
+   process, not calls into WebProbe's HTTP stack alone). No note and no JVM when nothing is requested.
 4. **One loader for both front ends.** Move the body of `load_startup_extensions`
    into `webprobe_core::ext_store` (a `StartupExtensions` options struct: jar
    paths, installed on/off, disabled) and have `main.rs` and

@@ -58,9 +58,32 @@ fn a_bad_timeout_is_a_usage_error() {
 #[test]
 fn a_default_run_prints_no_extension_note() {
     let dir = scratch("default");
-    // No URL: the run ends at the usage check, before it could start a JVM.
-    let out = headless(&["scan"], &dir);
+    // A valid scan of a closed port runs the whole start-up path and ends:
+    // no extension was asked for, so no note is printed and nothing is loaded.
+    let out = headless(&["scan", "http://127.0.0.1:9/"], &dir);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("Loading extensions"), "{err}");
+    assert!(!err.contains("extension failed to load"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_environment_opt_out_beats_a_requested_extension() {
+    let dir = scratch("optout");
+    let out = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
+        .args([
+            "scan",
+            "--extension",
+            "/no/such/ext.jar",
+            "http://127.0.0.1:9/",
+        ])
+        .env("WEBPROBE_DATA_DIR", &dir)
+        .env("WEBPROBE_NO_EXTENSIONS", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run webprobe-headless");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("Loading extensions"), "{err}");
+    assert!(!err.contains("extension failed to load"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
