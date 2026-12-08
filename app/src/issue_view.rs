@@ -388,7 +388,13 @@ pub fn advisory_text(html: &str) -> String {
 /// inline markup (`<b>q</b> parameter`); details without closing tags are
 /// already plain and are shown as they are.
 pub fn detail_text(detail: &str) -> String {
-    if detail.contains("</") || detail.contains("<br") {
+    // "&lt;" and "&gt;" are what sanitize_issue_html leaves of a tag it
+    // refused (#980): decode them instead of showing the entity spelling.
+    if detail.contains("</")
+        || detail.contains("<br")
+        || detail.contains("&lt;")
+        || detail.contains("&gt;")
+    {
         advisory_text(detail)
     } else {
         detail.to_string()
@@ -736,5 +742,11 @@ mod tests {
         assert!(text.contains("user-controllable"), "{text}");
         assert!(text.contains("First") && text.contains("Second"), "{text}");
         assert!(!text.contains("<p>") && !text.contains("<li>"), "{text}");
+    }
+
+    #[test]
+    fn detail_text_decodes_the_tags_the_sanitizer_encoded() {
+        let text = detail_text("a &lt;script&gt;x()&lt;/script&gt; b");
+        assert_eq!(text, "a <script>x()</script> b");
     }
 }
