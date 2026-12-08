@@ -12,10 +12,11 @@ pub struct HistView {
     /// frame is a full scan of every entry, so it is keyed on the inputs.
     pub cache: Arc<Vec<net::HistEntry>>,
     pub cache_len: usize,
-    /// The highest row id in `cache`: rows are numbered in capture order, so a
-    /// row newer than the cache has a higher id, and the dedup of new rows
-    /// against the cache needs only this number (#1063).
-    pub cache_max_id: u64,
+    /// The ids of the rows in `cache`, kept across updates so the dedup of new
+    /// rows against the cache costs the size of the new rows (#1063). Not a
+    /// "highest id" mark: a row is numbered when its exchange starts but
+    /// appended when it ends, so a lower id can arrive after a higher one.
+    pub cache_ids: std::collections::HashSet<u64>,
     pub cache_key: String,
     pub cache_truncated: bool,
     pub window_open: bool,
@@ -38,7 +39,7 @@ impl Default for HistView {
             filter: history_filter::HistoryFilter::default(),
             cache: Arc::new(Vec::new()),
             cache_len: 0,
-            cache_max_id: 0,
+            cache_ids: std::collections::HashSet::new(),
             cache_key: String::new(),
             cache_truncated: false,
             window_open: false,

@@ -79,6 +79,25 @@ impl Default for HistoryFilter {
 use webprobe_core::mime::burp_mime;
 
 /// Appended to the filter summary when the scope admits nothing.
+/// The filter strip's text: the summary, with the empty-scope note when the
+/// scope itself admits nothing.
+fn strip_text(mut summary: String, empty_scope: bool) -> String {
+    if empty_scope {
+        summary.push_str(NOTHING_IN_SCOPE_NOTE);
+    }
+    summary
+}
+
+/// The filter strip's hover text.
+fn strip_hover(shown: usize, total: usize, empty_scope: bool) -> String {
+    let why = if empty_scope {
+        NOTHING_IN_SCOPE_WHY
+    } else {
+        ""
+    };
+    format!("{shown} of {total} items shown.{why} Click to change the filter.")
+}
+
 const NOTHING_IN_SCOPE_NOTE: &str = ", nothing in scope (no include rule can match)";
 /// The hover text for the same case: the scope may have no enabled include,
 /// or only includes that cannot match (the never-matching marker an import
@@ -390,11 +409,10 @@ impl HistoryFilter {
             // The caller decided this from the same snapshot the rows were
             // filtered with (#916).
             let empty_scope = empty_scope && shown == 0 && total > 0;
-            let mut summary = self.summary();
-            if empty_scope {
-                summary.push_str(NOTHING_IN_SCOPE_NOTE);
-            }
-            let label = format!("\u{25BD}  Filter settings: {}", summary);
+            let label = format!(
+                "\u{25BD}  Filter settings: {}",
+                strip_text(self.summary(), empty_scope)
+            );
             ui.painter().with_clip_rect(rect.shrink(2.0)).text(
                 egui::pos2(rect.left() + 8.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
@@ -402,14 +420,7 @@ impl HistoryFilter {
                 egui::FontId::proportional(12.5),
                 theme::ink_dim(),
             );
-            let why = if empty_scope {
-                NOTHING_IN_SCOPE_WHY
-            } else {
-                ""
-            };
-            let resp = resp.on_hover_text(format!(
-                "{shown} of {total} items shown.{why} Click to change the filter."
-            ));
+            let resp = resp.on_hover_text(strip_hover(shown, total, empty_scope));
             if resp.clicked() {
                 self.open = !self.open;
             }
@@ -892,6 +903,20 @@ mod tests {
         // marker (or an invalid expression) is one (#1064).
         assert!(!NOTHING_IN_SCOPE_NOTE.contains("no enabled include rule"));
         assert!(NOTHING_IN_SCOPE_WHY.contains("never-matching marker"));
+        // What the strip renders: the note and the reason when the scope is
+        // empty, and neither otherwise.
+        assert_eq!(
+            strip_text("In scope".into(), true),
+            format!("In scope{NOTHING_IN_SCOPE_NOTE}")
+        );
+        assert_eq!(strip_text("In scope".into(), false), "In scope");
+        let hover = strip_hover(0, 5, true);
+        assert!(hover.starts_with("0 of 5 items shown."), "{hover}");
+        assert!(hover.contains("never-matching marker"), "{hover}");
+        assert_eq!(
+            strip_hover(3, 5, false),
+            "3 of 5 items shown. Click to change the filter."
+        );
         // Rows on screen, or no capture at all: no reason needed.
         assert!(!f.explains_empty(Some(&marker), 3, 5));
         assert!(!f.explains_empty(Some(&marker), 0, 0));

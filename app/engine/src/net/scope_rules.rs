@@ -300,8 +300,10 @@ impl FieldMatcher {
 /// An enabled advanced include that no URL can match: an Unknown protocol, or
 /// a field that is the never-matching marker or an invalid regular expression
 /// (which, in an include, matches nothing).
-fn advanced_include_matches_nothing(rule: &AdvancedScopeRule) -> bool {
-    let compiled = CompiledAdvancedRule::new(rule);
+fn advanced_include_matches_nothing(
+    rule: &AdvancedScopeRule,
+    compiled: &CompiledAdvancedRule,
+) -> bool {
     rule.protocol == ScopeProtocol::Unknown
         || [
             (&rule.host, &compiled.host),
@@ -314,12 +316,13 @@ fn advanced_include_matches_nothing(rule: &AdvancedScopeRule) -> bool {
         })
 }
 
-/// An enabled simple include that no URL can match: a blank pattern (it is
-/// never compiled), the marker, or an invalid regular expression.
-fn simple_include_matches_nothing(rule: &ScopeRule) -> bool {
-    rule.pattern.trim().is_empty()
-        || (rule.is_regex
-            && (rule.pattern == NEVER_MATCHING || regex::Regex::new(&rule.pattern).is_err()))
+/// An enabled, non-blank simple include that no URL can match: the marker or
+/// an invalid regular expression (compiled to [`PatternMatcher::Never`]). A
+/// blank pattern is not this: it is never compiled, so it neither admits nor
+/// excludes anything.
+fn simple_include_matches_nothing(rule: &ScopeRule, compiled: &CompiledScopeRule) -> bool {
+    matches!(compiled.matcher, PatternMatcher::Never)
+        || (rule.is_regex && rule.pattern == NEVER_MATCHING)
 }
 
 #[derive(Clone)]
@@ -566,23 +569,32 @@ impl ScopeRules {
     /// Nothing can be in scope: advanced mode with no enabled include, or a
     /// scope whose enabled includes all match nothing (#751 J2, #1064): the
     /// [`NEVER_MATCHING`] marker in any field, an invalid regular expression
-    /// (an include with one matches nothing), an Unknown protocol, or, in the
-    /// simple list, a blank pattern. A simple scope with no include at all is
-    /// not this: it admits everything. The in-scope history uses this to
+    /// (an include with one matches nothing), or an Unknown protocol. A simple
+    /// scope with no include at all is not this: it admits everything, and so
+    /// does one whose only includes are blank (a blank pattern is never
+    /// compiled, as in [`ScopeRules::in_scope`]). The in-scope history uses this to
     /// explain an empty table (#915).
     pub fn admits_nothing(&self) -> bool {
+        // Read from the matchers compiled when the list was edited, so a
+        // frame that asks does not compile anything: `compiled` and
+        // `advanced_compiled` hold one entry per enabled (non-blank) rule,
+        // in list order.
         if self.advanced_mode {
             !self
                 .advanced
                 .iter()
-                .any(|r| r.enabled && r.include && !advanced_include_matches_nothing(r))
+                .filter(|r| r.enabled)
+                .zip(&self.advanced_compiled)
+                .any(|(r, c)| r.include && !advanced_include_matches_nothing(r, c))
         } else {
             let mut includes = self
                 .rules
                 .iter()
-                .filter(|r| r.enabled && r.include)
+                .filter(|r| r.enabled && !r.pattern.trim().is_empty())
+                .zip(&self.compiled)
+                .filter(|(_, c)| c.include)
                 .peekable();
-            includes.peek().is_some() && includes.all(simple_include_matches_nothing)
+            includes.peek().is_some() && includes.all(|(r, c)| simple_include_matches_nothing(r, c))
         }
     }
 
@@ -1254,7 +1266,16 @@ mod tests {
         let simple =
             |pattern: &str, is_regex| ScopeRules::new(vec![ScopeRule::include(pattern, is_regex)]);
         assert!(simple("(unclosed", true).admits_nothing());
-        assert!(simple("  ", false).admits_nothing());
+        // A blank include is never compiled: it admits everything, as in_scope
+        // does, so the history must not blame the scope for an empty view.
+        assert!(!simple("  ", false).admits_nothing());
+        assert!(simple("  ", false).in_scope("https://example/x"));
+        // ...and beside an include that cannot match it changes nothing.
+        let blank_and_bad = ScopeRules::new(vec![
+            ScopeRule::include("  ", false),
+            ScopeRule::include("(unclosed", true),
+        ]);
+        assert!(blank_and_bad.admits_nothing());
         assert!(
             !simple("(unclosed", false).admits_nothing(),
             "a literal text can match"

@@ -32,18 +32,21 @@ pub(crate) fn history_cache_key(
 /// Drop rows the cached view already holds, so a row that arrived while a
 /// rebuild was scanning the history is not listed twice (#913).
 ///
-/// Rows are numbered in capture order and `fresh` comes from after the
-/// cached prefix, so a row the cache holds has an id at or below the cache's
-/// highest (`cached_max_id`) and a new one has a higher id. The test costs the
-/// size of `fresh`, not of the history (#1063).
+/// `cached_ids` holds the ids of the cached rows, so the test costs the size
+/// of `fresh`, not of the history (#1063). Ids are not a watermark: a row is
+/// numbered when its exchange starts and appended when it ends, so a row with
+/// a lower id can be appended after a higher one and must still be kept.
 pub(crate) fn history_drop_cached(
-    cached_max_id: u64,
+    cached_ids: &std::collections::HashSet<u64>,
     fresh: Vec<net::HistEntry>,
 ) -> Vec<net::HistEntry> {
-    if cached_max_id == 0 {
+    if cached_ids.is_empty() {
         return fresh;
     }
-    fresh.into_iter().filter(|e| e.id > cached_max_id).collect()
+    fresh
+        .into_iter()
+        .filter(|e| !cached_ids.contains(&e.id))
+        .collect()
 }
 
 /// Rows appended to the history since the cached view was built, filtered and
@@ -530,7 +533,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 (rows, truncated, scanned)
             })
         };
-        app.hist.cache_max_id = rows.iter().map(|e| e.id).max().unwrap_or(0);
+        app.hist.cache_ids = rows.iter().map(|e| e.id).collect();
         app.hist.cache = std::sync::Arc::new(rows);
         app.hist.cache_truncated = truncated;
         app.hist.cache_key = key;
@@ -549,12 +552,8 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         let old = std::mem::take(std::sync::Arc::make_mut(&mut app.hist.cache));
         // A row the cached view already holds is never added again, whatever
         // the two lengths say (#913).
-        let fresh = history_drop_cached(app.hist.cache_max_id, fresh);
-        app.hist.cache_max_id = fresh
-            .iter()
-            .map(|e| e.id)
-            .max()
-            .map_or(app.hist.cache_max_id, |m| m.max(app.hist.cache_max_id));
+        let fresh = history_drop_cached(&app.hist.cache_ids, fresh);
+        app.hist.cache_ids.extend(fresh.iter().map(|e| e.id));
         // Newest first: on top. A sorted table takes each new row at its
         // place instead of being rebuilt for it (AR-07).
         let bambda_column = app.bambdas.tables.history.column_run();
