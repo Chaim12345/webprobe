@@ -11,6 +11,7 @@
 //! support are ignored on import with a note, the same way Burp ignores
 //! keys it does not know.
 
+use crate::net::NEVER_MATCHING;
 use crate::net::Shared;
 use serde_json::{Map, Value, json};
 use std::sync::atomic::AtomicBool;
@@ -478,20 +479,13 @@ pub fn apply_repeater_options(
     true
 }
 
-/// The include that matches nothing, added to a scope read from a
-/// `target.scope` with no enabled include rule (#751 J2). It is an
-/// internal marker, not a rule the operator wrote, so the export does not
-/// treat it as unexportable: the empty include list is written, and a
-/// re-importing Burp clears its scope, as on a fresh export.
-const NOTHING: &str = "[^\\s\\S]";
-
 /// Enabled simple rules that have no form in Burp's simple list: a literal
 /// that is not a URL start, or a hand-written regex. When there is one,
 /// [`add_scope_options`] leaves the whole `target.scope` section out (fail
 /// closed: an importing Burp keeps its own scope rather than taking one
 /// that is missing a rule - a missing exclude widens it, and a missing
 /// include narrows it, since Burp reads "no includes" as nothing in scope)
-/// and [`scope_export_notes`] names each. The internal [`NOTHING`] include
+/// and [`scope_export_notes`] names each. The internal [`NEVER_MATCHING`] include
 /// is skipped: it is not a rule the operator wrote.
 fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool)> {
     if scope.advanced_mode() {
@@ -502,7 +496,7 @@ fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool)> {
         .iter()
         .filter(|r| {
             r.enabled
-                && !(r.include && r.is_regex && r.pattern == NOTHING)
+                && !(r.include && r.is_regex && r.pattern == NEVER_MATCHING)
                 && burp_prefix_of(r).is_none()
         })
         .map(|r| (r.pattern.clone(), r.include))
@@ -729,7 +723,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
                 enabled: true,
                 include: true,
                 protocol: ScopeProtocol::Any,
-                host: NOTHING.to_string(),
+                host: NEVER_MATCHING.to_string(),
                 port: String::new(),
                 file: String::new(),
             });
@@ -737,7 +731,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
             simple.push(ScopeRule {
                 enabled: true,
                 include: true,
-                pattern: NOTHING.to_string(),
+                pattern: NEVER_MATCHING.to_string(),
                 is_regex: true,
             });
         }

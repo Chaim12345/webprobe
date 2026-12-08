@@ -3,6 +3,48 @@
 
 use super::*;
 
+/// The history view cache key: the filter, sort and Bambda versions, plus the
+/// scope only while "in scope only" is on (#914). The scope snapshot is the
+/// same one the rows are filtered with, so a key cannot pair with rows from a
+/// different scope (#912).
+pub(crate) fn history_cache_key(
+    filter: &crate::history_filter::HistoryFilter,
+    sort_col: usize,
+    sort_asc: bool,
+    filter_version: u64,
+    column_version: u64,
+    scope: Option<&net::ScopeRules>,
+) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        filter.key(),
+        sort_col,
+        sort_asc,
+        filter_version,
+        column_version,
+        scope
+            .filter(|_| filter.in_scope_only)
+            .map(net::ScopeRules::cache_key)
+            .unwrap_or_default()
+    )
+}
+
+/// Drop rows the cached view already holds, so a row that arrived while a
+/// rebuild was scanning the history is not listed twice (#913).
+pub(crate) fn history_drop_cached(
+    old: &[net::HistEntry],
+    fresh: Vec<net::HistEntry>,
+) -> Vec<net::HistEntry> {
+    if old.is_empty() || fresh.is_empty() {
+        return fresh;
+    }
+    let cached: std::collections::HashSet<u64> = old.iter().map(|e| e.id).collect();
+    fresh
+        .into_iter()
+        .filter(|e| !cached.contains(&e.id))
+        .collect()
+}
+
 /// Rows appended to the history since the cached view was built, filtered and
 /// newest first: what goes on top of the view while the default newest-first
 /// order is in force, so streaming traffic never rebuilds the whole view.
@@ -445,47 +487,67 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     // a scope change left already-cached rows standing under the filter
     // (scope-control evidence, qa/scope-control-evidence-r1). The site
     // map's cache key already includes it the same way.
-    let key = format!(
-        "{}|{}|{}|{}|{}|{}",
-        app.hist.filter.key(),
+    // The scope is read once per frame (only when the filter uses it) and the
+    // same snapshot is used for the key and the rows, so the two cannot
+    // disagree if an extension changes the scope between them (#912). With
+    // "in scope only" off the scope is not an input at all: editing it must
+    // not rebuild the view (#914).
+    let scope = app
+        .hist
+        .filter
+        .in_scope_only
+        .then(|| app.shared.scope.lock().clone());
+    let key = history_cache_key(
+        &app.hist.filter,
         app.hist.table.sort_col,
         app.hist.table.sort_asc,
         app.bambdas.tables.history.filter_version(),
         // Sorting by the custom column depends on its values, so a new run of
         // it is a change too.
         app.bambdas.tables.history.column_version(),
-        app.shared.scope.lock().cache_key()
+        scope.as_ref(),
     );
     if key != app.hist.cache_key || total < app.hist.cache_len {
-        let filter = app.hist.filter.compile(&app.shared);
+        let filter = app.hist.filter.compile(scope.as_ref());
         let bambda_column = app.bambdas.tables.history.column_run();
         let custom_column = |e: &net::HistEntry| {
             crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(e.id)))
         };
-        let (rows, truncated) = {
+        // The row count is taken inside the same lock as the scan, so a row a
+        // proxy thread appends during the scan is in the cache and `cache_len`
+        // covers it; next frame's incremental pass starts after it instead of
+        // adding it a second time (#913).
+        let (rows, truncated, scanned) = {
             app.shared.history.with_rows(|history| {
-                history_view(
+                let scanned = history.len();
+                let (rows, truncated) = history_view(
                     history,
                     |e| filter.matches(e) && app.bambdas.tables.history.keeps(e.id),
                     &app.hist.table,
                     Some(&custom_column),
-                )
+                );
+                (rows, truncated, scanned)
             })
         };
         app.hist.cache = std::sync::Arc::new(rows);
         app.hist.cache_truncated = truncated;
         app.hist.cache_key = key;
-        app.hist.cache_len = total;
+        app.hist.cache_len = scanned;
     } else if total > app.hist.cache_len {
-        let filter = app.hist.filter.compile(&app.shared);
-        let fresh = {
+        let filter = app.hist.filter.compile(scope.as_ref());
+        let (fresh, scanned) = {
             app.shared.history.with_rows(|history| {
-                history_new_rows(history, app.hist.cache_len, |e| {
+                let scanned = history.len();
+                let fresh = history_new_rows(history, app.hist.cache_len, |e| {
                     filter.matches(e) && app.bambdas.tables.history.keeps(e.id)
-                })
+                });
+                (fresh, scanned)
             })
         };
         let old = std::mem::take(std::sync::Arc::make_mut(&mut app.hist.cache));
+        // A row the cached view already holds is never added again, whatever
+        // the two lengths say (#913).
+        let fresh = history_drop_cached(&old, fresh);
         // Newest first: on top. A sorted table takes each new row at its
         // place instead of being rebuilt for it (AR-07).
         let bambda_column = app.bambdas.tables.history.column_run();
@@ -496,13 +558,21 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
             history_sort_key(e, col, Some(&custom_column))
         });
         app.hist.cache = std::sync::Arc::new(rows);
-        app.hist.cache_len = total;
+        app.hist.cache_len = scanned;
     }
     let (rows, truncated) = (app.hist.cache.clone(), app.hist.cache_truncated);
 
     // B-01 filter bar, between the sub-tabs and the table. An edit is picked up
-    // by the cache key on the next frame (the app repaints continuously).
-    let regex_broken = app.hist.filter.ui(ui, &app.shared, rows.len(), total);
+    // by the cache key on the next frame (the app repaints continuously). The
+    // empty-scope reason uses the same snapshot as the rows (#916).
+    let empty_scope = app
+        .hist
+        .filter
+        .explains_empty(scope.as_ref(), rows.len(), total);
+    let regex_broken = app
+        .hist
+        .filter
+        .ui(ui, &app.shared, rows.len(), total, empty_scope);
     if regex_broken {
         ui.label(
             RichText::new("That is not a valid regular expression.")
