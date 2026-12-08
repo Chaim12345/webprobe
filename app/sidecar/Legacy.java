@@ -205,8 +205,8 @@ final class Legacy {
          .on("removeProxyListener", a -> { synchronized (REGISTRATIONS) { PROXY_LISTENERS.remove(a[0]); dereg("proxy", a[0]); } return null; })
          .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
          .on("removeScannerCheck", a -> { synchronized (REGISTRATIONS) { SCANNER_CHECKS.remove(a[0]); dereg("scanner", a[0]); } return null; })
-         .on("addSuiteTab", a -> { synchronized (REGISTRATIONS) { registerSuiteTab(a[0]); } return null; })
-         .on("removeSuiteTab", a -> { synchronized (REGISTRATIONS) { dereg("tab", a[0]); } return null; })
+         .on("addSuiteTab", a -> { registerSuiteTab(a[0]); return null; })
+         .on("removeSuiteTab", a -> { dereg("tab", a[0]); return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
          .on("customizeUiComponent", a -> null)
          .on("getCommandLineArguments", a -> new String[0])
@@ -506,14 +506,34 @@ final class Legacy {
         } catch (NoSuchMethodException e) {
             throw new IllegalStateException(e);
         }
-        install("tab", tab, () -> {
+        // The registration lock is held only to claim the tab: the extension's
+        // getters and the wait for the EDT run outside it (an EDT callback may
+        // call removeSuiteTab, which needs the lock). A removal that arrives
+        // while the tab is being added is applied as soon as it is in place.
+        Object[] real = new Object[1];
+        boolean[] removed = { false };
+        Object pending = Api.registration(() -> {
+            synchronized (real) {
+                removed[0] = true;
+                if (real[0] != null) ((burp.api.montoya.core.Registration) real[0]).deregister();
+            }
+        });
+        if (!install("tab", tab, () -> pending)) return;
+        try {
             String title = String.valueOf(call(caption, tab));
             java.awt.Component c = (java.awt.Component) call(component, tab);
             Ui.addTab(title, c);
             if (!Ui.startup) Ui.show();
             Ui.pushState();
-            return Api.registration(() -> { Ui.TABS.remove(title); Ui.pushState(); });
-        });
+            Object done = Api.registration(() -> Ui.removeTab(title));
+            synchronized (real) {
+                real[0] = done;
+                if (removed[0]) ((burp.api.montoya.core.Registration) done).deregister();
+            }
+        } catch (RuntimeException | Error e) {
+            dereg("tab", tab);
+            throw e;
+        }
     }
 
     private static void dereg(String hook, Object legacy) {

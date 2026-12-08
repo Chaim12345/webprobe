@@ -63,7 +63,7 @@ final class Ui {
     static boolean startup;
 
     /** Suite tabs and editor tabs, by title, in registration order. */
-    static final Map<String, Component> TABS = new LinkedHashMap<>();
+    static final Map<String, Component> TABS = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
     static final List<ContextMenuItemsProvider> MENUS = new CopyOnWriteArrayList<>();
     static final List<HttpRequestEditorProvider> REQUEST_EDITORS = new CopyOnWriteArrayList<>();
     static final List<HttpResponseEditorProvider> RESPONSE_EDITORS = new CopyOnWriteArrayList<>();
@@ -84,7 +84,7 @@ final class Ui {
     static void pushState() {
         StringBuilder s = new StringBuilder("{\"type\":\"ui\",\"tabs\":[");
         int k = 0;
-        for (String t : TABS.keySet()) s.append(k++ > 0 ? "," : "").append(Wire.Json.esc(t));
+        for (String t : tabTitles()) s.append(k++ > 0 ? "," : "").append(Wire.Json.esc(t));
         s.append("],\"headless\":").append(HEADLESS)
          .append(",\"visible\":").append(frame != null && frame.isVisible())
          .append(",\"menus\":").append(MENUS.size())
@@ -127,20 +127,43 @@ final class Ui {
     static void addTab(String title, Component c) {
         TABS.put(title, c);
         if (!HEADLESS) {
-            onEdt(() -> {
-                ensureFrame();
-                rebuilding = true;
-                try {
-                    pane.removeAll();
-                    for (Map.Entry<String, Component> e : TABS.entrySet()) pane.addTab(e.getKey(), e.getValue());
-                    pane.setSelectedIndex(new ArrayList<>(TABS.keySet()).indexOf(title));
-                } finally {
-                    rebuilding = false;
-                }
-                frame.revalidate();
-                frame.repaint();
-            });
+            try {
+                onEdt(() -> rebuildPane(title));
+            } catch (RuntimeException | Error e) {
+                // A failed add must not leave a tab the extension cannot remove.
+                TABS.remove(title);
+                throw e;
+            }
         }
+    }
+
+    /** Take a tab out of the extension's window, also when it is already built. */
+    static void removeTab(String title) {
+        TABS.remove(title);
+        if (!HEADLESS && frame != null) onEdt(() -> rebuildPane(null));
+        pushState();
+    }
+
+    /** The tab titles now, in order (a copy: the map is changed from several threads). */
+    static List<String> tabTitles() {
+        synchronized (TABS) { return new ArrayList<>(TABS.keySet()); }
+    }
+
+    /** On the EDT: the pane shows the tabs now registered; `select` is selected. */
+    private static void rebuildPane(String select) {
+        ensureFrame();
+        List<Map.Entry<String, Component>> now;
+        synchronized (TABS) { now = new ArrayList<>(TABS.entrySet()); }
+        rebuilding = true;
+        try {
+            pane.removeAll();
+            for (Map.Entry<String, Component> e : now) pane.addTab(e.getKey(), e.getValue());
+            if (select != null) pane.setSelectedIndex(tabTitles().indexOf(select));
+        } finally {
+            rebuilding = false;
+        }
+        frame.revalidate();
+        frame.repaint();
     }
 
     /** The extension's window (Burp's suite frame), made on first use. */
@@ -187,7 +210,7 @@ final class Ui {
                     addTab(title, (Component) a[1]);
                     if (!startup) show();
                     pushState();
-                    return Api.registration(() -> { TABS.remove(title); pushState(); });
+                    return Api.registration(() -> removeTab(title));
                 })
                 .on("registerContextMenuItemsProvider", a -> {
                     MENUS.add((ContextMenuItemsProvider) a[0]);
@@ -246,7 +269,7 @@ final class Ui {
                     String title = "Settings";
                     addTab(title, ((burp.api.montoya.ui.settings.SettingsPanel) a[0]).uiComponent());
                     pushState();
-                    return Api.registration(() -> { TABS.remove(title); pushState(); });
+                    return Api.registration(() -> removeTab(title));
                 })
                 .on("openSettingsWindow", a -> { show(); return null; })
                 .as(UserInterface.class);

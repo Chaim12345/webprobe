@@ -2653,6 +2653,10 @@ mod tests {
             log.iter().any(|l| l == "[out] tabs added"),
             "registration did not return: {log:#?}"
         );
+        assert!(
+            log.iter().any(|l| l == "[out] keep caption calls 1"),
+            "the same tab added twice is one registration: {log:#?}"
+        );
     }
 
     #[test]

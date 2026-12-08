@@ -16,9 +16,10 @@ public class LegacySuiteTabExtension implements BurpExtension, IBurpExtender {
     @Override
     public void registerExtenderCallbacks(IBurpExtenderCallbacks cb) {
         cb.setExtensionName("Legacy suite tab");
+        final int[] captionCalls = { 0 };
         ITab keep = new ITab() {
             final JPanel panel = new JPanel();
-            public String getTabCaption() { return "Legacy keep"; }
+            public String getTabCaption() { captionCalls[0]++; return "Legacy keep"; }
             public Component getUiComponent() { return panel; }
         };
         ITab gone = new ITab() {
@@ -31,6 +32,8 @@ public class LegacySuiteTabExtension implements BurpExtension, IBurpExtender {
         cb.addSuiteTab(gone);
         cb.removeSuiteTab(gone);
         cb.printOutput("tabs added");
+        // The same ITab added twice is registered once (its caption is asked once).
+        cb.printOutput("keep caption calls " + captionCalls[0]);
     }
 
     @Override
