@@ -30,7 +30,7 @@ blacked out.
 | Adding the first include rule prompts “Proxy history logging — stop sending out-of-scope items to the history or other Burp tools?” with an “Always take the same action in future” checkbox | `shots/02` (dialog over the scope table; answered No for these drives) |
 | Rule matching is per-component: protocol AND host AND port AND file must all match | `mcp/burp-scope-check.txt`: in-scope/yes=true; out/no=false; https variant=false; port 18766=false; `/in-scoped`=false |
 | File matches path **including the query string** (file regex `yes\?z=1$` matches only with the query present) | `mcp/burp-empty-include-probes.txt` |
-| An enabled exclude rule wins over a matching include (exclude file `secret`) | `mcp/burp-empty-include-probes.txt` (probed live, rule restored after) |
+| An enabled exclude rule wins over a matching include (exclude file `secret`) | `mcp/burp-empty-include-probes.txt` (exclude probe appended there; probed live, rule restored after) |
 | Empty scope is nothing-in-scope in both modes: advanced on with `include=[]`, and simple mode with `include=[]`, both return false for every URL probed | `mcp/burp-empty-include-probes.txt` |
 | JSON shape (both directions): `target.scope = {advanced_mode, include[], exclude[]}`, rule keys `enabled, protocol ("http"), host (regex string), port ("18765" as string), file` | `mcp/burp-options-scope-and-listeners.json` |
 | Site-map contents list shows in- and out-of-scope rows identically at path granularity (no visual distinction in the contents table for these rows) | `shots/03` |

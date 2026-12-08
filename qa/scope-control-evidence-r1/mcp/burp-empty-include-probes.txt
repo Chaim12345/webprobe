@@ -3,3 +3,11 @@ advanced_mode=true, include=[] -> http://127.0.0.1:18765/in-scope/yes in_scope=f
 advanced_mode=false, include=[] -> http://127.0.0.1:18765/in-scope/yes in_scope=false
 file=yes\?z=1$ probe: with query in_scope=true, without in_scope=false (File matches path+query)
 rule restored after probes: in-scope/yes in_scope=true
+
+Exclude-over-include probe (MCP scope_check after project_options_set, live):
+scope set: advanced_mode=true, include=[{enabled:true, protocol:http, host:127\.0\.0\.1, port:"18765", file:/in-scope/.*}], exclude=[{enabled:true, protocol:http, host:127\.0\.0\.1, port:"18765", file:secret}]
+http://127.0.0.1:18765/in-scope/yes -> in_scope=true (include only)
+http://127.0.0.1:18765/in-scope/secret -> in_scope=false (include and exclude both match: exclude wins)
+http://127.0.0.1:18765/in-scope/secret?x=1 -> in_scope=false
+http://127.0.0.1:18765/out/no -> in_scope=false
+rule restored after probe: exclude=[], in-scope/yes in_scope=true
