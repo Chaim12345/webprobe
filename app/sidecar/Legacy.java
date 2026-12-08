@@ -358,11 +358,21 @@ final class Legacy {
                             burp.api.montoya.intruder.PayloadProcessingAction.USE_PAYLOAD);
                 })
                 .as(burp.api.montoya.intruder.PayloadProcessor.class);
-        REGISTRATIONS.put(processor, Engine.intruder().registerPayloadProcessor(p));
+        // One registration per processor object, and registration and removal
+        // are atomic with each other: registering the same object again is a
+        // no-op, and a removal cannot slip in between the engine registration
+        // and the handle being stored.
+        synchronized (REGISTRATIONS) {
+            if (REGISTRATIONS.containsKey(processor)) return;
+            REGISTRATIONS.put(processor, Engine.intruder().registerPayloadProcessor(p));
+        }
     }
 
     private static void dereg(Object legacy) {
-        Object reg = REGISTRATIONS.remove(legacy);
+        Object reg;
+        synchronized (REGISTRATIONS) {
+            reg = REGISTRATIONS.remove(legacy);
+        }
         if (reg instanceof burp.api.montoya.core.Registration r) r.deregister();
     }
 
