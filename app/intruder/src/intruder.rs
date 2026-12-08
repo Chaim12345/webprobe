@@ -2478,11 +2478,12 @@ pub fn process_set(set: &[String], rules: &[Processor]) -> Vec<String> {
     out
 }
 
-/// Burp's Hash rule hashes one byte per character, the character's low
-/// byte, not its UTF-8 (qa/intruder-hash-r1: `é` hashes as E9, `日本` as
-/// E5 2C) (#907).
+/// Burp's Hash rule hashes one byte per Java `char`, the low byte of each
+/// UTF-16 code unit, not the UTF-8 (qa/intruder-hash-r1: `é` hashes as E9,
+/// `日本` as E5 2C) (#907). A character outside the BMP is two code units
+/// in Java, so it gives two bytes.
 fn digest(op: Op, input: &str) -> String {
-    let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
+    let bytes: Vec<u8> = input.encode_utf16().map(|u| u as u8).collect();
     decoder_ops::hash_bytes_hex(op, &bytes).unwrap_or_else(|| input.to_string())
 }
 
@@ -2688,6 +2689,9 @@ mod tests {
         );
         // ASCII is unchanged by the byte mapping.
         assert_eq!(sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        // Outside the BMP: U+1F600 is the Java chars D83D DE00, so the
+        // bytes 3D 00.
+        assert_eq!(sha1("\u{1F600}"), "1fa13ca565dc9b5105d70a528d26a6fc7a57049e");
     }
 
     #[test]
