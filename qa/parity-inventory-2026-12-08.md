@@ -52,6 +52,14 @@ came out of it. The numbered rows above are not rewritten: where a row says
 | Extensions (row 11) | #1017 custom-checks tab, loading frame, selected output | `qa/extensions-r1` | #1002 to #1009 (Add dialog, Installed columns, Details schema, BApp Store, APIs tab, custom checks, Bambda library, settings surface) |
 | Discover (row 12) | #1041 hero, setup checklist and CA actions | `qa/discover-r1` | #1036 (hero), #1037 (setup checklist), #1038 (CA actions), #1039 (send sample traffic) |
 
+Intended-difference rows (owner decision pending; WebProbe is kept as it is until
+the owner decides):
+
+| Tab | Issue | What differs | Evidence |
+|---|---|---|---|
+| Decoder | #925 | Smart decode on ambiguous strings: `68656c6c6f` is read as Base64 by Burp and as hex (`hello`) by WebProbe; `deadbeef` is read as a hex integer (`3735928559`) by Burp and rejected by WebProbe (`no decoder layer recognised`). WebProbe keeps its printable-result layer detection | `qa/decoder-r1` (#924) |
+| Decoder | #928 | Invalid Smart decode input: Burp gives empty output (`!!!not-base64!!!`) or a transformed string with no error (`%%%invalid%%%`); WebProbe shows the inline error `no decoder layer recognised` | `qa/decoder-r1` (#924) |
+
 Rows still without a slice: Intruder, Collaborator, Sequencer, and Proxy
 outside match-and-replace (row 3 keeps its own evidence above). Dashboard,
 Extensions and Discover are now driven against Burp, so "docs only" in their
