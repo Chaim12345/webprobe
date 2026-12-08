@@ -1114,7 +1114,7 @@ pub fn dispatch(
             let chosen = crate::burp_config::select_paths(&all, &paths);
             // The notes describe target.scope; log them only when the
             // caller's paths keep that section in the export.
-            if crate::burp_config::paths_select_scope(&paths) {
+            if crate::burp_config::scope_notes_apply(&all, &chosen, &paths) {
                 for note in scope_notes {
                     shared.log(&note);
                 }
