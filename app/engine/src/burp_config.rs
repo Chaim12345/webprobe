@@ -189,6 +189,71 @@ impl Default for HttpOptions {
     }
 }
 
+/// Burp's `repeater.follow_redirections` values. Only `"never"` is
+/// confirmed from a live export (qa/burp-comparison-2026-12-07); the
+/// others are exported in snake_case and imported under the common
+/// spellings, since which strings Burp reads back is unconfirmed (#805).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepeaterFollow {
+    #[default]
+    Never,
+    OnSite,
+    InScope,
+    Always,
+}
+
+impl RepeaterFollow {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::OnSite => "on_site",
+            Self::InScope => "in_scope",
+            Self::Always => "always",
+        }
+    }
+
+    pub fn from_burp_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "never" => Some(Self::Never),
+            "on_site" | "onsite" | "on-site" => Some(Self::OnSite),
+            "in_scope" | "inscope" | "in-scope" => Some(Self::InScope),
+            "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+}
+
+/// Burp's project options `repeater` section, modelled as a snapshot the
+/// desktop UI fills from its Repeater state (the state itself lives in the
+/// app crate, which this crate cannot reach; #805). Only the keys WebProbe
+/// acts on are modelled — Burp's `enable_http1_keep_alive`,
+/// `enable_http2_connection_reuse`, `streaming_response_timeout_millis`,
+/// `unpack_gzip_deflate` and `update_content_length` have no counterpart
+/// here and are noted as unsupported on import. Defaults match a live
+/// Burp export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepeaterOptions {
+    pub allow_http2_alpn_override: bool,
+    pub enforce_protocol_in_redirections: bool,
+    pub follow_redirections: RepeaterFollow,
+    pub normalize_line_endings: bool,
+    pub process_cookies_in_redirections: bool,
+    pub strip_connection_header_over_http2: bool,
+}
+
+impl Default for RepeaterOptions {
+    fn default() -> Self {
+        Self {
+            allow_http2_alpn_override: false,
+            enforce_protocol_in_redirections: false,
+            follow_redirections: RepeaterFollow::Never,
+            normalize_line_endings: true,
+            process_cookies_in_redirections: false,
+            strip_connection_header_over_http2: true,
+        }
+    }
+}
+
 /// Project options JSON, Burp's `proxy.request_listeners` and
 /// `http.http2.enable_http2` shapes. WebProbe has one listener, so it is
 /// the single array entry.
@@ -302,6 +367,189 @@ pub fn apply_streaming_options(
     true
 }
 
+/// The top-level `repeater` section of an exported options tree, in the
+/// key names and shapes of a live Burp export (#805).
+pub fn add_repeater_options(options: &mut Value, repeater: &RepeaterOptions) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    root.insert(
+        "repeater".to_string(),
+        obj(vec![
+            (
+                "allow_http2_alpn_override",
+                Value::Bool(repeater.allow_http2_alpn_override),
+            ),
+            (
+                "enforce_protocol_in_redirections",
+                Value::Bool(repeater.enforce_protocol_in_redirections),
+            ),
+            (
+                "follow_redirections",
+                Value::String(repeater.follow_redirections.as_str().to_string()),
+            ),
+            (
+                "normalize_line_endings",
+                Value::Bool(repeater.normalize_line_endings),
+            ),
+            (
+                "process_cookies_in_redirections",
+                Value::Bool(repeater.process_cookies_in_redirections),
+            ),
+            (
+                "strip_connection_header_over_http2",
+                Value::Bool(repeater.strip_connection_header_over_http2),
+            ),
+        ]),
+    );
+}
+
+/// Apply the `repeater` section (top level, as Burp exports it, or under
+/// `project_options`). Only the keys present change; a key of the wrong
+/// type, an unrecognised follow value, a key WebProbe does not model and
+/// a section that is not an object are reported in `notes` and left
+/// alone. True when the tree carries the section as an object.
+pub fn apply_repeater_options(
+    json: &Value,
+    repeater: &mut RepeaterOptions,
+    notes: &mut Vec<String>,
+) -> bool {
+    let Some(value) = json
+        .get("repeater")
+        .or_else(|| json.get("project_options").and_then(|p| p.get("repeater")))
+    else {
+        return false;
+    };
+    let Some(section) = value.as_object() else {
+        notes.push("repeater is not an object; ignored".to_string());
+        return false;
+    };
+    for key in section.keys() {
+        if !matches!(
+            key.as_str(),
+            "allow_http2_alpn_override"
+                | "enforce_protocol_in_redirections"
+                | "follow_redirections"
+                | "normalize_line_endings"
+                | "process_cookies_in_redirections"
+                | "strip_connection_header_over_http2"
+        ) {
+            notes.push(format!("unsupported setting `repeater.{key}` ignored"));
+        }
+    }
+    match section.get("follow_redirections") {
+        None => {}
+        Some(Value::String(s)) => match RepeaterFollow::from_burp_str(s) {
+            Some(follow) => repeater.follow_redirections = follow,
+            None => notes.push(format!(
+                "repeater.follow_redirections value \"{s}\" not understood; ignored"
+            )),
+        },
+        Some(_) => notes.push("repeater.follow_redirections is not a string; ignored".to_string()),
+    }
+    for (key, slot) in [
+        (
+            "allow_http2_alpn_override",
+            &mut repeater.allow_http2_alpn_override,
+        ),
+        (
+            "enforce_protocol_in_redirections",
+            &mut repeater.enforce_protocol_in_redirections,
+        ),
+        (
+            "normalize_line_endings",
+            &mut repeater.normalize_line_endings,
+        ),
+        (
+            "process_cookies_in_redirections",
+            &mut repeater.process_cookies_in_redirections,
+        ),
+        (
+            "strip_connection_header_over_http2",
+            &mut repeater.strip_connection_header_over_http2,
+        ),
+    ] {
+        match section.get(key) {
+            None => {}
+            Some(Value::Bool(b)) => *slot = *b,
+            Some(_) => notes.push(format!("repeater.{key} is not true or false; ignored")),
+        }
+    }
+    true
+}
+
+/// The include that matches nothing, added to a scope read from a
+/// `target.scope` with no enabled include rule (#751 J2). It is an
+/// internal marker, not a rule the operator wrote, so the export does not
+/// treat it as unexportable: the empty include list is written, and a
+/// re-importing Burp clears its scope, as on a fresh export.
+const NOTHING: &str = "[^\\s\\S]";
+
+/// Enabled simple rules that have no form in Burp's simple list: a literal
+/// that is not a URL start, or a hand-written regex. When there is one,
+/// [`add_scope_options`] leaves the whole `target.scope` section out (fail
+/// closed: an importing Burp keeps its own scope rather than taking one
+/// that is missing a rule - a missing exclude widens it, and a missing
+/// include narrows it, since Burp reads "no includes" as nothing in scope)
+/// and [`scope_export_notes`] names each. The internal [`NOTHING`] include
+/// is skipped: it is not a rule the operator wrote.
+fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool)> {
+    if scope.advanced_mode() {
+        return Vec::new();
+    }
+    scope
+        .rules()
+        .iter()
+        .filter(|r| {
+            r.enabled
+                && !(r.include && r.is_regex && r.pattern == NOTHING)
+                && burp_prefix_of(r).is_none()
+        })
+        .map(|r| (r.pattern.clone(), r.include))
+        .collect()
+}
+
+/// Notes about what the scope export does, for the event log. When an
+/// enabled rule has no Burp form the export fails closed (no scope section
+/// at all, [`unexportable_rules`]) and each such rule is named with the
+/// reason. Otherwise, one note per enabled simple exclude rule
+/// that [`add_scope_options`] writes as an anchored Burp prefix although
+/// WebProbe matches it anywhere in the URL (a literal exclude that starts
+/// with `http://` or `https://`): in Burp it excludes less, so the scope
+/// there is wider, and a URL that only contains the text, for example in
+/// its query string, is no longer excluded. A literal include needs no note
+/// (it includes less, the safe side), nor does a rule that was read from a
+/// Burp prefix (it means the same), nor a disabled rule (inert). Empty in
+/// advanced mode. The caller writes the notes to the event log.
+pub fn scope_export_notes(scope: &crate::net::ScopeRules) -> Vec<String> {
+    let unexportable = unexportable_rules(scope);
+    if !unexportable.is_empty() {
+        return unexportable
+            .iter()
+            .map(|(p, include)| {
+                format!(
+                    "Scope export: the {} rule {p:?} has no form in Burp's simple list (a literal exports only as a URL-start prefix); the whole target.scope section was left out, so an importing Burp keeps its own scope",
+                    if *include { "include" } else { "exclude" }
+                )
+            })
+            .collect();
+    }
+    if scope.advanced_mode() {
+        return Vec::new();
+    }
+    scope
+        .rules()
+        .iter()
+        .filter(|r| r.enabled && !r.include && !r.is_regex && burp_prefix_of(r).is_some())
+        .map(|r| {
+            format!(
+                "Scope export: the exclude rule {:?} matches anywhere in a URL here but only at its start in Burp's prefix; URLs that merely contain it are not excluded in the exported scope",
+                r.pattern
+            )
+        })
+        .collect()
+}
+
 /// `target.scope` in Burp's key names, added to an exported options tree:
 /// `advanced_mode` and the `include` and `exclude` lists of the list that
 /// decides. An advanced rule is `enabled`, `protocol` (any, http, https),
@@ -309,11 +557,21 @@ pub fn apply_streaming_options(
 /// `include_subdomains` (burp.Zsk). A simple WebProbe rule is written only
 /// when it means the same there ([`burp_prefix_of`]): a literal that is a
 /// URL start, or a rule that was read from such a file. A literal that
-/// matches anywhere in the URL, or a hand-written regex, is left out.
+/// matches anywhere in the URL, or a hand-written regex, is left out. A
+/// literal exclude that is a URL start is written as a prefix, which is
+/// narrower than WebProbe's rule: [`scope_export_notes`] names each one.
+/// With an enabled rule that has no Burp form at all, no scope section is
+/// written ([`unexportable_rules`]).
 pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
     let Some(root) = options.as_object_mut() else {
         return;
     };
+    // Fail closed: with an enabled rule that Burp cannot express, write no
+    // scope section at all, so an importing Burp keeps its own scope
+    // instead of one that is missing a rule. The notes name the rule.
+    if !unexportable_rules(scope).is_empty() {
+        return;
+    }
     let (mut include, mut exclude) = (Vec::new(), Vec::new());
     if scope.advanced_mode() {
         for r in scope.advanced_rules() {
@@ -466,7 +724,6 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
         // Burp puts nothing in scope without an enabled include. WebProbe's
         // own scope reads "no includes" as everything, so the file's scope
         // gets an include that matches nothing (#751 J2).
-        const NOTHING: &str = "[^\\s\\S]";
         if advanced_mode {
             advanced.push(AdvancedScopeRule {
                 enabled: true,
@@ -1010,7 +1267,9 @@ mod tests {
         );
         let back = scope_from_options(&out, &mut Vec::new()).unwrap();
         assert!(back.rules() == scope.rules());
-        // A literal that matches anywhere and a hand-written regex have no Burp form.
+        // A literal that matches anywhere and a hand-written regex have no
+        // Burp form, and any enabled unexportable rule fails the export
+        // closed (#768): no scope section at all, not one missing the rules.
         let own = crate::net::ScopeRules::new(vec![
             crate::net::ScopeRule::include("shop.test", false),
             crate::net::ScopeRule::include("^https://x\\.test/(a|b)", true),
@@ -1018,13 +1277,136 @@ mod tests {
         ]);
         let mut out = json!({});
         add_scope_options(&mut out, &own);
-        assert_eq!(
-            out["target"]["scope"]["include"],
-            json!([{"enabled": true, "include_subdomains": false, "prefix": "https://y.test/"}])
+        assert!(
+            out.pointer("/target/scope").is_none(),
+            "an unexportable include omits the whole section: {out}"
+        );
+        let notes = scope_export_notes(&own);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes.iter().all(|n| n.contains("the include rule")),
+            "{notes:?}"
         );
     }
 
+    /// #768: a literal exclude that is a URL start is exported as a prefix,
+    /// which excludes less in Burp, and the export says so; includes and
+    /// rules read from a Burp prefix give no note. (An enabled rule with no
+    /// Burp form at all fails the export closed instead: the test below.)
+    #[test]
+    fn an_anchored_literal_exclude_is_noted_at_export() {
+        use crate::net::{ScopeRule, ScopeRules};
+        let literal = |include: bool, pattern: &str| ScopeRule {
+            enabled: true,
+            include,
+            pattern: pattern.into(),
+            is_regex: false,
+        };
+        let scope: ScopeRules = vec![
+            literal(true, "https://a.test/"),
+            literal(false, "https://a.test/logout"),
+        ]
+        .into();
+        let notes = scope_export_notes(&scope);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("https://a.test/logout"), "{notes:?}");
+        // A rule read from a Burp prefix means the same there: no note.
+        let read = scope_from_options(
+            &json!({"target": {"scope": {"advanced_mode": false,
+                "include": [{"enabled": true, "prefix": "https://a.test/", "include_subdomains": false}],
+                "exclude": [{"enabled": true, "prefix": "https://a.test/logout", "include_subdomains": false}]}}}),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(scope_export_notes(&read).is_empty());
+        assert!(scope_export_notes(&ScopeRules::default()).is_empty());
+    }
+
+    /// #768, CEO ruling: an enabled rule with no Burp form fails the scope
+    /// export closed (no `target.scope` section) and the notes name it; a
+    /// disabled rule is inert and changes nothing.
+    #[test]
+    fn an_unexportable_rule_omits_the_scope_section() {
+        use crate::net::{ScopeRule, ScopeRules};
+        let rule = |enabled: bool, include: bool, pattern: &str, is_regex: bool| ScopeRule {
+            enabled,
+            include,
+            pattern: pattern.into(),
+            is_regex,
+        };
+        // A literal that is not a URL start, and a hand-written regex.
+        for bad in [
+            rule(true, false, "/admin", false),
+            rule(true, false, "admin|logout", true),
+        ] {
+            let scope: ScopeRules = vec![rule(true, true, "https://a.test/", false), bad].into();
+            let mut out = json!({});
+            add_scope_options(&mut out, &scope);
+            assert!(out.pointer("/target/scope").is_none(), "{out}");
+            let notes = scope_export_notes(&scope);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("the exclude rule"), "{notes:?}");
+            assert!(notes[0].contains("keeps its own scope"), "{notes:?}");
+        }
+        // An unexportable include fails closed too (CEO ruling): as the only
+        // include, dropping it would read as "no includes, everything in
+        // scope" in Burp. The note says "include".
+        let inc_only: ScopeRules = vec![rule(true, true, "/admin", false)].into();
+        let mut out = json!({});
+        add_scope_options(&mut out, &inc_only);
+        assert!(out.pointer("/target/scope").is_none(), "{out}");
+        let notes = scope_export_notes(&inc_only);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("the include rule"), "{notes:?}");
+        // A disabled unexportable exclude is inert: the section is written.
+        let scope: ScopeRules = vec![
+            rule(true, true, "https://a.test/", false),
+            rule(false, false, "/admin", false),
+        ]
+        .into();
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        let written = out.pointer("/target/scope").expect("section written");
+        assert_eq!(written["exclude"], json!([]), "{written}");
+        assert!(scope_export_notes(&scope).is_empty());
+    }
+
     /// Input that cannot be read must not widen the scope.
+    #[test]
+    fn an_unreadable_scope_rule_gets_its_own_note() {
+        // #855 review: the import drops the generic not-applied line for
+        // target.scope, so the precise note must always be there.
+        let mixed = json!({"target": {"scope": {"advanced_mode": true, "include": [
+            {"enabled": true, "host": 7}, {"enabled": true, "host": "^a\\.test$"}]}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&mixed, &mut notes).unwrap();
+        assert!(
+            scope.in_scope("https://a.test/"),
+            "the readable rule is kept"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("target.scope.include[0]") && n.contains("ignored")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn an_imported_empty_scope_exports_as_an_empty_include_list() {
+        // #768 review: the internal "matches nothing" include is not a rule
+        // the operator wrote; leaving target.scope out on export would keep
+        // the destination's old scope instead of clearing it.
+        let empty = json!({"target": {"scope": {"include": []}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&empty, &mut notes).unwrap();
+        assert!(!scope.in_scope("https://a.test/"));
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        assert_eq!(out["target"]["scope"]["include"], json!([]));
+        assert!(scope_export_notes(&scope).is_empty());
+    }
+
     #[test]
     fn malformed_target_scope_is_refused_not_widened() {
         let mut notes = Vec::new();
@@ -1244,5 +1626,127 @@ mod keep_alive_setting_tests {
         );
         assert!(nested.keep_alive && !nested.http2_enabled);
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn repeater_options_round_trip_through_the_export_shape() {
+        // #805: every modelled key survives export -> import, and the
+        // exported tree matches Burp's top-level `repeater` section.
+        let want = RepeaterOptions {
+            allow_http2_alpn_override: true,
+            enforce_protocol_in_redirections: true,
+            follow_redirections: RepeaterFollow::OnSite,
+            normalize_line_endings: false,
+            process_cookies_in_redirections: true,
+            strip_connection_header_over_http2: false,
+        };
+        let mut tree = json!({});
+        add_repeater_options(&mut tree, &want);
+        assert_eq!(tree["repeater"]["follow_redirections"], "on_site");
+        assert_eq!(tree["repeater"]["normalize_line_endings"], false);
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert_eq!(got, want);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn repeater_options_apply_a_live_burp_section() {
+        // The section exactly as a live Burp export carries it
+        // (qa/burp-comparison-2026-12-07), unmodelled keys included:
+        // modelled keys apply, the rest are noted, nothing else moves.
+        let tree = json!({
+            "repeater": {
+                "allow_http2_alpn_override": true,
+                "enable_http1_keep_alive": true,
+                "enable_http2_connection_reuse": false,
+                "enforce_protocol_in_redirections": true,
+                "follow_redirections": "always",
+                "normalize_line_endings": false,
+                "process_cookies_in_redirections": true,
+                "streaming_response_timeout_millis": 1234,
+                "strip_connection_header_over_http2": false,
+                "unpack_gzip_deflate": false,
+                "update_content_length": false
+            }
+        });
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert_eq!(
+            got,
+            RepeaterOptions {
+                allow_http2_alpn_override: true,
+                enforce_protocol_in_redirections: true,
+                follow_redirections: RepeaterFollow::Always,
+                normalize_line_endings: false,
+                process_cookies_in_redirections: true,
+                strip_connection_header_over_http2: false,
+            }
+        );
+        for key in [
+            "enable_http1_keep_alive",
+            "enable_http2_connection_reuse",
+            "streaming_response_timeout_millis",
+            "unpack_gzip_deflate",
+            "update_content_length",
+        ] {
+            assert!(
+                notes.iter().any(|n| n.contains(&format!("repeater.{key}"))),
+                "missing unsupported note for {key}: {notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeater_follow_spellings_bad_values_and_locations() {
+        for (spelling, want) in [
+            ("never", RepeaterFollow::Never),
+            ("on_site", RepeaterFollow::OnSite),
+            ("onsite", RepeaterFollow::OnSite),
+            ("in-scope", RepeaterFollow::InScope),
+            ("always", RepeaterFollow::Always),
+        ] {
+            let tree = json!({"repeater": {"follow_redirections": spelling}});
+            let mut got = RepeaterOptions::default();
+            let mut notes = Vec::new();
+            assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+            assert_eq!(got.follow_redirections, want, "{spelling}");
+            assert!(notes.is_empty(), "{spelling}: {notes:?}");
+        }
+        // The same section under `project_options` is read too.
+        let tree = json!({"project_options": {"repeater": {
+            "process_cookies_in_redirections": true
+        }}});
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert!(got.process_cookies_in_redirections && notes.is_empty());
+
+        // Unknown follow value, wrong-typed bool and a non-object section
+        // are noted and leave the options alone.
+        let tree = json!({"repeater": {
+            "follow_redirections": "sometimes",
+            "normalize_line_endings": "yes"
+        }});
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert_eq!(got, RepeaterOptions::default());
+        assert_eq!(notes.len(), 2, "{notes:?}");
+
+        let mut notes = Vec::new();
+        assert!(!apply_repeater_options(
+            &json!({"repeater": "nope"}),
+            &mut got,
+            &mut notes
+        ));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(!apply_repeater_options(
+            &json!({"http": {}}),
+            &mut got,
+            &mut notes
+        ));
     }
 }

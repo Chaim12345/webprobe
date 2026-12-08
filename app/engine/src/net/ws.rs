@@ -735,12 +735,16 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
+    let mut ann = webprobe_support::ext::Annotations {
+        listener: super::engine::listener_name(&client, &shared),
+        ..Default::default()
+    };
     if !shared.ext_handle_request(
         &webprobe_support::ext::HttpService::new(&host, port, false),
         &parts.method,
         &path_of(&parts),
         &mut req_out,
-        &mut Default::default(),
+        &mut ann,
     ) {
         shared.log("WebSocket handshake dropped by an extension hook");
         return;
@@ -974,12 +978,16 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
+    let mut ann = webprobe_support::ext::Annotations {
+        listener: super::engine::listener_name(client, shared),
+        ..Default::default()
+    };
     if !shared.ext_handle_request(
         &webprobe_support::ext::HttpService::new(&host, port, true),
         &parts.method,
         &path_of(&parts),
         &mut req_out,
-        &mut Default::default(),
+        &mut ann,
     ) {
         shared.log("TLS WebSocket handshake dropped by an extension hook");
         return;

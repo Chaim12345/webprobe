@@ -4934,3 +4934,143 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
     assert_eq!(connection("/a").as_deref(), Some("Connection: keep-alive"));
     assert_eq!(connection("/c").as_deref(), Some("Connection: close"));
 }
+
+/// A stream with no socket of its own, like an HTTP/2 stream.
+struct NoSocket;
+impl std::io::Read for NoSocket {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+impl std::io::Write for NoSocket {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl webprobe_support::io_traits::ProxyIo for NoSocket {
+    fn set_nonblocking_io(&self, _nonblocking: bool) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn listener_name_is_the_listeners_configured_bind() {
+    // The name is the listener's configured bind, the way the Proxy
+    // Listeners UI shows it. The primary listener binds loopback, so a
+    // connection on it is "127.0.0.1:<port>" (#880).
+    let shared = Shared::in_memory();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = std::net::TcpStream::connect(addr).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    assert_eq!(engine::listener_name(&accepted, &shared), addr.to_string());
+    drop(client);
+    // A wildcard listener: the accepted socket's local address is the
+    // reached interface (127.0.0.1 here), but the shown name is the
+    // configured "0.0.0.0:<port>" (#895 review).
+    let wildcard = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = wildcard.local_addr().unwrap().port();
+    shared
+        .listen
+        .all
+        .lock()
+        .push(Arc::new(ListenerState::new(ListenerSpec::new(
+            "0.0.0.0", port,
+        ))));
+    let client = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    let (accepted, _) = wildcard.accept().unwrap();
+    assert_eq!(accepted.local_addr().unwrap().ip().to_string(), "127.0.0.1");
+    assert_eq!(
+        engine::listener_name(&accepted, &shared),
+        format!("0.0.0.0:{port}")
+    );
+    drop(client);
+    // A stream with no socket of its own (an HTTP/2 stream) falls back to
+    // this thread's listener port on loopback, where the primary listener
+    // binds.
+    assert_eq!(
+        engine::listener_name(&NoSocket, &shared),
+        format!("127.0.0.1:{}", listener_port(&shared))
+    );
+}
+
+/// The listener name an extension sees comes from the real exchange path:
+/// upstream_and_deliver fills Annotations.listener from the connection
+/// before the hooks run, so a hook that only records what it is given goes
+/// red when the engine stops setting it (#895 review).
+#[test]
+fn upstream_and_deliver_sets_the_listener_on_the_exchange_annotations() {
+    struct Rec(std::sync::Mutex<Vec<String>>);
+    impl webprobe_support::ext::ProxyHooks for Rec {
+        fn extension_name(&self) -> &str {
+            "listener-recorder"
+        }
+        fn handle_request(
+            &self,
+            _svc: &webprobe_support::ext::HttpService,
+            _method: &str,
+            _path: &str,
+            _req: &mut Vec<u8>,
+            ann: &mut webprobe_support::ext::Annotations,
+        ) -> webprobe_support::ext::ProxyAction {
+            self.0.lock().unwrap().push(ann.listener.clone());
+            webprobe_support::ext::ProxyAction::Continue
+        }
+    }
+    struct Src(Vec<Arc<dyn webprobe_support::ext::ProxyHooks>>);
+    impl ext_source::ExtHookSource for Src {
+        fn active_hooks(&self) -> Vec<Arc<dyn webprobe_support::ext::ProxyHooks>> {
+            self.0.clone()
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+    let seen = Arc::new(Rec(std::sync::Mutex::new(Vec::new())));
+    let seen_hooks: Arc<dyn webprobe_support::ext::ProxyHooks> = seen.clone();
+    let shared = Shared::in_memory();
+    *shared.ext_hooks.lock() = Box::new(Src(vec![seen_hooks]));
+    // A fake upstream reports what it received and answers 200.
+    let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let uport = upstream.local_addr().unwrap().port();
+    let (got_tx, got_rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = upstream.accept() {
+            let mut buf = [0u8; 4096];
+            let mut got = Vec::new();
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                match std::io::Read::read(&mut s, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = got_tx.send(String::from_utf8_lossy(&got).into_owned());
+            let _ = std::io::Write::write_all(
+                &mut s,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    // A client connection; its listener's name must reach the hook.
+    let client_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client_addr = client_listener.local_addr().unwrap();
+    let _client = std::net::TcpStream::connect(client_addr).unwrap();
+    let (mut accepted, _) = client_listener.accept().unwrap();
+    let req = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{uport}\r\n\r\n").into_bytes();
+    assert!(engine::upstream_and_deliver(
+        &shared,
+        &mut accepted,
+        req,
+        uport,
+        false,
+        ReqState::default()
+    ));
+    let sent = got_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(sent.starts_with("GET /x HTTP/1.1"), "{sent}");
+    assert_eq!(seen.0.lock().unwrap().as_slice(), [client_addr.to_string()]);
+}

@@ -115,6 +115,85 @@ pub fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Tags an extension's issue text may keep, with no attributes.
+const SAFE_TAGS: &[&str] = &[
+    "p", "b", "i", "u", "em", "strong", "br", "ul", "ol", "li", "code", "pre", "h1", "h2", "h3",
+    "h4",
+];
+
+/// Make HTML from outside (an extension's issue detail) safe to render: the
+/// plain formatting tags in [`SAFE_TAGS`], written without attributes, stay;
+/// every other `<` and `>` is encoded, so script, event handlers, links and
+/// frames show as text. A `&` that starts a complete entity is kept, others
+/// are encoded.
+pub fn sanitize_issue_html(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'<' => {
+                let end = s[i..].find('>').map(|e| i + e);
+                let tag = end.and_then(|e| {
+                    let inner = &s[i + 1..e];
+                    let (closing, name) = match inner.strip_prefix('/') {
+                        Some(n) => (true, n),
+                        None => (false, inner.strip_suffix('/').unwrap_or(inner)),
+                    };
+                    let lower = name.to_ascii_lowercase();
+                    (SAFE_TAGS.contains(&lower.as_str())
+                        && name.chars().all(|c| c.is_ascii_alphanumeric()))
+                    .then(|| {
+                        if closing {
+                            format!("</{lower}>")
+                        } else {
+                            format!("<{lower}>")
+                        }
+                    })
+                });
+                match (tag, end) {
+                    (Some(t), Some(e)) => {
+                        out.push_str(&t);
+                        i = e + 1;
+                        continue;
+                    }
+                    _ => out.push_str("&lt;"),
+                }
+            }
+            b'>' => out.push_str("&gt;"),
+            b'"' => out.push_str("&quot;"),
+            b'\'' => out.push_str("&#39;"),
+            b'&' => {
+                let rest = &s[i + 1..];
+                let ent = rest.find(';').filter(|&e| {
+                    e > 0
+                        && e <= 10
+                        && rest[..e]
+                            .chars()
+                            .enumerate()
+                            .all(|(k, c)| c.is_ascii_alphanumeric() || (k == 0 && c == '#'))
+                });
+                match ent {
+                    Some(e) => {
+                        out.push_str(&s[i..i + e + 2]);
+                        i += e + 2;
+                        continue;
+                    }
+                    None => out.push_str("&amp;"),
+                }
+            }
+            _ => {
+                let c = s[i..].chars().next().unwrap_or(' ');
+                out.push(c);
+                i += c.len_utf8();
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 // ---------- HTML entities ----------
 pub fn html_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -371,6 +450,25 @@ pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sanitize_issue_html_keeps_plain_tags_and_encodes_the_rest() {
+        assert_eq!(
+            sanitize_issue_html("<P>a <B>b</B><br/><br>c</p>"),
+            "<p>a <b>b</b><br><br>c</p>"
+        );
+        assert_eq!(
+            sanitize_issue_html(
+                "<script>x</script><a href=\"j\">l</a><b onclick=1>t</b><img src=x>"
+            ),
+            "&lt;script&gt;x&lt;/script&gt;&lt;a href=&quot;j&quot;&gt;l&lt;/a&gt;&lt;b onclick=1&gt;t</b>&lt;img src=x&gt;"
+        );
+        assert_eq!(
+            sanitize_issue_html("a & b &amp; c &#39; d &bogus e < f"),
+            "a &amp; b &amp; c &#39; d &amp;bogus e &lt; f"
+        );
+        assert_eq!(sanitize_issue_html("unterminated <b"), "unterminated &lt;b");
+        assert_eq!(sanitize_issue_html("naïve <é>"), "naïve &lt;é&gt;");
+    }
 
     fn binary_request(path: &str, body: &[u8]) -> Vec<u8> {
         let mut raw = format!("POST {path} HTTP/1.1\r\nHost: h\r\n\r\n").into_bytes();

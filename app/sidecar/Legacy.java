@@ -23,6 +23,12 @@
 // logged as not yet run (slice 2).
 
 import burp.api.montoya.core.Annotations;
+import burp.api.montoya.scanner.AuditResult;
+import burp.api.montoya.scanner.ConsolidationAction;
+import burp.api.montoya.scanner.ScanCheck;
+import burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint;
+import burp.api.montoya.scanner.audit.issues.AuditIssue;
+import burp.api.montoya.scanner.audit.issues.AuditIssueSeverity;
 import burp.api.montoya.core.HighlightColor;
 import burp.api.montoya.extension.ExtensionUnloadingHandler;
 import burp.api.montoya.http.handler.HttpHandler;
@@ -160,13 +166,7 @@ final class Legacy {
          .on("registerContextMenuFactory", a -> { addUnique(MENU_FACTORIES, a[0]); registerMenu(a[0]); return null; })
          .on("getContextMenuFactories", a -> new ArrayList<>(MENU_FACTORIES))
          .on("removeContextMenuFactory", a -> { MENU_FACTORIES.remove(a[0]); dereg(a[0]); return null; })
-         // Accepted so the extension finishes loading; not run until the
-         // scanner adapter (slice 2). Said once, loudly.
-         .on("registerScannerCheck", a -> {
-             addUnique(SCANNER_CHECKS, a[0]);
-             Logs.error("[bridge] legacy IScannerCheck " + a[0].getClass().getName() + " registered but not run: scan checks of the old API are not bridged yet");
-             return null;
-         })
+         .on("registerScannerCheck", a -> { addUnique(SCANNER_CHECKS, a[0]); registerScanner(a[0]); return null; })
          .on("registerProxyListener", a -> {
              addUnique(PROXY_LISTENERS, a[0]);
              Logs.error("[bridge] legacy IProxyListener " + a[0].getClass().getName() + " registered but not run: proxy listeners of the old API are not bridged yet");
@@ -175,7 +175,7 @@ final class Legacy {
          .on("getProxyListeners", a -> new ArrayList<>(PROXY_LISTENERS))
          .on("removeProxyListener", a -> { PROXY_LISTENERS.remove(a[0]); return null; })
          .on("getScannerChecks", a -> new ArrayList<>(SCANNER_CHECKS))
-         .on("removeScannerCheck", a -> { SCANNER_CHECKS.remove(a[0]); return null; })
+         .on("removeScannerCheck", a -> { SCANNER_CHECKS.remove(a[0]); dereg(a[0]); return null; })
          .on("unloadExtension", a -> { Bridge.extension().unload(); return null; })
          .on("customizeUiComponent", a -> null)
          .on("getCommandLineArguments", a -> new String[0])
@@ -325,6 +325,222 @@ final class Legacy {
     private static void dereg(Object legacy) {
         Object reg = REGISTRATIONS.remove(legacy);
         if (reg instanceof burp.api.montoya.core.Registration r) r.deregister();
+    }
+
+    // ------------------------------------------------------------ scanner
+
+    /** A legacy IScannerCheck as a Montoya ScanCheck inside WebProbe's scans.
+     *  Passive and active (per insertion point) run; duplicate consolidation
+     *  maps the old -1/0/1 answer onto Montoya's and applies it here against the
+     *  issues this check already reported (WebProbe's engine does not call
+     *  consolidateIssues itself; #849). A later duplicate answered "keep
+     *  existing" is dropped; an issue already reported is never retracted.
+     *  A failure inside one check call is caught and logged
+     *  here (never silent), and that call returns no issues. */
+    private static void registerScanner(Object legacy) {
+        Class<?> iface = cls("burp.IScannerCheck");
+        if (iface == null) throw new IllegalStateException("burp.IScannerCheck is not available to the extension");
+        Method passive, active, consolidate;
+        try {
+            passive = iface.getMethod("doPassiveScan", cls("burp.IHttpRequestResponse"));
+            active = iface.getMethod("doActiveScan", cls("burp.IHttpRequestResponse"), cls("burp.IScannerInsertionPoint"));
+            consolidate = iface.getMethod("consolidateDuplicateIssues", cls("burp.IScanIssue"), cls("burp.IScanIssue"));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("burp.IScannerCheck does not have the expected methods", e);
+        }
+        // Issues this check has reported, so a later duplicate can be
+        // consolidated against them as Burp does (bounded).
+        final List<AuditIssue> reported = new ArrayList<>();
+        ScanCheck check = new ScanCheck() {
+            /** Applies the legacy consolidateDuplicateIssues answer: KEEP_EXISTING
+             *  drops the new issue; KEEP_NEW and KEEP_BOTH report it (an issue
+             *  already handed to WebProbe cannot be taken back). */
+            private AuditResult consolidated(AuditResult r) {
+                List<AuditIssue> out = new ArrayList<>();
+                synchronized (reported) {
+                    for (AuditIssue added : r.auditIssues()) {
+                        boolean drop = false;
+                        for (AuditIssue existing : reported) {
+                            if (consolidateIssues(existing, added) == ConsolidationAction.KEEP_EXISTING) { drop = true; break; }
+                        }
+                        if (drop) continue;
+                        out.add(added);
+                        if (reported.size() < 10000) reported.add(added);
+                    }
+                }
+                return AuditResult.auditResult(out);
+            }
+
+            @Override
+            public AuditResult activeAudit(HttpRequestResponse base, AuditInsertionPoint point) {
+                // One point's failure must not skip the remaining points.
+                try {
+                    return consolidated(issuesOf(invokeLegacy(active, legacy, legacyMessage(base), insertionPoint(point))));
+                } catch (Throwable t) {
+                    Logs.error("[bridge] legacy scan check failed on insertion point " + point.name() + ": " + t);
+                    return issuesOf(null);
+                }
+            }
+
+            @Override
+            public AuditResult passiveAudit(HttpRequestResponse base) {
+                try {
+                    return consolidated(issuesOf(invokeLegacy(passive, legacy, legacyMessage(base))));
+                } catch (Throwable t) {
+                    Logs.error("[bridge] legacy passive scan check failed: " + t);
+                    return issuesOf(null);
+                }
+            }
+
+            @Override
+            public ConsolidationAction consolidateIssues(AuditIssue existing, AuditIssue added) {
+                Object r = invokeLegacy(consolidate, legacy, legacyIssue(existing), legacyIssue(added));
+                int v = r instanceof Number n ? n.intValue() : 0;
+                return v < 0 ? ConsolidationAction.KEEP_EXISTING : v > 0 ? ConsolidationAction.KEEP_NEW : ConsolidationAction.KEEP_BOTH;
+            }
+        };
+        if (REGISTRATIONS.containsKey(legacy)) {
+            Logs.error("[bridge] registerScannerCheck: this check is already registered; ignoring the second registration");
+            return;
+        }
+        REGISTRATIONS.put(legacy, Engine.reg(Engine.LEGACY, check));
+    }
+
+    private static Object invokeLegacy(Method m, Object target, Object... args) {
+        try {
+            return m.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw sneaky(e.getCause());
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> RuntimeException sneaky(Throwable t) throws T {
+        throw (T) t;
+    }
+
+    private static Object legacyMessage(HttpRequestResponse rr) {
+        byte[] req = Messages.rawOf(rr.request());
+        byte[] resp = rr.hasResponse() ? Messages.rawOf(rr.response()) : null;
+        return message(req, resp, Messages.svcOf(rr.request().httpService()), "", "");
+    }
+
+    private static HttpRequestResponse montoyaMessage(Object legacyMessage) {
+        Msg m = unpack(legacyMessage);
+        HttpRequest req = (HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class);
+        HttpResponse resp = m.response == null || m.response.length == 0 ? null : (HttpResponse) Messages.response(m.response, null, HttpResponse.class);
+        return Messages.requestResponse(req, resp, Messages.annotations("", HighlightColor.NONE));
+    }
+
+    private static final java.util.Set<String> WARNED_POINT_TYPES = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** IScannerInsertionPoint over a Montoya insertion point. */
+    private static Object insertionPoint(AuditInsertionPoint p) {
+        return proxy("burp.IScannerInsertionPoint", Api.obj()
+                .on("getInsertionPointName", a -> p.name())
+                .on("getBaseValue", a -> p.baseValue())
+                .on("buildRequest", a -> Messages.rawOf(p.buildHttpRequestWithPayload(burp.api.montoya.core.ByteArray.byteArray((byte[]) a[0]))))
+                .on("getPayloadOffsets", a -> {
+                    byte[] payload = (byte[]) a[0];
+                    var bytes = burp.api.montoya.core.ByteArray.byteArray(payload);
+                    List<burp.api.montoya.core.Range> r = p.issueHighlights(bytes);
+                    if (r != null && !r.isEmpty()) return new int[] { r.get(0).startIndexInclusive(), r.get(0).endIndexExclusive() };
+                    // WebProbe's own points report no highlight: diff the
+                    // request built with this payload against one built with an
+                    // empty payload. The changed span is the payload, also when
+                    // the point encodes it, and earlier identical text in the
+                    // request cannot be mistaken for it.
+                    byte[] built = Messages.rawOf(p.buildHttpRequestWithPayload(bytes));
+                    byte[] empty = Messages.rawOf(p.buildHttpRequestWithPayload(burp.api.montoya.core.ByteArray.byteArray(new byte[0])));
+                    int max = Math.min(built.length, empty.length), pre = 0;
+                    while (pre < max && built[pre] == empty[pre]) pre++;
+                    int suf = 0;
+                    while (suf < max - pre && built[built.length - 1 - suf] == empty[empty.length - 1 - suf]) suf++;
+                    return new int[] { pre, built.length - suf };
+                })
+                .on("getInsertionPointType", a -> {
+                    String t = p.type().name();
+                    try {
+                        return (byte) constant("burp.IScannerInsertionPoint", "INS_" + t);
+                    } catch (IllegalStateException e) {
+                        if (WARNED_POINT_TYPES.add(t)) {
+                            Logs.error("[bridge] insertion point type " + t + " has no legacy INS_ constant; reporting INS_EXTENSION_PROVIDED");
+                        }
+                        return (byte) constant("burp.IScannerInsertionPoint", "INS_EXTENSION_PROVIDED");
+                    }
+                })
+                .text("IScannerInsertionPoint " + p.name()));
+    }
+
+    /** The issues a legacy check returned, as a Montoya AuditResult. */
+    private static AuditResult issuesOf(Object legacyIssues) {
+        List<AuditIssue> out = new ArrayList<>();
+        if (legacyIssues instanceof Iterable<?> it) {
+            for (Object i : it) if (i != null) out.add(auditIssue(i));
+        }
+        return AuditResult.auditResult(out);
+    }
+
+    private static Object getter(Class<?> c, Object o, String name) {
+        try {
+            return c.getMethod(name).invoke(o);
+        } catch (InvocationTargetException e) {
+            throw sneaky(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("IScanIssue." + name + " failed", e);
+        }
+    }
+
+    private static AuditIssue auditIssue(Object issue) {
+        Class<?> c = cls("burp.IScanIssue");
+        String sev = String.valueOf(getter(c, issue, "getSeverity"));
+        String conf = String.valueOf(getter(c, issue, "getConfidence"));
+        AuditIssueSeverity severity = Engine.severity(sev);
+        Object[] msgs = (Object[]) getter(c, issue, "getHttpMessages");
+        List<HttpRequestResponse> rrs = new ArrayList<>();
+        if (msgs != null) for (Object m : msgs) rrs.add(montoyaMessage(m));
+        Object url = getter(c, issue, "getUrl");
+        return AuditIssue.auditIssue(
+                String.valueOf(getter(c, issue, "getIssueName")),
+                nz(getter(c, issue, "getIssueDetail")),
+                nz(getter(c, issue, "getRemediationDetail")),
+                url == null ? "" : url.toString(),
+                severity,
+                Engine.confidence(conf),
+                nz(getter(c, issue, "getIssueBackground")),
+                nz(getter(c, issue, "getRemediationBackground")),
+                severity,
+                rrs);
+    }
+
+    private static String nz(Object o) {
+        return o == null ? "" : o.toString();
+    }
+
+    /** IScanIssue over a Montoya issue (for consolidation). */
+    private static Object legacyIssue(AuditIssue i) {
+        return proxy("burp.IScanIssue", Api.obj()
+                .on("getUrl", a -> new URL(i.baseUrl()))
+                .on("getIssueName", a -> i.name())
+                .on("getIssueType", a -> 0x08000000)
+                .on("getSeverity", a -> switch (i.severity()) { case HIGH -> "High"; case MEDIUM -> "Medium"; case LOW -> "Low"; case FALSE_POSITIVE -> "False positive"; default -> "Information"; })
+                .on("getConfidence", a -> switch (i.confidence()) { case CERTAIN -> "Certain"; case FIRM -> "Firm"; default -> "Tentative"; })
+                .on("getIssueBackground", a -> i.definition().background())
+                .on("getRemediationBackground", a -> i.definition().remediation())
+                .on("getIssueDetail", a -> i.detail())
+                .on("getRemediationDetail", a -> i.remediation())
+                .on("getHttpMessages", a -> {
+                    Object[] out = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IHttpRequestResponse"), i.requestResponses().size());
+                    for (int k = 0; k < out.length; k++) out[k] = legacyMessage(i.requestResponses().get(k));
+                    return out;
+                })
+                .on("getHttpService", a -> service(Messages.svcOf(i.httpService())))
+                .on("getHost", a -> i.httpService().host())
+                .on("getPort", a -> i.httpService().port())
+                .on("getProtocol", a -> i.httpService().secure() ? "https" : "http")
+                .text("IScanIssue " + i.name()));
     }
 
     // ------------------------------------------------------------ tool flags

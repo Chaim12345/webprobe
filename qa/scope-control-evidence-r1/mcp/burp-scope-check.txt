@@ -1,0 +1,11 @@
+Burp scope_check oracle (rule: protocol=http host=127\.0\.0\.1 port=18765 file=/in-scope/.*)
+http://127.0.0.1:18765/in-scope/yes -> in_scope=true
+
+http://127.0.0.1:18765/out/no -> in_scope=false
+
+https://127.0.0.1:18765/in-scope/yes -> in_scope=false
+
+http://127.0.0.1:18766/in-scope/yes -> in_scope=false
+
+http://127.0.0.1:18765/in-scoped -> in_scope=false
+

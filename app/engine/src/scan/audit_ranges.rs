@@ -95,37 +95,117 @@ pub fn restrict_running(
 
 /// The extension's ranges are byte offsets into the request it gave. The
 /// scan works on `String::from_utf8_lossy` of those bytes, where every
-/// invalid sequence is one three-byte U+FFFD, so offsets after it move. Map each
-/// range into the text: a start inside an invalid run goes to the start of
-/// its replacement and an end inside one to the end of it, so the range
-/// still covers what it covered. Offsets past the end clamp to the end.
+/// invalid sequence is one three-byte U+FFFD, so offsets after it move. Map
+/// each range into the text in a single walk: endpoints are sorted and
+/// resolved as the walk reaches them — a start inside an invalid sequence
+/// goes to the start of its replacement and an end inside one to the end
+/// of it, so a range still covers what it covered — and the walk stops
+/// at the largest endpoint, storing nothing per sequence (a binary body
+/// of invalid bytes must not cost a segment list; #826 follow-up). Two
+/// edge rules (#731): a zero-width range is an insertion position and
+/// maps to the single boundary its start maps to, never widened across a
+/// replacement; and a range starting past the end of the request is
+/// dropped — clamping it to an empty span at the end could still match a
+/// point there. An end past the end clamps to the end.
 pub fn text_ranges(raw: &[u8], ranges: &[Span]) -> Vec<Span> {
-    ranges
-        .iter()
-        .map(|&(a, b)| (text_offset(raw, a, false), text_offset(raw, b, true)))
-        .collect()
-}
-
-fn text_offset(raw: &[u8], off: usize, is_end: bool) -> usize {
-    let (mut raw_pos, mut text_pos) = (0usize, 0usize);
-    for chunk in raw.utf8_chunks() {
-        let valid = chunk.valid().len();
-        if off <= raw_pos + valid {
-            return text_pos + (off - raw_pos);
+    // Endpoint kinds: 0 start, 1 end, 2 zero-width (both slots, start rule).
+    let mut endpoints: Vec<(usize, u8, usize)> = Vec::new();
+    let mut out: Vec<Span> = Vec::with_capacity(ranges.len());
+    for &(a, b) in ranges {
+        if a > raw.len() {
+            continue;
         }
-        raw_pos += valid;
-        text_pos += valid;
-        let invalid = chunk.invalid().len();
-        if invalid > 0 {
-            if off < raw_pos + invalid {
-                // Inside the sequence: a start before its replacement, an end after it.
-                return text_pos + if is_end { 3 } else { 0 };
-            }
-            raw_pos += invalid;
-            text_pos += 3;
+        let slot = out.len();
+        out.push((0, 0));
+        if a == b {
+            endpoints.push((a, 2, slot));
+        } else {
+            endpoints.push((a, 0, slot));
+            endpoints.push((b, 1, slot));
         }
     }
-    text_pos
+    if endpoints.is_empty() {
+        return out;
+    }
+    endpoints.sort_unstable_by_key(|e| e.0);
+    let mut ep = 0usize;
+    let (mut raw_pos, mut text_pos) = (0usize, 0usize);
+    // Resolve every endpoint before `step_end` against the step starting
+    // at `step_start` (raw) / `text_start` (text): valid steps map 1:1,
+    // an invalid step is one replacement character.
+    macro_rules! drain {
+        ($step_start:expr, $step_end:expr, $text_start:expr, $valid:expr) => {{
+            while ep < endpoints.len() && endpoints[ep].0 < $step_end {
+                let (off, kind, slot) = endpoints[ep];
+                let t = if $valid {
+                    $text_start + (off - $step_start)
+                } else if kind == 1 && off > $step_start {
+                    $text_start + 3
+                } else {
+                    $text_start
+                };
+                match kind {
+                    0 => out[slot].0 = t,
+                    1 => out[slot].1 = t,
+                    _ => out[slot] = (t, t),
+                }
+                ep += 1;
+            }
+        }};
+    }
+    'walk: for chunk in raw.utf8_chunks() {
+        let valid = chunk.valid().len();
+        if valid > 0 {
+            drain!(raw_pos, raw_pos + valid, text_pos, true);
+            raw_pos += valid;
+            text_pos += valid;
+        }
+        let mut rest = chunk.invalid();
+        while !rest.is_empty() {
+            match std::str::from_utf8(rest) {
+                // Unreachable inside an invalid chunk (it holds no valid
+                // text), but consume it as valid rather than loop forever.
+                Ok(_) => {
+                    drain!(raw_pos, raw_pos + rest.len(), text_pos, true);
+                    raw_pos += rest.len();
+                    text_pos += rest.len();
+                    break;
+                }
+                Err(e) if e.valid_up_to() > 0 => {
+                    let upto = e.valid_up_to();
+                    drain!(raw_pos, raw_pos + upto, text_pos, true);
+                    raw_pos += upto;
+                    text_pos += upto;
+                    rest = &rest[upto..];
+                }
+                Err(e) => {
+                    let len = e.error_len().unwrap_or(rest.len());
+                    drain!(raw_pos, raw_pos + len, text_pos, false);
+                    raw_pos += len;
+                    text_pos += 3;
+                    rest = &rest[len..];
+                }
+            }
+            if ep >= endpoints.len() {
+                break 'walk;
+            }
+        }
+        if ep >= endpoints.len() {
+            break;
+        }
+    }
+    // Endpoints at or past the request end clamp to the text end. (If the
+    // walk stopped at the largest endpoint, none remain unresolved.)
+    while ep < endpoints.len() {
+        let (kind, slot) = (endpoints[ep].1, endpoints[ep].2);
+        match kind {
+            0 => out[slot].0 = text_pos,
+            1 => out[slot].1 = text_pos,
+            _ => out[slot] = (text_pos, text_pos),
+        }
+        ep += 1;
+    }
+    out
 }
 
 /// The points whose span overlaps a range. A point with no locatable span
@@ -369,6 +449,80 @@ mod tests {
             .map(|p| p.name.as_str())
             .collect();
         assert_eq!(names, ["a"]);
+    }
+
+    #[test]
+    fn text_ranges_zero_width_and_past_end_edges() {
+        // #731: a zero-width range inside an invalid run maps to one
+        // boundary (not widened across the replacement), and a range
+        // starting past the end matches nothing.
+        let mut raw = b"GET /s?x=".to_vec();
+        raw.extend_from_slice(&[0xFF, 0xFF]);
+        raw.extend_from_slice(b"&a=111 HTTP/1.1\r\nHost: h\r\n\r\n");
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let at = |hay: &[u8], needle: &[u8]| {
+            hay.windows(needle.len()).position(|w| w == needle).unwrap()
+        };
+        let run = at(&raw, &[0xFF]);
+        let first_replacement = at(text.as_bytes(), "\u{FFFD}".as_bytes());
+
+        // Zero-width on the second invalid byte: the boundary between the
+        // two replacement characters, still empty.
+        let mapped = text_ranges(&raw, &[(run + 1, run + 1)]);
+        assert_eq!(mapped, vec![(first_replacement + 3, first_replacement + 3)]);
+        assert_eq!(&text[mapped[0].0..mapped[0].1], "");
+        // Zero-width on the first invalid byte: before both replacements.
+        let mapped = text_ranges(&raw, &[(run, run)]);
+        assert_eq!(mapped, vec![(first_replacement, first_replacement)]);
+
+        // Starting past the end drops the range; starting exactly at the
+        // end is an empty range at the text end and survives.
+        assert!(text_ranges(&raw, &[(raw.len() + 10, raw.len() + 20)]).is_empty());
+        assert_eq!(
+            text_ranges(&raw, &[(raw.len(), raw.len())]),
+            vec![(text.len(), text.len())]
+        );
+        // A past-end range keeps no points through `restrict` either.
+        let points = crate::scan::insertion_points(&text);
+        let kept = restrict(
+            &text,
+            points,
+            &text_ranges(&raw, &[(raw.len() + 10, raw.len() + 20)]),
+        );
+        assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn text_ranges_handles_a_truncated_sequence_as_one_replacement() {
+        // #731: [0xE2, 0x82] is one truncated three-byte sequence, so the
+        // lossy text holds one U+FFFD for both bytes (+1 net), and a range
+        // after it still lands on the bytes it names.
+        let mut raw = b"GET /s?x=".to_vec();
+        raw.extend_from_slice(&[0xE2, 0x82]);
+        raw.extend_from_slice(b"&a=111 HTTP/1.1\r\nHost: h\r\n\r\n");
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        assert_eq!(text.len(), raw.len() + 1, "one replacement for both bytes");
+        let a0 = raw.windows(6).position(|w| w == b"&a=111").unwrap();
+        let mapped = text_ranges(&raw, &[(a0, a0 + 6)]);
+        assert_eq!(&text[mapped[0].0..mapped[0].1], "&a=111");
+    }
+
+    #[test]
+    fn text_ranges_stays_exact_after_a_long_invalid_run() {
+        // #826 follow-up: thousands of invalid sequences before the range
+        // must not change the mapping (and no longer materialise a
+        // segment per sequence to do it).
+        let mut raw = b"GET /s?x=".to_vec();
+        raw.extend(std::iter::repeat_n(0xFF, 4096));
+        raw.extend_from_slice(b"&a=111 HTTP/1.1\r\nHost: h\r\n\r\n");
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let a0 = raw.windows(6).position(|w| w == b"&a=111").unwrap();
+        let mapped = text_ranges(&raw, &[(a0, a0 + 6)]);
+        assert_eq!(&text[mapped[0].0..mapped[0].1], "&a=111");
+        // A range inside the run still widens per sequence, not per run.
+        let run = raw.windows(1).position(|w| w == [0xFF]).unwrap();
+        let inside = text_ranges(&raw, &[(run, run + 1)]);
+        assert_eq!(&text[inside[0].0..inside[0].1], "\u{FFFD}");
     }
 
     #[test]

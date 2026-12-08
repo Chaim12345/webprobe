@@ -29,6 +29,9 @@
 //   <= same as for a request
 //   <= {"type":"send","sid":K,"raw":b64,"host","port","secure"}   (Http.sendRequest)
 //   -> {"type":"sent","sid":K,"raw":b64}  or  {"type":"sent","sid":K,"error":".."}
+//   <= {"type":"abort","sid":K}                 (the bridge's 120 s wait for
+//       "sent" ran out; WebProbe drops sid if it is still queued and sends
+//       no reply - nobody is listening)
 //   <= {"type":"event","level":"info"|..,"message":..}             (raise*Event)
 //   -> {"type":"shutdown"}  (unloading handlers run, bridge exits 0)
 //   <= {"type":"ui","tabs":[..],"headless","visible","menus","requestEditors","responseEditors"}
@@ -388,6 +391,9 @@ public class MontoyaBridge {
         int id = (int) Wire.num(msg.get("id"));
         Messages.Svc svc = new Messages.Svc(Wire.str(msg, "host", ""), (int) Wire.num(msg.get("port")), Boolean.TRUE.equals(msg.get("secure")));
         String tool = Wire.str(msg, "tool", "Proxy");
+        // The proxy listener the message arrived on, in the Proxy Listeners
+        // UI format ("127.0.0.1:8080"): InterceptedHttpMessage.listenerInterface().
+        String listener = Wire.str(msg, "listener", "");
         byte[] original = Wire.unb64(Wire.str(msg, "raw", ""));
         byte[] initiating = isRequest ? null : Wire.unb64(Wire.str(msg, "request", ""));
         Annotations[] ann = { Messages.annotations(Wire.str(msg, "notes", ""), color(Wire.str(msg, "highlight", ""))) };
@@ -399,7 +405,7 @@ public class MontoyaBridge {
                 boolean proxy = tool.equalsIgnoreCase("proxy");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
                     for (ProxyRequestHandler h : Bridge.PROXY_REQUEST) {
-                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(id, ann, tool, null), InterceptedRequest.class);
+                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(id, ann, tool, null, listener), InterceptedRequest.class);
                         Object act = pass == 0 ? h.handleRequestReceived(ir) : h.handleRequestToBeSent(ir);
                         Verdict v = verdict(act, ann);
                         if (v.drop) { drop = true; break; }
@@ -407,7 +413,7 @@ public class MontoyaBridge {
                     }
                 }
                 for (HttpHandler h : drop ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
-                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(id, ann, tool, null), HttpRequestToBeSent.class);
+                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(id, ann, tool, null, listener), HttpRequestToBeSent.class);
                     Verdict v = verdict(h.handleHttpRequestToBeSent(r), ann);
                     if (v.drop) { drop = true; break; }
                     if (v.raw != null) raw = v.raw;
@@ -415,14 +421,14 @@ public class MontoyaBridge {
             } else {
                 HttpRequest init = (HttpRequest) Messages.request(initiating, svc, null, HttpRequest.class);
                 for (HttpHandler h : Bridge.HTTP_HANDLERS) {
-                    HttpResponseReceived r = (HttpResponseReceived) Messages.response(raw, extras(id, ann, tool, init), HttpResponseReceived.class);
+                    HttpResponseReceived r = (HttpResponseReceived) Messages.response(raw, extras(id, ann, tool, init, listener), HttpResponseReceived.class);
                     Verdict v = verdict(h.handleHttpResponseReceived(r), ann);
                     if (v.raw != null) raw = v.raw;
                 }
                 boolean proxy = tool.equalsIgnoreCase("proxy");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
                     for (ProxyResponseHandler h : Bridge.PROXY_RESPONSE) {
-                        InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(id, ann, tool, init), InterceptedResponse.class);
+                        InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(id, ann, tool, init, listener), InterceptedResponse.class);
                         Object act = pass == 0 ? h.handleResponseReceived(ir) : h.handleResponseToBeSent(ir);
                         Verdict v = verdict(act, ann);
                         if (v.drop) { drop = true; break; }
@@ -449,11 +455,12 @@ public class MontoyaBridge {
 
     /** The subtype methods of a handler's message: id, annotations, tool,
      *  initiating request. */
-    static Api.Obj extras(int id, Annotations[] ann, String tool, HttpRequest initiating) {
+    static Api.Obj extras(int id, Annotations[] ann, String tool, HttpRequest initiating, String listener) {
         Api.Obj o = Api.obj()
                 .on("messageId", a -> id)
                 .on("annotations", a -> ann[0])
-                .on("toolSource", a -> Messages.tool(tool));
+                .on("toolSource", a -> Messages.tool(tool))
+                .on("listenerInterface", a -> listener);
         if (initiating != null) {
             o.on("initiatingRequest", a -> initiating).on("request", a -> initiating);
         }

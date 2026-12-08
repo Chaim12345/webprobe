@@ -853,6 +853,57 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
             ui.checkbox(&mut g.match_pre_encoded, "Match against pre-URL-encoded payloads");
         });
         ui.add_space(10.0);
+        // ---------------- Auto-pause attack (burp.Zru1) ----------------
+        heading(ui, "Auto-pause attack");
+        note(ui, "Use this setting to automatically pause the attack when a specified expression appears or is missing in a response.");
+        let ap = &mut x.settings.auto_pause;
+        ui.checkbox(&mut ap.enabled, "Enable auto-pause");
+        ui.add_enabled_ui(ap.enabled, |ui| {
+            ui.radio_value(
+                &mut ap.when_missing,
+                false,
+                "Pause if an expression in the list appears in a response",
+            );
+            ui.radio_value(
+                &mut ap.when_missing,
+                true,
+                "Pause if an expression in the list is missing from a response",
+            );
+            let mut remove = None;
+            for (i, item) in ap.items.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.label(RichText::new(item).size(12.5).monospace());
+                });
+            }
+            if let Some(i) = remove {
+                ap.items.remove(i);
+            }
+            let add_id = egui::Id::unique("intruder_auto_pause_add");
+            let mut add: String = ui.data_mut(|d| d.get_temp(add_id)).unwrap_or_default();
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut add)
+                        .desired_width(240.0)
+                        .hint_text("Enter a new item"),
+                );
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button("Add").clicked() || enter) && !add.trim().is_empty() {
+                    ap.items.push(add.trim().to_string());
+                    add.clear();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(add_id, add));
+            ui.horizontal(|ui| {
+                ui.label("Match type:");
+                ui.radio_value(&mut ap.regex, false, "Simple string");
+                ui.radio_value(&mut ap.regex, true, "Regex");
+            });
+            ui.checkbox(&mut ap.case_sensitive, "Case-sensitive match");
+        });
+        ui.add_space(10.0);
         if ui.button("Show last attack results").clicked() {
             show_results = true;
         }

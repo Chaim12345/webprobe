@@ -232,6 +232,70 @@ pub struct AttackSettings {
     pub grep_extract: GrepExtract,
     pub grep_payloads: GrepPayloads,
     pub encoding: PayloadEncoding,
+    pub auto_pause: AutoPause,
+}
+
+/// Burp's "Auto-pause attack" (burp.Zru1): the attack pauses itself when a
+/// response holds one of the expressions, or lacks one. After Resume it
+/// pauses again on the next response that meets the condition.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AutoPause {
+    /// "Enable auto-pause".
+    pub enabled: bool,
+    /// False: "Pause if an expression in the list appears in a response".
+    /// True: "Pause if an expression in the list is missing from a response".
+    pub when_missing: bool,
+    pub items: Vec<String>,
+    /// Match type: false "Simple string", true "Regex".
+    pub regex: bool,
+    /// "Case-sensitive match".
+    pub case_sensitive: bool,
+}
+
+/// [`AutoPause`] with its expressions compiled once for an attack.
+pub struct CompiledAutoPause {
+    when_missing: bool,
+    /// The expressions as a Grep - Match list over the whole response, so
+    /// both features match text the same way.
+    as_match: GrepMatch,
+    regex: Vec<Option<regex::Regex>>,
+}
+
+impl CompiledAutoPause {
+    pub fn new(cfg: &AutoPause) -> Self {
+        let as_match = GrepMatch {
+            enabled: cfg.enabled,
+            items: cfg
+                .items
+                .iter()
+                .filter(|item| !item.is_empty())
+                .cloned()
+                .collect(),
+            regex: cfg.regex,
+            case_sensitive: cfg.case_sensitive,
+            exclude_headers: false,
+        };
+        Self {
+            when_missing: cfg.when_missing,
+            regex: compile_match(&as_match),
+            as_match,
+        }
+    }
+
+    /// The expression that makes this response pause the attack, if any:
+    /// the first one found, or the first one missing. A regex that does not
+    /// compile matches nothing.
+    pub fn trigger(&self, response: &[u8]) -> Option<&str> {
+        if !self.as_match.enabled || self.as_match.items.is_empty() {
+            return None;
+        }
+        let found = grep_match_flags_with(&self.regex, &self.as_match, response);
+        found
+            .iter()
+            .position(|hit| *hit != self.when_missing)
+            .map(|i| self.as_match.items[i].as_str())
+    }
 }
 
 /// Burp's "Payload encoding": characters of this set in a payload are
@@ -884,6 +948,8 @@ pub struct RunState {
     pub settings: AttackSettings,
     /// The grep patterns from `settings`, compiled once for this attack.
     pub grep: CompiledGrep,
+    /// "Auto-pause attack", compiled once for this attack.
+    auto_pause: CompiledAutoPause,
     pub sets: usize,
     pub kind: AttackType,
     pub target: (String, u16, bool),
@@ -896,6 +962,29 @@ pub struct RunState {
 impl RunState {
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst) || self.blocking.load(Ordering::SeqCst) != 0
+    }
+
+    /// "Auto-pause attack": pause when this result's response meets the
+    /// condition. Requests already on the wire still finish; no new one
+    /// starts until Resume.
+    fn auto_pause_on(&self, shared: &net::Shared, row: &ResultRow) {
+        let Some(response) = row.response.as_deref() else {
+            return;
+        };
+        let Some(expression) = self.auto_pause.trigger(response) else {
+            return;
+        };
+        if !self.paused.swap(true, Ordering::SeqCst) {
+            shared.log(&format!(
+                "Intruder attack paused automatically: request {} {} the expression {expression:?}",
+                row.number,
+                if self.auto_pause.when_missing {
+                    "does not contain"
+                } else {
+                    "contains"
+                }
+            ));
+        }
     }
 
     /// UI status must not claim Stop interrupts in-flight blocking I/O.
@@ -969,6 +1058,7 @@ impl RunState {
             row_rx: Mutex::new(None),
             settings: settings.clone(),
             grep: CompiledGrep::new(&settings.grep_match, &settings.grep_extract),
+            auto_pause: CompiledAutoPause::new(&settings.auto_pause),
             sets: kind.sets_needed(template.positions()),
             kind,
             target,
@@ -1139,6 +1229,7 @@ pub fn start_with_processor(
     };
     let (row_tx, row_rx) = tokio::sync::mpsc::unbounded_channel();
     let grep = CompiledGrep::new(&settings.grep_match, &settings.grep_extract);
+    let auto_pause = CompiledAutoPause::new(&settings.auto_pause);
     let state = Arc::new(RunState {
         running: AtomicBool::new(true),
         blocking: AtomicUsize::new(0),
@@ -1150,6 +1241,7 @@ pub fn start_with_processor(
         row_rx: Mutex::new(Some(row_rx)),
         settings,
         grep,
+        auto_pause,
         sets,
         kind,
         target,
@@ -1397,6 +1489,7 @@ impl Dispatch<'_> {
             // I/O is in flight, even after Stop detaches the async wait.
             let _outstanding = BlockingProbe::new(state.clone());
             let row = execute_probe(&shared, &state, 0, baseline);
+            state.auto_pause_on(&shared, &row);
             // Deliver inside the closure: aborting the wait never loses an
             // in-flight baseline's result (issue #42 contract).
             let _ = tx.send(row);
@@ -1505,6 +1598,12 @@ impl Dispatch<'_> {
                 // The abort point: a probe still waiting on the pool is
                 // cancelled before any side effect.
                 let permit = pool.acquire().await;
+                // A pause set while this probe waited for its slot (by
+                // hand, or by auto-pause on the response before it) holds
+                // it here: nothing is sent until Resume. Stop ends the wait.
+                while state.paused.load(Ordering::SeqCst) && !state.stop.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
                 if state.stop.load(Ordering::SeqCst) {
                     return;
                 }
@@ -1516,6 +1615,7 @@ impl Dispatch<'_> {
                     }
                     let _tool = net::tool_scope("Intruder");
                     let row = execute_probe(&shared, &state, i + 1, attack);
+                    state.auto_pause_on(&shared, &row);
                     // The closure delivers the row itself: aborting the
                     // probe task never loses an in-flight request's result.
                     let _ = tx.send(row);
@@ -1638,6 +1738,7 @@ impl Dispatch<'_> {
                 );
                 return;
             };
+            self.state.auto_pause_on(self.shared, &row);
             let extracts = if row.extracts.is_empty() && row.response.is_some() {
                 self.state.grep.extract_all(
                     &self.state.settings.grep_extract,
@@ -2509,6 +2610,141 @@ mod tests {
 
     /// Pause pressed while the processor call is open holds that request,
     /// and Resume sends it.
+    /// burp.Zru1: the expression that pauses, when it appears or when it
+    /// is missing, as a simple string or a regex.
+    #[test]
+    fn auto_pause_names_the_expression_that_triggers() {
+        let resp = b"HTTP/1.1 200 OK\r\nX-Rate: Limited\r\n\r\nWelcome back, admin";
+        let cfg = |when_missing, regex, case_sensitive, items: &[&str]| {
+            CompiledAutoPause::new(&AutoPause {
+                enabled: true,
+                when_missing,
+                items: items.iter().map(|s| s.to_string()).collect(),
+                regex,
+                case_sensitive,
+            })
+        };
+        // Appears: the first expression found; headers count too.
+        assert_eq!(
+            cfg(false, false, false, &["nope", "welcome"]).trigger(resp),
+            Some("welcome")
+        );
+        assert_eq!(
+            cfg(false, false, true, &["welcome"]).trigger(resp),
+            None,
+            "case"
+        );
+        assert_eq!(
+            cfg(false, false, false, &["x-rate: limited"]).trigger(resp),
+            Some("x-rate: limited")
+        );
+        assert_eq!(
+            cfg(false, true, true, &["adm[a-z]n$"]).trigger(resp),
+            Some("adm[a-z]n$")
+        );
+        // Missing: the first expression that is not there.
+        assert_eq!(
+            cfg(true, false, false, &["welcome", "logout"]).trigger(resp),
+            Some("logout")
+        );
+        assert_eq!(cfg(true, false, false, &["welcome"]).trigger(resp), None);
+        // Off, an empty list, and empty items never pause.
+        assert_eq!(cfg(false, false, false, &[]).trigger(resp), None);
+        assert_eq!(cfg(true, false, false, &["", ""]).trigger(resp), None);
+        let off = CompiledAutoPause::new(&AutoPause {
+            items: vec!["welcome".into()],
+            ..Default::default()
+        });
+        assert_eq!(off.trigger(resp), None);
+    }
+
+    /// The attack pauses itself on the first response that meets the
+    /// condition, and again after Resume.
+    #[test]
+    fn an_attack_pauses_itself_when_the_expression_appears() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut s) = conn else { return };
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut req = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !req.ends_with(b"\r\n\r\n") {
+                        match s.read(&mut b) {
+                            Ok(1) => req.push(b[0]),
+                            _ => return,
+                        }
+                    }
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nlocked",
+                    );
+                });
+            }
+        });
+        let template = &format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(template).unwrap();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::SimpleList {
+                items: (0..8).map(|i| format!("p{i}")).collect(),
+            }],
+        )
+        .unwrap();
+        let mut settings = AttackSettings::default();
+        settings.pool.max_concurrent = 1;
+        settings.auto_pause = AutoPause {
+            enabled: true,
+            items: vec!["locked".into()],
+            ..Default::default()
+        };
+        let shared = net::Shared::in_memory();
+        let run = start(
+            shared.clone(),
+            template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !run.paused.load(Ordering::SeqCst) {
+            assert!(Instant::now() < until, "the attack paused itself");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let held = run.progress().0;
+        // One slot: the first response (the baseline row) pauses the attack
+        // and the probe queued behind it is held, not sent.
+        assert_eq!(held, 1, "nothing went out after the pause");
+        assert!(run.is_running(), "paused, not finished");
+        assert!(
+            shared
+                .events
+                .lock()
+                .iter()
+                .any(|l| l.contains("paused automatically") && l.contains("\"locked\"")),
+            "the event log says why"
+        );
+        // Resume: the next response pauses it again, after exactly one
+        // more request. The count is polled: it rises just after the flag.
+        run.paused.store(false, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !(run.paused.load(Ordering::SeqCst) && run.progress().0 > held) {
+            assert!(
+                Instant::now() < until,
+                "paused again after one more request"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(run.progress().0, held + 1, "one request per Resume");
+        run.stop.store(true, Ordering::SeqCst);
+    }
+
     #[test]
     fn a_pause_during_the_processor_call_holds_that_request() {
         let (run, _in_call, release, returned) = run_with_gated_processor();

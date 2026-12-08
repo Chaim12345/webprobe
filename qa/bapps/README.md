@@ -36,6 +36,14 @@ Verdicts:
   plant traffic alone: WebProbe's own scanner sends the same payload
   shapes, so attribution needs a control run without the jar (#706).
   INCONCLUSIVE exits 1, same as FAIL.
+- A BApp that loads and registers but whose core workflow provably never
+  runs is a FAIL with its own issue, not INCONCLUSIVE: Reshaper's proxy
+  handler throws on the bridge's unsupported
+  InterceptedRequest/InterceptedResponse.listenerInterface before its
+  rule engine (extension Errors pane evidence), so its rules transform
+  nothing (#880). That failure was observed manually in a QA-lane
+  session: drive_reshaper checks registration and the window only and
+  does not automate a rule run.
 
 Known limits and CI posture:
 
@@ -46,7 +54,7 @@ Known limits and CI posture:
   is single-lane, which keeps a title collision unlikely.
 - `verify.py` exits 1 while ANY BApp fails, including ones whose D1 bug
   is still open upstream (smuggler #622, paramminer #623,
-  wsturbointruder #626, stepper #653 HARNESS gap). Do NOT gate CI on a
+  wsturbointruder #626). Do NOT gate CI on a
   zero exit code until every tracked BApp passes; use the per-BApp rows
   in `REPORT.md` instead.
 - Turbo Intruder's window shows a trailing "User Python error ... line

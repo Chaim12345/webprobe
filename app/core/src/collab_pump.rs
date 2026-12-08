@@ -37,9 +37,19 @@ pub struct Pump {
 /// has a payload supplier, so a scan waits for the pool instead of
 /// skipping its out-of-band checks.
 pub fn start(shared: &Arc<Shared>, server: &str) -> Result<Pump, PumpError> {
+    start_with_token(shared, server, "")
+}
+
+/// [`start`] for a server that wants an auth token (empty means none).
+pub fn start_with_token(
+    shared: &Arc<Shared>,
+    server: &str,
+    token: &str,
+) -> Result<Pump, PumpError> {
     let (host, _) = crate::interactsh::parse_server(server)?;
     let route = shared.upstream_for(&host);
     let mut state = CollaboratorState::new();
+    state.remote_token = token.to_string();
     let domain = state
         .start_remote(server, &route)
         .map_err(PumpError::Register)?;

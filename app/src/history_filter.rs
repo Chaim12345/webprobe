@@ -362,7 +362,18 @@ impl HistoryFilter {
                 egui::Stroke::new(1.0, theme::line()),
                 egui::StrokeKind::Outside,
             );
-            let label = format!("\u{25BD}  Filter settings: {}", self.summary());
+            // An empty in-scope view can look broken; say why when the
+            // scope itself holds nothing (advanced mode, no enabled
+            // include rule, as in Burp: #853).
+            let empty_scope = self.in_scope_only && shown == 0 && total > 0 && {
+                let scope = shared.scope.lock();
+                scope.advanced_mode() && !scope.has_includes()
+            };
+            let mut summary = self.summary();
+            if empty_scope {
+                summary.push_str(", nothing in scope (no enabled include rule)");
+            }
+            let label = format!("\u{25BD}  Filter settings: {}", summary);
             ui.painter().with_clip_rect(rect.shrink(2.0)).text(
                 egui::pos2(rect.left() + 8.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
@@ -370,8 +381,13 @@ impl HistoryFilter {
                 egui::FontId::proportional(12.5),
                 theme::ink_dim(),
             );
+            let why = if empty_scope {
+                " The scope has no enabled include rule, so nothing is in scope, as in Burp."
+            } else {
+                ""
+            };
             let resp = resp.on_hover_text(format!(
-                "{shown} of {total} items shown. Click to change the filter."
+                "{shown} of {total} items shown.{why} Click to change the filter."
             ));
             if resp.clicked() {
                 self.open = !self.open;
@@ -753,6 +769,31 @@ mod tests {
         let other = entry("GET", "other.test", "/", "200", None);
         assert!(f.matches(&e, &shared));
         assert!(!f.matches(&other, &shared));
+    }
+
+    #[test]
+    fn advanced_mode_empty_scope_shows_zero_rows() {
+        // #853: advanced mode with no enabled include rule holds nothing,
+        // so the in-scope-only history view shows zero rows, as in Burp.
+        let shared = shared();
+        *shared.scope.lock() = net::ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        let e = entry("GET", "api.example.com", "/v1", "200", None);
+        let f = HistoryFilter {
+            in_scope_only: true,
+            ..Default::default()
+        };
+        assert!(!f.matches(&e, &shared));
+        // An enabled include rule narrows to its matches, unchanged.
+        shared.scope.lock().push_advanced(net::AdvancedScopeRule {
+            enabled: true,
+            include: true,
+            protocol: net::ScopeProtocol::Any,
+            host: "api\\.example\\.com".into(),
+            port: String::new(),
+            file: String::new(),
+        });
+        assert!(f.matches(&e, &shared));
+        assert!(!f.matches(&entry("GET", "other.test", "/", "200", None), &shared));
     }
 
     #[test]

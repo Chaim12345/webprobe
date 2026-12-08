@@ -67,7 +67,7 @@ final class Ui {
     static final List<ContextMenuItemsProvider> MENUS = new CopyOnWriteArrayList<>();
     static final List<HttpRequestEditorProvider> REQUEST_EDITORS = new CopyOnWriteArrayList<>();
     static final List<HttpResponseEditorProvider> RESPONSE_EDITORS = new CopyOnWriteArrayList<>();
-    static final List<Object> WS_EDITORS = new CopyOnWriteArrayList<>();
+    static final List<burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider> WS_EDITORS = new CopyOnWriteArrayList<>();
     static JFrame frame;
     static JTabbedPane pane;
 
@@ -90,6 +90,7 @@ final class Ui {
          .append(",\"menus\":").append(MENUS.size())
          .append(",\"requestEditors\":").append(REQUEST_EDITORS.size())
          .append(",\"responseEditors\":").append(RESPONSE_EDITORS.size())
+         .append(",\"wsEditors\":").append(WS_EDITORS.size())
          .append(",\"activeChecks\":").append(Engine.activeCount())
          .append(",\"passiveChecks\":").append(Engine.passiveCount())
          .append(",\"wsHandlers\":").append(Engine.wsCount());
@@ -203,12 +204,12 @@ final class Ui {
                     pushState();
                     return Api.registration(() -> { RESPONSE_EDITORS.remove(a[0]); pushState(); });
                 })
-                // WebProbe has no WebSocket message editor slot: the provider
-                // is kept but never asked for an editor.
+                // Shown like the HTTP editors: a WebSockets history row's
+                // "Open in extension editors" sends its message here.
                 .on("registerWebSocketMessageEditorProvider", a -> {
-                    WS_EDITORS.add(a[0]);
-                    Logs.output("[bridge] WebSocket message editor tabs are not shown by WebProbe; the provider is registered but not used");
-                    return Api.registration(() -> WS_EDITORS.remove(a[0]));
+                    WS_EDITORS.add((burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider) a[0]);
+                    pushState();
+                    return Api.registration(() -> { WS_EDITORS.remove(a[0]); pushState(); });
                 })
                 .on("createRawEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.RawEditor.class, a))
                 .on("createHttpRequestEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.HttpRequestEditor.class, a))
@@ -409,6 +410,53 @@ final class Ui {
      *  message payload. */
     static final String WS_HISTORY = "WEBSOCKET_HISTORY";
 
+    static burp.api.montoya.ui.contextmenu.WebSocketMessage wsMessage(HttpRequest upgrade, ByteArray payload, burp.api.montoya.websocket.Direction direction) {
+        return Api.obj()
+                .on("annotations", a -> Messages.annotations("", HighlightColor.NONE))
+                .on("direction", a -> direction)
+                .on("payload", a -> payload)
+                .on("upgradeRequest", a -> upgrade)
+                .as(burp.api.montoya.ui.contextmenu.WebSocketMessage.class);
+    }
+
+    /** The WebSocket message editors: each enabled one gets the message of
+     *  a WebSockets history row and is shown as a tab, like the HTTP ones. */
+    static String wsEditors(int id, Map<String, Object> m) {
+        var direction = Wire.str(m, "tool", "").endsWith(":client") ? burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER : burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
+        var message = wsMessage(pair(m).request(), Messages.bytes(Wire.unb64(Wire.str(m, "response", ""))), direction);
+        EditorCreationContext ctx = Api.obj()
+                .on("toolSource", a -> Messages.tool("Proxy"))
+                .on("editorMode", a -> EditorMode.DEFAULT)
+                .as(EditorCreationContext.class);
+        StringBuilder s = new StringBuilder("{\"id\":" + id + ",\"editors\":[");
+        int k = 0;
+        for (var p : WS_EDITORS) {
+            try {
+                burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor[] ed = new burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor[1];
+                boolean[] enabled = { false };
+                String[] caption = { "" };
+                onEdt(() -> {
+                    ed[0] = WS_MADE.computeIfAbsent(p, x -> ((burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider) x).provideMessageEditor(ctx));
+                    enabled[0] = ed[0].isEnabledFor(message);
+                    caption[0] = ed[0].caption();
+                    if (enabled[0]) {
+                        ed[0].setMessage(message);
+                        addTab("Editor: " + caption[0], ed[0].uiComponent());
+                    }
+                });
+                s.append(k++ > 0 ? "," : "").append("{\"caption\":").append(Wire.Json.esc(caption[0])).append(",\"enabled\":").append(enabled[0])
+                 .append(",\"request\":false}");
+            } catch (Throwable t) {
+                Logs.error("[bridge] WebSocket editor provider failed: " + Logs.trace(t));
+            }
+        }
+        show();
+        pushState();
+        return s.append("]}").toString();
+    }
+
+    static final Map<Object, burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor> WS_MADE = new LinkedHashMap<>();
+
     @SuppressWarnings("unchecked")
     static burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent wsEvent(Map<String, Object> m) {
         List<burp.api.montoya.ui.contextmenu.WebSocketMessage> selected = new ArrayList<>();
@@ -419,12 +467,7 @@ final class Ui {
                 Map<String, Object> mm = (Map<String, Object>) o;
                 HttpRequest upgrade = pair(mm).request();
                 ByteArray payload = Messages.bytes(Wire.unb64(Wire.str(mm, "response", "")));
-                selected.add(Api.obj()
-                        .on("annotations", a -> Messages.annotations("", HighlightColor.NONE))
-                        .on("direction", a -> direction)
-                        .on("payload", a -> payload)
-                        .on("upgradeRequest", a -> upgrade)
-                        .as(burp.api.montoya.ui.contextmenu.WebSocketMessage.class));
+                selected.add(wsMessage(upgrade, payload, direction));
             }
         }
         ToolSource tool = Messages.tool(Wire.str(m, "tool", "Proxy"));
@@ -540,6 +583,7 @@ final class Ui {
     /** WebProbe sends its selected message to the extension's editors: each
      *  enabled one gets it and is shown as a tab of the window. */
     static String editors(int id, Map<String, Object> m) {
+        if (Wire.str(m, "tool", "").startsWith(WS_HISTORY)) return wsEditors(id, m);
         HttpRequestResponse rr = pair(m);
         EditorCreationContext ctx = Api.obj()
                 .on("toolSource", a -> Messages.tool(Wire.str(m, "tool", "Repeater")))

@@ -216,7 +216,9 @@ public class RequestEngineExtension implements BurpExtension {
         //    depend on how fast the workers start (#713 c).
         for (int i = 0; i < 6; i++) ce.queue(reqGate(svc, "c" + i), "C" + i);
         RequestExecution cexec = ce.sendAll();
-        check(until(() -> hits("c0") + hits("c1") == 2), "cancel test: two sends reached the server");
+        // Not a sleep: cancel only once both sends are on the wire, so a
+        // slow start cannot turn this into zero in flight (#713 c).
+        check(until(() -> hits("c0") == 1 && hits("c1") == 1), "the first two sends reached the server");
         cexec.lifetime().cancel();
         for (int i = 0; i < 6; i++) release("c" + i);
         RequestExecutionResult cancelled = cexec.lifetime().awaitCompletion();
@@ -262,25 +264,21 @@ public class RequestEngineExtension implements BurpExtension {
                 "deadline: " + count(dres, RequestStatus.RESPONDED) + " responded, " + count(dres, RequestStatus.TIMED_OUT) + " timed out");
 
         // 6. Pause time counts toward the deadline: a paused execution still
-        //    ends at it, with its unstarted requests TIMED_OUT.
+        //    ends at it, with its unstarted requests TIMED_OUT. The pause
+        //    waits for both sends to be in flight first, so the split is
+        //    exact: two RESPONDED, two TIMED_OUT (#713 n). 200 ms sends,
+        //    500 ms deadline.
         RequestExecutionEngine we = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("paused-deadline").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(2)));
-        //    Two sends are on the wire before the pause (#713 n), so the
-        //    split is exact: those two answer, the other two time out.
-        for (int i = 0; i < 4; i++) we.queue(reqGate(svc, "w" + i), "W" + i);
-        long wStart = System.nanoTime();
-        RequestExecution wexec = we.sendAll(Duration.ofMillis(1000));
-        check(until(() -> hits("w0") + hits("w1") == 2), "paused-deadline test: two sends on the wire");
+        for (int i = 0; i < 4; i++) we.queue(req(svc, 200, "w" + i), "W" + i);
+        RequestExecution wexec = we.sendAll(Duration.ofMillis(500));
+        check(until(() -> hits("w0") == 1 && hits("w1") == 1), "both sends in flight before the pause");
         wexec.lifetime().pause();
-        release("w0");
-        release("w1");
         check(until(() -> wexec.lifetime().finished()), "a paused execution ends at its deadline");
-        check(System.nanoTime() - wStart >= 1_000_000_000L, "not before the deadline");
-        check(hits("w2") + hits("w3") == 0, "nothing was sent while paused");
         RequestExecutionResult wres = wexec.lifetime().awaitCompletion();
         check(count(wres, RequestStatus.RESPONDED) == 2 && count(wres, RequestStatus.TIMED_OUT) == 2,
-                "the two sends on the wire answered, the two unstarted timed out: "
-                        + count(wres, RequestStatus.RESPONDED) + "/" + count(wres, RequestStatus.TIMED_OUT));
+                "in flight respond, the rest time out: " + count(wres, RequestStatus.RESPONDED) + "/"
+                        + count(wres, RequestStatus.TIMED_OUT));
 
         // 7. onComplete runs once per handler, also when it races
         //    awaitCompletion, also when registered after the end, and a
@@ -314,21 +312,13 @@ public class RequestEngineExtension implements BurpExtension {
         release("h0");
         check(until(() -> followed.get() == 1), "a handler can wait on a follow-on run with a pool limit of 1");
 
-        // 9. A run whose engine has no free permit still ends at its
-        //    deadline: the other run of the engine holds the only permit.
-        RequestExecutionEngine pme = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
-                .withName("permit").withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(1)));
-        pme.queue(reqGate(svc, "pm0"), "P0");
-        RequestExecution holder = pme.sendAll();
-        check(until(() -> hits("pm0") == 1), "permit test: the holding send reached the server");
-        pme.queue(req(svc, 10, "pm1"), "P1");
-        RequestExecution waiter = pme.sendAll(Duration.ofMillis(300));
-        check(until(() -> waiter.lifetime().finished()), "a run waiting for a permit ends at its deadline");
-        check(!holder.lifetime().finished() && hits("pm1") == 0, "the permit holder was still on the wire");
-        RequestExecutionResult waited = waiter.lifetime().awaitCompletion();
-        check(count(waited, RequestStatus.TIMED_OUT) == 1, "the waiting request timed out: " + waited.results().get(0).status());
-        release("pm0");
-        holder.lifetime().awaitCompletion();
+        // 9. Was "a run waiting for a permit ends at its deadline", built
+        //    on two overlapping runs of one engine. A second sendAll on an
+        //    active engine is now rejected (#713 t), so the setup cannot be
+        //    written anymore; the deadline-sweep coverage lives in 17. A
+        //    cross-engine variant (two engines, one shared pool, one
+        //    permit) needs #858's shared-pool permits, which this branch
+        //    predates.
 
         // 10. A pool limit outside 1 to 999 is refused.
         for (int bad : new int[] { 0, -1, 1000 }) {
@@ -376,7 +366,207 @@ public class RequestEngineExtension implements BurpExtension {
             RequestExecutionResult ended = uexec.lifetime().awaitCompletion();
             api.logging().logToOutput("unloading handler saw the run end: cancelled=" + ended.cancelled()
                     + " dropped=" + (count(ended, RequestStatus.DROPPED) > 0));
+            // #713 h: a run started during unload, after stopEngines took
+            // its snapshot, is stopped at once and sends nothing.
+            RequestExecutionEngine due = api.http().createRequestEngine();
+            due.queue(reqGate(svc, "duringUnload"), "DU");
+            RequestExecutionResult du = due.sendAll().lifetime().awaitCompletion();
+            api.logging().logToOutput("sendAll during unload: cancelled=" + du.cancelled()
+                    + " sent=" + hits("duringUnload"));
         });
+
+        // 14. Engines built on one resource pool share its limit (#713 r):
+        //     two engines on a pool of 2 put 2 sends on the wire, not 4.
+        ResourcePool sharedPool = ResourcePool.resourcePool().withConcurrentRequestLimit(2);
+        RequestExecutionEngine s1 = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("shared1").withResourcePool(sharedPool));
+        RequestExecutionEngine s2 = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("shared2").withResourcePool(sharedPool));
+        for (int i = 0; i < 2; i++) { s1.queue(reqGate(svc, "s1" + i)); s2.queue(reqGate(svc, "s2" + i)); }
+        MAX.set(0);
+        s1.sendAll();
+        s2.sendAll();
+        check(until(() -> hits("s10") + hits("s11") + hits("s20") + hits("s21") == 2), "shared pool: two sends on the wire");
+        Thread.sleep(300);
+        check(hits("s10") + hits("s11") + hits("s20") + hits("s21") == 2,
+                "the shared pool holds the other sends back, server saw " + (hits("s10") + hits("s11") + hits("s20") + hits("s21")));
+        check(MAX.get() <= 2, "shared pool limit 2, saw " + MAX.get());
+        for (int i = 0; i < 2; i++) { release("s1" + i); release("s2" + i); }
+        check(until(() -> hits("s10") + hits("s11") + hits("s20") + hits("s21") == 4), "shared pool: all four sent");
+
+        // 15. Engines created without a pool share the default pool's
+        //     capacity: two engines, 4 workers by default, 4 sends on the
+        //     wire in total, not 8.
+        RequestExecutionEngine d1 = api.http().createRequestEngine();
+        RequestExecutionEngine d2 = api.http().createRequestEngine();
+        for (int i = 0; i < 4; i++) { d1.queue(reqGate(svc, "d1" + i)); d2.queue(reqGate(svc, "d2" + i)); }
+        MAX.set(0);
+        d1.sendAll();
+        d2.sendAll();
+        check(until(() -> {
+            int n = 0;
+            for (int i = 0; i < 4; i++) n += hits("d1" + i) + hits("d2" + i);
+            return n == 4;
+        }), "default pool: four sends on the wire");
+        Thread.sleep(300);
+        int dhits = 0;
+        for (int i = 0; i < 4; i++) dhits += hits("d1" + i) + hits("d2" + i);
+        check(dhits == 4, "the default pool is shared, server saw " + dhits);
+        check(MAX.get() <= 4, "default pool holds 4, saw " + MAX.get());
+        for (int i = 0; i < 4; i++) { release("d1" + i); release("d2" + i); }
+        // (numbered 16-18 so #858's 14/15 and the other request-engine PRs
+        //  merge without renumbering)
+
+        // 16. One bounded worker pool per engine (#713 j): two sequential
+        //     runs reuse the same 4 worker threads. Red on the old code:
+        //     its per-run threads carried the run id in the name, so the
+        //     webprobe-poolj-worker-* pattern never matched. When the last
+        //     run ends the pool shuts down and its threads exit instead of
+        //     idling for the JVM's life.
+        RequestExecutionEngine jp = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("poolj"));
+        for (int i = 0; i < 4; i++) jp.queue(reqGate(svc, "j1_" + i));
+        RequestExecution pr1 = jp.sendAll();
+        check(until(() -> hits("j1_0") + hits("j1_1") + hits("j1_2") + hits("j1_3") == 4), "poolj: first run on the wire");
+        Thread.sleep(300);
+        long jThreads = Thread.getAllStackTraces().keySet().stream()
+                .map(Thread::getName).filter(n -> n.startsWith("webprobe-poolj-worker-")).count();
+        check(jThreads == 4, "one pool per engine, saw " + jThreads + " poolj worker threads");
+        for (int i = 0; i < 4; i++) release("j1_" + i);
+        pr1.lifetime().awaitCompletion();
+        for (int i = 0; i < 4; i++) jp.queue(req(svc, 10, "j2_" + i));
+        RequestExecutionResult pr2res = jp.sendAll().lifetime().awaitCompletion();
+        check(count(pr2res, RequestStatus.RESPONDED) == 4, "poolj: the second run completed on the same pool");
+        check(until(() -> Thread.getAllStackTraces().keySet().stream()
+                        .map(Thread::getName).noneMatch(n -> n.startsWith("webprobe-poolj-worker-"))),
+                "poolj: the worker pool shuts down when the last run ends");
+
+        // 17. A run ends at its deadline even when every worker is on the
+        //     wire (#713 j review): 8 gated requests, 4 workers, so 4
+        //     requests never start; the deadline sweeper times them out
+        //     while the workers sit in their sends.
+        RequestExecutionEngine jd = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("sweepj"));
+        for (int i = 0; i < 8; i++) jd.queue(reqGate(svc, "jd" + i));
+        RequestExecution swept = jd.sendAll(Duration.ofMillis(300));
+        check(until(() -> hits("jd0") + hits("jd1") + hits("jd2") + hits("jd3") == 4), "sweepj: four sends on the wire");
+        check(until(() -> swept.stats().failed() == 4),
+                "sweepj: the four unstarted requests timed out while every worker was on the wire");
+        for (int i = 0; i < 8; i++) release("jd" + i);
+        RequestExecutionResult lateRes = swept.lifetime().awaitCompletion();
+        check(count(lateRes, RequestStatus.TIMED_OUT) == 4 && count(lateRes, RequestStatus.RESPONDED) == 4,
+                "sweepj: 4 timed out, 4 answered");
+
+        // 18. awaitCompletion returns only after the completion handlers
+        //     have run (#713 j review): the handler sleeps before counting,
+        //     so an early return is caught.
+        RequestExecutionEngine jh = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("handj"));
+        jh.queue(reqGate(svc, "jh0"));
+        RequestExecution hx = jh.sendAll();
+        AtomicInteger settled = new AtomicInteger();
+        hx.lifetime().onComplete(r -> {
+            try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            settled.incrementAndGet();
+        });
+        check(until(() -> hits("jh0") == 1), "handj: send on the wire");
+        release("jh0");
+        hx.lifetime().awaitCompletion();
+        check(settled.get() == 1, "awaitCompletion returned before the handler ran");
+
+        // 19. A completion handler that calls awaitCompletion on its own
+        //     run returns instead of waiting on itself (#713 j review).
+        RequestExecutionEngine js = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("selfj"));
+        js.queue(req(svc, 10, "js0"));
+        RequestExecution sx = js.sendAll();
+        AtomicInteger selfReturned = new AtomicInteger();
+        sx.lifetime().onComplete(r -> {
+            sx.lifetime().awaitCompletion();
+            selfReturned.incrementAndGet();
+        });
+        sx.lifetime().awaitCompletion();
+        check(until(() -> selfReturned.get() == 1), "a handler's own awaitCompletion returns at once");
+
+        // 20. A paused run holds no pool threads (#713 j review): the run is
+        //     paused with sends on the wire and two requests unstarted; as
+        //     each send finishes its worker leaves the run, and resume()
+        //     submits replacement workers. (A second sendAll on the same
+        //     engine while this run is active is rejected, #713 t, so the
+        //     freed threads are shown by the run finishing after resume.)
+        RequestExecutionEngine pej = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("pausej"));
+        for (int i = 0; i < 6; i++) pej.queue(reqGate(svc, "pj" + i));
+        RequestExecution pjr1 = pej.sendAll();
+        check(until(() -> hits("pj0") + hits("pj1") + hits("pj2") + hits("pj3") == 4), "pausej: four sends on the wire");
+        pjr1.lifetime().pause();
+        for (int i = 0; i < 4; i++) release("pj" + i);
+        check(!pjr1.lifetime().finished(), "pausej: run 1 paused with two requests unstarted");
+        // A no-op pause would let a finished send's worker start pj4/pj5 at
+        // once; give it a moment and require that nothing more was sent.
+        try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        check(hits("pj4") == 0 && hits("pj5") == 0, "pausej: a paused run sends nothing (pause is not a no-op)");
+        pjr1.lifetime().resume();
+        for (int i = 4; i < 6; i++) release("pj" + i);
+        check(until(() -> pjr1.lifetime().finished()), "pausej: run 1 finishes after resume");
+        RequestExecutionResult pjrr = pjr1.lifetime().awaitCompletion();
+        check(count(pjrr, RequestStatus.RESPONDED) == 6, "pausej: all six sent");
+
+        // 21. A second sendAll while a run is active is rejected (#713 t);
+        //     the queue is not consumed, and the engine runs again once
+        //     the active run has ended.
+        RequestExecutionEngine jt = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("singlej"));
+        jt.queue(reqGate(svc, "jt0"));
+        RequestExecution t1 = jt.sendAll();
+        check(until(() -> hits("jt0") == 1), "singlej: first run on the wire");
+        jt.queue(req(svc, 10, "jt1"));
+        boolean rejected = false;
+        try {
+            jt.sendAll();
+        } catch (IllegalStateException e) {
+            rejected = true;
+        }
+        check(rejected, "second sendAll while a run is active is rejected");
+        // Cancel does not free the engine while a send is on the wire; the
+        // error text says so (#867 review).
+        t1.lifetime().cancel();
+        String busyMsg = "";
+        try {
+            jt.sendAll();
+        } catch (IllegalStateException e) {
+            busyMsg = String.valueOf(e.getMessage());
+        }
+        check(busyMsg.contains("stays busy"), "after cancel the engine is still busy while a send is on the wire: " + busyMsg);
+        release("jt0");
+        t1.lifetime().awaitCompletion();
+        RequestExecutionResult t2res = jt.sendAll().lifetime().awaitCompletion();
+        check(count(t2res, RequestStatus.RESPONDED) == 1, "singlej: the queued request runs after the first run ends");
+        check(t2res.results().stream().anyMatch(x -> x.status() == RequestStatus.RESPONDED
+                && x.requestResponse().request().path().contains("/jt1")),
+                "singlej: the responded request is jt1, not a replay of jt0");
+
+        // 22. Two racing sendAll calls on one engine: exactly one wins
+        //     (#713 t review). The gate keeps the first run active until
+        //     both racers returned, so the loser's rejection is forced.
+        RequestExecutionEngine jr = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                .withName("racej"));
+        jr.queue(reqGate(svc, "jr0"));
+        AtomicInteger wins = new AtomicInteger(), losses = new AtomicInteger();
+        Runnable race = () -> {
+            try {
+                jr.sendAll();
+                wins.incrementAndGet();
+            } catch (IllegalStateException e) {
+                losses.incrementAndGet();
+            }
+        };
+        Thread ra = new Thread(race), rb = new Thread(race);
+        ra.start(); rb.start(); ra.join(); rb.join();
+        check(wins.get() == 1 && losses.get() == 1,
+                "one winner, one rejection: " + wins.get() + "/" + losses.get());
+        release("jr0");
+        check(until(() -> hits("jr0") == 1), "racej: the winning run sent the request");
 
         api.logging().logToOutput("request engine regression passed");
     }

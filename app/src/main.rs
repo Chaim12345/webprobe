@@ -368,7 +368,7 @@ fn tick_minute_autosave(app: &mut App) {
     }
 }
 
-fn autosave_signature(app: &App) -> (usize, usize, usize) {
+fn autosave_signature(app: &App) -> (usize, usize, usize, u64) {
     (
         app.shared.history.len(),
         app.shared.issues.lock().len(),
@@ -378,7 +378,26 @@ fn autosave_signature(app: &App) -> (usize, usize, usize) {
             .iter()
             .map(|r| r.history.len() + r.request.len())
             .sum(),
+        settings_signature(app),
     )
+}
+
+/// The project settings that can change without any traffic: the target
+/// scope, the streaming-response settings and the HTTP options. A change
+/// to one of them (in Settings, or by an extension's project options
+/// import, #704 item 7 and #705 item 5) is a change the minute autosave
+/// must see, not only the save on exit.
+fn settings_signature(app: &App) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    app.shared.scope.lock().cache_key().hash(&mut h);
+    format!("{:?}", *app.shared.streaming.lock()).hash(&mut h);
+    format!(
+        "{:?}",
+        webprobe_core::scan_config::http_options(&app.shared)
+    )
+    .hash(&mut h);
+    h.finish()
 }
 
 impl eframe::App for App {
@@ -1008,7 +1027,7 @@ fn main() {
     }
     if !scan_configs.is_empty() {
         let refs: Vec<&webprobe_core::scan_library::LibraryConfig> = scan_configs.iter().collect();
-        for line in webprobe_core::scan_library::not_applied(&refs) {
+        for line in webprobe_core::scan_library::not_applied_options_import(&refs) {
             eprintln!("not applied by WebProbe: {line}");
         }
         let slot = scan_config::shared_config(&shared);
@@ -1361,7 +1380,8 @@ mod tests {
     #[test]
     fn a_settings_only_project_is_saved_on_exit() {
         let app = App::new(net::Shared::in_memory());
-        assert_eq!(autosave_signature(&app), (0, 0, 0), "no traffic yet");
+        let (history, issues, repeater, _settings) = autosave_signature(&app);
+        assert_eq!((history, issues, repeater), (0, 0, 0), "no traffic yet");
         assert!(should_save_on_exit(true, &app), "a project is in use");
         assert!(
             !should_save_on_exit(false, &app),

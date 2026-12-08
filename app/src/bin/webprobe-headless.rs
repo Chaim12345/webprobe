@@ -31,13 +31,19 @@
 //!         read from CERT. A .p12 or .pfx file needs its password, which may
 //!         be blank.
 //!
-//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
+//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
 //!         issue this run found as one JSON object per line. Issues already
 //!         stored in an opened project are not printed. `--https` sends
 //!         every `--request` file over TLS. --report also writes Burp's
 //!         HTML report or XML issue export, by the file's extension.
+//!         `--collaborator-from-project` (also in proxy mode) uses the
+//!         Collaborator server saved in the --project file. Only use it
+//!         with a project file you trust: a project can name any server,
+//!         and payload hits then go to it. The token for such a server
+//!         comes from `--collaborator-token-env NAME` or
+//!         `--collaborator-token-file PATH`, never from the command line.
 //!
 //! Burp's command line flags (R-15), accepted before or after the
 //! subcommand: --config-file FILE (project options JSON, repeatable,
@@ -58,7 +64,7 @@ use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -225,7 +231,7 @@ fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConf
         return;
     }
     let refs: Vec<&scan_library::LibraryConfig> = configs.iter().collect();
-    for line in scan_library::not_applied(&refs) {
+    for line in scan_library::not_applied_options_import(&refs) {
         eprintln!("not applied by WebProbe: {line}");
     }
     let slot = scan_config::shared_config(shared);
@@ -405,8 +411,17 @@ fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::Pro
             // The port is --port, a headless proxy never holds a message,
             // and unfinished tasks stay in the file: listeners, interception
             // and those tasks are not restored.
-            project::apply_engine_settings(shared, &data);
+            let client_cert_load = project::apply_engine_settings(shared, &data);
             project::apply_engine_content(shared, &data);
+            // #698 a, i: the desktop shows these on open; a headless run
+            // prints them, from the same one read of the key files.
+            for note in project::notes_for_client_cert_load(&client_cert_load) {
+                eprintln!("{note}");
+            }
+            // #698 g: a project written by a newer build says so on load.
+            if let Some(warning) = project::version_floor_warning(&data) {
+                eprintln!("{warning}");
+            }
             eprintln!(
                 "opened {path}: {} exchange(s), {} issue(s)",
                 data.history.len(),
@@ -613,6 +628,7 @@ fn proxy(mut args: Vec<String>) {
     let daemon = take_flag(&mut args, "--daemon");
     // Scans started over the REST API in this mode need payloads too.
     let collaborator = take_opt(&mut args, "--collaborator");
+    let collab_args = take_collab_args(&mut args);
     let bambda_filter = take_opt(&mut args, "--bambda-filter");
     let bambda_column = take_opt(&mut args, "--bambda-column");
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
@@ -640,7 +656,8 @@ fn proxy(mut args: Vec<String>) {
         *shared.scope.lock() = scope;
     }
     apply_scan_configs(&shared, &scan_configs);
-    let collab_pump = collaborator.map(|server| start_collaborator(&shared, &server));
+    let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
+        .map(|choice| start_collaborator(&shared, &choice));
     if api.enabled {
         // Burp serves the REST API from the running app; for the headless
         // binary that is the long-lived proxy mode. The key is never
@@ -752,14 +769,136 @@ fn proxy(mut args: Vec<String>) {
 /// AR-02: start the engine's Collaborator worker for `server`
 /// (`webprobe_core::collab_pump`). Exits the process when the server cannot
 /// be registered with.
-fn start_collaborator(shared: &Arc<net::Shared>, server: &str) -> webprobe_core::collab_pump::Pump {
-    match webprobe_core::collab_pump::start(shared, server) {
+fn start_collaborator(
+    shared: &Arc<net::Shared>,
+    choice: &CollabChoice,
+) -> webprobe_core::collab_pump::Pump {
+    let server = &choice.server;
+    if choice.restored {
+        eprintln!("{}", egress_note(server));
+    }
+    match webprobe_core::collab_pump::start_with_token(shared, server, &choice.token) {
         Ok(pump) => {
             eprintln!("Collaborator payloads use {}", pump.domain);
             pump
         }
         Err(e) => {
             eprintln!("--collaborator {server}: {e}");
+            if choice.token.is_empty() {
+                eprintln!(
+                    "If this server needs an auth token, give it with --collaborator-token-env NAME or --collaborator-token-file PATH."
+                );
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The Collaborator server a run uses, its token, and whether it came from
+/// the project file.
+#[derive(PartialEq, Eq)]
+struct CollabChoice {
+    server: String,
+    token: String,
+    restored: bool,
+}
+
+/// The token never shows in debug output or a failed assertion.
+impl std::fmt::Debug for CollabChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CollabChoice")
+            .field("server", &self.server)
+            .field(
+                "token",
+                &if self.token.is_empty() {
+                    ""
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("restored", &self.restored)
+            .finish()
+    }
+}
+
+/// What `--collaborator-from-project` and the token options say, taken out of
+/// the arguments. The token is read from the environment or a file, never
+/// from the command line.
+struct CollabArgs {
+    from_project: bool,
+    token_env: Option<String>,
+    token_file: Option<String>,
+}
+
+fn take_collab_args(args: &mut Vec<String>) -> CollabArgs {
+    CollabArgs {
+        from_project: take_flag(args, "--collaborator-from-project"),
+        token_env: take_opt(args, "--collaborator-token-env"),
+        token_file: take_opt(args, "--collaborator-token-file"),
+    }
+}
+
+fn read_collab_token(a: &CollabArgs) -> Result<String, String> {
+    match (&a.token_env, &a.token_file) {
+        (Some(_), Some(_)) => {
+            Err("give --collaborator-token-env or --collaborator-token-file, not both".into())
+        }
+        (Some(name), None) => std::env::var(name)
+            .map(|t| t.trim().to_string())
+            .map_err(|_| format!("--collaborator-token-env {name}: the variable is not set")),
+        (None, Some(path)) => std::fs::read_to_string(path)
+            .map(|t| t.trim().to_string())
+            .map_err(|e| format!("--collaborator-token-file {path}: {e}")),
+        (None, None) => Ok(String::new()),
+    }
+}
+
+/// Pick the Collaborator server. An explicit `--collaborator SERVER` wins.
+/// The server saved in the project is used only when asked for with
+/// `--collaborator-from-project`: restoring it unasked would send payload
+/// traffic to a server the user did not name on this run.
+fn choose_collaborator(
+    explicit: Option<String>,
+    args: &CollabArgs,
+    saved: Option<&str>,
+) -> Result<Option<CollabChoice>, String> {
+    let token = read_collab_token(args)?;
+    if let Some(server) = explicit {
+        return Ok(Some(CollabChoice {
+            server,
+            token,
+            restored: false,
+        }));
+    }
+    if !args.from_project {
+        return Ok(None);
+    }
+    match saved.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(server) => Ok(Some(CollabChoice {
+            server: server.to_string(),
+            token,
+            restored: true,
+        })),
+        None => Err("--collaborator-from-project: the project file saves no Collaborator server (use --project FILE, or --collaborator SERVER)".into()),
+    }
+}
+
+fn egress_note(server: &str) -> String {
+    format!(
+        "Collaborator: using the server saved in the project, {server}. Payload hits leave this machine for that server; a public relay is a third party and can see them. Only use a project file you trust, since a project can name any server."
+    )
+}
+
+fn pick_collaborator(
+    explicit: Option<String>,
+    args: &CollabArgs,
+    opened: Option<&project::ProjectData>,
+) -> Option<CollabChoice> {
+    let saved = opened.and_then(|d| d.collaborator.server.as_deref());
+    match choose_collaborator(explicit, args, saved) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
             std::process::exit(1);
         }
     }
@@ -774,6 +913,7 @@ fn scan_urls(mut args: Vec<String>) {
     // AR-02: out-of-band checks need Collaborator payloads, which only the
     // desktop app used to mint. Opt-in: the scan contacts this server.
     let collaborator = take_opt(&mut args, "--collaborator");
+    let collab_args = take_collab_args(&mut args);
     let collaborator_wait: u64 = take_opt(&mut args, "--collaborator-wait")
         .map(|s| s.parse().unwrap_or_else(|_| usage()))
         .unwrap_or(10);
@@ -840,7 +980,8 @@ fn scan_urls(mut args: Vec<String>) {
     if active_checks > 0 {
         eprintln!("{active_checks} Bambda active scan check(s) loaded");
     }
-    let pump = collaborator.map(|server| start_collaborator(&shared, &server));
+    let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
+        .map(|choice| start_collaborator(&shared, &choice));
     let started = Instant::now();
     let mut sent = Vec::new();
     for (path, raw) in request_files.iter().zip(&requests) {
@@ -950,6 +1091,85 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+
+    fn collab_args(from_project: bool, env: Option<&str>, file: Option<&str>) -> CollabArgs {
+        CollabArgs {
+            from_project,
+            token_env: env.map(str::to_string),
+            token_file: file.map(str::to_string),
+        }
+    }
+
+    /// #842: a run that does not ask for it never contacts the server a
+    /// project saved.
+    #[test]
+    fn the_saved_collaborator_server_is_not_used_by_default() {
+        let args = collab_args(false, None, None);
+        assert_eq!(
+            choose_collaborator(None, &args, Some("collab.example")),
+            Ok(None)
+        );
+    }
+
+    /// #842: the flag restores the saved server, with the token read from a
+    /// file, and flags it as restored so the egress note prints.
+    #[test]
+    fn the_flag_restores_the_saved_server_with_a_token_from_a_file() {
+        let path = std::env::temp_dir().join(format!("wp-collab-token-{}", std::process::id()));
+        std::fs::write(&path, "s3cret\n").unwrap();
+        let args = collab_args(true, None, path.to_str());
+        let got = choose_collaborator(None, &args, Some(" collab.example:8443 ")).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            got,
+            Some(CollabChoice {
+                server: "collab.example:8443".into(),
+                token: "s3cret".into(),
+                restored: true
+            })
+        );
+        assert!(egress_note("collab.example:8443").contains("leave this machine"));
+        // An explicit --collaborator still wins over the saved one.
+        let explicit = choose_collaborator(
+            Some("other.example".into()),
+            &collab_args(true, None, None),
+            Some("collab.example"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (explicit.server.as_str(), explicit.restored),
+            ("other.example", false)
+        );
+    }
+
+    /// #842: the flag with nothing saved, or a token source that is missing,
+    /// fails with a message that names the problem.
+    #[test]
+    fn a_missing_saved_server_or_token_source_is_a_clear_error() {
+        let none = choose_collaborator(None, &collab_args(true, None, None), None).unwrap_err();
+        assert!(none.contains("saves no Collaborator server"), "{none}");
+        let env = choose_collaborator(
+            None,
+            &collab_args(true, Some("WP_NO_SUCH_COLLAB_TOKEN_842"), None),
+            Some("collab.example"),
+        )
+        .unwrap_err();
+        assert!(
+            env.contains("WP_NO_SUCH_COLLAB_TOKEN_842") && env.contains("not set"),
+            "{env}"
+        );
+        let file = choose_collaborator(
+            None,
+            &collab_args(true, None, Some("/nonexistent/wp-collab-token")),
+            Some("collab.example"),
+        )
+        .unwrap_err();
+        assert!(file.contains("--collaborator-token-file"), "{file}");
+        let both = choose_collaborator(None, &collab_args(true, Some("A"), Some("B")), Some("c"))
+            .unwrap_err();
+        assert!(both.contains("not both"), "{both}");
+    }
     use super::*;
 
     fn strings(args: &[&str]) -> Vec<String> {

@@ -1022,6 +1022,31 @@ fn stream_head_reusable(head: &[u8], method: &str) -> bool {
         )
 }
 
+/// The proxy listener this connection arrived on, named as the Proxy
+/// Listeners UI names it: the listener's configured bind address and port
+/// ("127.0.0.1:8080"). The accepted socket's local address only says which
+/// interface answered - for a wildcard listener (0.0.0.0) that is the
+/// reached interface, not the shown bind - so the address comes from the
+/// listener set, matched by port. The primary listener binds loopback, so
+/// an unmatched port is "127.0.0.1:<port>". A stream with no socket of its
+/// own (an HTTP/2 stream) falls back to this thread's listener port (#880,
+/// #895 review).
+pub(crate) fn listener_name<S: ProxyIo>(stream: &S, shared: &Shared) -> String {
+    let port = stream
+        .socket()
+        .and_then(|s| s.local_addr().ok())
+        .map(|a| a.port())
+        .unwrap_or_else(|| listener_port(shared));
+    shared
+        .listen
+        .all
+        .lock()
+        .iter()
+        .find(|l| l.spec.port == port)
+        .map(|l| format!("{}:{}", l.spec.bind, l.spec.port))
+        .unwrap_or_else(|| format!("127.0.0.1:{port}"))
+}
+
 pub fn upstream_and_deliver<S: ProxyIo>(
     shared: &Shared,
     stream: &mut S,
@@ -1086,7 +1111,11 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // Extension hooks run after the built-in chain (session rules, M&R).
     // Burp returns a local HTML error page when an extension drops a request;
     // this is not an origin success, and must not initiate an upstream request.
-    let mut ann = webprobe_support::ext::Annotations::default();
+    // Input for InterceptedHttpMessage.listenerInterface (#880).
+    let mut ann = webprobe_support::ext::Annotations {
+        listener: listener_name(stream, shared),
+        ..Default::default()
+    };
     if !shared.ext_handle_request(
         &webprobe_support::ext::HttpService::new(&host, port, use_tls),
         &parts.method,

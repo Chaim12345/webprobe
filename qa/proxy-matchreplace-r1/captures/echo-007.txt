@@ -1,0 +1,10 @@
+POST /mr-probe?case=kappa HTTP/1.1
+Host: 127.0.0.1:18765
+User-Agent: curl/8.23.0
+Accept: */*
+X-Probe: two
+Content-Length: 9
+Content-Type: application/x-www-form-urlencoded
+Connection: keep-alive
+
+org=kappa

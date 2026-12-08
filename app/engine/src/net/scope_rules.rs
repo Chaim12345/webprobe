@@ -509,6 +509,20 @@ impl ScopeRules {
         true
     }
 
+    /// Whether the scope narrows what is shown as in scope. Advanced mode
+    /// always narrows: an advanced scope with no enabled include rule holds
+    /// nothing (#853). Simple mode narrows only once an enabled include
+    /// rule exists; with none, everything is in scope (the Burp default).
+    pub fn narrows(&self) -> bool {
+        self.advanced_mode || self.has_includes()
+    }
+
+    /// The site-map tree's depth-0 shading: a host shows in scope unless
+    /// the scope narrows and leaves it out (#853 tree shading).
+    pub fn tree_host_in_scope(&self, url: &str) -> bool {
+        !self.narrows() || self.in_scope(url)
+    }
+
     /// An enabled include rule exists in the list that decides.
     pub fn has_includes(&self) -> bool {
         if self.advanced_mode {
@@ -566,17 +580,15 @@ impl ScopeRules {
         );
     }
 
+    /// Advanced mode, as Burp's own scope test: an enabled include rule
+    /// must match and no enabled exclude rule may. With no enabled include
+    /// rule nothing is in scope (#853); an exclude never widens scope.
     fn advanced_decides(&self, parts: Option<&UrlParts>) -> bool {
         let hit = |r: &CompiledAdvancedRule| parts.is_some_and(|p| r.is_match(p));
         if self.advanced_compiled.iter().any(|r| !r.include && hit(r)) {
             return false;
         }
-        let mut includes = self
-            .advanced_compiled
-            .iter()
-            .filter(|r| r.include)
-            .peekable();
-        includes.peek().is_none() || includes.any(hit)
+        self.advanced_compiled.iter().filter(|r| r.include).any(hit)
     }
 
     /// [`in_scope`](Self::in_scope) for a recorded exchange. The advanced
@@ -644,8 +656,10 @@ impl ScopeRules {
         )
     }
 
-    /// True when the URL is in target scope: no include entries means
-    /// everything is in scope, and an exclude entry always wins.
+    /// True when the URL is in target scope. In simple mode no include
+    /// entries means everything is in scope; in advanced mode an enabled
+    /// include rule must match, so an empty scope holds nothing (#853).
+    /// An exclude entry always wins.
     pub fn in_scope(&self, url: &str) -> bool {
         if self.advanced_mode {
             // A URL that cannot be read has no protocol, host or port to
@@ -880,6 +894,72 @@ mod tests {
     }
 
     #[test]
+    fn advanced_mode_with_no_enabled_include_holds_nothing() {
+        // #853: advanced on and no rules at all: every URL is out of scope,
+        // as in Burp.
+        let empty = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        assert!(!empty.in_scope("https://example.com/"));
+        assert!(!empty.in_scope("http://a.test:81/x?y=1"));
+        assert!(!empty.in_scope("not a url"));
+        // An exclude rule alone never widens scope.
+        let exclude_only = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(false, ScopeProtocol::Any, "example", "", "")],
+            true,
+        );
+        assert!(!exclude_only.in_scope("https://example.com/"));
+        assert!(!exclude_only.in_scope("https://other.test/"));
+        // A disabled include rule does not count as an include.
+        let mut disabled = advanced(true, ScopeProtocol::Any, "example", "", "");
+        disabled.enabled = false;
+        let s = ScopeRules::with_advanced(Vec::new(), vec![disabled], true);
+        assert!(!s.in_scope("https://example.com/"));
+        // Enabled includes are unchanged: match decides, exclude still wins.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![
+                advanced(true, ScopeProtocol::Any, "example", "", ""),
+                advanced(false, ScopeProtocol::Any, "example", "", "logout"),
+            ],
+            true,
+        );
+        assert!(s.in_scope("https://example.com/a"));
+        assert!(!s.in_scope("https://example.com/logout"));
+        assert!(!s.in_scope("https://other.test/a"));
+        // Simple mode is unchanged by #853: no includes, everything in scope.
+        assert!(ScopeRules::default().in_scope("https://example.com/"));
+    }
+
+    #[test]
+    fn the_tree_shades_an_advanced_empty_scope_as_out_of_scope() {
+        // #853 tree shading: the site map used to mark every host in scope
+        // under an advanced scope with no enabled include, shading by
+        // has_includes() alone, while History showed zero rows.
+        let empty = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        assert!(!empty.has_includes(), "no enabled include rule exists");
+        assert!(empty.narrows(), "an advanced scope always narrows");
+        assert!(!empty.tree_host_in_scope("https://example.com/"));
+        let exclude_only = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(false, ScopeProtocol::Any, "example", "", "")],
+            true,
+        );
+        assert!(!exclude_only.tree_host_in_scope("https://example.com/"));
+        // Advanced with an enabled include: matching hosts show in scope.
+        let s = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![advanced(true, ScopeProtocol::Any, "example", "", "")],
+            true,
+        );
+        assert!(s.tree_host_in_scope("https://example.com/"));
+        assert!(!s.tree_host_in_scope("https://other.test/"));
+        // Simple mode is unchanged: no includes, everything shows in scope.
+        let simple = ScopeRules::default();
+        assert!(!simple.narrows());
+        assert!(simple.tree_host_in_scope("https://example.com/"));
+    }
+
+    #[test]
     fn advanced_mode_decides_which_list_is_used() {
         let simple = vec![ScopeRule::include("simple.test", false)];
         let rules = vec![
@@ -908,7 +988,9 @@ mod tests {
             vec![advanced(false, ScopeProtocol::Http, "", "", "")],
             true,
         );
-        assert!(only_exclude.in_scope("https://any.test/"));
+        // #853: an exclude-only advanced scope holds nothing at all now
+        // (was: everything not excluded).
+        assert!(!only_exclude.in_scope("https://any.test/"));
         assert!(!only_exclude.in_scope("http://any.test/"));
         assert!(!only_exclude.has_includes());
     }

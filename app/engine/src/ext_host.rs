@@ -561,6 +561,13 @@ impl JavaSidecar {
                     let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
                     match msg.get("type").and_then(|t| t.as_str()) {
                         Some("send") => serve_send(&sends, &msg, link.clone(), back.clone()),
+                        // {"type":"abort","sid":K}: the bridge stopped
+                        // waiting for this sid's answer (its 120 s wire wait
+                        // ran out): drop the send if it is still queued. No
+                        // reply: nobody is listening (#713 q).
+                        Some("abort") => {
+                            sends.abort(msg["sid"].as_u64().unwrap_or(0));
+                        }
                         // Calls a scan check makes are answered on the scan's
                         // thread (`exchange_with`); the rest here.
                         Some("call") if !msg["op"].as_str().unwrap_or("").starts_with("scan-") => {
@@ -586,6 +593,7 @@ impl JavaSidecar {
                                 menu_providers: n("menus"),
                                 request_editors: n("requestEditors"),
                                 response_editors: n("responseEditors"),
+                                ws_editors: n("wsEditors"),
                                 active_checks: n("activeChecks"),
                                 passive_checks: n("passiveChecks"),
                                 generators: names("generators"),
@@ -868,6 +876,7 @@ impl JavaSidecar {
             "port": svc.port,
             "secure": svc.secure,
             "tool": tool,
+            "listener": ann.listener,
             "notes": ann.notes,
             "highlight": ann.colour_name(),
         });
@@ -947,9 +956,15 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
         .map(|x| x.0)
         .unwrap_or(auth);
     let sev = v["severity"].as_str().unwrap_or("INFORMATION");
-    let mut detail = v["detail"].as_str().unwrap_or_default().to_string();
+    // Extension text is HTML from outside: only plain formatting reaches the
+    // finding (#959).
+    let mut detail =
+        webprobe_support::util::sanitize_issue_html(v["detail"].as_str().unwrap_or_default());
     if let Some(r) = v["remediation"].as_str().filter(|r| !r.is_empty()) {
-        detail.push_str(&format!("<p><b>Remediation:</b> {r}</p>"));
+        detail.push_str(&format!(
+            "<p><b>Remediation:</b> {}</p>",
+            webprobe_support::util::sanitize_issue_html(r)
+        ));
     }
     // S-03: an active Bambda check runs as an extension; what it raises is
     // a Bambda issue, with the script's issue name leading the detail.
@@ -1137,7 +1152,7 @@ fn serve_send(
         .unwrap_or_default();
     let send_opts = SendOpts::from_wire(msg);
     let refused = back.clone();
-    let accepted = sends.submit(move |expired| {
+    let accepted = sends.submit_sid(sid, move |expired| {
         // A send that panics still answers: the bridge would otherwise wait
         // its full 120 s. The panic is raised again after the reply so the
         // pool contains it and tells the user as before (#732 F4).
@@ -1288,7 +1303,13 @@ impl ProxyHooks for JavaSidecar {
 
     fn open_in_editors(&self, msg: &MenuMessage, tool: &str) -> Vec<EditorTab> {
         let ui = self.ui.lock().clone();
-        if ui.request_editors + ui.response_editors == 0 {
+        let ws = tool.starts_with("WEBSOCKET_HISTORY");
+        let n = if ws {
+            ui.ws_editors
+        } else {
+            ui.request_editors + ui.response_editors
+        };
+        if n == 0 {
             return Vec::new();
         }
         let mut line = message_json(msg);
@@ -2126,6 +2147,187 @@ mod tests {
         pos("[out] legacy unloaded");
     }
 
+    /// Legacy IScannerCheck in WebProbe's real passive and active scans,
+    /// through the shim's adapter and insertion points. Jar-dependent.
+    #[test]
+    fn legacy_scan_check_runs_in_real_passive_and_active_scans() {
+        let Some(legacy) = legacy_burp_jar() else {
+            eprintln!(
+                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
+            );
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
+            .expect("legacy scan extension compiles");
+        let shared = crate::net::Shared::new();
+        let port = echo_responder();
+        let opts = SidecarOptions {
+            headless: true,
+            startup: true,
+            data: None,
+            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan")),
+        };
+        let sc = Arc::new(
+            JavaSidecar::spawn_opts(
+                dir.0.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+                opts,
+            )
+            .expect("legacy scan extension loads"),
+        );
+        let u = eventually(|| {
+            sc.ui()
+                .filter(|u| u.active_checks == 1 && u.passive_checks == 1)
+        });
+        assert_eq!((u.active_checks, u.passive_checks), (1, 1));
+        crate::ext_host::with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+            });
+        });
+        let entry = crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/s?q=abc&r=def".into(),
+            status: "200".into(),
+            req_raw: format!("GET /s?q=abc&r=def HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
+        let issue = eventually_for(240, || {
+            shared
+                .issues
+                .lock()
+                .iter()
+                .find(|i| i.name == "Legacy active r")
+                .cloned()
+        });
+        assert!(
+            issue.detail.contains("base=def found=lgcy7"),
+            "payload offsets point at the payload in the built request: {}",
+            issue.detail
+        );
+        assert!(
+            issue.detail.contains("dupright=true"),
+            "offsets are of the point's own span, not the first equal text: {}",
+            issue.detail
+        );
+        assert!(
+            !issue.detail.contains("enc=no-offsets") && issue.detail.contains("enc="),
+            "an encoded payload still gets its span: {}",
+            issue.detail
+        );
+        assert_eq!(issue.sev, "medium");
+        assert_eq!(issue.confidence, "Firm");
+        // The same check in the passive scan.
+        let passive = crate::scan::passive_check_for(
+            &shared,
+            &crate::net::HistEntry {
+                id: 2,
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port,
+                path: "/p".into(),
+                status: "200".into(),
+                req_raw: format!("GET /p HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            passive
+                .iter()
+                .any(|i| i.name == "Legacy passive" && i.detail.contains("passive /p")),
+            "no Legacy passive issue among {} issues",
+            passive.len()
+        );
+        // Review findings. The check throws on point q; point r still ran.
+        let active = shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.name.starts_with("Legacy active "))
+            .count();
+        assert!(active >= 1, "later points ran after one failed");
+        // consolidateDuplicateIssues says -1 for same-named issues: one is kept.
+        assert_eq!(
+            shared
+                .issues
+                .lock()
+                .iter()
+                .filter(|i| i.name == "Legacy dup")
+                .count(),
+            1,
+            "the legacy consolidation answer is applied"
+        );
+        // "False positive" is not "Information".
+        assert!(
+            passive
+                .iter()
+                .any(|i| i.name == "Legacy fp" && i.false_positive),
+            "false positive severity is kept apart from info"
+        );
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l.contains("legacy scan check failed on insertion point")),
+            "the failure is logged: {log:#?}"
+        );
+        let log: Vec<_> = log
+            .into_iter()
+            .filter(|l| !l.contains("legacy scan check failed on insertion point"))
+            .collect();
+        assert!(
+            !log.iter()
+                .any(|l| l.contains("not supported") || l.contains("failed")),
+            "{log:#?}"
+        );
+    }
+
+    /// #959: an extension's issue detail and remediation are HTML, but only
+    /// plain formatting reaches the finding: script, event handlers, links
+    /// and other markup are encoded, in both fields.
+    #[test]
+    fn extension_issue_detail_and_remediation_are_sanitized() {
+        let v = serde_json::json!({
+            "baseUrl": "http://h/p",
+            "severity": "HIGH",
+            "confidence": "FIRM",
+            "name": "n",
+            "detail": "<p>ok <b>bold</b></p><script>alert(1)</script><img src=x onerror=alert(2)>",
+            "remediation": "<i>fix</i> <a href=\"javascript:alert(3)\">x</a> <iframe src=//e></iframe> a & b",
+        });
+        let i = issue_of(&v, "Ext");
+        let d = i.detail.to_lowercase();
+        for bad in [
+            "<script",
+            "<img",
+            "<a ",
+            "<iframe",
+            "onerror=alert(2)>",
+            "href=\"javascript",
+        ] {
+            assert!(!d.contains(bad), "{bad} survived: {}", i.detail);
+        }
+        for good in [
+            "<p>ok <b>bold</b></p>",
+            "<i>fix</i>",
+            "&lt;script&gt;alert(1)&lt;/script&gt;",
+            "a &amp; b",
+        ] {
+            assert!(i.detail.contains(good), "{good} missing: {}", i.detail);
+        }
+        assert!(i.detail.contains("Reported by the extension Ext."));
+    }
+
     /// A failing legacy entry must not stop the Montoya entry.
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
@@ -2358,6 +2560,13 @@ mod tests {
             !log.iter()
                 .any(|line| line.contains("completion handler ran during unload")),
             "{log:#?}"
+        );
+        // #713 h: a run started from an unloading handler is stopped at once
+        // and its request never reaches the server.
+        assert!(
+            log.iter()
+                .any(|line| line.contains("sendAll during unload: cancelled=true sent=0")),
+            "a sendAll during unload was not stopped: {log:#?}"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3250,7 +3459,8 @@ mod tests {
             ann,
             Annotations {
                 notes: "seen by stage2".into(),
-                highlight: Some(4)
+                highlight: Some(4),
+                ..Default::default()
             },
             "CYAN"
         );
@@ -3380,6 +3590,22 @@ mod tests {
             }]
         );
         assert_eq!(sc.edited_request(), None, "nothing typed in the editor");
+        // M3 (#645): a WebSockets history row goes to the WebSocket message
+        // editors only, with its direction, payload and upgrade request.
+        let ws_msg = MenuMessage {
+            request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
+            response: Some(b"hello ws".to_vec()),
+            service: HttpService::new("qa.test", 80, false),
+        };
+        assert_eq!(sc.ui().unwrap().ws_editors, 1);
+        assert_eq!(
+            sc.open_in_editors(&ws_msg, "WEBSOCKET_HISTORY:client"),
+            vec![EditorTab {
+                caption: "Stage3 ws editor".into(),
+                enabled: true,
+                request: false
+            }]
+        );
         let mut plain = msg.clone();
         plain.request = b"GET / HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
         assert!(!sc.open_in_editors(&plain, "Repeater")[0].enabled);
@@ -3387,6 +3613,7 @@ mod tests {
         let log = sc.errors();
         for want in [
             "[out] menu tool=Repeater type=MESSAGE_EDITOR_REQUEST",
+            "[out] ws-editor dir=CLIENT_TO_SERVER payload=hello ws upgrade=/chat",
             "[out] pref=dark",
             "[out] b64=aGk=",
             "[out] sha256=ba7816bf",
@@ -4411,6 +4638,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #880: an intercepted message's listenerInterface is the name of the
+    /// proxy listener processing it ("ip:port", the Proxy Listeners UI
+    /// format), carried to the extension on the exchange's annotations.
+    #[test]
+    fn stage8_listener_interface_reports_the_listener_name() {
+        let Some(dir) = stage_extension("ProxyListenerExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("listener stage loads"),
+        );
+        let exts: Vec<Arc<dyn ProxyHooks>> = vec![sc.clone()];
+        // Plain and post-CONNECT (TLS) exchanges share this path:
+        // upstream_and_deliver sets the listener on the annotations once.
+        for (svc, path) in [
+            (HttpService::new("qa.test", 80, false), "/a"),
+            (HttpService::new("qa.test", 443, true), "/b"),
+        ] {
+            let mut ann = Annotations {
+                listener: "127.0.0.1:18080".into(),
+                ..Default::default()
+            };
+            let mut req = format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes();
+            assert!(run_request_hooks_annotated(
+                &exts, &svc, "GET", path, &mut req, &mut ann
+            ));
+            let text = String::from_utf8_lossy(&req).into_owned();
+            assert!(
+                text.contains("\r\nX-Listener-Interface: 127.0.0.1:18080\r\n"),
+                "{text}"
+            );
+            let mut resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
+            assert!(run_response_hooks_annotated(
+                &exts, &svc, "GET", path, &req, &mut resp, &mut ann
+            ));
+            let text = String::from_utf8_lossy(&resp).into_owned();
+            assert!(
+                text.contains("\r\nX-Listener-Interface: 127.0.0.1:18080\r\n"),
+                "{text}"
+            );
+        }
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn eventually_for<T>(secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
         for _ in 0..secs * 10 {
             if let Some(v) = f() {
@@ -4595,6 +4873,7 @@ mod hardening_hook_tests {
         let mut annotations = Annotations {
             notes: "before:".into(),
             highlight: Some(2),
+            ..Default::default()
         };
         assert!(run_response_hooks_annotated(
             &hooks,
@@ -4652,6 +4931,7 @@ mod hardening_hook_tests {
         let mut annotations = Annotations {
             notes: "keep".into(),
             highlight: Some(1),
+            ..Default::default()
         };
         let before = annotations.clone();
         assert!(run_request_hooks_annotated(

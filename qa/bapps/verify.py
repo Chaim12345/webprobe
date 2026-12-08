@@ -471,15 +471,52 @@ def drive_wsturbointruder(name):
 
 
 def drive_stepper(name):
-    """#608 done-when: Stepper runs a sequence. Sequence construction is a
-    multi-window Swing flow; the harness currently reaches the send-to
-    step and checks the flyout."""
+    """#653: run a Stepper sequence end to end. Send-to plants the seed
+    request as a one-step sequence; Stepper's modal Swing dialog asks for
+    a sequence name (type + Return; the dialog is focused, no click
+    needed, and its OK button swallows the first click). The
+    sequence-builder window opens via Extensions > Installed > Open (the
+    bridge's show_window path, same as #607 Reshaper) and starts on the
+    Settings tab; the Stepper tab holds the sequence tree and the Run
+    controls. PASS criterion: after Run all, the planted server sees a
+    NEW GET /pm past the offset (nothing else sends then). Window coords
+    are root-absolute; xroot.py scales its shots by 0.744."""
     seed_traffic(("/", "/pm"))
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row (Stepper)")
     shot(name, "stepper-menu")
-    raise Harness("HARNESS: Stepper sequence run not automated yet "
-                  "(send-to reached; Swing sequence builder pending)")
+    key("Return")
+    time.sleep(4)
+    sh("xdotool", "type", "--delay", "60", "m6seq", timeout=15)
+    time.sleep(0.5)
+    key("Return")
+    time.sleep(2)
+    sh("bash", QA_SH, "click", "831", "44")  # Extensions tab
+    time.sleep(2)
+    sh("bash", QA_SH, "click", "340", "253")  # Installed row
+    time.sleep(1.5)
+    sh("bash", QA_SH, "click", "102", "601")  # Extension UI > Open
+    wid = activate_window(r"^Stepper")
+    shot(name, "builder")  # MCP shot of the egui window behind it
+    xroot_shot(name, "builder")
+    off = plant_offset()
+    sh("xdotool", "mousemove", "45", "43", "click", "1",
+       timeout=10)  # Stepper tab (window opens on Settings)
+    time.sleep(1.5)
+    xroot_shot(name, "stepper-tab")
+    sh("xdotool", "mousemove", "325", "74", "click", "1",
+       timeout=10)  # Run all
+    try:
+        hits = wait_plant(
+            lambda r: r.get("kind") == "http" and r.get("path") == "/pm",
+            30, "Stepper sequence request", after=off)
+    except Harness:
+        xroot_shot(name, "after-run")
+        raise Harness("Stepper sequence ran no request in 30s "
+                      "(Run all clicked; plant saw no new /pm)")
+    xroot_shot(name, "after-run")
+    return (f"sequence 'm6seq' ran: {len(hits)} new /pm request(s) at the "
+            f"plant after Run all (window id {wid})")
 
 
 def drive_reshaper(name):

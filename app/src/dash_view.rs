@@ -19,6 +19,10 @@ pub struct DashView {
     /// Shared table state for the scanner issue list.
     pub scan_table: table::TableState,
     pub scan_sel: Option<u64>,
+    /// The scan configuration each task from the New scan dialog was started
+    /// with, by task id. Kept for this session only: the project file does not
+    /// record it, so a reopened project shows no name (see `task_configuration`).
+    pub task_configs: std::collections::HashMap<u64, String>,
 }
 
 impl Default for DashView {
@@ -34,6 +38,7 @@ impl Default for DashView {
             scan_lib: Default::default(),
             scan_table: table::TableState::sorted(),
             scan_sel: None,
+            task_configs: std::collections::HashMap::new(),
         }
     }
 }
@@ -49,7 +54,13 @@ pub struct TaskConfiguration {
     pub show_capturing: bool,
 }
 
-pub fn task_configuration(card: usize, task: Option<&crate::tasks::ScanTask>) -> TaskConfiguration {
+/// `config` is the scan configuration name recorded for a queued task this
+/// session (`DashView::task_configs`), if any.
+pub fn task_configuration(
+    card: usize,
+    task: Option<&crate::tasks::ScanTask>,
+    config: Option<&str>,
+) -> TaskConfiguration {
     match card {
         0 => TaskConfiguration {
             task_type: "Live passive crawl",
@@ -76,7 +87,7 @@ pub fn task_configuration(card: usize, task: Option<&crate::tasks::ScanTask>) ->
                     [one] => one.clone(),
                     [first, rest @ ..] => format!("{first} and {} more", rest.len()),
                 },
-                configuration: "The scan configuration selected for this task".into(),
+                configuration: config.unwrap_or("Not recorded for this task").to_string(),
                 show_capturing: false,
             },
             Some(crate::tasks::TaskKind::Audit(items)) => TaskConfiguration {
@@ -215,12 +226,12 @@ mod tests {
 
     #[test]
     fn the_selected_card_describes_itself() {
-        let live = task_configuration(1, None);
+        let live = task_configuration(1, None, None);
         assert_eq!(live.task_type, "Live audit");
         assert!(live.show_capturing);
-        let crawl = task_configuration(0, None);
+        let crawl = task_configuration(0, None, None);
         assert_eq!(crawl.task_type, "Live passive crawl");
-        let direct = task_configuration(2, None);
+        let direct = task_configuration(2, None, None);
         assert_eq!(direct.task_type, "Active scan");
         assert!(!direct.show_capturing);
 
@@ -239,7 +250,10 @@ mod tests {
             created: 0,
             finished: None,
         };
-        let cfg = task_configuration(1004, Some(&queued));
+        let cfg = task_configuration(1004, Some(&queued), None);
+        assert_eq!(cfg.configuration, "Not recorded for this task");
+        let named = task_configuration(1004, Some(&queued), Some("Crawl strategy - fastest"));
+        assert_eq!(named.configuration, "Crawl strategy - fastest");
         assert_eq!(cfg.task_type, "Crawl and audit");
         assert_eq!(cfg.scope, "http://app.test and 1 more");
         assert!(!cfg.show_capturing);
