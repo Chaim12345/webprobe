@@ -414,10 +414,75 @@ pub fn set_open_project(shared: &Shared, path: &str) {
     }
 }
 
+/// The open project's saved id (#642); empty until a project file that
+/// carries one is opened, or until a save ([`project_id_for_save`]) fixes one.
+#[derive(Clone, Default)]
+struct OpenProjectId(std::sync::Arc<webprobe_support::sync::Mutex<String>>);
+
+/// A project was opened: `id` is the one saved in its file, empty for a
+/// file from before ids were saved (or a new project).
+pub fn set_project_id(shared: &Shared, id: &str) {
+    let slot: OpenProjectId = shared.tool_state.get_or_insert();
+    *slot.0.lock() = id.to_string();
+}
+
+/// The id Montoya's `project().id()` reports (#642): the one saved in the
+/// project file; for a file without one (saved before ids were), the id its
+/// path gave before, until the next save writes it into the file.
+pub fn project_id(shared: &Shared) -> String {
+    project_id_fixed(shared, false)
+}
+
+/// The id a save writes into the project file, fixed from now on so that a
+/// later Save as, move or copy keeps it (#642).
+pub fn project_id_for_save(shared: &Shared) -> String {
+    project_id_fixed(shared, true)
+}
+
+fn project_id_fixed(shared: &Shared, fix: bool) -> String {
+    let path = {
+        let slot: OpenProject = shared.tool_state.get_or_insert();
+        slot.0.lock().clone()
+    };
+    let slot: OpenProjectId = shared.tool_state.get_or_insert();
+    let mut held = slot.0.lock();
+    if !held.is_empty() {
+        return held.clone();
+    }
+    // No file at all: a fresh id, so two such projects never share one.
+    // Otherwise the path's id, which only a save fixes: a project just
+    // opened is read under its own path, not the one open before it.
+    let id = if path.is_empty() {
+        random_uuid()
+    } else {
+        project_identity(&path).1
+    };
+    if fix || path.is_empty() {
+        *held = id.clone();
+    }
+    id
+}
+
+/// A random (version 4) UUID.
+fn random_uuid() -> String {
+    let mut h: u128 = rand::random();
+    h = (h & !(0xf_u128 << 76)) | (0x4_u128 << 76);
+    h = (h & !(0x3_u128 << 62)) | (0x2_u128 << 62);
+    let hex = format!("{h:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
 /// The name and id Montoya's `project()` reports for a project file: the
-/// file name without its extension, and a UUID derived from the path (stable
-/// while the file stays where it is, not stored in the project file). No
-/// path, or the temporary recovery project, reads as "WebProbe project".
+/// file name without its extension, and a UUID derived from the path. The
+/// id is only the fallback for a file that has none saved ([`project_id`]).
+/// No path, or the temporary recovery project, reads as "WebProbe project".
 fn project_identity(path: &str) -> (String, String) {
     let file = std::path::Path::new(path);
     let stem = file
@@ -1087,8 +1152,8 @@ pub fn dispatch(
         "project.info" => {
             let slot: OpenProject = shared.tool_state.get_or_insert();
             let path = slot.0.lock().clone();
-            let (name, id) = project_identity(&path);
-            Ok(json!({"name": name, "id": id}))
+            let (name, _) = project_identity(&path);
+            Ok(json!({"name": name, "id": project_id(shared)}))
         }
         // burpSuite().exportProjectOptionsAsJson(paths...): the options
         // WebProbe models in Burp's shape (the proxy listener and the
@@ -1467,10 +1532,48 @@ mod tests {
         let shared = Shared::in_memory();
         let empty = dispatch(&shared, "x", "project.info", &json!({})).unwrap();
         assert_eq!(empty["name"], "WebProbe project");
+        // Opening a file (without a saved id) resets the id, then the path.
+        set_project_id(&shared, "");
         set_open_project(&shared, "/p/site.json");
         let open = dispatch(&shared, "x", "project.info", &json!({})).unwrap();
         assert_eq!(open["name"], "site");
         assert_eq!(open["id"], project_identity("/p/site.json").1);
+    }
+
+    /// #642: the id stays when the file moves (it is saved in the project),
+    /// a file that carries an id reports it, and opening another project
+    /// replaces it.
+    #[test]
+    fn project_id_survives_a_move_and_follows_the_opened_file() {
+        let shared = Shared::in_memory();
+        let id = |shared: &Shared| {
+            dispatch(shared, "x", "project.info", &json!({})).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        // No file yet: a random id, kept, and not the same for two projects.
+        let fresh = id(&shared);
+        assert_eq!(fresh.as_bytes()[14], b'4', "version nibble: {fresh}");
+        assert_eq!(id(&shared), fresh);
+        assert_ne!(id(&Shared::in_memory()), fresh);
+        // An older file without a saved id: the path's id, as before.
+        set_project_id(&shared, "");
+        set_open_project(&shared, "/p/site.json");
+        let first = id(&shared);
+        assert_eq!(first, project_identity("/p/site.json").1);
+        // Not fixed before a save: another file opened next reads its own.
+        set_open_project(&shared, "/p/next.json");
+        assert_eq!(id(&shared), project_identity("/p/next.json").1);
+        set_open_project(&shared, "/p/site.json");
+        assert_eq!(project_id_for_save(&shared), first, "what a save writes");
+        // Moved (Save as, or the file opened from elsewhere with its id).
+        set_open_project(&shared, "/q/moved.json");
+        assert_eq!(id(&shared), first, "the id travels with the project");
+        // Another project that carries its own id.
+        set_project_id(&shared, "11111111-2222-4333-8444-555555555555");
+        set_open_project(&shared, "/r/other.json");
+        assert_eq!(id(&shared), "11111111-2222-4333-8444-555555555555");
     }
 
     use super::*;
