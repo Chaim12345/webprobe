@@ -1095,6 +1095,24 @@ fn decode_op_list() -> String {
 const DECODE_MAX_INPUT: usize = 16 * 1024 * 1024;
 const DECODE_MAX_STEP_OUTPUT: usize = 64 * 1024 * 1024;
 
+/// The operations named by a comma-separated list. An empty field (a leading,
+/// trailing or doubled comma) or an unknown name is an error: a chain that is
+/// quietly shorter than the one asked for gives a plausible wrong result.
+fn parse_decode_ops(spec: &str) -> Result<Vec<decoder_ops::Op>, String> {
+    if spec.trim().is_empty() {
+        return Err("no operation given".into());
+    }
+    spec.split(',')
+        .map(|name| {
+            if name.trim().is_empty() {
+                return Err("empty operation in the list (check for a stray comma)".to_string());
+            }
+            decoder_ops::parse_op(name)
+                .ok_or_else(|| format!("unknown operation '{}' (see decode --list)", name.trim()))
+        })
+        .collect()
+}
+
 fn run_decode(spec: &str, input: &str) -> Result<String, String> {
     run_decode_within(spec, input, DECODE_MAX_INPUT, DECODE_MAX_STEP_OUTPUT)
 }
@@ -1105,17 +1123,7 @@ fn run_decode_within(
     max_input: usize,
     max_step_output: usize,
 ) -> Result<String, String> {
-    let mut ops = Vec::new();
-    for name in spec.split(',').filter(|n| !n.trim().is_empty()) {
-        ops.push(
-            decoder_ops::parse_op(name).ok_or_else(|| {
-                format!("unknown operation '{}' (see decode --list)", name.trim())
-            })?,
-        );
-    }
-    if ops.is_empty() {
-        return Err("no operation given".into());
-    }
+    let ops = parse_decode_ops(spec)?;
     if input.len() > max_input {
         return Err(format!("input is larger than {max_input} bytes"));
     }
@@ -1185,6 +1193,11 @@ fn decode_cmd(mut args: Vec<String>) {
         usage_because("decode takes one operation list, such as base64-decode,url-decode");
     }
     let spec = args.remove(0);
+    // Check the list before reading anything: a typo must not wait on stdin.
+    if let Err(reason) = parse_decode_ops(&spec) {
+        eprintln!("webprobe-headless: decode: {reason}");
+        std::process::exit(1);
+    }
     let input = match (text, file) {
         (Some(text), _) => text,
         (None, Some(path)) => std::fs::File::open(&path)
@@ -1203,7 +1216,19 @@ fn decode_cmd(mut args: Vec<String>) {
         Ok(out) if std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
             println!("{}", printable(&out))
         }
-        Ok(out) => println!("{out}"),
+        // Redirected: the result and nothing else, so a pipe into another
+        // command or a hash sees exactly the decoded bytes.
+        Ok(out) => {
+            use std::io::Write as _;
+            let mut stdout = std::io::stdout().lock();
+            if stdout
+                .write_all(out.as_bytes())
+                .and_then(|()| stdout.flush())
+                .is_err()
+            {
+                std::process::exit(1);
+            }
+        }
         Err(reason) => {
             eprintln!("webprobe-headless: decode: {reason}");
             std::process::exit(1);
@@ -1279,6 +1304,13 @@ mod tests {
         assert!(err.contains("unknown operation 'frobnicate'"), "{err}");
         assert!(run_decode("", "x").is_err());
         assert!(run_decode(" , ", "x").is_err());
+        // A stray comma is refused, not skipped: the chain would be shorter
+        // than the one asked for.
+        for spec in [",hex-encode", "hex-encode,", "hex-encode,,sha256"] {
+            let err = run_decode(spec, "x").unwrap_err();
+            assert!(err.contains("empty operation"), "{spec}: {err}");
+        }
+        assert!(parse_decode_ops("hex-encode,frobnicate").is_err());
     }
 
     /// The reason for a failed smart decode never repeats the input (it may be
