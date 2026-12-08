@@ -1028,6 +1028,40 @@ fn is_zero(v: &u64) -> bool {
     *v == 0
 }
 
+/// The TLS flag and port of one saved WebSocket connection (#650 item 6), so
+/// a reopened project's rows still say where their connection went (the
+/// upgrade request itself is the connection's saved handshake row).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectWsService {
+    pub socket: u64,
+    pub tls: bool,
+    pub port: u16,
+}
+
+/// `(socket, tls, port)` for [`crate::net::WsState::replace_history_with`].
+pub fn ws_service_tuples(services: &[ProjectWsService]) -> Vec<(u64, bool, u16)> {
+    services.iter().map(|s| (s.socket, s.tls, s.port)).collect()
+}
+
+/// The services of the connections `rows` belong to, as WebProbe knows them.
+pub fn ws_services_of(
+    shared: &crate::net::Shared,
+    rows: &[ProjectWebsocket],
+) -> Vec<ProjectWsService> {
+    let known = shared.ws.known_services();
+    let mut sockets: Vec<u64> = rows.iter().map(|r| r.socket).filter(|&s| s != 0).collect();
+    sockets.sort_unstable();
+    sockets.dedup();
+    sockets
+        .into_iter()
+        .filter_map(|socket| {
+            known
+                .get(&socket)
+                .map(|&(tls, port)| ProjectWsService { socket, tls, port })
+        })
+        .collect()
+}
+
 impl ProjectWebsocket {
     pub fn from_entry(w: &webprobe_session::ws_history::WsEntry) -> Self {
         let (payload, payload_base64) = match std::str::from_utf8(&w.payload) {
@@ -1941,6 +1975,10 @@ pub struct ProjectData {
     pub issues: Vec<ProjectIssue>,
     #[serde(default)]
     pub websockets: Vec<ProjectWebsocket>,
+    /// TLS flag and port of the connections in `websockets` (#650 item 6);
+    /// absent in older files, whose rows then fall back to the defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub websocket_services: Vec<ProjectWsService>,
     #[serde(default)]
     pub logger: Vec<ProjectLoggerEntry>,
     #[serde(default)]
@@ -2037,6 +2075,7 @@ impl Default for ProjectData {
             repeater_groups: Vec::new(),
             issues: Vec::new(),
             websockets: Vec::new(),
+            websocket_services: Vec::new(),
             logger: Vec::new(),
             organizer: Vec::new(),
             organizer_collections: Vec::new(),
@@ -2195,6 +2234,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         repeater_groups: Vec::new(),
         issues: Vec::new(),
         websockets: Vec::new(),
+        websocket_services: Vec::new(),
         logger: Vec::new(),
         organizer: Vec::new(),
         organizer_collections: Vec::new(),
@@ -2613,6 +2653,11 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
 /// and the cookie jar. The desktop adds its own state (tabs, settings,
 /// layout) on top; a headless run has nothing more to add.
 pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
+    let websockets: Vec<ProjectWebsocket> = shared
+        .ws
+        .history
+        .with_rows(|rows| rows.iter().map(ProjectWebsocket::from_entry).collect());
+    let websocket_services = ws_services_of(shared, &websockets);
     ProjectData {
         history: shared
             .history
@@ -2634,10 +2679,8 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .map(ProjectHistory::from_entry)
             .collect(),
         site_links: shared.crawl.links.lock().iter().cloned().collect(),
-        websockets: shared
-            .ws
-            .history
-            .with_rows(|rows| rows.iter().map(ProjectWebsocket::from_entry).collect()),
+        websockets,
+        websocket_services,
         cookie_jar: Some(ProjectCookieJar::from_jar(
             &shared.session.cookie_jar.lock(),
         )),
@@ -2658,6 +2701,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         crawl_items: now.crawl_items,
         site_links: now.site_links,
         websockets: now.websockets,
+        websocket_services: now.websocket_services,
         cookie_jar: now.cookie_jar,
         ..base
     };
@@ -2814,11 +2858,12 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
         .items
         .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
     *shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
-    shared.ws.replace_history(
+    shared.ws.replace_history_with(
         data.websockets
             .iter()
             .map(ProjectWebsocket::to_entry)
             .collect(),
+        &ws_service_tuples(&data.websocket_services),
     );
     recount_ids(shared);
 }
@@ -3660,6 +3705,11 @@ mod tests {
                     socket: 7,
                 }),
             ],
+            websocket_services: vec![ProjectWsService {
+                socket: 3,
+                tls: true,
+                port: 8443,
+            }],
             logger: vec![ProjectLoggerEntry {
                 id: 17,
                 timestamp: 1_760_000_003,
@@ -4614,6 +4664,59 @@ mod tests {
         let back = import_json(&export_json(&data).unwrap()).unwrap();
         assert_eq!(back.crawl_items.len(), 1);
         assert_eq!(back.websockets.len(), 1);
+    }
+
+    /// #650 item 6: a saved connection keeps its TLS flag and port when the
+    /// project is opened again (under the connection's new id).
+    #[test]
+    fn a_reopened_websocket_row_keeps_its_service() {
+        let shared = crate::net::Shared::new();
+        for (socket, payload) in [(1, "hi"), (2, "other")] {
+            shared
+                .ws
+                .history
+                .push(webprobe_session::ws_history::WsEntry {
+                    id: 0,
+                    ts: 1,
+                    host: "h.test".into(),
+                    direction: "client -> server".into(),
+                    opcode: "text".into(),
+                    payload: payload.as_bytes().to_vec().into(),
+                    socket,
+                });
+        }
+        shared.ws.closed.lock().insert(1, true, 8443);
+        let data = capture_engine(&shared);
+        assert_eq!(
+            data.websocket_services,
+            [ProjectWsService {
+                socket: 1,
+                tls: true,
+                port: 8443
+            }],
+            "only connections WebProbe knows"
+        );
+        let back = import_json(&export_json(&data).unwrap()).unwrap();
+        let reopened = crate::net::Shared::new();
+        reopened.ws.next_socket.store(40, Ordering::SeqCst);
+        apply_engine_content(&reopened, &back);
+        let socket_of = |payload: &str| {
+            reopened.ws.history.with_rows(|rows| {
+                rows.iter()
+                    .find(|r| &r.payload[..] == payload.as_bytes())
+                    .map(|r| r.socket)
+                    .unwrap()
+            })
+        };
+        assert_ne!(socket_of("hi"), 1, "renumbered");
+        assert_eq!(reopened.ws.service_of(socket_of("hi")), Some((true, 8443)));
+        assert_eq!(reopened.ws.service_of(socket_of("other")), None);
+        let old: ProjectData = {
+            let mut v = serde_json::to_value(&data).unwrap();
+            v.as_object_mut().unwrap().remove("websocket_services");
+            serde_json::from_value(v).unwrap()
+        };
+        assert!(old.websocket_services.is_empty(), "an older file has none");
     }
 
     #[test]

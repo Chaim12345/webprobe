@@ -5130,3 +5130,97 @@ fn upstream_and_deliver_sets_the_listener_on_the_exchange_annotations() {
     assert!(sent.starts_with("GET /x HTTP/1.1"), "{sent}");
     assert_eq!(seen.0.lock().unwrap().as_slice(), [client_addr.to_string()]);
 }
+
+/// #650 review: a server's own `X-WebProbe-Error` on a refused handshake is
+/// not passed on, so the client never reads the server's answer as the
+/// proxy's marker; the rest of the answer arrives as sent.
+#[test]
+fn a_servers_own_marker_header_is_not_forwarded() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = server.local_addr().unwrap().to_string();
+    let upstream = std::thread::spawn(move || {
+        let (mut s, _) = server.accept().unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if s.read(&mut byte).unwrap_or(0) == 0 {
+                return;
+            }
+            head.push(byte[0]);
+        }
+        s.write_all(b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: connect\r\nX-Server: own\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let shared = Shared::in_memory();
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = proxy.local_addr().unwrap();
+    let worker = std::thread::spawn(move || {
+        let (stream, _) = proxy.accept().unwrap();
+        handle_conn(shared, stream);
+    });
+    let mut client = TcpStream::connect(address).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    write!(
+        client,
+        "GET http://{target}/ws HTTP/1.1\r\nHost: {target}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = Vec::new();
+    let _ = client.read_to_end(&mut response);
+    worker.join().unwrap();
+    upstream.join().unwrap();
+    let parsed = util::parse_http(&response);
+    assert_eq!(parsed.first, "HTTP/1.1 502 Bad Gateway");
+    assert_eq!(util::get_header(&parsed.headers, "X-WebProbe-Error"), None);
+    assert_eq!(
+        util::get_header(&parsed.headers, "X-Server").as_deref(),
+        Some("own")
+    );
+}
+/// #650 item 1: a WebSocket handshake whose server cannot be reached gets
+/// the proxy's own 502, marked so a client can tell it from a 502 the
+/// server sent, and a name that does not resolve from a refused connection.
+#[test]
+fn unreachable_websocket_server_gets_a_marked_502() {
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    for (target, marker) in [
+        (format!("127.0.0.1:{port}"), "connect"),
+        ("no-such-host.invalid:80".to_string(), "unknown-host"),
+    ] {
+        let shared = Shared::in_memory();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = proxy.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (stream, _) = proxy.accept().unwrap();
+            handle_conn(shared, stream);
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        write!(
+            client,
+            "GET http://{target}/ws HTTP/1.1\r\nHost: {target}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = Vec::new();
+        let _ = client.read_to_end(&mut response);
+        worker.join().unwrap();
+        let parsed = util::parse_http(&response);
+        assert_eq!(
+            parsed.first,
+            "HTTP/1.1 502 Bad Gateway",
+            "{target}: {}",
+            String::from_utf8_lossy(&response)
+        );
+        assert_eq!(
+            util::get_header(&parsed.headers, "X-WebProbe-Error").as_deref(),
+            Some(marker),
+            "{target}"
+        );
+    }
+}

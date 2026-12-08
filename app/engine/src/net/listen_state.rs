@@ -20,6 +20,10 @@ pub struct ListenState {
     /// host they name.
     pub redirects: Mutex<std::collections::HashMap<u16, (String, u16)>>,
     pub proxy_port: std::sync::atomic::AtomicU16,
+    /// The port the primary listener is bound to while it accepts, 0 when
+    /// it is not. `proxy_port` is the requested port and changes before a
+    /// restart binds it (#650 item 3); this one is only ever a live port.
+    pub bound_port: std::sync::atomic::AtomicU16,
 }
 
 impl Default for ListenState {
@@ -32,6 +36,7 @@ impl Default for ListenState {
             http2: AtomicBool::new(true),
             redirects: Mutex::new(std::collections::HashMap::new()),
             proxy_port: std::sync::atomic::AtomicU16::new(8080),
+            bound_port: std::sync::atomic::AtomicU16::new(0),
         }
     }
 }

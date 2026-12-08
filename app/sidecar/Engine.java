@@ -169,7 +169,69 @@ final class Engine {
         try {
             Object r = Wire.call("ws.proxy-port", null);
             return r instanceof Number n ? n.intValue() : (r != null && !"null".equals(String.valueOf(r)) ? Integer.parseInt(String.valueOf(r).trim()) : 0);
-        } catch (Throwable t) { return 0; }
+        } catch (Throwable t) {
+            // #650 item 2: say so, because the socket then bypasses the
+            // proxy (not in WebSockets history) even if the proxy runs.
+            Logs.error("createWebSocket: could not ask WebProbe for its proxy port (" + t + "); connecting directly");
+            return 0;
+        }
+    }
+
+    /** One handshake attempt, through the proxy listener on {@code proxyPort}
+     *  or directly when it is 0. */
+    private static java.net.http.WebSocket connectWebSocket(java.net.URI uri, HttpRequest upgrade,
+            java.net.http.WebSocket.Listener listener, int proxyPort) throws Exception {
+        var client = java.net.http.HttpClient.newBuilder();
+        if (proxyPort > 0) client.proxy(java.net.ProxySelector.of(new java.net.InetSocketAddress("127.0.0.1", proxyPort)));
+        var builder = client.build().newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10));
+        if (upgrade != null) {
+            for (var h : upgrade.headers()) {
+                // The JDK refuses the handshake headers it owns; those are skipped.
+                try { builder.header(h.name(), h.value()); } catch (IllegalArgumentException restricted) { }
+            }
+        }
+        var pending = builder.buildAsync(uri, listener);
+        try { return pending.get(15, java.util.concurrent.TimeUnit.SECONDS); }
+        catch (java.util.concurrent.TimeoutException late) {
+            // #650 item 5: the extension is told creation failed, but the
+            // handshake can still finish (an intercepted handshake waits for
+            // the user). A socket that opens after that is aborted, so none
+            // lives on that no extension holds.
+            pending.whenComplete((w, t) -> { if (w != null) w.abort(); });
+            throw late;
+        }
+    }
+
+    /** The creation status for a failed handshake. Through the proxy, only a
+     *  response WebProbe marked as its own (X-WebProbe-Error, #650 item 1)
+     *  is a failure to reach the server; any other response, a 502 included,
+     *  is the server's answer. */
+    private static burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus failedStatus(Throwable cause, int proxyPort) {
+        var S = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.class;
+        if (cause instanceof java.net.http.WebSocketHandshakeException he) {
+            String marker = proxyPort > 0 && he.getResponse() != null
+                    ? he.getResponse().headers().firstValue("X-WebProbe-Error").orElse("") : "";
+            if (marker.equals("unknown-host")) return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST;
+            if (!marker.isEmpty()) return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED;
+            return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE;
+        }
+        for (Throwable t = cause; t != null; t = t.getCause())
+            if (t instanceof java.net.UnknownHostException || t instanceof java.nio.channels.UnresolvedAddressException)
+                return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST;
+        return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED;
+    }
+
+    private static Throwable causeOf(Exception e) {
+        return e instanceof java.util.concurrent.ExecutionException && e.getCause() != null ? e.getCause() : e;
+    }
+
+    /** The proxy listener itself refused the connection: it stopped or moved
+     *  after the port was looked up. A server that refuses shows as the
+     *  proxy's marked 502 instead. */
+    private static boolean refusedByProxy(Throwable cause) {
+        for (Throwable t = cause; t != null; t = t.getCause())
+            if (t instanceof java.net.ConnectException) return true;
+        return false;
     }
 
     /** WebSockets.createWebSocket: a WebSocket the extension owns. The
@@ -235,36 +297,28 @@ final class Engine {
         // Through WebProbe's proxy listener when it runs, so the socket is
         // in WebSockets history and its messages reach handlers and the
         // intercept; WebProbe's upstream proxy settings apply there.
-        var client = java.net.http.HttpClient.newBuilder();
         // wss:// stays direct: the JDK client does not trust WebProbe's CA, so a
         // TLS handshake with the interception cert would fail.
         // A handler that calls this synchronously would be called again by
         // the proxy for the handshake and wait on itself, so it connects directly.
-        int proxyPort = svc.secure() || Bridge.inHandler() ? 0 : proxyPort();
-        if (proxyPort > 0) client.proxy(java.net.ProxySelector.of(new java.net.InetSocketAddress("127.0.0.1", proxyPort)));
-        var builder = client.build().newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10));
-        if (upgrade != null) {
-            for (var h : upgrade.headers()) {
-                // The JDK refuses the handshake headers it owns; those are skipped.
-                try { builder.header(h.name(), h.value()); } catch (IllegalArgumentException restricted) { }
-            }
-        }
-        java.net.http.WebSocket ws;
-        try { ws = builder.buildAsync(uri, listener).get(15, java.util.concurrent.TimeUnit.SECONDS); }
+        boolean direct = svc.secure() || Bridge.inHandler();
+        int proxyPort = direct ? 0 : proxyPort();
+        java.net.http.WebSocket opened;
+        try { opened = connectWebSocket(uri, upgrade, listener, proxyPort); }
         catch (Exception e) {
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            var status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED;
-            if (cause instanceof java.net.http.WebSocketHandshakeException he) {
-                status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE;
-                // Through the proxy, a 502 to 504 is the proxy failing to
-                // reach the server: the connection failed, not an answer.
-                int code = he.getResponse().statusCode();
-                if (proxyPort > 0 && (code == 502 || code == 503 || code == 504)) status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED;
+            Throwable cause = causeOf(e);
+            opened = null;
+            // #650 item 4: the proxy stopped, moved or restarted between the
+            // lookup and the connect. Try once more: through its port now (the
+            // same port when it rebound there), or directly when it is stopped.
+            if (proxyPort > 0 && refusedByProxy(cause)) {
+                proxyPort = proxyPort();
+                try { opened = connectWebSocket(uri, upgrade, listener, proxyPort); }
+                catch (Exception again) { cause = causeOf(again); }
             }
-            for (Throwable t = cause; t != null; t = t.getCause())
-                if (t instanceof java.net.UnknownHostException || t instanceof java.nio.channels.UnresolvedAddressException) status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST;
-            return wsCreation(status, null);
+            if (opened == null) return wsCreation(failedStatus(cause, proxyPort), null);
         }
+        final java.net.http.WebSocket ws = opened;
         Object socket = Api.obj()
                 .on("sendTextMessage", x -> { ws.sendText(String.valueOf(x[0]), true).join(); return null; })
                 .on("sendBinaryMessage", x -> { ws.sendBinary(java.nio.ByteBuffer.wrap(((ByteArray) x[0]).getBytes()), true).join(); return null; })
