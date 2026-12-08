@@ -2268,6 +2268,39 @@ mod tests {
             1,
             "the legacy consolidation answer is applied"
         );
+        // Consolidation is per URL (#961, #962): the same-named issue at
+        // another URL is a different finding and is kept.
+        let other_path = "/other?q=abc&r=def";
+        crate::scan::start_active_scan(
+            shared.clone(),
+            crate::net::HistEntry {
+                id: 3,
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port,
+                path: other_path.into(),
+                status: "200".into(),
+                req_raw: format!("GET {other_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                ..Default::default()
+            },
+            &[],
+            &[],
+        );
+        let kept = eventually_for(240, || {
+            let n = shared
+                .issues
+                .lock()
+                .iter()
+                .filter(|i| i.name == "Legacy dup")
+                .count();
+            (n >= 2).then_some(n)
+        });
+        assert_eq!(
+            kept, 2,
+            "one same-named issue per URL, not per registration"
+        );
         // "False positive" is not "Information".
         assert!(
             passive

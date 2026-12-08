@@ -500,21 +500,33 @@ final class Legacy {
         // Issues this check has reported, so a later duplicate can be
         // consolidated against them as Burp does (bounded).
         final List<AuditIssue> reported = new ArrayList<>();
+        final boolean[] capLogged = { false };
         ScanCheck check = new ScanCheck() {
             /** Applies the legacy consolidateDuplicateIssues answer: KEEP_EXISTING
              *  drops the new issue; KEEP_NEW and KEEP_BOTH report it (an issue
-             *  already handed to WebProbe cannot be taken back). */
+             *  already handed to WebProbe cannot be taken back). As in Burp, the
+             *  old method is asked only about issues at the same URL (the IScannerCheck
+             *  documentation: "multiple issues are reported for the same URL path
+             *  by the same extension-provided check"); a same-named issue at
+             *  another URL is a different finding (#961, #962). */
             private AuditResult consolidated(AuditResult r) {
                 List<AuditIssue> out = new ArrayList<>();
                 synchronized (reported) {
                     for (AuditIssue added : r.auditIssues()) {
                         boolean drop = false;
+                        String addedPath = urlPath(added.baseUrl());
                         for (AuditIssue existing : reported) {
+                            if (!addedPath.equals(urlPath(existing.baseUrl()))) continue;
                             if (consolidateIssues(existing, added) == ConsolidationAction.KEEP_EXISTING) { drop = true; break; }
                         }
                         if (drop) continue;
                         out.add(added);
-                        if (reported.size() < 10000) reported.add(added);
+                        if (reported.size() < 10000) {
+                            reported.add(added);
+                        } else if (!capLogged[0]) {
+                            capLogged[0] = true;
+                            Logs.error("[bridge] legacy scan check: 10000 issues are remembered for duplicate consolidation; later issues are not compared with each other");
+                        }
                     }
                 }
                 return AuditResult.auditResult(out);
@@ -553,6 +565,18 @@ final class Legacy {
             return;
         }
         REGISTRATIONS.put(legacy, Engine.reg(Engine.LEGACY, check));
+    }
+
+    /** An issue's URL without query and fragment: the "same URL path" Burp
+     *  consolidates on. A null URL compares as empty. */
+    private static String urlPath(String url) {
+        if (url == null) return "";
+        int cut = url.length();
+        for (char c : new char[] { '?', '#' }) {
+            int at = url.indexOf(c);
+            if (at >= 0 && at < cut) cut = at;
+        }
+        return url.substring(0, cut);
     }
 
     private static Object invokeLegacy(Method m, Object target, Object... args) {
