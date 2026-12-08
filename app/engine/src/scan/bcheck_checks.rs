@@ -326,16 +326,11 @@ fn to_scan_issue(
         "firm" => "Firm",
         _ => "Tentative",
     };
+    // A BCheck is a third-party script: its words are text, not markup.
     let detail = format!(
-        "<b>{}</b> (BCheck)<br><br>{}{}{}",
-        i.name,
-        i.detail,
-        if i.remediation.is_empty() {
-            String::new()
-        } else {
-            format!("<br><br><b>Remediation:</b> {}", i.remediation)
-        },
-        String::new()
+        "<b>{}</b> (BCheck)<br><br>{}",
+        util::html_encode(&i.name),
+        webprobe_support::issues::untrusted_detail(&i.detail, &i.remediation)
     );
     // Distinct BChecks can report the same name for the same host/path;
     // key the merge identity on the finding's text so different findings
@@ -1223,6 +1218,34 @@ mod tests {
                     && i.1 == "high"
                     && i.2 == "Firm"),
             "issues: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn bcheck_issue_text_is_encoded_not_markup() {
+        let i = webprobe_bcheck::bcheck::runner::Issue {
+            name: "<script>n()</script>".into(),
+            severity: "high".into(),
+            confidence: "firm".into(),
+            detail: "see <img src=x onerror=d()> <b>bold</b>".into(),
+            remediation: "use <iframe src=r></iframe>".into(),
+        };
+        let e = crate::net::HistEntry {
+            host: "h".into(),
+            path: "/p".into(),
+            ..Default::default()
+        };
+        let out = to_scan_issue(i, &e, Vec::new());
+        assert!(!out.detail.contains("<script"), "{}", out.detail);
+        assert!(!out.detail.contains("<img"), "{}", out.detail);
+        assert!(!out.detail.contains("<iframe"), "{}", out.detail);
+        assert!(out.detail.contains("&lt;script&gt;n()"), "{}", out.detail);
+        assert!(out.detail.contains("<b>bold</b>"));
+        assert!(out.detail.contains("<b>Remediation:</b>"));
+        assert!(
+            out.detail.starts_with("<b>&lt;script&gt;"),
+            "{}",
+            out.detail
         );
     }
 }

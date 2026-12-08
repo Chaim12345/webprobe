@@ -59,6 +59,20 @@ pub struct ScanIssue {
     pub ident: String,
 }
 
+/// Detail text for an issue whose words come from outside (an extension, a
+/// BCheck): only plain formatting survives, and a remediation is appended
+/// as its own paragraph (#959, #980).
+pub fn untrusted_detail(detail: &str, remediation: &str) -> String {
+    let mut out = crate::util::sanitize_issue_html(detail);
+    if !remediation.is_empty() {
+        out.push_str(&format!(
+            "<p><b>Remediation:</b> {}</p>",
+            crate::util::sanitize_issue_html(remediation)
+        ));
+    }
+    out
+}
+
 impl ScanIssue {
     pub fn with_evidence(mut self, evidence: Vec<ScanEvidence>) -> Self {
         self.evidence = evidence;
@@ -337,4 +351,26 @@ pub fn issue_type_id(name: &str) -> u64 {
         .find(|(n, _)| *n == name)
         .map(|(_, t)| *t)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod untrusted_detail_tests {
+    use super::untrusted_detail;
+
+    #[test]
+    fn keeps_plain_formatting_and_encodes_the_rest() {
+        assert_eq!(
+            untrusted_detail("<b>x</b><script>alert(1)</script>", ""),
+            "<b>x</b>&lt;script&gt;alert(1)&lt;/script&gt;"
+        );
+    }
+
+    #[test]
+    fn remediation_is_its_own_sanitized_paragraph() {
+        assert_eq!(
+            untrusted_detail("d", "fix <img src=x onerror=1>"),
+            "d<p><b>Remediation:</b> fix &lt;img src=x onerror=1&gt;</p>"
+        );
+        assert_eq!(untrusted_detail("d", ""), "d");
+    }
 }
