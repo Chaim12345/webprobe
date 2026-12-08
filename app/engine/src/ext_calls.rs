@@ -1211,17 +1211,10 @@ pub fn dispatch(
             let payload = b64(args, "payload").ok_or(CallError::NoPayload)?;
             let live = shared.ws.live.lock().get(&socket).cloned().ok_or(CallError::WsClosed)?;
             let frame = crate::net::ws_frame(if binary { 0x82 } else { 0x81 }, &payload, to_server);
-            live.inject.send((to_server, frame)).map_err(|_| CallError::WsClosed)?;
-            // Listed in WebSockets history like any other message of this
-            // connection, as Burp lists what an extension sends.
-            crate::net::ws_record(
-                shared,
-                &live.host,
-                socket,
-                if to_server { "client -> server" } else { "server -> client" },
-                if binary { "binary" } else { "text" },
-                &payload,
-            );
+            // Through the relay, as if the peer had sent it: the Proxy
+            // WebSocket handlers, match and replace and the intercept see it,
+            // and the relay records it in WebSockets history.
+            live.ext_inject.send((to_server, frame)).map_err(|_| CallError::WsClosed)?;
             Ok(Value::Null)
         }
         // The primary proxy listener's port while the proxy runs, else null.
@@ -1880,6 +1873,7 @@ mod tests {
     fn websocket_send_and_close_are_injected_into_the_live_connection() {
         let shared = crate::net::Shared::new();
         let (tx, rx) = std::sync::mpsc::channel();
+        let (ext_tx, ext_rx) = std::sync::mpsc::channel();
         shared.ws.live.lock().insert(
             7,
             crate::net::LiveWs {
@@ -1888,6 +1882,7 @@ mod tests {
                 tls: false,
                 handshake: Vec::new(),
                 inject: tx,
+                ext_inject: ext_tx,
             },
         );
         let payload = util::b64_encode(b"hello");
@@ -1898,7 +1893,7 @@ mod tests {
             &json!({"socket": 7, "toServer": true, "binary": false, "payload": payload}),
         )
         .unwrap();
-        let (to_server, frame) = rx.try_recv().unwrap();
+        let (to_server, frame) = ext_rx.try_recv().unwrap();
         assert!(to_server);
         assert_eq!(frame[0], 0x81);
         assert_eq!(frame[1] & 0x80, 0x80, "a frame to the server is masked");
@@ -1911,7 +1906,7 @@ mod tests {
             &json!({"socket": 7, "toServer": false, "binary": true, "payload": payload}),
         )
         .unwrap();
-        let (to_server, frame) = rx.try_recv().unwrap();
+        let (to_server, frame) = ext_rx.try_recv().unwrap();
         assert!(!to_server);
         assert_eq!(
             (frame[0], frame[1] & 0x80),
@@ -1922,27 +1917,9 @@ mod tests {
         let closes: Vec<(bool, Vec<u8>)> = rx.try_iter().collect();
         assert_eq!(closes.len(), 2);
         assert!(closes.iter().all(|(_, f)| f[0] & 0x0f == 8));
-        // Both sent messages are in WebSockets history, in order.
-        let rows = shared.ws.history.with_rows(|rows| {
-            rows.iter()
-                .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(
-            rows,
-            [
-                (
-                    "client -> server".to_string(),
-                    "text".to_string(),
-                    b"hello".to_vec()
-                ),
-                (
-                    "server -> client".to_string(),
-                    "binary".to_string(),
-                    b"hello".to_vec()
-                ),
-            ]
-        );
+        // The relay records an extension's frames (after the handlers and the
+        // intercept saw them); the call itself writes no history row.
+        assert!(shared.ws.history.with_rows(|rows| rows.is_empty()));
         // A socket that is gone: send says so, close does nothing.
         assert!(
             dispatch(
