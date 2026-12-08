@@ -2387,7 +2387,8 @@ fn digest(op: Op, input: &str) -> String {
 fn url_encode_all(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 3);
     for byte in input.bytes() {
-        out.push_str(&format!("%{byte:02X}"));
+        // Lowercase hex, matching Burp's Intruder encode-all processor.
+        out.push_str(&format!("%{byte:02x}"));
     }
     out
 }
