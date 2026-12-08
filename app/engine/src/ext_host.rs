@@ -2420,7 +2420,8 @@ mod tests {
             log.iter().any(|l| l == "[out] processor registered"),
             "registration did not return: {log:#?}"
         );
-        assert_eq!(out, Ok(vec!["p1|p1|b".to_string()]), "{log:#?}");    }
+        assert_eq!(out, Ok(vec!["p1|p1|b".to_string()]), "{log:#?}");
+    }
 
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
