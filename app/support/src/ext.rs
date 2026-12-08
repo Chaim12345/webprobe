@@ -74,7 +74,8 @@ pub trait ProxyHooks: Send + Sync {
     }
     /// The request hook with the exchange's annotations (Montoya notes and
     /// highlight), which the extension may change. Defaults to
-    /// [`ProxyHooks::handle_request_received`].
+    /// [`ProxyHooks::handle_request_received`]. `ann.listener` carries the
+    /// proxy listener the connection arrived on ("" away from the proxy).
     fn handle_request(
         &self,
         svc: &HttpService,
@@ -420,6 +421,11 @@ impl SidecarOptions {
 pub struct Annotations {
     pub notes: String,
     pub highlight: Option<u8>,
+    /// Input, not an annotation: the name of the proxy listener the
+    /// connection arrived on, in the Proxy Listeners UI format
+    /// ("127.0.0.1:8080"), reported as InterceptedHttpMessage's
+    /// listenerInterface (#880). Empty away from the proxy.
+    pub listener: String,
 }
 
 /// Montoya `HighlightColor` names, in the order of [`Annotations::highlight`].
