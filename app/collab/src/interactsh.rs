@@ -316,6 +316,22 @@ pub enum RegisterError {
     /// The server answered, but refused the registration.
     #[error("{0}")]
     Rejected(String),
+    /// The auth token holds a character that cannot go in an HTTP header.
+    #[error("{0}")]
+    BadToken(String),
+}
+
+/// Refuse a token with a control character (CR, LF, NUL and the like): it
+/// is written into the Authorization header as it is, so such a character
+/// could end the header and add others to the request (#887).
+pub fn check_token(token: &str) -> Result<(), RegisterError> {
+    if token.chars().any(char::is_control) {
+        return Err(RegisterError::BadToken(
+            "the Collaborator token contains a control character (such as CR or LF); it was not used"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Callers that still carry errors as text keep working with `?`.
@@ -371,6 +387,9 @@ impl Session {
     ) -> Result<Self, RegisterError> {
         use rsa::pkcs8::EncodePublicKey;
         let (server, port) = parse_server(server)?;
+        if let Some(t) = token {
+            check_token(t.trim())?;
+        }
         let key = rsa::PrivateKey::new(&mut webprobe_support::tls::OsRandom, 2048)
             .map_err(|e| RegisterError::Key(format!("rsa: {e}")))?;
         let der = key
@@ -489,6 +508,26 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    /// #887: a token with CR, LF or another control character is refused
+    /// before anything is sent, so it cannot add headers to the request.
+    #[test]
+    fn a_token_with_a_control_character_is_refused_before_sending() {
+        let (port, hits) = counting_bait();
+        for bad in ["t\r\nX-Evil: 1", "t\nx", "t\u{0}", "t\u{7f}"] {
+            let err = Session::register_with(
+                &format!("127.0.0.1:{port}"),
+                Some(bad),
+                &webprobe_upstream::upstream::UpstreamConfig::default(),
+            )
+            .err()
+            .expect("refused");
+            assert!(matches!(err, RegisterError::BadToken(_)), "{err:?}");
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(check_token("plain-token_1.2").is_ok());
+        assert!(check_token("").is_ok());
+    }
 
     #[test]
     fn server_settings_parse_host_and_port() {

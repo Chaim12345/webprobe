@@ -936,19 +936,36 @@ fn take_collab_args(args: &mut Vec<String>) -> CollabArgs {
     }
 }
 
-fn read_collab_token(a: &CollabArgs) -> Result<String, String> {
-    match (&a.token_env, &a.token_file) {
+/// The Collaborator token from --collaborator-token-env or
+/// --collaborator-token-file, with the environment lookup given, so a test does
+/// not depend on the process environment (#887). A token with a control
+/// character is refused here, naming where it came from.
+fn read_collab_token_with(
+    a: &CollabArgs,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    let (token, source) = match (&a.token_env, &a.token_file) {
         (Some(_), Some(_)) => {
-            Err("give --collaborator-token-env or --collaborator-token-file, not both".into())
+            return Err(
+                "give --collaborator-token-env or --collaborator-token-file, not both".into(),
+            );
         }
-        (Some(name), None) => std::env::var(name)
-            .map(|t| t.trim().to_string())
-            .map_err(|_| format!("--collaborator-token-env {name}: the variable is not set")),
-        (None, Some(path)) => std::fs::read_to_string(path)
-            .map(|t| t.trim().to_string())
-            .map_err(|e| format!("--collaborator-token-file {path}: {e}")),
-        (None, None) => Ok(String::new()),
-    }
+        (Some(name), None) => (
+            env(name).map(|t| t.trim().to_string()).ok_or_else(|| {
+                format!("--collaborator-token-env {name}: the variable is not set")
+            })?,
+            format!("--collaborator-token-env {name}"),
+        ),
+        (None, Some(path)) => (
+            std::fs::read_to_string(path)
+                .map(|t| t.trim().to_string())
+                .map_err(|e| format!("--collaborator-token-file {path}: {e}"))?,
+            format!("--collaborator-token-file {path}"),
+        ),
+        (None, None) => return Ok(String::new()),
+    };
+    webprobe_core::interactsh::check_token(&token).map_err(|e| format!("{source}: {e}"))?;
+    Ok(token)
 }
 
 /// Pick the Collaborator server. An explicit `--collaborator SERVER` wins.
@@ -960,7 +977,16 @@ fn choose_collaborator(
     args: &CollabArgs,
     saved: Option<&str>,
 ) -> Result<Option<CollabChoice>, String> {
-    let token = read_collab_token(args)?;
+    choose_collaborator_with(explicit, args, saved, &|name| std::env::var(name).ok())
+}
+
+fn choose_collaborator_with(
+    explicit: Option<String>,
+    args: &CollabArgs,
+    saved: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<CollabChoice>, String> {
+    let token = read_collab_token_with(args, env)?;
     if let Some(server) = explicit {
         return Ok(Some(CollabChoice {
             server,
@@ -1522,13 +1548,41 @@ mod tests {
     /// #842: the flag with nothing saved, or a token source that is missing,
     /// fails with a message that names the problem.
     #[test]
+    fn a_token_with_a_control_character_is_refused() {
+        for bad in ["abc\r\nX-Evil: 1", "a\nb", "a\u{0}b", "a\tb"] {
+            let err = choose_collaborator_with(
+                Some("collab.example".into()),
+                &collab_args(false, Some("WP_TOKEN"), None),
+                None,
+                &|_| Some(bad.to_string()),
+            )
+            .unwrap_err();
+            assert!(err.contains("--collaborator-token-env WP_TOKEN"), "{err}");
+            assert!(err.contains("control character"), "{err}");
+        }
+        // Surrounding whitespace, a trailing newline included, is trimmed.
+        let ok = choose_collaborator_with(
+            Some("collab.example".into()),
+            &collab_args(false, Some("WP_TOKEN"), None),
+            None,
+            &|_| Some(" s3cret-token\n".to_string()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ok.token, "s3cret-token");
+    }
+
+    #[test]
     fn a_missing_saved_server_or_token_source_is_a_clear_error() {
         let none = choose_collaborator(None, &collab_args(true, None, None), None).unwrap_err();
         assert!(none.contains("saves no Collaborator server"), "{none}");
-        let env = choose_collaborator(
+        // The lookup is injected, so a variable of that name in the test's
+        // environment cannot make this pass or fail (#887).
+        let env = choose_collaborator_with(
             None,
             &collab_args(true, Some("WP_NO_SUCH_COLLAB_TOKEN_842"), None),
             Some("collab.example"),
+            &|_| None,
         )
         .unwrap_err();
         assert!(
