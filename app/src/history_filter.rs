@@ -78,6 +78,13 @@ impl Default for HistoryFilter {
 #[cfg(test)]
 use webprobe_core::mime::burp_mime;
 
+/// Appended to the filter summary when the scope admits nothing.
+const NOTHING_IN_SCOPE_NOTE: &str = ", nothing in scope (no include rule can match)";
+/// The hover text for the same case: the scope may have no enabled include,
+/// or only includes that cannot match (the never-matching marker an import
+/// writes, an invalid expression, an unknown protocol).
+const NOTHING_IN_SCOPE_WHY: &str = " No enabled include rule in the scope can match anything (none is enabled, or each is the never-matching marker, an invalid expression or an unknown protocol), so nothing is in scope, as in Burp.";
+
 impl HistoryFilter {
     /// Burp's MIME family of an entry, for the column and the MIME filter.
     pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
@@ -377,14 +384,15 @@ impl HistoryFilter {
                 egui::StrokeKind::Outside,
             );
             // An empty in-scope view can look broken; say why when the
-            // scope itself admits nothing (advanced mode, no enabled
-            // include rule, or the imported never-matching marker: #853,
-            // #915). The caller decided this from the same snapshot the
-            // rows were filtered with (#916).
+            // scope itself admits nothing (no enabled include rule, or only
+            // includes that cannot match: the imported never-matching marker,
+            // an invalid expression, an unknown protocol; #853, #915, #1064).
+            // The caller decided this from the same snapshot the rows were
+            // filtered with (#916).
             let empty_scope = empty_scope && shown == 0 && total > 0;
             let mut summary = self.summary();
             if empty_scope {
-                summary.push_str(", nothing in scope (no enabled include rule)");
+                summary.push_str(NOTHING_IN_SCOPE_NOTE);
             }
             let label = format!("\u{25BD}  Filter settings: {}", summary);
             ui.painter().with_clip_rect(rect.shrink(2.0)).text(
@@ -395,7 +403,7 @@ impl HistoryFilter {
                 theme::ink_dim(),
             );
             let why = if empty_scope {
-                " The scope has no enabled include rule, so nothing is in scope, as in Burp."
+                NOTHING_IN_SCOPE_WHY
             } else {
                 ""
             };
@@ -880,6 +888,10 @@ mod tests {
             true,
         );
         assert!(f.explains_empty(Some(&marker), 0, 5));
+        // The explanation does not claim there is no include rule when the
+        // marker (or an invalid expression) is one (#1064).
+        assert!(!NOTHING_IN_SCOPE_NOTE.contains("no enabled include rule"));
+        assert!(NOTHING_IN_SCOPE_WHY.contains("never-matching marker"));
         // Rows on screen, or no capture at all: no reason needed.
         assert!(!f.explains_empty(Some(&marker), 3, 5));
         assert!(!f.explains_empty(Some(&marker), 0, 0));

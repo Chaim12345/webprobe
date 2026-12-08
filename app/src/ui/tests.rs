@@ -468,18 +468,37 @@ mod suite {
     /// cached copy is kept and the fresh copy is dropped.
     #[test]
     fn a_row_in_the_cached_view_is_not_merged_twice() {
-        let old = vec![entry(1, "a.test"), entry(2, "a.test")];
         let fresh = vec![entry(2, "a.test"), entry(3, "a.test")];
-        let ids: Vec<u64> = history_drop_cached(&old, fresh)
-            .iter()
-            .map(|e| e.id)
-            .collect();
+        let ids: Vec<u64> = history_drop_cached(2, fresh).iter().map(|e| e.id).collect();
         assert_eq!(ids, [3]);
-        let ids: Vec<u64> = history_drop_cached(&[], vec![entry(4, "a.test")])
+        let ids: Vec<u64> = history_drop_cached(0, vec![entry(4, "a.test")])
             .iter()
             .map(|e| e.id)
             .collect();
         assert_eq!(ids, [4]);
+    }
+
+    /// #1063: the dedup costs the size of the new rows, not of the cached
+    /// view. A view of 200k rows takes 20k single-row updates in far less
+    /// time than the 4 billion hash inserts the id-set version needed.
+    #[test]
+    fn dropping_cached_rows_does_not_scale_with_the_view() {
+        let mut max_id = 200_000u64;
+        let start = std::time::Instant::now();
+        for i in 0..20_000u64 {
+            let next = max_id + 1;
+            let kept = history_drop_cached(
+                max_id,
+                vec![entry(next, "a.test"), entry(next - 1, "a.test")],
+            );
+            assert_eq!(kept.len(), 1, "update {i}");
+            max_id = next;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

@@ -297,6 +297,31 @@ impl FieldMatcher {
     }
 }
 
+/// An enabled advanced include that no URL can match: an Unknown protocol, or
+/// a field that is the never-matching marker or an invalid regular expression
+/// (which, in an include, matches nothing).
+fn advanced_include_matches_nothing(rule: &AdvancedScopeRule) -> bool {
+    let compiled = CompiledAdvancedRule::new(rule);
+    rule.protocol == ScopeProtocol::Unknown
+        || [
+            (&rule.host, &compiled.host),
+            (&rule.port, &compiled.port),
+            (&rule.file, &compiled.file),
+        ]
+        .iter()
+        .any(|(text, matcher)| {
+            text.as_str() == NEVER_MATCHING || matches!(matcher, FieldMatcher::Invalid(false))
+        })
+}
+
+/// An enabled simple include that no URL can match: a blank pattern (it is
+/// never compiled), the marker, or an invalid regular expression.
+fn simple_include_matches_nothing(rule: &ScopeRule) -> bool {
+    rule.pattern.trim().is_empty()
+        || (rule.is_regex
+            && (rule.pattern == NEVER_MATCHING || regex::Regex::new(&rule.pattern).is_err()))
+}
+
 #[derive(Clone)]
 struct CompiledAdvancedRule {
     include: bool,
@@ -539,24 +564,25 @@ impl ScopeRules {
     }
 
     /// Nothing can be in scope: advanced mode with no enabled include, or a
-    /// scope whose only enabled include is [`NEVER_MATCHING`] (#751 J2). A
-    /// simple scope with no include at all is not this: it admits everything.
-    /// The in-scope history uses this to explain an empty table (#915).
+    /// scope whose enabled includes all match nothing (#751 J2, #1064): the
+    /// [`NEVER_MATCHING`] marker in any field, an invalid regular expression
+    /// (an include with one matches nothing), an Unknown protocol, or, in the
+    /// simple list, a blank pattern. A simple scope with no include at all is
+    /// not this: it admits everything. The in-scope history uses this to
+    /// explain an empty table (#915).
     pub fn admits_nothing(&self) -> bool {
-        let never = |pattern: &str| pattern == NEVER_MATCHING;
         if self.advanced_mode {
             !self
                 .advanced
                 .iter()
-                .any(|r| r.enabled && r.include && !never(&r.host))
+                .any(|r| r.enabled && r.include && !advanced_include_matches_nothing(r))
         } else {
-            let mut includes = self.rules.iter().filter(|r| r.enabled && r.include);
-            let Some(first) = includes.next() else {
-                return false;
-            };
-            first.is_regex
-                && never(&first.pattern)
-                && !includes.any(|r| !(r.is_regex && never(&r.pattern)))
+            let mut includes = self
+                .rules
+                .iter()
+                .filter(|r| r.enabled && r.include)
+                .peekable();
+            includes.peek().is_some() && includes.all(simple_include_matches_nothing)
         }
     }
 
@@ -1191,5 +1217,53 @@ mod tests {
         assert!(!ScopeRules::default().admits_nothing());
         // Advanced mode with no include admits nothing (#853).
         assert!(ScopeRules::with_advanced(Vec::new(), Vec::new(), true).admits_nothing());
+    }
+
+    /// #1064: an include that cannot match is as good as the marker.
+    #[test]
+    fn admits_nothing_sees_includes_that_cannot_match() {
+        let adv = |rule| ScopeRules::with_advanced(Vec::new(), vec![rule], true);
+        // An invalid regular expression in any field of an include.
+        assert!(adv(advanced(true, ScopeProtocol::Any, "(unclosed", "", "")).admits_nothing());
+        assert!(adv(advanced(true, ScopeProtocol::Any, "", "(unclosed", "")).admits_nothing());
+        assert!(adv(advanced(true, ScopeProtocol::Any, "", "", "[bad")).admits_nothing());
+        // The marker in the port or file field.
+        assert!(adv(advanced(true, ScopeProtocol::Any, "", NEVER_MATCHING, "")).admits_nothing());
+        assert!(adv(advanced(true, ScopeProtocol::Any, "", "", NEVER_MATCHING)).admits_nothing());
+        // An Unknown protocol on an include.
+        assert!(adv(advanced(true, ScopeProtocol::Unknown, "example", "", "")).admits_nothing());
+        // A real include beside them, or a rule that can match, admits.
+        let mixed = ScopeRules::with_advanced(
+            Vec::new(),
+            vec![
+                advanced(true, ScopeProtocol::Unknown, "example", "", ""),
+                advanced(true, ScopeProtocol::Any, "(unclosed", "", ""),
+                advanced(true, ScopeProtocol::Https, "example", "", ""),
+            ],
+            true,
+        );
+        assert!(!mixed.admits_nothing());
+        assert!(!adv(advanced(true, ScopeProtocol::Any, "example", "", "")).admits_nothing());
+        // A disabled or exclude rule is not an include; the scope still has none.
+        assert!(adv(advanced(false, ScopeProtocol::Any, "example", "", "")).admits_nothing());
+        assert!(
+            adv(advanced(true, ScopeProtocol::Any, "example", "", ""))
+                .in_scope("https://example/x")
+        );
+        // Simple list: invalid regex and blank pattern.
+        let simple =
+            |pattern: &str, is_regex| ScopeRules::new(vec![ScopeRule::include(pattern, is_regex)]);
+        assert!(simple("(unclosed", true).admits_nothing());
+        assert!(simple("  ", false).admits_nothing());
+        assert!(
+            !simple("(unclosed", false).admits_nothing(),
+            "a literal text can match"
+        );
+        assert!(!simple("example", false).admits_nothing());
+        let both = ScopeRules::new(vec![
+            ScopeRule::include("(unclosed", true),
+            ScopeRule::include("example", false),
+        ]);
+        assert!(!both.admits_nothing());
     }
 }

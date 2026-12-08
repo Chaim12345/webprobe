@@ -31,18 +31,19 @@ pub(crate) fn history_cache_key(
 
 /// Drop rows the cached view already holds, so a row that arrived while a
 /// rebuild was scanning the history is not listed twice (#913).
+///
+/// Rows are numbered in capture order and `fresh` comes from after the
+/// cached prefix, so a row the cache holds has an id at or below the cache's
+/// highest (`cached_max_id`) and a new one has a higher id. The test costs the
+/// size of `fresh`, not of the history (#1063).
 pub(crate) fn history_drop_cached(
-    old: &[net::HistEntry],
+    cached_max_id: u64,
     fresh: Vec<net::HistEntry>,
 ) -> Vec<net::HistEntry> {
-    if old.is_empty() || fresh.is_empty() {
+    if cached_max_id == 0 {
         return fresh;
     }
-    let cached: std::collections::HashSet<u64> = old.iter().map(|e| e.id).collect();
-    fresh
-        .into_iter()
-        .filter(|e| !cached.contains(&e.id))
-        .collect()
+    fresh.into_iter().filter(|e| e.id > cached_max_id).collect()
 }
 
 /// Rows appended to the history since the cached view was built, filtered and
@@ -529,6 +530,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 (rows, truncated, scanned)
             })
         };
+        app.hist.cache_max_id = rows.iter().map(|e| e.id).max().unwrap_or(0);
         app.hist.cache = std::sync::Arc::new(rows);
         app.hist.cache_truncated = truncated;
         app.hist.cache_key = key;
@@ -547,7 +549,12 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
         let old = std::mem::take(std::sync::Arc::make_mut(&mut app.hist.cache));
         // A row the cached view already holds is never added again, whatever
         // the two lengths say (#913).
-        let fresh = history_drop_cached(&old, fresh);
+        let fresh = history_drop_cached(app.hist.cache_max_id, fresh);
+        app.hist.cache_max_id = fresh
+            .iter()
+            .map(|e| e.id)
+            .max()
+            .map_or(app.hist.cache_max_id, |m| m.max(app.hist.cache_max_id));
         // Newest first: on top. A sorted table takes each new row at its
         // place instead of being rebuilt for it (AR-07).
         let bambda_column = app.bambdas.tables.history.column_run();
