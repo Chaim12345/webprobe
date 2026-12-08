@@ -45,6 +45,48 @@ pub(crate) fn history_drop_cached(
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryEmptyState {
+    NoTraffic,
+    NoMatches,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryRowBackground {
+    Selected,
+    Highlight(u8),
+    Hover,
+    Zebra,
+    Plain,
+}
+
+fn history_row_background(
+    id: u64,
+    selected: bool,
+    highlight: Option<u8>,
+    hovered: bool,
+) -> HistoryRowBackground {
+    if selected {
+        HistoryRowBackground::Selected
+    } else if let Some(highlight) = highlight {
+        HistoryRowBackground::Highlight(highlight)
+    } else if hovered {
+        HistoryRowBackground::Hover
+    } else if id.is_multiple_of(2) {
+        HistoryRowBackground::Zebra
+    } else {
+        HistoryRowBackground::Plain
+    }
+}
+
+fn history_empty_state(total_captured: usize) -> HistoryEmptyState {
+    if total_captured == 0 {
+        HistoryEmptyState::NoTraffic
+    } else {
+        HistoryEmptyState::NoMatches
+    }
+}
+
 /// Rows appended to the history since the cached view was built, filtered and
 /// newest first: what goes on top of the view while the default newest-first
 /// order is in force, so streaming traffic never rebuilds the whole view.
@@ -337,6 +379,24 @@ pub(crate) fn history_view(
     (rows, false)
 }
 
+pub(crate) fn history_selection_after_arrow(
+    rows: &[net::HistEntry],
+    selected: Option<u64>,
+    up: bool,
+    down: bool,
+) -> Option<u64> {
+    if rows.is_empty() || (!up && !down) {
+        return selected;
+    }
+    let pos = selected.and_then(|id| rows.iter().position(|row| row.id == id));
+    let next = match (pos, down) {
+        (None, _) => 0,
+        (Some(index), true) => (index + 1).min(rows.len() - 1),
+        (Some(index), false) => index.saturating_sub(1),
+    };
+    Some(rows[next].id)
+}
+
 /// A history menu command applied to several selected rows at once.
 pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
     let n = entries.len();
@@ -471,6 +531,18 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
 /// The filter bar is text/regex plus method, status code, MIME type and "in scope
 /// only"; every column is sortable and resizable, and the view is virtualized.
 pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
+    proxy_history_with_browser_launcher(
+        app,
+        ui,
+        crate::browser_launch_task::launch_preconfigured_browser,
+    );
+}
+
+fn proxy_history_with_browser_launcher(
+    app: &mut App,
+    ui: &mut Ui,
+    mut launch_browser: impl FnMut(&std::sync::Arc<net::Shared>),
+) {
     let total = app.shared.history.len();
     app.bambdas.ensure_loaded();
     // Publish a finished run before the cache key is taken, so the table shows
@@ -662,16 +734,7 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
             )
         });
         if up || down {
-            let pos = app
-                .hist
-                .sel
-                .and_then(|id| rows.iter().position(|r| r.id == id));
-            let next = match (pos, down) {
-                (None, _) => 0,
-                (Some(p), true) => (p + 1).min(rows.len() - 1),
-                (Some(p), false) => p.saturating_sub(1),
-            };
-            app.hist.sel = Some(rows[next].id);
+            app.hist.sel = history_selection_after_arrow(&rows, app.hist.sel, up, down);
         }
     }
 
@@ -722,16 +785,9 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     // R-16 custom column values; borrowed outside the closure, which must not
     // take `app` while `app.hist_table` is mutably borrowed.
     let bambda_cells = &app.bambdas.tables.history;
-    // Empty-capture vs all-hidden wording comes from the filter's counts
-    // (#700); a click on its action resets the filter after the table call.
-    let (empty_message, empty_action) =
-        match crate::history_filter::HistoryFilter::empty_hint(total, rows.len()) {
-            Some((message, action)) => (Some(message), action.map(|a| a.to_string())),
-            None => (None, None),
-        };
-    app.hist.table.empty_message = empty_message;
-    app.hist.table.empty_action = empty_action;
-    let show_all_items = table::table_body(
+    let mut show_all_history = false;
+    let mut open_proxy_browser = false;
+    table::table_body_with_empty(
         ui,
         "proxy_history",
         &columns,
@@ -744,27 +800,47 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 ui.cursor().min,
                 egui::vec2(ui.available_width(), row_height),
             );
-            if selected == Some(e.id) || multi.ids.contains(&e.id) {
-                // Burp's selectionBackground, so a selected row reads as selected
-                // and not as a warning.
-                ui.painter()
-                    .rect_filled(row_rect, egui::CornerRadius::ZERO, theme::selection_bg());
-                ui.painter().rect_stroke(
-                    row_rect.shrink(0.5),
-                    egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.0, c(0x5384B2)),
-                    egui::StrokeKind::Outside,
-                );
-                highlight_strip(ui, row_rect, e.highlight);
-            } else if let Some(k) = e.highlight {
-                ui.painter().rect_filled(
-                    row_rect,
-                    egui::CornerRadius::ZERO,
-                    highlight_colours(k).0,
-                );
-            } else if e.id % 2 == 0 {
-                ui.painter()
-                    .rect_filled(row_rect, egui::CornerRadius::ZERO, theme::zebra());
+            match history_row_background(
+                e.id,
+                selected == Some(e.id) || multi.ids.contains(&e.id),
+                e.highlight,
+                ui.rect_contains_pointer(row_rect),
+            ) {
+                HistoryRowBackground::Selected => {
+                    // Burp's selectionBackground, so a selected row reads as selected
+                    // and not as a warning.
+                    ui.painter().rect_filled(
+                        row_rect,
+                        egui::CornerRadius::ZERO,
+                        theme::selection_bg(),
+                    );
+                    ui.painter().rect_stroke(
+                        row_rect.shrink(0.5),
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.0, c(0x5384B2)),
+                        egui::StrokeKind::Outside,
+                    );
+                    highlight_strip(ui, row_rect, e.highlight);
+                }
+                HistoryRowBackground::Highlight(k) => {
+                    ui.painter().rect_filled(
+                        row_rect,
+                        egui::CornerRadius::ZERO,
+                        highlight_colours(k).0,
+                    );
+                }
+                HistoryRowBackground::Hover => {
+                    ui.painter().rect_filled(
+                        row_rect,
+                        egui::CornerRadius::ZERO,
+                        theme::row_hover_bg(),
+                    );
+                }
+                HistoryRowBackground::Zebra => {
+                    ui.painter()
+                        .rect_filled(row_rect, egui::CornerRadius::ZERO, theme::zebra());
+                }
+                HistoryRowBackground::Plain => {}
             }
             let row = ui
                 .horizontal(|ui| {
@@ -954,15 +1030,58 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
                 crate::ext_menu::submenu(ui, &ext_shared, &ctx, None);
             });
         },
+        &mut |ui| {
+            ui.add_space(8.0);
+            match history_empty_state(total) {
+                HistoryEmptyState::NoTraffic => {
+                    ui.label(
+                        RichText::new("No HTTP traffic captured yet")
+                            .strong()
+                            .size(13.0)
+                            .color(theme::ink()),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Configure a client to use WebProbe's proxy, or launch its pre-configured browser.",
+                        )
+                        .size(12.0)
+                        .color(theme::ink_faint()),
+                    );
+                    if ui.button("Open browser").clicked() {
+                        open_proxy_browser = true;
+                    }
+                }
+                HistoryEmptyState::NoMatches => {
+                    ui.label(
+                        RichText::new("No HTTP history matches the current filters")
+                            .strong()
+                            .size(13.0)
+                            .color(theme::ink()),
+                    );
+                    ui.label(
+                        RichText::new("Clear the search or restore all visible history.")
+                            .size(12.0)
+                            .color(theme::ink_faint()),
+                    );
+                    if ui.button("Show all history").clicked() {
+                        show_all_history = true;
+                    }
+                }
+            }
+        },
     );
-    if let Some((id, ctrl, shift)) = click {
-        app.hist.multi.click(&order, id, ctrl, shift);
-    }
-    if show_all_items {
+    if show_all_history {
         // The empty state's way out (#700): restore visible history. The
         // cache key derives from the filter, so the view rebuilds next frame.
         app.hist.filter.show_all();
         app.hist.cache_key.clear();
+        app.bambdas.tables.history.filter.reset();
+    }
+    if open_proxy_browser {
+        launch_browser(&app.shared);
+    }
+    if let Some((id, ctrl, shift)) = click {
+        app.hist.multi.click(&order, id, ctrl, shift);
     }
     // Commands that act on every selected row when the clicked row is part of
     // a multi-row selection (Burp applies them to the whole selection).
@@ -1134,4 +1253,216 @@ pub(crate) fn proxy_history(app: &mut App, ui: &mut Ui) {
     ui.add_space(2.0);
     splitter(ui, &mut app.detail.split, pane_h);
     detail(app, ui);
+}
+
+#[cfg(test)]
+mod microinteraction_tests {
+    use super::*;
+
+    #[test]
+    fn empty_history_state_distinguishes_no_traffic_from_filtered_results() {
+        assert_eq!(history_empty_state(0), HistoryEmptyState::NoTraffic);
+        assert_eq!(history_empty_state(4), HistoryEmptyState::NoMatches);
+    }
+
+    fn proxy_history_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        screen: egui::Rect,
+        events: Vec<egui::Event>,
+        browser_launch_requested: &std::cell::Cell<bool>,
+    ) -> (
+        Vec<String>,
+        Vec<(egui::accesskit::Role, String, egui::Rect)>,
+    ) {
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    proxy_history_with_browser_launcher(app, ui, |_| {
+                        browser_launch_requested.set(true);
+                    });
+                });
+            },
+        );
+        let painted = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        let accessible = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| {
+                        let bounds = node.bounds()?;
+                        Some((
+                            node.role(),
+                            node.label().unwrap_or_default().to_owned(),
+                            egui::Rect::from_min_max(
+                                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                            ),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.drop_without_applying_deltas();
+        (painted, accessible)
+    }
+
+    fn click_proxy_history_action(
+        app: &mut App,
+        ctx: &egui::Context,
+        screen: egui::Rect,
+        center: egui::Pos2,
+        browser_launch_requested: &std::cell::Cell<bool>,
+    ) {
+        let click = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(center)],
+            vec![click(true)],
+            vec![click(false)],
+        ] {
+            proxy_history_frame(app, ctx, screen, events, browser_launch_requested);
+        }
+    }
+
+    #[test]
+    fn no_traffic_empty_state_renders_and_dispatches_open_browser() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let browser_launch_requested = std::cell::Cell::new(false);
+        let mut painted = Vec::new();
+        let mut accessible = Vec::new();
+        for _ in 0..2 {
+            (painted, accessible) =
+                proxy_history_frame(&mut app, &ctx, screen, vec![], &browser_launch_requested);
+        }
+
+        assert!(
+            painted
+                .iter()
+                .any(|text| text == "No HTTP traffic captured yet")
+        );
+        assert!(painted.iter().any(|text| {
+            text == "Configure a client to use WebProbe's proxy, or launch its pre-configured browser."
+        }));
+        let open_browser = accessible
+            .iter()
+            .find(|(role, label, _)| {
+                *role == egui::accesskit::Role::Button && label == "Open browser"
+            })
+            .map(|(_, _, bounds)| *bounds)
+            .expect("the no-traffic state should render an accessible Open browser action");
+        click_proxy_history_action(
+            &mut app,
+            &ctx,
+            screen,
+            open_browser.center(),
+            &browser_launch_requested,
+        );
+        assert!(
+            browser_launch_requested.get(),
+            "Open browser dispatches its action"
+        );
+    }
+
+    #[test]
+    fn no_matches_empty_state_renders_and_applies_show_all_history() {
+        let shared = net::Shared::in_memory();
+        shared.history.push(net::HistEntry {
+            id: 41,
+            method: "GET".into(),
+            host: "example.test".into(),
+            path: "/visible".into(),
+            ..Default::default()
+        });
+        let mut app = App::new(shared);
+        app.hist.filter.text = "definitely-not-present".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let browser_launch_requested = std::cell::Cell::new(false);
+        let mut painted = Vec::new();
+        let mut accessible = Vec::new();
+        for _ in 0..2 {
+            (painted, accessible) =
+                proxy_history_frame(&mut app, &ctx, screen, vec![], &browser_launch_requested);
+        }
+
+        assert!(
+            painted
+                .iter()
+                .any(|text| text == "No HTTP history matches the current filters")
+        );
+        assert!(
+            painted
+                .iter()
+                .any(|text| text == "Clear the search or restore all visible history.")
+        );
+        let show_all = accessible
+            .iter()
+            .find(|(role, label, _)| {
+                *role == egui::accesskit::Role::Button && label == "Show all history"
+            })
+            .map(|(_, _, bounds)| *bounds)
+            .expect("the no-matches state should render an accessible Show all history action");
+        click_proxy_history_action(
+            &mut app,
+            &ctx,
+            screen,
+            show_all.center(),
+            &browser_launch_requested,
+        );
+
+        assert!(
+            app.hist.filter.text.is_empty(),
+            "Show all clears the active search"
+        );
+        assert_eq!(app.hist.filter.summary(), "Showing all items");
+        assert!(
+            !browser_launch_requested.get(),
+            "Show all history must not dispatch a browser launch"
+        );
+    }
+
+    #[test]
+    fn history_row_hover_does_not_override_selection_or_highlights() {
+        assert_eq!(
+            history_row_background(7, false, None, true),
+            HistoryRowBackground::Hover
+        );
+        assert_eq!(
+            history_row_background(8, true, Some(2), true),
+            HistoryRowBackground::Selected
+        );
+        assert_eq!(
+            history_row_background(7, false, Some(2), true),
+            HistoryRowBackground::Highlight(2)
+        );
+        assert_eq!(
+            history_row_background(8, false, None, false),
+            HistoryRowBackground::Zebra
+        );
+    }
 }

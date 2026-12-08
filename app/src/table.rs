@@ -292,6 +292,46 @@ pub fn table_body<R, F>(
 where
     F: FnMut(&R, &mut Ui),
 {
+    table_body_with_empty(
+        ui,
+        id,
+        columns,
+        rows,
+        state,
+        row_height,
+        body_height,
+        render,
+        &mut |ui| {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("no matching entries")
+                    .size(12.0)
+                    .color(theme::ink_faint()),
+            );
+        },
+    )
+}
+
+/// Draw a table body with a caller-provided empty state.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
+)]
+pub fn table_body_with_empty<R, F, E>(
+    ui: &mut Ui,
+    id: &str,
+    columns: &[Column],
+    rows: &[R],
+    state: &mut TableState,
+    row_height: f32,
+    body_height: f32,
+    render: &mut F,
+    empty: &mut E,
+) -> bool
+where
+    F: FnMut(&R, &mut Ui),
+    E: FnMut(&mut Ui),
+{
     // Burp's tables scroll sideways when the columns are wider than the
     // view; the scroll area also stops a wide header from widening the parent.
     let view_w = ui.available_width();
@@ -306,26 +346,32 @@ where
     // Every widget id inside the table is scoped by the table id, so two
     // tables in one parent (Comparer's item lists) never collide.
     ui.push_id(("table_scope", id), |ui| {
-        egui::ScrollArea::horizontal()
+        let mut scroll_area = egui::ScrollArea::horizontal()
             .id_salt(("hscroll", id))
             .max_height(outer_h)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.set_width(content_w);
-                // Header above body even when the caller's layout is horizontal.
-                ui.vertical(|ui| {
-                    empty_action_clicked = table_body_inner(
-                        ui,
-                        id,
-                        columns,
-                        rows,
-                        state,
-                        row_height,
-                        body_height,
-                        render,
-                    );
-                });
+            .auto_shrink([false, true]);
+        if rows.is_empty() {
+            // A recovery action rendered in an empty table must remain visible
+            // even if the populated table was previously scrolled to the right.
+            scroll_area = scroll_area.horizontal_scroll_offset(0.0);
+        }
+        scroll_area.show(ui, |ui| {
+            ui.set_width(content_w);
+            // Header above body even when the caller's layout is horizontal.
+            ui.vertical(|ui| {
+                empty_action_clicked = table_body_inner(
+                    ui,
+                    id,
+                    columns,
+                    rows,
+                    state,
+                    row_height,
+                    body_height,
+                    render,
+                    empty,
+                );
             });
+        });
     });
     empty_action_clicked
 }
@@ -334,7 +380,7 @@ where
     clippy::too_many_arguments,
     reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
 )]
-fn table_body_inner<R, F>(
+fn table_body_inner<R, F, E>(
     ui: &mut Ui,
     id: &str,
     columns: &[Column],
@@ -343,9 +389,11 @@ fn table_body_inner<R, F>(
     row_height: f32,
     body_height: f32,
     render: &mut F,
+    empty: &mut E,
 ) -> bool
 where
     F: FnMut(&R, &mut Ui),
+    E: FnMut(&mut Ui),
 {
     // Header (Burp's JTable header): left-aligned labels, the sort arrow only on
     // the sorted column, 1px dividers you can drag, and a right-click menu that
@@ -489,7 +537,9 @@ where
             if rows.is_empty() {
                 ui.add_space(8.0);
                 // The owner may explain *why* the table is empty and offer
-                // the way out (#700); without that, the generic line stands.
+                // the way out (#700); without that, the caller's own empty
+                // state stands, and a caller that has neither gets the
+                // generic line.
                 match (&state.empty_message, &state.empty_action) {
                     (Some(message), _) => {
                         ui.label(
@@ -510,11 +560,7 @@ where
                         }
                     }
                     (None, None) => {
-                        ui.label(
-                            RichText::new("no matching entries")
-                                .size(12.0)
-                                .color(theme::ink_faint()),
-                        );
+                        empty(ui);
                     }
                 }
                 return;
@@ -618,11 +664,17 @@ pub fn cell_w(
     // Not selectable: a selectable label senses clicks and drags itself, so a
     // click on a cell's text never reached the row (only clicks on the empty
     // part of a row selected it). Burp's table cells are not text-selectable.
-    let label = egui::Label::new(rich).truncate().selectable(false);
-    let rect = ui
+    // The manual tooltip below decides when the full value shows, so egui's
+    // built-in elided tooltip (on by default) must stay off or the value
+    // would paint in two tooltips at once.
+    let label = egui::Label::new(rich)
+        .truncate()
+        .show_tooltip_when_elided(false)
+        .selectable(false);
+    let cell_rect = ui
         .allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover())
-        .0
-        .shrink2(egui::vec2(5.0, 0.0));
+        .0;
+    let rect = cell_rect.shrink2(egui::vec2(5.0, 0.0));
     let layout = if col.align_right {
         egui::Layout::right_to_left(egui::Align::Center)
     } else {
@@ -970,6 +1022,111 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_column_divider_resizes_the_column() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [Column::new("Host", 120.0), Column::new("Path", 200.0)];
+        let rows: Vec<usize> = Vec::new();
+        let mut state = TableState::new();
+        let run = |state: &mut TableState, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        table_body(ui, "t", &cols, &rows, state, 19.0, 300.0, &mut |_, _| {});
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let start = egui::pos2(8.0 + 120.5, 8.0 + 9.0);
+        let end = start + egui::vec2(34.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+
+        run(&mut state, vec![]);
+        run(&mut state, vec![egui::Event::PointerMoved(start)]);
+        run(&mut state, vec![button(start, true)]);
+        run(&mut state, vec![egui::Event::PointerMoved(end)]);
+        run(&mut state, vec![button(end, false)]);
+
+        assert_eq!(state.width_of(&cols, 0), 154.0);
+    }
+
+    #[test]
+    fn row_context_menu_opens_over_a_long_cell() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [Column::new("Data", 300.0)];
+        let rows = ["a long cell value that is truncated in a narrow column"];
+        let mut state = TableState::new();
+        let run = |state: &mut TableState, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        table_body(
+                            ui,
+                            "t",
+                            &cols,
+                            &rows,
+                            state,
+                            19.0,
+                            300.0,
+                            &mut |value, ui| {
+                                let rect = egui::Rect::from_min_size(
+                                    ui.cursor().min,
+                                    egui::vec2(ui.available_width(), 19.0),
+                                );
+                                let row = ui.interact(
+                                    rect,
+                                    egui::Id::unique("history-row"),
+                                    egui::Sense::click(),
+                                );
+                                cell(ui, &cols[0], *value, None, 19.0);
+                                row.context_menu(|ui| {
+                                    ui.label("row context action");
+                                });
+                            },
+                        );
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let at = egui::pos2(100.0, 8.0 + 19.0 + 9.0 + 8.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        };
+
+        run(&mut state, vec![]);
+        run(&mut state, vec![egui::Event::PointerMoved(at)]);
+        run(&mut state, vec![button(true)]);
+        run(&mut state, vec![button(false)]);
+        run(&mut state, vec![]);
+
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "the row context menu should open"
+        );
+    }
+
+    #[test]
     fn multi_select_follows_click_ctrl_and_shift() {
         let order = [10, 11, 12, 13, 14];
         let mut s = MultiSelect::default();
@@ -1079,6 +1236,220 @@ mod tests {
         let filtered = filter_rows(&data, &state, |r| format!("{} {}", r.1, r.2));
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].0, 1);
+    }
+
+    fn painted_cell_text_after_hover(text: &str, width: f32) -> (Vec<String>, Vec<String>) {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let column = Column::new("Value", width);
+        let mut first_hover = Vec::new();
+        let mut painted = Vec::new();
+        let mut pointer_over_cell = false;
+        for (time, events) in [
+            (0.0, Vec::new()),
+            (0.1, vec![egui::Event::PointerMoved(egui::pos2(24.0, 17.0))]),
+            (1.0, Vec::new()),
+            (2.0, Vec::new()),
+        ] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        if time == 2.0 {
+                            let rect =
+                                egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, 19.0));
+                            pointer_over_cell = ui.rect_contains_pointer(rect);
+                        }
+                        cell_w(ui, &column, width, text, None, 19.0);
+                    });
+                },
+            );
+            let texts: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|clipped| {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        Some(text.galley.job.text.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if time == 0.1 {
+                first_hover = texts.clone();
+            }
+            painted = texts;
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            pointer_over_cell,
+            "the simulated pointer should remain over the cell"
+        );
+        (first_hover, painted)
+    }
+
+    #[test]
+    fn truncated_table_cells_reveal_the_full_value_after_hover() {
+        let full = "https://api.example.test/v1/users?cursor=abcdef";
+        let (first_hover, settled) = painted_cell_text_after_hover(full, 64.0);
+
+        assert_eq!(
+            first_hover
+                .iter()
+                .filter(|text| text.as_str() == full)
+                .count(),
+            1,
+            "the tooltip should wait for egui's hover delay"
+        );
+        assert_eq!(
+            settled.iter().filter(|text| text.as_str() == full).count(),
+            2,
+            "the single tooltip should show the full value after the delay, got {settled:?}"
+        );
+    }
+
+    #[test]
+    fn complete_table_cells_do_not_show_redundant_tooltips() {
+        let (_, painted) = painted_cell_text_after_hover("GET", 64.0);
+
+        assert_eq!(
+            painted.iter().filter(|text| text.as_str() == "GET").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn empty_table_uses_the_callers_contextual_empty_state() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let columns = [Column::new("Host", 100.0)];
+        let rows: [usize; 0] = [];
+        let mut state = TableState::default();
+        let mut painted_text = Vec::new();
+
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    table_body_with_empty(
+                        ui,
+                        "empty",
+                        &columns,
+                        &rows,
+                        &mut state,
+                        19.0,
+                        300.0,
+                        &mut |_, _| {},
+                        &mut |ui| {
+                            ui.label("No HTTP traffic yet");
+                            let _ = ui.button("Open browser");
+                        },
+                    );
+                });
+            },
+        );
+        painted_text.extend(out.shapes.iter().filter_map(|clipped| {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                Some(text.galley.job.text.clone())
+            } else {
+                None
+            }
+        }));
+        out.drop_without_applying_deltas();
+
+        assert!(
+            painted_text
+                .iter()
+                .any(|text| text == "No HTTP traffic yet"),
+            "the table should render the caller's empty-state text: {painted_text:?}"
+        );
+    }
+
+    #[test]
+    fn empty_table_resets_horizontal_scroll_before_showing_recovery_action() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 480.0));
+        let columns = [Column::new("Host", 100.0), Column::new("Path", 1200.0)];
+        let rows: [usize; 0] = [];
+        let mut state = TableState::default();
+        let table_id = "empty-horizontal-offset";
+        let scroll_id = std::cell::Cell::new(None);
+
+        let seeded = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.push_id(("table_scope", table_id), |ui| {
+                        let output = egui::ScrollArea::horizontal()
+                            .id_salt(("hscroll", table_id))
+                            .horizontal_scroll_offset(400.0)
+                            .show(ui, |ui| ui.set_width(1400.0));
+                        scroll_id.set(Some(output.id));
+                    });
+                });
+            },
+        );
+        seeded.drop_without_applying_deltas();
+        let scroll_id = scroll_id.get().expect("the table scroll area has an id");
+        let seeded_offset = egui::scroll_area::State::load(&ctx, scroll_id)
+            .expect("the seeded scroll area stores its state")
+            .clamped_offset()
+            .x;
+        assert!(seeded_offset > 0.0, "precondition: start scrolled right");
+
+        let action_rect = std::cell::Cell::new(None);
+        let viewport_rect = std::cell::Cell::new(None);
+        let rendered = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    table_body_with_empty(
+                        ui,
+                        table_id,
+                        &columns,
+                        &rows,
+                        &mut state,
+                        19.0,
+                        300.0,
+                        &mut |_, _| {},
+                        &mut |ui| {
+                            action_rect.set(Some(ui.button("Show all history").rect));
+                            viewport_rect.set(Some(ui.clip_rect()));
+                        },
+                    );
+                });
+            },
+        );
+        rendered.drop_without_applying_deltas();
+
+        let offset = egui::scroll_area::State::load(&ctx, scroll_id)
+            .expect("the empty table keeps its scroll area state")
+            .clamped_offset()
+            .x;
+        assert_eq!(offset, 0.0, "an empty table should reset horizontal scroll");
+        let action_center = action_rect
+            .get()
+            .expect("the recovery action should be rendered")
+            .center();
+        let viewport = viewport_rect.get().expect("the table has a viewport");
+        assert!(
+            viewport.contains(action_center),
+            "the recovery action must remain visible after horizontal scrolling"
+        );
     }
 
     #[test]

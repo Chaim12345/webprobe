@@ -63,7 +63,7 @@ send does not look like a hang.
 - [x] Proxy > Intercept: "Intercept is off" + Learn more + Open browser.
 - [x] Intruder: "To get started, send a request to Intruder from anywhere in WebProbe."
 - [x] Target > Site map: "Site map URL view is empty" + Learn more + Open browser.
-- [x] HTTP history with no rows: "no matching entries".
+- [x] HTTP history distinguishes no captured traffic (with an Open browser action) from filters with zero matches (with a Show all history action).
 - [ ] Decoder shows a hint in its empty input pane. ⚪ **Failed — pane is blank.**
 
 ### US-006 — Switch theme and density 🟢
