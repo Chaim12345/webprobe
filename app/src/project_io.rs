@@ -456,6 +456,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         version: project::PROJECT_VERSION,
         version_floor: project::PROJECT_VERSION_FLOOR,
         saved_at: crate::util::now_secs(),
+        project_id: webprobe_core::ext_calls::project_id(&app.shared),
         history,
         match_request: locked_match_request,
         match_response: locked_match_response,
@@ -853,6 +854,13 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         app.shared
             .history
             .replace_all(data.history.iter().map(|h| h.to_entry()));
+        // #642: the opened project's own id (an older file: its path's id,
+        // written by the next save). A new project sets its own afterwards.
+        webprobe_core::ext_calls::open_project_identity(
+            &app.shared,
+            &app.proj.path,
+            Some(&data.project_id),
+        );
     }
     // Everything the engine itself acts on (also what a headless run
     // restores from a project). That replaces the client-certificate list

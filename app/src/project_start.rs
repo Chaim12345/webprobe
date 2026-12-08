@@ -142,6 +142,8 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
     // which deliberately keep traffic and tool contents.
     crate::project_io::apply_project(app, &webprobe_core::project::ProjectData::default(), true);
     app.proj.path = target.clone();
+    // #642: a new project's own id, before its first save.
+    webprobe_core::ext_calls::open_project_identity(&app.shared, &target, None);
     if path.is_some() {
         // The switch has happened, so a failed first save can only be
         // reported, not aborted.
@@ -421,6 +423,44 @@ mod tests {
             1,
             "previous session saved before switching"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #642 review: the project id is saved, kept through Save as, an
+    /// older file keeps its path id from its first open, and a new project
+    /// gets its own id, never the outgoing project's.
+    #[test]
+    fn project_ids_follow_the_project_not_the_path() {
+        use webprobe_core::ext_calls::project_id;
+        let (mut app, dir) = session_with_traffic("project-ids");
+        // An older file, saved before ids were.
+        let legacy = dir.join("legacy.json");
+        let old = project::ProjectData {
+            saved_at: 1,
+            ..Default::default()
+        };
+        project::save(&legacy, &old).unwrap();
+        assert!(project::load(&legacy).unwrap().project_id.is_empty());
+        open(&mut app, legacy.to_str().unwrap()).unwrap();
+        let legacy_id = project_id(&app.shared);
+        crate::project_io::save_project(&mut app, true).unwrap();
+        assert_eq!(
+            project::load(&legacy).unwrap().project_id,
+            legacy_id,
+            "migrated"
+        );
+        // A new project at another path: its own id, written by its first save.
+        let fresh = dir.join("fresh.json");
+        new_project(&mut app, Some(fresh.to_str().unwrap())).unwrap();
+        let fresh_id = project_id(&app.shared);
+        assert_ne!(fresh_id, legacy_id);
+        assert_eq!(project::load(&fresh).unwrap().project_id, fresh_id);
+        // A temporary project: another id again.
+        new_project(&mut app, None).unwrap();
+        assert_ne!(project_id(&app.shared), fresh_id);
+        // Reopening keeps the saved id.
+        open(&mut app, legacy.to_str().unwrap()).unwrap();
+        assert_eq!(project_id(&app.shared), legacy_id);
         let _ = std::fs::remove_dir_all(dir);
     }
 

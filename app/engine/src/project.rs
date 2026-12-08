@@ -166,7 +166,10 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// and a reader whose own floor is lower says so on load instead of
 /// dropping them quietly. The header version still rejects what it cannot
 /// parse; the floor only warns.
-pub const PROJECT_VERSION_FLOOR: u32 = 1;
+///
+/// Floor 2: `project_id` (#642). An older build drops it on save, and the
+/// project's Montoya id then changes when the file moves.
+pub const PROJECT_VERSION_FLOOR: u32 = 2;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -1939,6 +1942,12 @@ pub struct ProjectData {
     /// Unix timestamp in seconds, matching `util::now_secs`.
     #[serde(default)]
     pub saved_at: u64,
+    /// The id Montoya's `project().id()` reports (#642). Saved in the file,
+    /// as Burp saves its own, so it stays the same when the file is moved or
+    /// copied. Absent in older files: the first open takes the id the path
+    /// gave before, so an unmoved project keeps its id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_id: String,
     #[serde(default)]
     pub appearance: Appearance,
     #[serde(default)]
@@ -2060,6 +2069,7 @@ impl Default for ProjectData {
             version: PROJECT_VERSION_PLAIN,
             version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 0,
+            project_id: String::new(),
             appearance: Appearance::default(),
             history: Vec::new(),
             match_request: Vec::new(),
@@ -2242,6 +2252,8 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         crawl_items: Vec::new(),
         site_links: Vec::new(),
         extension_data: Default::default(),
+        // A settings file is not this project.
+        project_id: String::new(),
         intruder: blank.intruder,
         decoder: blank.decoder,
         editors: blank.editors,
@@ -2703,6 +2715,8 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         websockets: now.websockets,
         websocket_services: now.websocket_services,
         cookie_jar: now.cookie_jar,
+        // #642: the id in force (an older file's migrated id included).
+        project_id: crate::ext_calls::project_id(shared),
         ..base
     };
     if !out.proxy.embed_client_keys {
@@ -3542,6 +3556,26 @@ mod tests {
         assert_eq!(out.collaborator.poll_secs, Some(30));
     }
 
+    /// #642: the project id is saved, read back, absent in an older file,
+    /// and not carried by a settings file.
+    #[test]
+    fn project_id_is_saved_and_not_in_a_settings_file() {
+        let data = sample();
+        let text = serde_json::to_string(&data).unwrap();
+        let back: ProjectData = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.project_id, data.project_id);
+        let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        old.as_object_mut().unwrap().remove("project_id");
+        let old: ProjectData = serde_json::from_value(old).unwrap();
+        assert_eq!(old.project_id, "", "an older file has none");
+        assert_eq!(settings_only(&data).project_id, "");
+        let blank = serde_json::to_value(ProjectData::default()).unwrap();
+        assert!(
+            blank.get("project_id").is_none(),
+            "an empty id is not written"
+        );
+    }
+
     fn sample() -> ProjectData {
         ProjectData {
             sequencer: ProjectSequencer::default(),
@@ -3554,6 +3588,7 @@ mod tests {
             version: PROJECT_VERSION_PLAIN,
             version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 1_760_000_002,
+            project_id: "0f1e2d3c-4b5a-4968-8776-655443322110".into(),
             appearance: Appearance {
                 palette: "light".into(),
                 density: "compact".into(),
@@ -5322,6 +5357,20 @@ mod engine_restore_tests {
         assert_eq!(saved.repeaters.len(), 1);
         assert_eq!(saved.scanner.concurrency, Some(3));
         assert!(!saved.proxy.http1_keep_alive);
+    }
+
+    /// #642 review: a headless save writes the id in force, so an older
+    /// file opened headless gets its migrated id and a saved one stays.
+    #[test]
+    fn a_headless_save_writes_the_project_id() {
+        let shared = crate::net::Shared::in_memory();
+        let data = opened();
+        assert!(data.project_id.is_empty(), "an older file");
+        let id = crate::ext_calls::open_project_identity(&shared, "/p/site.json", Some(""));
+        assert_eq!(capture_engine_over(&shared, data.clone()).project_id, id);
+        let saved = "0f1e2d3c-4b5a-4968-8776-655443322110";
+        crate::ext_calls::open_project_identity(&shared, "/p/site.json", Some(saved));
+        assert_eq!(capture_engine_over(&shared, data).project_id, saved);
     }
 
     /// #698 a: a headless save follows the desktop's key rule (#571):
