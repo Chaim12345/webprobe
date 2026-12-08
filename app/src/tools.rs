@@ -804,7 +804,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
             };
             let http = webprobe_core::scan_config::http_options(&app.shared);
             let mut json = webprobe_core::burp_config::export_project_options(&listener, &http);
-            webprobe_core::burp_config::add_scope_options(&mut json, &app.shared.scope.lock());
+            let scope_notes = {
+                let scope = app.shared.scope.lock();
+                webprobe_core::burp_config::add_scope_options(&mut json, &scope);
+                webprobe_core::burp_config::scope_export_notes(&scope)
+            };
             webprobe_core::burp_config::add_repeater_options(
                 &mut json,
                 &app.rops.options_snapshot(),
@@ -816,10 +820,17 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     .unwrap_or_default()
                     .as_bytes(),
             ) {
-                Ok(()) => toast(
-                    Level::Success,
-                    format!("Project options saved to {}", opts_path.trim()),
-                ),
+                Ok(()) => {
+                    // The notes describe the file; log them only once the
+                    // write has succeeded.
+                    for note in &scope_notes {
+                        app.shared.log(note);
+                    }
+                    toast(
+                        Level::Success,
+                        format!("Project options saved to {}", opts_path.trim()),
+                    )
+                }
                 Err(e) => toast(Level::Error, format!("Could not save project options: {e}")),
             }
         }
