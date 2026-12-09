@@ -218,7 +218,9 @@ impl Default for SequencerState {
             ignore_abnormal: true,
             capture_limit: 20_000,
             auto_analyze: true,
-            selector: "session".to_string(),
+            // No cookie is assumed (#1203): the choices come from the
+            // selected request's response, as in Burp.
+            selector: String::new(),
             manual: String::new(),
             samples: Vec::new(),
             stats: None,
