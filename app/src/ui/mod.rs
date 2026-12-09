@@ -52,6 +52,8 @@ pub(crate) use target::*;
 mod views;
 pub(crate) use views::*;
 
+pub(crate) mod title_bar;
+
 #[cfg(test)]
 mod tests;
 
@@ -298,12 +300,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         }
                     }
                 });
+                // F-19: Burp 2026.11's title bar shows the open project and
+                // switches it from there; the title names the project by its
+                // stem, "Temporary project" while the session has no file.
                 let title = format!(
                     "WebProbe - {}",
-                    std::path::Path::new(&app.proj.path)
-                        .file_name()
-                        .map(|f| f.to_string_lossy().into_owned())
-                        .unwrap_or_default()
+                    crate::ui::title_bar::project_display_name(&app.proj)
                 );
                 let full = ui.max_rect();
                 let help = ui.menu_button("Help", |ui| {
@@ -313,6 +315,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
                 // The project title sits in the middle of the bar, and is
                 // only painted when it clears the menus on its left (#379).
+                // Clicking it opens the project switcher (F-19).
                 let galley = ui.painter().layout_no_wrap(
                     title,
                     egui::FontId::proportional(12.5),
@@ -323,7 +326,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         full.center().x - galley.size().x / 2.0,
                         full.center().y - galley.size().y / 2.0,
                     );
-                    ui.painter().galley(at, galley, theme::ink_dim());
+                    let rect = egui::Rect::from_min_size(at, galley.size());
+                    let hit = ui.interact(
+                        rect,
+                        egui::Id::unique("title_project"),
+                        egui::Sense::click(),
+                    );
+                    let ink = if hit.hovered() {
+                        theme::ink()
+                    } else {
+                        theme::ink_dim()
+                    };
+                    ui.painter().galley(at, galley, ink);
+                    if hit.hovered() {
+                        ui.painter().line_segment(
+                            [rect.left_bottom(), rect.right_bottom()],
+                            egui::Stroke::new(1.0, ink),
+                        );
+                    }
+                    egui::Popup::menu(&hit).show(|ui| crate::ui::title_bar::switcher_menu(app, ui));
                 }
             });
         });
