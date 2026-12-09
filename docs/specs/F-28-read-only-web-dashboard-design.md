@@ -24,14 +24,14 @@ On the existing REST API listener, under the keyed path, as GET-only routes. No 
 ### Routes
 
 - `GET /{key}/v0.1/dashboard` — the HTML shell. One self-contained document: inline CSS and a small inline script, no external assets, `<meta name="viewport" content="width=device-width, initial-scale=1">`. Headers: `Content-Type: text/html; charset=utf-8`, a tight CSP (`default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'`), `X-Content-Type-Options: nosniff`.
-- `GET /{key}/v0.1/dashboard/data` — the JSON snapshot the shell polls: scans from `shared.tasks` (id, name, state label, done/total, issues_found, created/finished) and issues from `shared.issues` (id, severity, name, host, path, confidence, time, type index). Bounded: the newest N issues (default a few hundred) with a `truncated` marker, matching the API's existing bounding style.
-- `GET /{key}/v0.1/dashboard/issue/{id}` — one issue in full: all `ScanIssue` fields plus its evidence exchanges (request/response), so the detail view works on a phone without the desktop app. Evidence bodies are truncated to a fixed cap per exchange.
+- `GET /{key}/v0.1/dashboard/data` — the JSON snapshot the shell polls: scans from `shared.tasks` (id, name, state label, done/total, issues_found, created/finished) and issues from `shared.issues` (id, severity, name, host, path, confidence, time, type index). Capped at 500 issues (see the snapshot rule below).
+- `GET /{key}/v0.1/dashboard/issue/{id}` — one issue in full: all `ScanIssue` fields plus its evidence exchanges (request/response), so the detail view works on a phone without the desktop app (owner decision: evidence included, #1319). Each request/response message is truncated at 64 KiB with a truncation marker, HTML-escaped, and issue text passes through `webprobe_support::util::sanitize_issue_html`, the #980 choke point.
 
-The shell is a small single-page app: it fetches the data JSON, renders the scan list and issue list (severity colors from the DarkTheme palette), and opens an issue into a detail view. Under a mobile viewport the layout is a single column and the detail view is full-width; the issue's request/response evidence renders in horizontally scrollable blocks.
+The shell is a small single-page app: it fetches the data JSON, renders the scan list and issue list (severity colors from the DarkTheme palette), and opens an issue into a detail view. Under a mobile viewport the layout is a single column and the detail view is full-width; the issue's request/response evidence renders in horizontally scrollable blocks. Snapshot rule (owner decision, #1319): the data route returns at most 500 issues, ordered severity-then-recency (high, medium, low, info; most recent first within a severity), with a total-count field so the shell renders "showing 500 of N".
 
 ### The read-only guarantee
 
-The dashboard contributes GET routes only, and its HTML never references the mutation route. `POST /v0.1/scan` is part of the Burp-compatible API surface F-11 shipped and stays exactly as it is; it is not a dashboard endpoint. For an owner who wants a pure read surface (the strict reading of "no mutation endpoints exposed"), the design leaves room for a `dashboard_only` config flag under which the listener refuses every non-GET method; whether to add that flag is an owner question (below), not something this design assumes.
+The dashboard contributes GET routes only, and its HTML never references the mutation route. `POST /v0.1/scan` is part of the Burp-compatible API surface F-11 shipped and stays exactly as it is; it is not a dashboard endpoint. For a pure read surface, the design adds a `dashboard_only` config flag (default off, owner decision on #1319): with it set, the listener refuses every non-GET method, leaving Burp-parity POST behavior unchanged whenever the flag is off.
 
 ### Auth and "any device"
 
@@ -44,17 +44,11 @@ The key travels in the URL, so it lands in browser history on the device; that i
 
 ### Rendering safety
 
-Every issue field is HTML-escaped at render (issue detail is attacker-controlled text from scanned targets). The CSP above plus no external assets keeps a malicious issue string from exfiltrating anything; `X-Content-Type-Options: nosniff` keeps evidence text from being reinterpreted.
+Every issue field is HTML-escaped at render (issue detail is attacker-controlled text from scanned targets), and rendered issue text additionally passes through `webprobe_support::util::sanitize_issue_html` (#980). The CSP above plus no external assets keeps a malicious issue string from exfiltrating anything; `X-Content-Type-Options: nosniff` keeps evidence text from being reinterpreted.
 
 ### Testing (when implemented)
 
 Extend the existing `rest_api.rs` test harness (`start_test_server`/`request`): the shell returns HTML with the viewport meta and CSP header; the data route lists a seeded scan and issue; the issue route returns detail plus evidence; non-GET methods on the dashboard routes are refused; keyless access is refused (already covered by the API key tests).
-
-## Owner questions
-
-1. Add the `dashboard_only` flag (GET methods only on the listener), or is "the dashboard adds no mutation routes" enough given `POST /v0.1/scan` predates it as Burp parity?
-2. Issue detail includes request/response evidence — results on a phone are sensitive; ship evidence in the detail view (recommended: yes, truncated) or text only?
-3. Any cap preference for the data snapshot (newest N issues), or the API's existing bounding style applied silently?
 
 ## Estimate
 
