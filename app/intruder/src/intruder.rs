@@ -867,13 +867,24 @@ pub enum PayloadSource {
         step_secs: Option<u64>,
     },
     /// The base string repeated and truncated to each length in the range.
+    /// Burp's character blocks (burp.Zccr, 2026.7.1): the base string's
+    /// bytes repeated and cut to each length from `min_len` to `max_len`
+    /// by `step`.
     CharacterBlocks {
         base: String,
         min_len: usize,
         max_len: usize,
+        #[serde(default = "one_usize")]
+        step: usize,
     },
     /// Empty payloads (the request is sent unchanged `count` times).
-    NullPayloads { count: usize },
+    /// Burp's "Continue indefinitely" is `indefinite`; WebProbe stops at
+    /// MAX_PAYLOADS empty payloads.
+    NullPayloads {
+        count: usize,
+        #[serde(default)]
+        indefinite: bool,
+    },
     /// Each list item in every selected case form, in Burp's option order.
     CaseModification {
         items: Vec<String>,
@@ -884,7 +895,10 @@ pub enum PayloadSource {
         proper_name: bool,
     },
     /// The base value with each character position in turn bumped by one.
-    CharacterFrobber { base: String },
+    /// Burp's frobber (burp.Zcc0): each byte of the base in turn raised by
+    /// one (0xff wraps to 0x00). `base` None operates on the payload
+    /// position's base value, Burp's default.
+    CharacterFrobber { base: Option<String> },
     /// Burp's custom iterator (burp.Zcce): up to eight positions, each a list
     /// of items written followed by that position's separator; position 1
     /// varies fastest. `lists` and `separators` hold eight entries each.
@@ -1580,10 +1594,12 @@ impl PayloadSource {
                 percent_prefix: true,
                 lowercase: true,
             },
+            // burp.Zrvo: base "A", lengths 100 to 1000 by 50.
             PayloadSource::CharacterBlocks {
                 base: "A".into(),
-                min_len: 10,
-                max_len: 100,
+                min_len: 100,
+                max_len: 1000,
+                step: 50,
             },
             // burp.Zrvd: From and To blank, Step 1, Sequential, Decimal and
             // every digit field 0 until From or To is typed.
@@ -1614,10 +1630,12 @@ impl PayloadSource {
                 min_len: 4,
                 max_len: 4,
             },
-            PayloadSource::NullPayloads { count: 10 },
-            PayloadSource::CharacterFrobber {
-                base: String::new(),
+            PayloadSource::NullPayloads {
+                count: 10,
+                indefinite: false,
             },
+            // burp.Zrv_: "Base value of payload position" selected.
+            PayloadSource::CharacterFrobber { base: None },
             // burp.Zxnb: base value of the position, literal, all 8 bits.
             PayloadSource::BitFlipper {
                 base: None,
@@ -1725,6 +1743,7 @@ impl PayloadSource {
             self,
             PayloadSource::BitFlipper { base: None, .. }
                 | PayloadSource::EcbBlockShuffler { base: None, .. }
+                | PayloadSource::CharacterFrobber { base: None }
         )
     }
 
@@ -1742,6 +1761,7 @@ impl PayloadSource {
                 block_size,
                 extra,
             } => ecb_shuffles(position_base, *hex, *block_size, extra),
+            PayloadSource::CharacterFrobber { base: None } => frob(position_base),
             other => other.generate(),
         }
     }
@@ -1834,18 +1854,17 @@ impl PayloadSource {
                 base,
                 min_len,
                 max_len,
-            } => {
-                let chars: Vec<char> = base.chars().collect();
-                if chars.is_empty() || min_len > max_len {
-                    return Vec::new();
-                }
-                (*min_len..=*max_len)
-                    .take(MAX_PAYLOADS)
-                    .map(|len| chars.iter().copied().cycle().take(len).collect())
-                    .collect()
-            }
-            PayloadSource::NullPayloads { count } => {
-                vec![String::new(); (*count).min(MAX_PAYLOADS)]
+                step,
+            } => character_blocks(base, *min_len, *max_len, *step),
+            PayloadSource::NullPayloads { count, indefinite } => {
+                vec![
+                    String::new();
+                    if *indefinite {
+                        MAX_PAYLOADS
+                    } else {
+                        (*count).min(MAX_PAYLOADS)
+                    }
+                ]
             }
             PayloadSource::Extension { payloads, .. } => {
                 payloads.iter().take(MAX_PAYLOADS).cloned().collect()
@@ -1863,16 +1882,7 @@ impl PayloadSource {
                 .flat_map(|i| case_forms(i, *no_change, *lower, *upper, *propername, *proper_name))
                 .take(MAX_PAYLOADS)
                 .collect(),
-            PayloadSource::CharacterFrobber { base } => {
-                let chars: Vec<char> = base.chars().collect();
-                (0..chars.len())
-                    .map(|i| {
-                        let mut v = chars.clone();
-                        v[i] = char::from_u32(v[i] as u32 + 1).unwrap_or(v[i]);
-                        v.into_iter().collect()
-                    })
-                    .collect()
-            }
+            PayloadSource::CharacterFrobber { base } => frob(base.as_deref().unwrap_or("")),
             PayloadSource::CustomIterator { lists, separators } => {
                 custom_iterations(lists, separators)
             }
@@ -1961,18 +1971,14 @@ impl PayloadSource {
                 total
             }
             PayloadSource::Dates { .. } => self.generate().len(),
-            PayloadSource::CharacterBlocks {
-                base,
-                min_len,
-                max_len,
-            } => {
-                if base.is_empty() || min_len > max_len {
-                    0
+            PayloadSource::CharacterBlocks { .. } => self.generate().len(),
+            PayloadSource::NullPayloads { count, indefinite } => {
+                if *indefinite {
+                    MAX_PAYLOADS
                 } else {
-                    (max_len - min_len + 1).min(MAX_PAYLOADS)
+                    (*count).min(MAX_PAYLOADS)
                 }
             }
-            PayloadSource::NullPayloads { count } => (*count).min(MAX_PAYLOADS),
             PayloadSource::Extension { payloads, .. } => payloads.len().min(MAX_PAYLOADS),
             PayloadSource::CaseModification { .. } | PayloadSource::CharacterFrobber { .. } => {
                 self.generate().len()
@@ -2672,6 +2678,36 @@ pub const DATE_PRESETS: [&str; 6] = [
 
 /// The custom format Burp's panel starts with.
 pub const DATE_CUSTOM_DEFAULT: &str = "E dd.MM.yyyy";
+
+fn one_usize() -> usize {
+    1
+}
+
+/// Burp's frobber over its byte view of `base`: one payload per byte, that
+/// byte raised by one and wrapped, as Java's byte++ does.
+fn frob(base: &str) -> Vec<String> {
+    let bytes = latin1_bytes(base);
+    (0..bytes.len().min(MAX_PAYLOADS))
+        .map(|i| {
+            let mut v = bytes.clone();
+            v[i] = v[i].wrapping_add(1);
+            latin1_string(&v)
+        })
+        .collect()
+}
+
+/// Burp's character blocks: the base bytes repeated and cut to each length.
+fn character_blocks(base: &str, min_len: usize, max_len: usize, step: usize) -> Vec<String> {
+    let bytes = latin1_bytes(base);
+    if bytes.is_empty() || step == 0 || min_len > max_len {
+        return Vec::new();
+    }
+    (min_len..=max_len)
+        .step_by(step)
+        .take(MAX_PAYLOADS)
+        .map(|len| latin1_string(&bytes.iter().copied().cycle().take(len).collect::<Vec<u8>>()))
+        .collect()
+}
 
 fn one_step() -> u32 {
     1
@@ -4743,7 +4779,11 @@ mod tests {
     #[test]
     fn null_case_and_frobber_payloads() {
         assert_eq!(
-            PayloadSource::NullPayloads { count: 3 }.generate(),
+            PayloadSource::NullPayloads {
+                count: 3,
+                indefinite: false
+            }
+            .generate(),
             vec!["", "", ""]
         );
         let c = PayloadSource::CaseModification {
@@ -4761,7 +4801,9 @@ mod tests {
             vec!["peTer", "PeTer", "Peter", "PETER", "peter"]
         );
         assert_eq!(c.len(), 5);
-        let f = PayloadSource::CharacterFrobber { base: "ab1".into() };
+        let f = PayloadSource::CharacterFrobber {
+            base: Some("ab1".into()),
+        };
         assert_eq!(f.generate(), vec!["bb1", "ac1", "ab2"]);
     }
 
@@ -5015,6 +5057,7 @@ mod tests {
             base: "ab".into(),
             min_len: 1,
             max_len: 3,
+            step: 1,
         };
         assert_eq!(source.generate(), ["a", "ab", "aba"]);
         assert_eq!(source.len(), 3);
@@ -5022,11 +5065,43 @@ mod tests {
             PayloadSource::CharacterBlocks {
                 base: String::new(),
                 min_len: 1,
-                max_len: 3
+                max_len: 3,
+                step: 1,
             }
             .generate()
             .is_empty()
         );
+        // Burp's defaults: "A" from 100 to 1000 by 50 (burp.Zrvo, burp.Zccr).
+        let blocks = PayloadSource::defaults()
+            .into_iter()
+            .find(|s| matches!(s, PayloadSource::CharacterBlocks { .. }))
+            .unwrap()
+            .generate();
+        assert_eq!(blocks.len(), 19);
+        assert_eq!(blocks[0], "A".repeat(100));
+        assert_eq!(blocks[18], "A".repeat(1000));
+    }
+
+    #[test]
+    fn frobber_and_null_follow_burp() {
+        // Bytes, not characters: 0xff wraps to 0x00 (burp.Zcc0 byte++).
+        let f = PayloadSource::CharacterFrobber {
+            base: Some("a\u{ff}".into()),
+        };
+        assert_eq!(f.generate(), ["b\u{ff}", "a\u{0}"]);
+        // Burp's default operates on each position's base value.
+        let base_value = PayloadSource::CharacterFrobber { base: None };
+        assert!(base_value.uses_position_base());
+        assert_eq!(base_value.generate_for_base("az"), ["bz", "a{"]);
+        let forever = PayloadSource::NullPayloads {
+            count: 3,
+            indefinite: true,
+        };
+        assert_eq!(forever.len(), MAX_PAYLOADS);
+        // Older projects kept the frobber's base as a plain string.
+        let old: PayloadSource =
+            serde_json::from_str(r#"{"CharacterFrobber":{"base":"ab"}}"#).unwrap();
+        assert_eq!(old.generate(), ["bb", "ac"]);
     }
 
     #[test]
@@ -6348,7 +6423,10 @@ mod tests {
             PayloadSource::SimpleList {
                 items: vec!["stale".into()],
             },
-            PayloadSource::NullPayloads { count: 3 },
+            PayloadSource::NullPayloads {
+                count: 3,
+                indefinite: false,
+            },
         ];
         let v = effective_sources(&texts, &srcs);
         assert_eq!(
@@ -6357,7 +6435,13 @@ mod tests {
                 items: vec!["a".into(), "b".into()]
             }
         );
-        assert_eq!(v[1], PayloadSource::NullPayloads { count: 3 });
+        assert_eq!(
+            v[1],
+            PayloadSource::NullPayloads {
+                count: 3,
+                indefinite: false
+            }
+        );
         // A set the panel never configured is a simple list, not dropped.
         assert_eq!(
             v[2],

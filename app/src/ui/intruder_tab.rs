@@ -308,11 +308,6 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                     for d in intruder::PayloadSource::defaults() {
                                         let l = d.label();
                                         if ui.selectable_label(current == l, l).clicked() && current != l {
-                                            let mut d = d;
-                                            // The frobber works on the position's base value.
-                                            if let intruder::PayloadSource::CharacterFrobber { base } = &mut d {
-                                                *base = intruder::Template::parse(&app.intr.req).ok().and_then(|t| t.position_values().get(set_n).cloned()).unwrap_or_default();
-                                            }
                                             app.intr.sources[set_n] = d;
                                         }
                                     }
@@ -722,15 +717,21 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
                 ui.add(egui::DragValue::new(max_len).range(0..=32));
             });
         }
-        P::NullPayloads { count } => {
+        P::NullPayloads { count, indefinite } => {
+            // Burp's Null payloads panel (burp.Zrvv).
             note(
                 ui,
                 "This payload type generates payloads whose value is an empty string. With no payload markers configured, this can be used to repeatedly issue the base request unmodified.",
             );
-            row(ui, "Generate:", |ui| {
-                ui.add(egui::DragValue::new(count).range(1..=1_000_000));
+            ui.horizontal(|ui| {
+                ui.radio_value(indefinite, false, "Generate");
+                ui.add_enabled(
+                    !*indefinite,
+                    egui::DragValue::new(count).range(0..=1_000_000),
+                );
                 ui.label("payloads");
             });
+            ui.radio_value(indefinite, true, "Continue indefinitely");
         }
         P::CollaboratorPayloads {
             include_location,
@@ -779,18 +780,43 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
             ui.checkbox(proper_name, "To ProperName");
         }
         P::CharacterFrobber { base } => {
+            // Burp's Character frobber panel (burp.Zrv_).
             note(
                 ui,
-                "This payload type operates on the base value of the payload position and modifies the value of each character position in turn by incrementing its ASCII code by one.",
+                "This payload type operates on a string input and modifies the value of each character position in turn. It is useful to quickly test which parts of a long string have an effect on the application's processing.",
             );
-            row(ui, "Base value:", |ui| {
-                ui.add(egui::TextEdit::singleline(base).desired_width(230.0));
+            row(ui, "Operate on:", |ui| {
+                ui.vertical(|ui| {
+                    if ui
+                        .radio(base.is_none(), "Base value of payload position")
+                        .clicked()
+                    {
+                        *base = None;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.radio(base.is_some(), "Specific string:").clicked() && base.is_none()
+                        {
+                            *base = Some(String::new());
+                        }
+                        let mut text = base.clone().unwrap_or_default();
+                        if ui
+                            .add_enabled(
+                                base.is_some(),
+                                egui::TextEdit::singleline(&mut text).desired_width(200.0),
+                            )
+                            .changed()
+                        {
+                            *base = Some(text);
+                        }
+                    });
+                });
             });
         }
         P::CharacterBlocks {
             base,
             min_len,
             max_len,
+            step,
         } => {
             note(
                 ui,
@@ -804,6 +830,9 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
             });
             row(ui, "Max length:", |ui| {
                 ui.add(egui::DragValue::new(max_len).range(0..=100_000));
+            });
+            row(ui, "Step:", |ui| {
+                ui.add(egui::DragValue::new(step).range(1..=100_000));
             });
         }
         _ => crate::intruder_ui::source_config(ui, &mut *src),
