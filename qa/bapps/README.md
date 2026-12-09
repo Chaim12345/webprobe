@@ -77,7 +77,11 @@ Verdicts:
   (`WEBPROBE_NO_EXTENSIONS=1`) so they cannot be credited to the BApp. PASS only on an extension-attributable difference
   (probe shapes or findings the control never produced), FAIL when the
   jar pass shows nothing, INCONCLUSIVE when the two are identical or the
-  baseline itself voids attribution (#666, #706 items 6-7).
+  baseline itself voids attribution (#666, #706 items 6-7). Probe shapes
+  normalise only the nonces: a token that does not occur in both passes
+  becomes `#`, and every other character is kept. Findings are compared
+  by identity (issue name and path, read from the All issues table in both
+  passes); a higher issue count alone attributes nothing (#1071 item 5).
 - INCONCLUSIVE means the harness gathered evidence but cannot honestly
   call PASS. INCONCLUSIVE exits 1, same as FAIL.
 - A BApp that loads and registers but whose core workflow provably never
