@@ -435,7 +435,10 @@ fn the_live_crawl_queues_while_paused_and_drains_on_resume() {
     assert_eq!(shared.crawl.added.lock().len(), 1, "one new location");
     let log = shared.crawl.log.lock();
     assert_eq!(log.len(), 1);
-    assert_eq!(log[0], "> Adding response http://127.0.0.1/rand to site map");
+    assert_eq!(
+        log[0],
+        "> Adding response http://127.0.0.1/rand to site map"
+    );
 }
 
 #[test]
