@@ -9,6 +9,12 @@
 //! (127.0.0.1), port 1337, and an API key required. Unless
 //! `insecure_mode` is set the base path carries the key, like Burp:
 //! `/{key}/v0.1/scan`. The key is never written to any log or response.
+//!
+//! F-28 (#1319): the same listener serves the read-only web dashboard,
+//! GET-only routes under `/v0.1/dashboard`. The `dashboard_only` flag
+//! refuses every non-GET method, and a non-loopback bind without TLS fails
+//! closed into GET-only (the F-26 rule). See
+//! docs/specs/F-28-read-only-web-dashboard-design.md.
 
 use crate::sync::Mutex;
 use std::io::{Read, Write};
@@ -197,6 +203,15 @@ pub fn start(
     if (api.insecure_mode || api.keys.is_empty()) && !bound.ip().is_loopback() {
         return Err(ApiError::Unauthenticated(bound));
     }
+    // F-28 (#1319), the F-26 rule: mutation endpoints require TLS when
+    // exposed off loopback. This listener has no TLS yet, so a non-loopback
+    // bind fails closed into GET-only, whatever `dashboard_only` says.
+    let mutations_allowed = bound.ip().is_loopback();
+    if !mutations_allowed {
+        eprintln!(
+            "REST API on {bound} is not loopback and has no TLS: refusing mutation endpoints; the listener is GET-only until TLS lands"
+        );
+    }
     let state = Arc::new(Mutex::new(ApiState { tasks: Vec::new() }));
     let shared = shared.clone();
     let api = api.clone();
@@ -219,7 +234,7 @@ pub fn start(
             let slot = Arc::clone(&active_clients);
             crate::util::spawn_named("rest-api-client", move || {
                 let _slot = ClientSlot(slot);
-                handle(stream, &shared, &state, &api, &defs);
+                handle(stream, &shared, &state, &api, &defs, mutations_allowed);
             });
         }
     });
@@ -232,6 +247,7 @@ fn handle(
     state: &Arc<Mutex<ApiState>>,
     api: &ApiConfig,
     defs: &[IssueDefinition],
+    mutations_allowed: bool,
 ) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
@@ -258,6 +274,18 @@ fn handle(
             json!({"error": "a valid API key is required"}),
         );
     };
+    // F-28 (#1319): the dashboard is read-only. `dashboard_only` refuses
+    // every non-GET method, and a non-loopback bind without TLS fails
+    // closed the same way (the F-26 rule). Burp-parity POST /v0.1/scan on
+    // a loopback listener with the flag off is unchanged.
+    if (api.dashboard_only || !mutations_allowed) && !request.method.eq_ignore_ascii_case("GET") {
+        return respond(
+            &mut stream,
+            405,
+            "Method Not Allowed",
+            json!({"error": "this listener is read-only"}),
+        );
+    }
     // A cross-origin form POST cannot set application/json. Require it on
     // every POST so insecure_mode on loopback is not a drive-by scan trigger.
     if request.method.eq_ignore_ascii_case("POST") && !content_type_is_json(&request.headers) {
@@ -275,6 +303,9 @@ fn handle(
         ("GET", ["v0.1", "knowledge_base", "issue_definitions"]) => {
             respond(&mut stream, 200, "OK", issue_definitions(defs))
         }
+        ("GET", ["v0.1", "dashboard"]) => dashboard_shell(&mut stream),
+        ("GET", ["v0.1", "dashboard", "data"]) => dashboard_data(&mut stream, shared),
+        ("GET", ["v0.1", "dashboard", "issue", id]) => dashboard_issue(&mut stream, shared, id),
         _ => respond(
             &mut stream,
             404,
@@ -590,6 +621,190 @@ fn issue_definitions(defs: &[IssueDefinition]) -> Value {
     )
 }
 
+/// F-28 (#1319): the read-only web dashboard, GET routes on this same
+/// keyed listener. Design: docs/specs/F-28-read-only-web-dashboard-design.md.
+
+/// Evidence messages are cut at 64 KiB for the phone view (owner decision
+/// on #1319); the marker tells the reader the full exchange is in the
+/// desktop app.
+const DASHBOARD_EVIDENCE_MAX: usize = 64 * 1024;
+const DASHBOARD_TRUNCATION_MARKER: &str = "\n[truncated; full exchange in the desktop app]";
+
+/// The issues snapshot cap (owner decision on #1319); the response carries
+/// the full count so the shell can say "showing 500 of N".
+const DASHBOARD_MAX_ISSUES: usize = 500;
+
+/// Severity order for the snapshot: high, medium, low, then info.
+fn severity_rank(sev: &str) -> u8 {
+    match sev {
+        "high" => 0,
+        "medium" => 1,
+        "low" => 2,
+        _ => 3,
+    }
+}
+
+/// GET /v0.1/dashboard: the shell. One self-contained document with a
+/// fresh CSP nonce per response, so an escaping slip in attacker-controlled
+/// issue text cannot smuggle an executable script.
+fn dashboard_shell(stream: &mut std::net::TcpStream) {
+    let nonce = dashboard_nonce();
+    let body = DASHBOARD_HTML.replace("{{NONCE}}", &nonce);
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-security-policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'\r\nx-content-type-options: nosniff\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+}
+
+/// 128 random bits as hex; hex chars are within the CSP base64-value
+/// alphabet, so the nonce is valid with no encoder dependency.
+fn dashboard_nonce() -> String {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .expect("system RNG unavailable");
+    let mut nonce = String::with_capacity(32);
+    for byte in bytes {
+        nonce.push_str(&format!("{byte:02x}"));
+    }
+    nonce
+}
+
+/// GET /v0.1/dashboard/data: the snapshot the shell polls. Scans from
+/// shared.tasks, issues from shared.issues, severity-then-recency, capped
+/// at DASHBOARD_MAX_ISSUES with the full count alongside.
+fn dashboard_data(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>) {
+    let scans: Vec<Value> = shared
+        .tasks
+        .lock()
+        .iter()
+        .map(|task| {
+            json!({
+                "id": task.id,
+                "name": task.name,
+                "state": task.state.label(),
+                "done": task.done,
+                "total": task.total,
+                "issues_found": task.issues_found,
+                "created": task.created,
+                "finished": task.finished,
+            })
+        })
+        .collect();
+    let issues = shared.issues.lock();
+    let mut sorted: Vec<&scan::ScanIssue> = issues.iter().collect();
+    sorted.sort_by(|a, b| {
+        severity_rank(&a.sev)
+            .cmp(&severity_rank(&b.sev))
+            .then(b.ts.cmp(&a.ts))
+    });
+    let issues_total = sorted.len();
+    let snapshot: Vec<Value> = sorted
+        .into_iter()
+        .take(DASHBOARD_MAX_ISSUES)
+        .map(dashboard_issue_summary)
+        .collect();
+    respond_no_store(
+        stream,
+        200,
+        "OK",
+        json!({"scans": scans, "issues": snapshot, "issues_total": issues_total}),
+    );
+}
+
+/// The issue fields the list view needs. Text fields pass through the #980
+/// choke point; the shell renders the sanitizer's output as HTML.
+fn dashboard_issue_summary(issue: &scan::ScanIssue) -> Value {
+    json!({
+        "id": issue.id,
+        "severity": issue.sev,
+        "name": webprobe_support::util::sanitize_issue_html(&issue.name),
+        "host": webprobe_support::util::sanitize_issue_html(&issue.host),
+        "path": webprobe_support::util::sanitize_issue_html(&issue.path),
+        "confidence": issue.confidence,
+        "ts": issue.ts,
+        "type_id": issue.type_id,
+    })
+}
+
+/// GET /v0.1/dashboard/issue/{id}: one issue in full, with its evidence
+/// exchanges for the mobile detail view.
+fn dashboard_issue(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, id: &str) {
+    let Ok(wanted) = id.parse::<u64>() else {
+        return respond_no_store(stream, 404, "Not Found", json!({"error": "unknown issue"}));
+    };
+    let issues = shared.issues.lock();
+    let Some(issue) = issues.iter().find(|issue| issue.id == wanted) else {
+        return respond_no_store(stream, 404, "Not Found", json!({"error": "unknown issue"}));
+    };
+    let evidence: Vec<Value> = issue
+        .evidence
+        .iter()
+        .map(|exchange| {
+            let (request, request_truncated) = dashboard_text(&exchange.request);
+            let (response, response_truncated) = match &exchange.response {
+                Some(response) => {
+                    let (text, truncated) = dashboard_text(response);
+                    (Value::String(text), truncated)
+                }
+                None => (Value::Null, false),
+            };
+            json!({
+                "request": request,
+                "request_truncated": request_truncated,
+                "response": response,
+                "response_truncated": response_truncated,
+            })
+        })
+        .collect();
+    respond_no_store(
+        stream,
+        200,
+        "OK",
+        json!({
+            "id": issue.id,
+            "severity": issue.sev,
+            "name": webprobe_support::util::sanitize_issue_html(&issue.name),
+            "host": webprobe_support::util::sanitize_issue_html(&issue.host),
+            "path": webprobe_support::util::sanitize_issue_html(&issue.path),
+            "detail": webprobe_support::util::sanitize_issue_html(&issue.detail),
+            "false_positive": issue.false_positive,
+            "confidence": issue.confidence,
+            "ts": issue.ts,
+            "type_id": issue.type_id,
+            "evidence": evidence,
+        }),
+    );
+}
+
+/// One evidence message as display text: UTF-8 lossy, cut at
+/// DASHBOARD_EVIDENCE_MAX with the truncation marker appended. Evidence is
+/// plain text end to end; the shell renders it via textContent only.
+fn dashboard_text(bytes: &[u8]) -> (String, bool) {
+    let truncated = bytes.len() > DASHBOARD_EVIDENCE_MAX;
+    let mut text =
+        String::from_utf8_lossy(&bytes[..bytes.len().min(DASHBOARD_EVIDENCE_MAX)]).into_owned();
+    if truncated {
+        text.push_str(DASHBOARD_TRUNCATION_MARKER);
+    }
+    (text, truncated)
+}
+
+/// Dashboard JSON carries results that must not linger in a shared browser
+/// cache, and the keyed URL must not leak via Referer.
+fn respond_no_store(stream: &mut std::net::TcpStream, code: u16, reason: &str, body: Value) {
+    let body = body.to_string();
+    let head = format!(
+        "HTTP/1.1 {code} {reason}\r\ncontent-type: application/json\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+}
+
 fn respond(stream: &mut std::net::TcpStream, code: u16, reason: &str, body: Value) {
     let body = body.to_string();
     let head = format!(
@@ -599,6 +814,197 @@ fn respond(stream: &mut std::net::TcpStream, code: u16, reason: &str, body: Valu
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body.as_bytes());
 }
+
+/// The dashboard shell: one self-contained document, no external assets.
+/// `{{NONCE}}` is replaced per response with the CSP nonce. Issue text
+/// fields arrive sanitized server-side and are inserted as HTML; evidence
+/// and everything else goes in as text.
+const DASHBOARD_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebProbe results</title>
+<style>
+:root { color-scheme: dark; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #1e1f24; color: #d7d7db; }
+header { padding: 12px 16px; border-bottom: 1px solid #33363f; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 15px; margin: 16px 16px 8px; }
+#snapshot-note { margin: 4px 0 0; font-size: 12px; color: #9a9aa2; }
+ul { list-style: none; margin: 0; padding: 0 16px; }
+li { padding: 8px 10px; margin: 6px 0; background: #26272e; border-radius: 6px; }
+li.issue { cursor: pointer; }
+.sev { display: inline-block; min-width: 62px; font-weight: 600; font-size: 12px; text-transform: uppercase; }
+.sev-high { color: #ff6b68; }
+.sev-medium { color: #f2a33c; }
+.sev-low { color: #e8d44d; }
+.sev-info { color: #5aa3e8; }
+.meta { display: block; font-size: 12px; color: #9a9aa2; margin-top: 2px; word-break: break-all; }
+#detail { padding-bottom: 24px; }
+#detail .pad { padding: 0 16px; }
+#detail pre { background: #17181c; padding: 10px; margin: 8px 16px; border-radius: 6px; overflow-x: auto; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+#detail .issue-text { background: #26272e; padding: 10px; margin: 8px 16px; border-radius: 6px; }
+button { margin: 16px; padding: 8px 14px; background: #2f6db3; color: #fff; border: 0; border-radius: 6px; font-size: 14px; }
+@media (max-width: 600px) {
+  h1 { font-size: 16px; }
+  ul { padding: 0 8px; }
+  #detail .pad { padding: 0 8px; }
+  #detail pre, #detail .issue-text { margin: 8px; }
+}
+</style>
+</head>
+<body>
+<header>
+<h1>WebProbe results</h1>
+<p id="snapshot-note"></p>
+</header>
+<main>
+<section id="scans"><h2>Scans</h2><ul id="scan-list"></ul></section>
+<section id="issues"><h2>Issues</h2><ul id="issue-list"></ul></section>
+<section id="detail" hidden>
+<button id="back" type="button">Back</button>
+<div id="detail-body"></div>
+</section>
+</main>
+<script nonce="{{NONCE}}">
+"use strict";
+var base = location.pathname.replace(/\/v0\.1\/dashboard\/?$/, "");
+var inFlight = false;
+var timer = null;
+
+function text(node, value) { node.textContent = value == null ? "" : String(value); }
+
+function fmtTime(ts) {
+  if (!ts) return "";
+  try { return new Date(ts * 1000).toLocaleString(); } catch (e) { return ""; }
+}
+
+function sevClass(sev) {
+  sev = String(sev || "info").toLowerCase();
+  return "sev sev-" + (sev === "high" || sev === "medium" || sev === "low" ? sev : "info");
+}
+
+function render(data) {
+  var note = document.getElementById("snapshot-note");
+  text(note, "showing " + data.issues.length + " of " + data.issues_total + " issues");
+
+  var scans = document.getElementById("scan-list");
+  scans.textContent = "";
+  data.scans.forEach(function (s) {
+    var li = document.createElement("li");
+    var title = document.createElement("span");
+    text(title, s.name + " (" + s.state + ")");
+    li.appendChild(title);
+    var meta = document.createElement("span");
+    meta.className = "meta";
+    var progress = s.total == null ? String(s.done) : s.done + "/" + s.total;
+    text(meta, progress + " requests, " + s.issues_found + " issues, started " + fmtTime(s.created) + (s.finished ? ", finished " + fmtTime(s.finished) : ""));
+    li.appendChild(meta);
+    scans.appendChild(li);
+  });
+
+  var list = document.getElementById("issue-list");
+  list.textContent = "";
+  data.issues.forEach(function (issue) {
+    var li = document.createElement("li");
+    li.className = "issue";
+    var badge = document.createElement("span");
+    badge.className = sevClass(issue.severity);
+    text(badge, issue.severity);
+    li.appendChild(badge);
+    var name = document.createElement("span");
+    name.innerHTML = issue.name; // sanitized server-side (#980 choke point)
+    li.appendChild(name);
+    var meta = document.createElement("span");
+    meta.className = "meta";
+    text(meta, issue.host + issue.path + " (" + issue.confidence + ") " + fmtTime(issue.ts));
+    li.appendChild(meta);
+    li.addEventListener("click", function () { openIssue(issue.id); });
+    list.appendChild(li);
+  });
+}
+
+function openIssue(id) {
+  fetch(base + "/v0.1/dashboard/issue/" + encodeURIComponent(id), { cache: "no-store" })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (issue) {
+      if (!issue) return;
+      var body = document.getElementById("detail-body");
+      body.textContent = "";
+
+      var head = document.createElement("div");
+      head.className = "pad";
+      var badge = document.createElement("span");
+      badge.className = sevClass(issue.severity);
+      text(badge, issue.severity + (issue.false_positive ? " (false positive)" : ""));
+      head.appendChild(badge);
+
+      var name = document.createElement("h2");
+      name.innerHTML = issue.name; // sanitized server-side
+      head.appendChild(name);
+
+      var meta = document.createElement("p");
+      meta.className = "meta";
+      text(meta, issue.confidence + " confidence, " + fmtTime(issue.ts));
+      head.appendChild(meta);
+
+      var where = document.createElement("p");
+      where.className = "meta";
+      text(where, issue.host + issue.path);
+      head.appendChild(where);
+      body.appendChild(head);
+
+      var detail = document.createElement("div");
+      detail.className = "issue-text";
+      detail.innerHTML = issue.detail; // sanitized server-side
+      body.appendChild(detail);
+
+      issue.evidence.forEach(function (ex) {
+        var pre = document.createElement("pre");
+        var out = ex.request;
+        if (ex.response != null) out += "\n\n---- response ----\n\n" + ex.response;
+        text(pre, out);
+        body.appendChild(pre);
+      });
+
+      document.getElementById("issues").hidden = true;
+      document.getElementById("scans").hidden = true;
+      document.getElementById("detail").hidden = false;
+    })
+    .catch(function () {});
+}
+
+document.getElementById("back").addEventListener("click", function () {
+  document.getElementById("detail").hidden = true;
+  document.getElementById("issues").hidden = false;
+  document.getElementById("scans").hidden = false;
+});
+
+function poll() {
+  if (inFlight) return;
+  inFlight = true;
+  fetch(base + "/v0.1/dashboard/data", { cache: "no-store" })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (data) { if (data) render(data); })
+    .catch(function () {})
+    .then(function () { inFlight = false; });
+}
+
+function arm() {
+  if (timer) clearInterval(timer);
+  // one fetch in flight at most; connections close per response, so this
+  // cadence stays far under the listener's concurrent-client cap
+  timer = setInterval(poll, document.hidden ? 30000 : 5000);
+}
+
+document.addEventListener("visibilitychange", arm);
+arm();
+poll();
+</script>
+</body>
+</html>
+"##;
 
 struct IncomingRequest {
     method: String,
@@ -702,6 +1108,56 @@ mod tests {
         (code, json)
     }
 
+    /// One raw GET; returns (status code, header block, body text).
+    fn raw_request(port: u16, method: &str, path: &str) -> (u16, String, String) {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).unwrap();
+        let text = String::from_utf8_lossy(&resp).to_string();
+        let code: u16 = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let mut split = text.splitn(2, "\r\n\r\n");
+        let head = split.next().unwrap_or_default().to_string();
+        let body = split.next().unwrap_or_default().to_string();
+        (code, head, body)
+    }
+
+    fn seeded_issue(id: u64, sev: &str, ts: u64) -> webprobe_support::issues::ScanIssue {
+        webprobe_support::issues::ScanIssue {
+            id,
+            sev: sev.to_string(),
+            name: format!("Issue {id}"),
+            host: "example.test".to_string(),
+            path: "/".to_string(),
+            detail: "detail".to_string(),
+            false_positive: false,
+            confidence: "Certain".to_string(),
+            ts,
+            type_id: 0,
+            evidence: Vec::new(),
+            ident: String::new(),
+        }
+    }
+
+    fn seeded_task(id: u64) -> webprobe_support::tasks::ScanTask {
+        webprobe_support::tasks::ScanTask {
+            id,
+            name: format!("Task {id}"),
+            kind: webprobe_support::tasks::TaskKind::Audit(Vec::new()),
+            state: webprobe_support::tasks::TaskState::Finished,
+            done: 3,
+            total: Some(3),
+            issues_found: 1,
+            errors: 0,
+            created: 100,
+            finished: Some(200),
+            config_name: None,
+        }
+    }
+
     #[test]
     fn loopback_only_rejects_non_loopback_address_overrides() {
         let mut api = keyed_api();
@@ -793,6 +1249,162 @@ mod tests {
             keys: vec!["test-key".to_string()],
             ..Default::default()
         }
+    }
+
+    /// F-28: the shell is one self-contained HTML document with a fresh CSP
+    /// nonce per response, no-store and no-referrer.
+    #[test]
+    fn dashboard_shell_has_viewport_csp_nonce_and_no_store() {
+        let api = keyed_api();
+        let (_shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        let (code, head, body) = raw_request(port, "GET", &format!("/{key}/v0.1/dashboard"));
+        assert_eq!(code, 200);
+        assert!(head.contains("content-type: text/html"));
+        assert!(head.contains("cache-control: no-store"));
+        assert!(head.contains("referrer-policy: no-referrer"));
+        assert!(head.contains("x-content-type-options: nosniff"));
+        assert!(body.contains("name=\"viewport\""));
+        // the CSP header's nonce is the one stamped on the script tag
+        let csp = head
+            .lines()
+            .find(|line| line.starts_with("content-security-policy:"))
+            .unwrap();
+        let nonce = csp
+            .split("script-src 'nonce-")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').next())
+            .unwrap();
+        assert!(!nonce.is_empty());
+        assert!(body.contains(&format!("<script nonce=\"{nonce}\">")));
+        // two responses never share a nonce
+        let (_, head2, _) = raw_request(port, "GET", &format!("/{key}/v0.1/dashboard"));
+        assert!(!head2.contains(nonce));
+    }
+
+    /// F-28: the snapshot lists scans and issues, severity-then-recency,
+    /// capped with the full count alongside.
+    #[test]
+    fn dashboard_data_lists_scans_and_issues_capped_sorted_and_counted() {
+        let api = keyed_api();
+        let (shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        shared.tasks.lock().push(seeded_task(1));
+        let total = (DASHBOARD_MAX_ISSUES + 20) as u64;
+        for i in 0..total {
+            let sev = if i % 2 == 0 { "high" } else { "low" };
+            shared.issues.lock().push(seeded_issue(i, sev, i));
+        }
+        let (code, body) = request(port, "GET", &format!("/{key}/v0.1/dashboard/data"), None);
+        assert_eq!(code, 200);
+        assert_eq!(body["scans"].as_array().unwrap().len(), 1);
+        assert_eq!(body["issues_total"].as_u64().unwrap(), total);
+        let issues = body["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), DASHBOARD_MAX_ISSUES);
+        // severity first, then most recent first within a severity
+        let first_low = issues.iter().position(|i| i["severity"] == "low").unwrap();
+        assert!(issues[..first_low].iter().all(|i| i["severity"] == "high"));
+        assert!(issues[0]["ts"].as_u64() >= issues[1]["ts"].as_u64());
+    }
+
+    /// F-28: issue text reaches the dashboard through the #980 choke point.
+    #[test]
+    fn dashboard_issue_text_passes_the_sanitizer() {
+        let api = keyed_api();
+        let (shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        let mut issue = seeded_issue(5, "high", 10);
+        issue.name = "<script>alert(1)</script><b>Real issue</b>".to_string();
+        shared.issues.lock().push(issue);
+        let (code, body) = request(port, "GET", &format!("/{key}/v0.1/dashboard/data"), None);
+        assert_eq!(code, 200);
+        let name = body["issues"][0]["name"].as_str().unwrap();
+        assert!(!name.contains("<script>"));
+        assert!(name.contains("&lt;script&gt;"));
+        assert!(name.contains("<b>Real issue</b>"));
+    }
+
+    /// F-28: the detail view carries evidence, each message cut at 64 KiB
+    /// with a marker.
+    #[test]
+    fn dashboard_issue_detail_truncates_evidence() {
+        let api = keyed_api();
+        let (shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        let mut issue = seeded_issue(7, "medium", 100);
+        let big = vec![b'A'; DASHBOARD_EVIDENCE_MAX + 100];
+        issue.evidence = vec![webprobe_support::issues::ScanEvidence::new(
+            &big,
+            Some(b"short response"),
+        )];
+        shared.issues.lock().push(issue);
+        let (code, body) = request(
+            port,
+            "GET",
+            &format!("/{key}/v0.1/dashboard/issue/7"),
+            None,
+        );
+        assert_eq!(code, 200);
+        assert_eq!(body["evidence"][0]["request_truncated"], true);
+        let request = body["evidence"][0]["request"].as_str().unwrap();
+        assert!(request.ends_with("[truncated; full exchange in the desktop app]"));
+        assert!(request.len() > DASHBOARD_EVIDENCE_MAX);
+        assert_eq!(body["evidence"][0]["response_truncated"], false);
+        assert_eq!(body["evidence"][0]["response"], "short response");
+        let (code, _) = request(
+            port,
+            "GET",
+            &format!("/{key}/v0.1/dashboard/issue/999"),
+            None,
+        );
+        assert_eq!(code, 404);
+    }
+
+    /// F-28: `dashboard_only` refuses every non-GET method; GETs, dashboard
+    /// and Burp-parity alike, still serve.
+    #[test]
+    fn dashboard_only_refuses_mutation_but_serves_gets() {
+        let mut api = keyed_api();
+        api.dashboard_only = true;
+        let (_shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        let (code, body) = request(
+            port,
+            "POST",
+            &format!("/{key}/v0.1/scan"),
+            Some(r#"{"urls":["http://127.0.0.1/"]}"#),
+        );
+        assert_eq!(code, 405);
+        assert!(body["error"].as_str().unwrap().contains("read-only"));
+        let (code, _, _) = raw_request(port, "GET", &format!("/{key}/v0.1/dashboard"));
+        assert_eq!(code, 200);
+        let (code, _) = request(
+            port,
+            "GET",
+            &format!("/{key}/v0.1/knowledge_base/issue_definitions"),
+            None,
+        );
+        assert_eq!(code, 200);
+    }
+
+    /// The F-26 rule: a non-loopback bind without TLS fails closed into
+    /// GET-only, whatever `dashboard_only` says. A behavior change to F-11:
+    /// POST /v0.1/scan worked on a keyed all_interfaces listener before.
+    #[test]
+    fn non_loopback_bind_fails_closed_into_get_only() {
+        let mut api = keyed_api();
+        api.listen_mode = "all_interfaces".to_string();
+        let (_shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        let (code, _) = request(
+            port,
+            "POST",
+            &format!("/{key}/v0.1/scan"),
+            Some(r#"{"urls":["http://127.0.0.1/"]}"#),
+        );
+        assert_eq!(code, 405);
+        let (code, _, _) = raw_request(port, "GET", &format!("/{key}/v0.1/dashboard"));
+        assert_eq!(code, 200);
     }
 
     /// A key is required: no key and a wrong key both get 403, the right
