@@ -16,9 +16,6 @@ pub struct Shared {
     pub streaming: Mutex<webprobe_support::streaming::StreamSettings>,
     /// The Organizer's items (shared, so extensions can add and read them).
     pub organizer: Mutex<webprobe_support::organizer::Organizer>,
-    /// What extensions sent to tools whose state is the desktop app's
-    /// (Intruder, Comparer, Decoder); the app takes them every frame.
-    pub tool_sends: Mutex<Vec<webprobe_support::ext::ToolSend>>,
     /// The active scanner's run state (claim, stop, pause, progress).
     pub scan: Arc<webprobe_scan_state::scan_run::ScanRun>,
     /// The current scan run's dedup sets (swapped fresh at run start).
@@ -73,10 +70,10 @@ pub struct Shared {
     pub ext_hooks: Mutex<Box<dyn ExtHookSource>>,
     /// Host -> IP cache for the history "IP" column.
     pub ip_cache: Mutex<std::collections::HashMap<String, String>>,
-    /// Exchanges sent by the tools (Repeater, Intruder, Scanner, ...), waiting
-    /// for the Logger to collect them. Proxy traffic reaches the Logger
-    /// through `history` instead.
-    pub tool_log: Mutex<Vec<ToolExchange>>,
+    /// What the engine has for the desktop UI, one typed queue (AR-07):
+    /// tool exchanges for the Logger and extension sends to Intruder,
+    /// Comparer and Decoder. The app takes them every frame.
+    pub ui_events: UiEvents,
     /// Monotonic counter of proxied messages, for the status bar's activity read.
     pub messages: std::sync::atomic::AtomicUsize,
 }
@@ -156,7 +153,6 @@ impl Shared {
             issues: Mutex::new(Vec::new()),
             streaming: Mutex::new(webprobe_support::streaming::StreamSettings::default()),
             organizer: Mutex::new(webprobe_support::organizer::Organizer::new()),
-            tool_sends: Mutex::new(Vec::new()),
             scan: Default::default(),
             scan_state: Default::default(),
             oob: Default::default(),
@@ -187,7 +183,7 @@ impl Shared {
             diff_tracker: Mutex::new(DiffTracker::default()),
             ext_hooks: Mutex::new(Box::new(NoExtHooks)),
             ip_cache: Mutex::new(std::collections::HashMap::new()),
-            tool_log: Mutex::new(Vec::new()),
+            ui_events: UiEvents::default(),
         });
         // A Collaborator payload belongs to the scan that embedded it, so a
         // late interaction's finding is that scan's (#1105 review).

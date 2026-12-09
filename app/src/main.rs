@@ -259,7 +259,7 @@ impl App {
             ));
         }
         mirror_history(&mut self.log.logger, &mut self.log.seen, &rows);
-        let sent = std::mem::take(&mut *self.shared.tool_log.lock());
+        let sent = self.shared.ui_events.take_tool_exchanges();
         mirror_tool_log(&mut self.log.logger, sent);
     }
 }

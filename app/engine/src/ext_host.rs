@@ -5483,7 +5483,7 @@ mod tests {
         );
         use webprobe_support::ext::ToolSend;
         assert_eq!(
-            *shared.tool_sends.lock(),
+            shared.ui_events.tool_sends(),
             vec![
                 ToolSend::Intruder {
                     request: "GET /?a=\u{a7}1\u{a7} HTTP/1.1\r\n\r\n".into(),

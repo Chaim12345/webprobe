@@ -1134,22 +1134,20 @@ pub fn dispatch(
             let req = b64(args, "request").ok_or(CallError::NoRequest)?;
             let (target, https) = origin(args);
             let tab_name = args["tab_name"].as_str().unwrap_or_default().to_string();
-            shared.tool_sends.lock().push(ToolSend::Intruder {
+            shared.ui_events.push(crate::net::EngineEvent::ToolSend(ToolSend::Intruder {
                 request: String::from_utf8_lossy(&req).into_owned(),
                 target,
                 https,
                 tab_name,
-            });
+            }));
             shared.wake();
             Ok(Value::Null)
         }
         "comparer.send" | "decoder.send" => {
             let items: Vec<Vec<u8>> = args["items"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter_map(|x| util::b64_decode(x).ok()).collect()).unwrap_or_default();
-            let mut sends = shared.tool_sends.lock();
             for item in items {
-                sends.push(if op == "decoder.send" { ToolSend::Decoder(item) } else { ToolSend::Comparer(item) });
+                shared.ui_events.push(crate::net::EngineEvent::ToolSend(if op == "decoder.send" { ToolSend::Decoder(item) } else { ToolSend::Comparer(item) }));
             }
-            drop(sends);
             shared.wake();
             Ok(Value::Null)
         }
@@ -2642,8 +2640,8 @@ mod extension_crawl_tests {
         .unwrap();
         let logged = || {
             shared
-                .tool_log
-                .lock()
+                .ui_events
+                .tool_exchanges()
                 .iter()
                 .map(|e| (e.tool, e.path.clone()))
                 .collect::<Vec<_>>()

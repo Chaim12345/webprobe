@@ -1166,7 +1166,7 @@ pub fn appearance_options(ui: &mut Ui) {
 /// `sendToIntruder` / `sendToComparer` / `sendToDecoder`). As in Burp, the
 /// current tab does not change.
 pub fn drain_tool_sends(app: &mut App) {
-    let sends = std::mem::take(&mut *app.shared.tool_sends.lock());
+    let sends = app.shared.ui_events.take_tool_sends();
     for send in sends {
         match send {
             webprobe_core::ext_calls::ToolSend::Intruder {
@@ -1448,14 +1448,14 @@ mod tests {
         let mut app = crate::App::new(net::Shared::in_memory());
         let raw = vec![0xff, 0x00, b'a', 0xfe];
         app.shared
-            .tool_sends
-            .lock()
-            .push(webprobe_core::ext_calls::ToolSend::Comparer(raw.clone()));
+            .ui_events
+            .push(webprobe_core::net::EngineEvent::ToolSend(
+                webprobe_core::ext_calls::ToolSend::Comparer(raw.clone()),
+            ));
         app.shared
-            .tool_sends
-            .lock()
-            .push(webprobe_core::ext_calls::ToolSend::Comparer(
-                b"plain".to_vec(),
+            .ui_events
+            .push(webprobe_core::net::EngineEvent::ToolSend(
+                webprobe_core::ext_calls::ToolSend::Comparer(b"plain".to_vec()),
             ));
         drain_tool_sends(&mut app);
         assert_eq!(app.comparer.items.len(), 2);
