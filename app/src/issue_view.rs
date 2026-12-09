@@ -432,7 +432,7 @@ pub fn definition_rows(kb: &KnowledgeBase, filter: &str) -> Vec<DefinitionRow> {
             type_index: e.type_index,
         })
         .collect();
-    rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    rows.sort_by_key(|r| r.name.to_lowercase());
     rows
 }
 
