@@ -2268,29 +2268,13 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
         rename_tab(&mut app.shared.repeaters.lock(), id, &name);
         app.rops.renaming = None;
     }
-    // Drag-and-drop reorder: drop on another tab's slot.
+    // Drag-and-drop reorder: drop on another tab (its own rect, not the
+    // editor under it), as the top tool tabs do.
     if let Some(from) = app.rops.drag_from {
-        let pointer = ui.input(|i| i.pointer.hover_pos());
-        let target = pointer.and_then(|p| {
-            rects
-                .iter()
-                .position(|r| p.x >= r.left() && p.x <= r.right())
-        });
-        if let (Some(t), Some(p)) = (target, pointer)
-            && t != from
-        {
-            let r = rects[t];
-            let x = if t > from {
-                r.right() + 1.0
-            } else {
-                r.left() - 1.0
-            };
-            let _ = p;
-            ui.painter().vline(
-                x,
-                r.y_range(),
-                egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
-            );
+        let pointer = crate::widgets::tab_drag::drag_pointer(ui);
+        let target = crate::widgets::tab_drag::tab_under(&rects, pointer);
+        if let Some(t) = target.filter(|t| *t != from) {
+            crate::widgets::tab_drag::drop_line(ui, rects[t], from, t);
         }
         if ui.input(|i| i.pointer.any_released()) {
             app.rops.drag_from = None;
