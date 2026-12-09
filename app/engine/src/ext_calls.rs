@@ -1252,6 +1252,30 @@ pub fn dispatch(
             Some(import) => Ok(json!({"errors": import(args["text"].as_str().unwrap_or_default())})),
             None => Err(CallError::Unsupported(op.to_string())),
         },
+        // Montoya ai() (F-21): isEnabled is configuration; the prompt
+        // execute overloads are one blocking completion behind the
+        // per-extension, per-session consent and the 64 KB content cap.
+        "ai.enabled" => Ok(crate::ext_ai::ext_ai().configured().into()),
+        "ai.prompt" => {
+            let messages: Vec<crate::ai::AiMessage> = args["messages"]
+                .as_array()
+                .map(|ms| {
+                    ms.iter()
+                        .map(|m| crate::ai::AiMessage {
+                            role: m["role"].as_str().unwrap_or("user").to_string(),
+                            content: m["content"].as_str().unwrap_or_default().to_string(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let options = crate::ai::AiOptions {
+                temperature: args["temperature"].as_f64(),
+            };
+            match crate::ext_ai::ext_ai().prompt(shared, extension, &messages, options) {
+                Ok(reply) => Ok(reply.into()),
+                Err(e) => Err(CallError::Failed(e.to_string())),
+            }
+        }
         // Montoya project(): the open project's name and id (row 5, #612).
         "project.info" => {
             let (name, id) = project_name_and_id(shared);
@@ -1640,6 +1664,87 @@ mod tests {
         assert_eq!(ok["errors"], json!([]));
         let bad = dispatch(&shared, "x", "bambda.import", &json!({"text": "junk"})).unwrap();
         assert_eq!(bad["errors"], json!(["not a bambda: junk"]));
+    }
+
+    /// F-21: `ai.enabled` is configuration; consent is per extension per
+    /// session (the first prompt asks, later ones do not); a refusal, an
+    /// over-cap prompt and an unconfigured endpoint are the bridge's
+    /// errors, never requests. One test, because the bridge state is a
+    /// process global.
+    #[test]
+    fn ai_enabled_consent_cap_and_round_trip() {
+        use std::io::{Read, Write};
+        let ai = crate::ext_ai::ext_ai();
+        // Unconfigured is refused with the sidecar's PromptException text.
+        ai.set_config(crate::ext_ai::ExtAiConfig::default());
+        assert_eq!(
+            crate::ext_ai::ExtAiError::Unavailable.to_string(),
+            crate::ext_ai::AI_UNAVAILABLE
+        );
+        let shared = Shared::in_memory();
+        assert_eq!(
+            dispatch(&shared, "x", "ai.enabled", &json!({})).unwrap(),
+            json!(false)
+        );
+        let err = dispatch(&shared, "x", "ai.prompt", &json!({"messages": []})).unwrap_err();
+        assert_eq!(err.to_string(), crate::ext_ai::AI_UNAVAILABLE);
+
+        // Configured: enabled, and prompts round-trip against the endpoint.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = l.accept() {
+                let mut buf = vec![0u8; 65536];
+                let _ = s.read(&mut buf).unwrap();
+                let body = r#"{"choices":[{"message":{"role":"assistant","content":"pong"}}]}"#;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        ai.set_config(crate::ext_ai::ExtAiConfig {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            model: "m".into(),
+            key: String::new(),
+        });
+        assert_eq!(
+            dispatch(&shared, "x", "ai.enabled", &json!({})).unwrap(),
+            json!(true)
+        );
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&asked);
+        ai.set_consent_hook(Box::new(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }));
+        let call = |ext: &str, content: String| {
+            dispatch(
+                &shared,
+                ext,
+                "ai.prompt",
+                &json!({"messages": [{"role": "user", "content": content}], "temperature": 0.5}),
+            )
+        };
+        assert_eq!(call("a", "ping".into()).unwrap(), json!("pong"));
+        assert_eq!(call("a", "ping".into()).unwrap(), json!("pong"));
+        assert_eq!(call("b", "ping".into()).unwrap(), json!("pong"));
+        // a asked once, b asked once; a's second prompt did not ask again.
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // The 64 KB content cap applies after consent.
+        let big = "x".repeat(crate::ext_ai::MAX_PROMPT_BYTES + 1);
+        let err = call("a", big).unwrap_err();
+        assert!(err.to_string().contains("at most"), "{err}");
+
+        // A refused consent is the bridge's error, not a request.
+        ai.set_consent_hook(Box::new(|_| false));
+        let err = call("ref", "hi".into()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "The user did not allow ref to use WebProbe AI"
+        );
     }
 
     /// #661: `scanner.audit-status` sums the failed probe requests of the

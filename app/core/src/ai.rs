@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::sync::Mutex;
 
-use crate::net::{self, Shared};
-use crate::util;
+use crate::net::Shared;
+
+pub use webprobe_engine::ai::{AiError, AiMessage, AiOptions, parse_reply, prompt, prompt_body};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatMsg {
@@ -36,6 +37,43 @@ impl Default for AiChat {
             messages: Arc::new(Mutex::new(Vec::new())),
             busy: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+impl AiChat {
+    pub fn configured(&self) -> bool {
+        self.endpoint.starts_with("http://") || self.endpoint.starts_with("https://")
+    }
+
+    /// Append the user's message and fetch the reply on a worker thread.
+    pub fn send(&mut self, shared: Arc<Shared>, text: String) {
+        if text.trim().is_empty() || self.busy.load(Ordering::SeqCst) {
+            return;
+        }
+        self.messages.lock().push(ChatMsg {
+            role: "user".into(),
+            text,
+        });
+        let history = self.messages.lock().clone();
+        let (endpoint, model, key) = (
+            self.endpoint.clone(),
+            self.model.clone(),
+            self.api_key.clone(),
+        );
+        let (msgs, busy) = (Arc::clone(&self.messages), Arc::clone(&self.busy));
+        busy.store(true, Ordering::SeqCst);
+        crate::util::spawn_contained("ai", move || {
+            let reply = complete(&shared, &endpoint, &model, &key, &history);
+            let text = match reply {
+                Ok(t) => t,
+                Err(e) => format!("[error] {e}"),
+            };
+            msgs.lock().push(ChatMsg {
+                role: "assistant".into(),
+                text,
+            });
+            busy.store(false, Ordering::SeqCst);
+        });
     }
 }
 
@@ -78,126 +116,6 @@ pub fn request_body(model: &str, history: &[ChatMsg]) -> String {
     serde_json::json!({"model": model, "messages": msgs, "temperature": 0.2}).to_string()
 }
 
-/// Why the assistant did not answer. The text is what the chat shows after
-/// "[error]".
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum AiError {
-    /// The response body is not JSON.
-    #[error("not JSON: {0}")]
-    NotJson(String),
-    /// The service answered with an error message.
-    #[error("{0}")]
-    Service(String),
-    #[error("no choices in the response")]
-    NoChoices,
-    /// The request did not get an answer (connection or TLS failure).
-    #[error("{0}")]
-    Transport(String),
-    /// A non-2xx status, with the service's message or the start of the body.
-    #[error("HTTP {status}: {detail}")]
-    Http { status: String, detail: String },
-}
-
-/// The assistant text of a chat-completions response body.
-pub fn parse_reply(body: &str) -> Result<String, AiError> {
-    let v: serde_json::Value =
-        serde_json::from_str(body).map_err(|e| AiError::NotJson(e.to_string()))?;
-    if let Some(t) = v
-        .pointer("/choices/0/message/content")
-        .and_then(|x| x.as_str())
-    {
-        return Ok(t.to_string());
-    }
-    if let Some(e) = v.pointer("/error/message").and_then(|x| x.as_str()) {
-        return Err(AiError::Service(e.to_string()));
-    }
-    Err(AiError::NoChoices)
-}
-
-impl AiChat {
-    pub fn configured(&self) -> bool {
-        self.endpoint.starts_with("http://") || self.endpoint.starts_with("https://")
-    }
-
-    /// Append the user's message and fetch the reply on a worker thread.
-    pub fn send(&mut self, shared: Arc<Shared>, text: String) {
-        if text.trim().is_empty() || self.busy.load(Ordering::SeqCst) {
-            return;
-        }
-        self.messages.lock().push(ChatMsg {
-            role: "user".into(),
-            text,
-        });
-        let history = self.messages.lock().clone();
-        let (endpoint, model, key) = (
-            self.endpoint.clone(),
-            self.model.clone(),
-            self.api_key.clone(),
-        );
-        let (msgs, busy) = (Arc::clone(&self.messages), Arc::clone(&self.busy));
-        busy.store(true, Ordering::SeqCst);
-        crate::util::spawn_contained("ai", move || {
-            let reply = complete(&shared, &endpoint, &model, &key, &history);
-            let text = match reply {
-                Ok(t) => t,
-                Err(e) => format!("[error] {e}"),
-            };
-            msgs.lock().push(ChatMsg {
-                role: "assistant".into(),
-                text,
-            });
-            busy.store(false, Ordering::SeqCst);
-        });
-    }
-}
-
-/// A message for the Montoya bridge: role and content, as
-/// burp.api.montoya.ai.chat.Message carries them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AiMessage {
-    pub role: String,
-    pub content: String,
-}
-
-/// Prompt options as Montoya's PromptOptions carries them. An unset field
-/// is not sent, so the endpoint's own default applies.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct AiOptions {
-    pub temperature: Option<f64>,
-}
-
-/// The chat-completions body for a Montoya prompt: exactly the messages
-/// the extension gave, in order (no WebProbe system prompt), and a
-/// temperature only when the options set one.
-pub fn prompt_body(model: &str, options: AiOptions, messages: &[AiMessage]) -> String {
-    let msgs: Vec<_> = messages
-        .iter()
-        .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
-        .collect();
-    let mut v = serde_json::json!({"model": model, "messages": msgs});
-    if let Some(t) = options.temperature {
-        v["temperature"] = serde_json::json!(t);
-    }
-    v.to_string()
-}
-
-/// F-21: one blocking completion for the Montoya ai().prompt().execute(..)
-/// bridge. Montoya's execute is synchronous, so this is too. The bridge
-/// checks `AiChat::configured` before calling; the guard here is defense.
-pub fn prompt(
-    shared: &Shared,
-    endpoint: &str,
-    model: &str,
-    key: &str,
-    options: AiOptions,
-    messages: &[AiMessage],
-) -> Result<String, AiError> {
-    if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
-        return Err(AiError::Transport("AI is not configured".into()));
-    }
-    perform(shared, endpoint, key, prompt_body(model, options, messages))
-}
-
 fn complete(
     shared: &Shared,
     endpoint: &str,
@@ -205,67 +123,7 @@ fn complete(
     key: &str,
     history: &[ChatMsg],
 ) -> Result<String, AiError> {
-    perform(shared, endpoint, key, request_body(model, history))
-}
-
-/// POST a chat-completions body and parse the assistant's reply.
-fn perform(shared: &Shared, endpoint: &str, key: &str, body: String) -> Result<String, AiError> {
-    let https = endpoint.starts_with("https://");
-    let rest = endpoint.split_once("://").map(|x| x.1).unwrap_or(endpoint);
-    let (authority, base) = match rest.find('/') {
-        Some(i) => (&rest[..i], rest[i..].trim_end_matches('/')),
-        None => (rest, ""),
-    };
-    let path = if base.ends_with("/chat/completions") {
-        base.to_string()
-    } else if base.ends_with("/v1") {
-        format!("{base}/chat/completions")
-    } else {
-        format!("{base}/v1/chat/completions")
-    };
-    let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
-    let auth = if key.is_empty() {
-        String::new()
-    } else {
-        format!("Authorization: Bearer {key}\r\n")
-    };
-    let raw = format!(
-        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let up = if https {
-        net::send_tls_raw(shared, &host, port, raw.as_bytes())
-    } else {
-        net::send_raw(shared, &host, port, raw.as_bytes())
-    };
-    let resp = up
-        .resp
-        .ok_or_else(|| AiError::Transport(up.error.unwrap_or_else(|| "no response".into())))?;
-    let parts = util::parse_http(&resp);
-    let mut b = resp[parts.head_len.min(resp.len())..].to_vec();
-    let chunked = util::get_header(&parts.headers, "Transfer-Encoding")
-        .map(|v| v.to_ascii_lowercase().contains("chunked"))
-        .unwrap_or(false);
-    if chunked && let Some((d, _)) = crate::codec::decode_chunked(&b) {
-        b = d;
-    }
-    let status = parts
-        .first
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("")
-        .to_string();
-    let text = String::from_utf8_lossy(&b).into_owned();
-    if !status.starts_with('2') {
-        return Err(AiError::Http {
-            status,
-            detail: parse_reply(&text)
-                .err()
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| text.chars().take(300).collect()),
-        });
-    }
-    parse_reply(&text)
+    webprobe_engine::ai::perform(shared, endpoint, key, request_body(model, history))
 }
 
 #[cfg(test)]
