@@ -2,9 +2,11 @@
 //! A top-level module that depends only on `theme`, so any view can use a
 //! widget without joining the `ui` module cycle (the arch gate counts it).
 
+mod severity_badge;
 mod split_button;
 mod toggle_switch;
 mod underline_tabs;
+pub(crate) use severity_badge::{Severity, SeverityBadge};
 pub(crate) use split_button::SplitButton;
 pub(crate) use toggle_switch::ToggleSwitch;
 pub(crate) use underline_tabs::UnderlineTabs;
