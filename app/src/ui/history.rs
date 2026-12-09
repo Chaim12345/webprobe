@@ -1094,7 +1094,7 @@ fn proxy_history_with_browser_launcher(
                 .map(|e| {
                     (
                         util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes()),
-                        e.resp_raw.clone(),
+                        e.resp_raw.as_ref().map(|b| b.to_vec()),
                     )
                 })
                 .collect();

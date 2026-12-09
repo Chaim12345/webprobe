@@ -501,7 +501,7 @@ pub fn mk_manual_issue(
 }
 
 /// A multi-row selection's issue (Burp's docs: "One or more rows in Proxy
-/// > HTTP history or Target > Site map" - "Burp adds the selected requests
+/// \> HTTP history or Target > Site map" - "Burp adds the selected requests
 /// and responses to the issue as evidence"). The first message is the
 /// dialog's message; each further selected row is appended as evidence.
 /// None when `messages` is empty or the service is not valid.
