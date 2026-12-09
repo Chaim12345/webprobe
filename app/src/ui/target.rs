@@ -1350,7 +1350,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         }
         2 => {
             // #955: Burp's Target > Issues is the issue definitions
-            // reference; the scanner panel is on the Dashboard.
+            // reference; the scanner panel is "All issues" (status bar).
             crate::issue_view::issue_definitions(app, ui);
             return;
         }
