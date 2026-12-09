@@ -1379,6 +1379,10 @@ pub fn dispatch(
                 Ok(Value::Null)
             }
         }
+        // #649: WebProbe's CA certificate, the public part only, so the
+        // sidecar can trust the proxy's interception certificate for a wss://
+        // createWebSocket through the proxy. The key never leaves.
+        "ws.proxy-ca" => Ok(json!(shared.mitm.ca_pem())),
         // Close both sides with a normal-closure frame each.
         "ws.close" => {
             let socket = args["socket"].as_u64().ok_or(CallError::NoSocket)?;
@@ -2195,6 +2199,18 @@ mod tests {
             names(json!({"tasks": [10]})).is_empty(),
             "merged into the listed one"
         );
+    }
+
+    /// #649: ws.proxy-ca hands the sidecar WebProbe's CA certificate and
+    /// nothing else: no private key crosses to the extension's JVM.
+    #[test]
+    fn ws_proxy_ca_is_the_ca_certificate_without_its_key() {
+        let shared = Shared::in_memory();
+        let pem = dispatch(&shared, "x", "ws.proxy-ca", &json!({})).unwrap();
+        let pem = pem.as_str().expect("a PEM string");
+        assert!(pem.contains("-----BEGIN CERTIFICATE-----"), "{pem}");
+        assert!(!pem.contains("PRIVATE KEY"), "the CA key must not be sent");
+        assert_eq!(pem, shared.mitm.ca_pem());
     }
 
     /// #650 item 3: ws.proxy-port names the port the listener is bound to,
