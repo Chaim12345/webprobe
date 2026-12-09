@@ -772,6 +772,11 @@ pub struct ProjectRule {
     /// those rules come back as header rules, as they always did.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scope: String,
+    /// #1191: a Script-mode rule's Java source (Settings mode: absent). A
+    /// project file never makes it run: it runs only once the user has
+    /// trusted this source on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
 }
 
 /// #940: the disabled preset rules a new project starts with. Burp ships the
@@ -788,6 +793,7 @@ pub fn preset_match_rules() -> (Vec<ProjectRule>, Vec<ProjectRule>) {
         is_regex,
         comment: comment.into(),
         scope,
+        script: None,
     };
     let req = MrScope::RequestHeader;
     let resp = MrScope::ResponseHeader;
@@ -896,6 +902,7 @@ impl ProjectRule {
             comment: rule.comment.clone(),
             is_regex: rule.is_regex,
             scope: rule.scope.label().into(),
+            script: rule.script.clone(),
         }
     }
 
@@ -914,6 +921,7 @@ impl ProjectRule {
             comment: self.comment.clone(),
             is_regex: self.is_regex,
             scope,
+            script: self.script.clone(),
         }
     }
 }
@@ -4128,6 +4136,7 @@ mod tests {
                 comment: "rewrite".into(),
                 is_regex: false,
                 scope: String::new(),
+                script: None,
             }],
             match_response: vec![ProjectRule {
                 enabled: false,
@@ -4137,6 +4146,7 @@ mod tests {
                 comment: String::new(),
                 is_regex: true,
                 scope: String::new(),
+                script: None,
             }],
             scope: vec![ProjectScope {
                 enabled: true,
@@ -5909,6 +5919,7 @@ mod engine_restore_tests {
                 comment: String::new(),
                 is_regex: false,
                 scope: "Request body".into(),
+                script: None,
             }],
             repeaters: vec![ProjectRepeater {
                 name: "kept".into(),

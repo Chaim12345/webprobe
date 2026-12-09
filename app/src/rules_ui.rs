@@ -72,6 +72,19 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                                 }
                             });
 
+                        if let Some(script) = &rule.script {
+                            let lines = script.lines().count();
+                            row_ui.label(grey(format!("Script ({lines} line{})", if lines == 1 { "" } else { "s" }), 12.0));
+                            row_ui.label("");
+                            row_ui.label("");
+                            row_ui.add(
+                                egui::TextEdit::singleline(&mut rule.comment)
+                                    .desired_width(160.0)
+                                    .hint_text("Comment")
+                                    .font(egui::TextStyle::Monospace),
+                            );
+                            row_ui.label(grey("Edit to change", 11.0));
+                        } else {
                         row_ui.add(
                             egui::TextEdit::singleline(&mut rule.match_)
                                 .desired_width(200.0)
@@ -119,6 +132,7 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                                     );
                             }
                         });
+                        }
 
                         row_ui.horizontal(|actions_ui| {
                             if actions_ui
@@ -204,6 +218,19 @@ pub struct RuleDialog {
     pub sample: String,
     /// The sample after the last Test, shown in the test pane.
     pub tested: Option<String>,
+    /// #1191 Script mode: "I trust this Java code" is ticked.
+    pub trusted: bool,
+    /// The Java compiler's messages from the last Compile.
+    pub compile_errors: Option<String>,
+}
+
+/// The starting script of a new Script-mode rule.
+fn script_template(request_side: bool) -> String {
+    if request_side {
+        "return requestResponse.request();".into()
+    } else {
+        "return requestResponse.response();".into()
+    }
 }
 
 const SAMPLE_REQUEST: &str = "GET /index.html HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n\r\n";
@@ -231,11 +258,24 @@ impl RuleDialog {
             request_side,
             sample: sample.replace("\r\n", "\n"),
             tested: None,
+            trusted: false,
+            compile_errors: None,
         }
     }
 
     /// Why the draft cannot be saved, if it cannot.
     pub fn problem(&self) -> Option<&'static str> {
+        if let Some(script) = &self.draft.script {
+            if script.trim().is_empty() {
+                return Some("Write the script first.");
+            }
+            if !self.trusted {
+                return Some(
+                    "Tick \"I trust this Java code\" to add a script: it runs on every message.",
+                );
+            }
+            return None;
+        }
         if !self.draft.pattern_is_valid() {
             Some("The match expression is not a valid regular expression.")
         } else {
@@ -249,8 +289,40 @@ impl RuleDialog {
         let mut rule = self.draft.clone();
         rule.enabled = true;
         let wire = self.sample.replace("\r\n", "\n").replace('\n', "\r\n");
-        let out = apply_rules(wire.as_bytes(), std::slice::from_ref(&rule));
+        let out = if let Some(script) = &rule.script {
+            // A script runs only once trusted, as it will in the proxy.
+            if !self.trusted {
+                self.tested = Some("Tick \"I trust this Java code\" to run the script.".into());
+                return;
+            }
+            if let Err(e) = webprobe_core::mr_script::trust(script) {
+                self.tested = Some(format!("The trust could not be saved: {e}"));
+                return;
+            }
+            let request = SAMPLE_REQUEST.to_string();
+            let ctx = crate::rules::MessageContext {
+                host: "example.com",
+                port: 80,
+                secure: false,
+                request: (!self.request_side).then_some(request.as_bytes()),
+            };
+            crate::rules::CompiledMrRules::new(vec![rule]).apply_in(wire.as_bytes(), &ctx)
+        } else {
+            apply_rules(wire.as_bytes(), std::slice::from_ref(&rule))
+        };
         self.tested = Some(String::from_utf8_lossy(&out).replace("\r\n", "\n"));
+    }
+
+    /// Compile the script without running it (Burp's Compilation errors
+    /// panel). Runs the Java compiler, never the script.
+    pub fn compile(&mut self) {
+        let Some(script) = &self.draft.script else {
+            return;
+        };
+        self.compile_errors = match webprobe_core::mr_script::compile_check(script) {
+            Ok(()) => Some(String::new()),
+            Err(e) => Some(e.to_string()),
+        };
     }
 
     /// Store the draft in `rules`. Refuses an invalid regex.
@@ -258,12 +330,82 @@ impl RuleDialog {
         if let Some(problem) = self.problem() {
             return Err(problem);
         }
+        if let Some(script) = &self.draft.script {
+            webprobe_core::mr_script::trust(script)
+                .map_err(|_| "The trust for this script could not be saved.")?;
+        }
         match self.index {
             Some(i) if i < rules.len() => rules[i] = self.draft.clone(),
             Some(_) => return Err("The rule being edited no longer exists."),
             None => rules.push(self.draft.clone()),
         }
         Ok(())
+    }
+}
+
+/// Script mode's fields: the script, a comment, the trust box and Compile.
+fn script_fields(ui: &mut egui::Ui, id: egui::Id, d: &mut RuleDialog) {
+    let request_side = d.request_side;
+    ui.label(grey(
+        if request_side {
+            "Script (requestResponse, utilities; return the HttpRequest)"
+        } else {
+            "Script (requestResponse, utilities; return the HttpResponse)"
+        },
+        12.0,
+    ));
+    let before = d.draft.script.clone();
+    if let Some(script) = d.draft.script.as_mut() {
+        ui.add(
+            egui::TextEdit::multiline(script)
+                .id(id.with("script"))
+                .code_editor()
+                .desired_rows(8)
+                .desired_width(f32::INFINITY),
+        );
+    }
+    if d.draft.script != before {
+        // Edited code is not the code the user trusted.
+        d.trusted = false;
+        d.compile_errors = None;
+    }
+    ui.horizontal(|row| {
+        row.label("Comment:");
+        row.add(egui::TextEdit::singleline(&mut d.draft.comment).desired_width(380.0));
+    });
+    ui.label(
+        egui::RichText::new("Scripts can access your files and network and run on every proxied message. Only add code you trust.")
+            .color(theme::c(theme::BAD)),
+    );
+    ui.horizontal(|row| {
+        row.checkbox(
+            &mut d.trusted,
+            "I trust this Java code to access my files and network",
+        );
+        if row
+            .button("Compile")
+            .on_hover_text("Check the script with the Java compiler; it is not run")
+            .clicked()
+        {
+            d.compile();
+        }
+    });
+    match d.compile_errors.as_deref() {
+        Some("") => {
+            ui.label(egui::RichText::new("Compiled without errors.").color(theme::c(theme::GOOD)));
+        }
+        Some(errors) => {
+            ui.label(grey("Compilation errors", 12.0));
+            let mut shown = errors.to_string();
+            ui.add(
+                egui::TextEdit::multiline(&mut shown)
+                    .interactive(false)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .font(egui::TextStyle::Monospace),
+            );
+        }
+        None => {}
     }
 }
 
@@ -285,6 +427,25 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
         .resizable(true)
         .default_width(620.0)
         .show(ctx, |ui| {
+            ui.horizontal(|row| {
+                let script = d.draft.script.is_some();
+                if row.selectable_label(!script, "Settings mode").clicked() && script {
+                    d.draft.script = None;
+                }
+                if row
+                    .selectable_label(script, "Script mode")
+                    .on_hover_text("A Java Bambda that edits the message: it gets requestResponse and utilities and returns the edited request or response")
+                    .clicked()
+                    && !script
+                {
+                    d.draft.script = Some(script_template(d.request_side));
+                    d.draft.scope = MrScope::default_for(d.request_side);
+                    d.trusted = false;
+                }
+            });
+            if d.draft.script.is_some() {
+                script_fields(ui, id, &mut d);
+            } else {
             egui::Grid::new(id.with("fields"))
                 .num_columns(2)
                 .show(ui, |g| {
@@ -323,6 +484,7 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
                     g.add(egui::TextEdit::singleline(&mut d.draft.comment).desired_width(380.0));
                     g.end_row();
                 });
+            }
             if let Some(problem) = d.problem() {
                 ui.label(egui::RichText::new(problem).color(theme::c(theme::BAD)));
             }
@@ -372,7 +534,7 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
                 row.add_space(16.0);
                 let ok = row
                     .add_enabled(d.problem().is_none(), egui::Button::new("OK"))
-                    .on_disabled_hover_text("Fix the regular expression first");
+                    .on_disabled_hover_text(d.problem().unwrap_or(""));
                 if ok.clicked() && d.save(rules).is_ok() {
                     close = true;
                 }
@@ -404,6 +566,25 @@ mod tests {
         assert!(out.contains("User-Agent: WebProbe\n"), "{out}");
         assert!(!out.contains("Mozilla"), "{out}");
         assert!(out.starts_with("GET /index.html HTTP/1.1\n"), "{out}");
+    }
+
+    /// #1191: a Script-mode rule needs a script and the trust box ticked to
+    /// be saved; untrusted, Test runs nothing.
+    #[test]
+    fn a_script_rule_needs_the_trust_box() {
+        let mut d = RuleDialog::add(true);
+        d.draft.script = Some(script_template(true));
+        assert!(d.problem().unwrap().contains("trust"));
+        d.test();
+        assert!(
+            d.tested.clone().unwrap().contains("trust"),
+            "{:?}",
+            d.tested
+        );
+        let mut rules = Vec::new();
+        assert!(d.save(&mut rules).is_err());
+        d.draft.script = Some("   ".into());
+        assert_eq!(d.problem(), Some("Write the script first."));
     }
 
     #[test]

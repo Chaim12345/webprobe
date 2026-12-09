@@ -1319,9 +1319,13 @@ pub fn add_match_replace_options(options: &mut Value, request: &[MrRule], respon
     let Some(root) = options.as_object_mut() else {
         return;
     };
+    // #1191: a Script-mode rule has no captured Burp form, and written as a
+    // Settings rule it would be an empty one (on a header scope, "add an
+    // empty header"), so the export leaves it out.
     let rules: Vec<Value> = request
         .iter()
         .chain(response)
+        .filter(|r| r.script.is_none())
         .map(|r| {
             let mut entry = vec![
                 (
@@ -1425,6 +1429,7 @@ pub fn match_replace_from_options(
             is_regex,
             comment,
             scope,
+            script: None,
         };
         if !rule.pattern_is_valid() {
             notes.push(format!("match and replace rule {} has an invalid regex; kept, it does not apply until fixed", i + 1));
@@ -2192,6 +2197,7 @@ mod tests {
                 is_regex: true,
                 comment: "Emulate".into(),
                 scope: MrScope::RequestHeader,
+                script: None,
             },
             MrRule {
                 replacement: "X-Added: 1".into(),
@@ -2539,5 +2545,24 @@ mod keep_alive_setting_tests {
             &mut got,
             &mut notes
         ));
+    }
+
+    /// #1191: Script-mode rules are not written to a Burp options file.
+    #[test]
+    fn script_rules_are_left_out_of_the_burp_export() {
+        let settings = MrRule {
+            match_: "a".into(),
+            replacement: "b".into(),
+            ..MrRule::new(MrScope::RequestHeader)
+        };
+        let script = MrRule {
+            script: Some("return requestResponse.request();".into()),
+            ..MrRule::new(MrScope::RequestHeader)
+        };
+        let mut out = json!({});
+        add_match_replace_options(&mut out, &[settings, script], &[]);
+        let rules = out["proxy"]["match_replace_rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1, "{out}");
+        assert_eq!(rules[0]["string_match"], "a");
     }
 }

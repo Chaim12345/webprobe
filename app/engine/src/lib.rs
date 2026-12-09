@@ -12,6 +12,7 @@ pub mod host_probe_state;
 pub mod intruder_run;
 pub mod keystore;
 pub mod macros;
+pub mod mr_script;
 pub mod net;
 pub mod project;
 pub mod project_files;

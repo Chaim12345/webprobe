@@ -1545,6 +1545,8 @@ fn decode_cmd(mut args: Vec<String>) {
 }
 
 fn main() {
+    // #1191: Script-mode match and replace rules run through the sidecar.
+    webprobe_core::mr_script::install();
     webprobe_core::diagnostics::init_stderr();
     webprobe_core::register_runtime();
     // #1026 (1): built with the `keychain` feature, a headless run uses the
