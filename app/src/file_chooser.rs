@@ -592,7 +592,12 @@ mod tests {
             ),
             (
                 include_str!("extensions_ui.rs"),
-                &["extension_add", "bcheck_load", "bcheck_import"],
+                &[
+                    "extension_add",
+                    "bcheck_load",
+                    "bcheck_import",
+                    "bcheck_export",
+                ],
             ),
             (
                 include_str!("sitemap_compare_ui.rs"),
