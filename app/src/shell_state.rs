@@ -22,6 +22,11 @@ pub struct ShellState {
     pub onboarding_hidden: bool,
     /// The user's order of the top-level tool tabs (drag to reorder).
     pub tab_order: crate::tab_order::TabOrder,
+    /// The Event log window: open flag and its table.
+    pub event_log_open: bool,
+    pub event_log_table: table::TableState,
+    /// The proxy listener port as typed in Settings.
+    pub port_txt: String,
 }
 
 impl Default for ShellState {
@@ -40,6 +45,9 @@ impl Default for ShellState {
             settings_help: ui::SettingsPane::Appearance,
             onboarding_hidden: false,
             tab_order: crate::tab_order::TabOrder::load(&ui::tab_names()),
+            event_log_open: false,
+            event_log_table: table::TableState::default(),
+            port_txt: String::new(),
         }
     }
 }

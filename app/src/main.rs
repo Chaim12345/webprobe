@@ -130,8 +130,6 @@ pub struct App {
     /// traffic, which keeps the periodic repaint at the busy cadence so the
     /// tail of a coalesced wake burst shows without waiting for the idle tick.
     pub last_messages: usize,
-    /// Selected WebSocket history row.
-    pub ws_sel: Option<u64>,
     pub tab: ui::Tab,
     pub proxy_sub: usize,
     /// Whether the engine's wake-up calls point at this window yet.
@@ -141,17 +139,12 @@ pub struct App {
     pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
-    /// The site map tree built from `site_cache`, and the key it was built for.
-    pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
-    pub event_log_open: bool,
-    pub event_log_table: table::TableState,
     pub comparer_state: analysis::ComparerState,
     pub collab_state: collab_runtime::SharedCollaborator,
     /// The session macro editor's name and request text.
     pub macro_ed: sessions_ui::MacroEditor,
     /// Repeater/intercept/WebSockets state (E-02..E-06, P-06, B-09).
     pub rops: repeater_ops::State,
-    pub port_txt: String,
     /// Reporting, engagement tools, content discovery, crash recovery.
     pub eng: engagement::State,
     pub repeater: tool_state::RepeaterState,
@@ -706,7 +699,6 @@ impl App {
             bambdas: bambda_ui::State::default(),
             shared,
             last_messages: 0,
-            ws_sel: None,
             tab: ui::Tab::Dashboard,
             proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
                 .ok()
@@ -723,15 +715,11 @@ impl App {
             ai: ai::AiChat::default(),
             // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
             // start (scripted runs and screenshots, like WEBPROBE_TAB).
-            site_tree: Default::default(),
-            event_log_open: false,
-            event_log_table: table::TableState::default(),
             // Burp starts with no Intruder request (its "To get started" state).
             comparer_state: analysis::ComparerState::default(),
             collab_state,
             macro_ed: Default::default(),
             rops: repeater_ops::State::default(),
-            port_txt,
             eng: engagement::State::default(),
             repeater: tool_state::RepeaterState::default(),
             rep_grp: Default::default(),
@@ -747,7 +735,10 @@ impl App {
             dash: DashView::default(),
             search: SearchView::default(),
             icpt: InterceptView::default(),
-            shell: ShellState::default(),
+            shell: ShellState {
+                port_txt,
+                ..ShellState::default()
+            },
             detail: DetailView::default(),
             proj: ProjectView::default(),
             diag: DiagState::default(),
@@ -1245,7 +1236,7 @@ fn main() {
     // Remembered on the project view (not a new `App` field) so every later
     // restore can put these back in front of the project's certificates.
     app.proj.config_client_certs = config_client_certs;
-    app.port_txt = port_txt;
+    app.shell.port_txt = port_txt;
     app.diag.screenshot = screenshot;
 
     // Reopen the project as Burp reopens its project file: history, issues,

@@ -606,7 +606,7 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
                 .color(theme::ink_dim()),
         );
         ui.add(
-            egui::TextEdit::singleline(&mut app.port_txt)
+            egui::TextEdit::singleline(&mut app.shell.port_txt)
                 .desired_width(90.0)
                 .font(egui::TextStyle::Monospace),
         );
@@ -616,7 +616,7 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
                 .color(theme::ink_faint()),
         );
         if ui.button("Restart listener").clicked()
-            && let Ok(p) = app.port_txt.trim().parse::<u16>()
+            && let Ok(p) = app.shell.port_txt.trim().parse::<u16>()
         {
             app.shared.listen.proxy_port.store(p, Ordering::SeqCst);
             app.shared.listen.restart.store(true, Ordering::SeqCst);
