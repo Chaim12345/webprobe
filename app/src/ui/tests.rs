@@ -1953,3 +1953,79 @@ fn a_group_send_needs_every_tab_targeted() {
     let items = crate::repeater_groups::group_items(&app, 9);
     assert!(items.iter().all(|i| i.sni.as_deref() == Some("x.test")));
 }
+
+/// #933 slice 1: an Organizer item's Send to entries do what the same
+/// entries do in Proxy history, with the item's stored service.
+#[test]
+fn organizer_send_to_entries_reach_every_tool() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let id = app.shared.organizer.lock().add_with_service(
+        "item",
+        "",
+        "GET /org-933 HTTP/1.1\r\nHost: wrong.example\r\n\r\n",
+        "HTTP/1.1 201 Created\r\n\r\norg-body",
+        1,
+        "lab.local",
+        8443,
+        true,
+    );
+    let labels: Vec<&str> = super::views::ORGANIZER_SEND_TO
+        .iter()
+        .map(|(l, _)| *l)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Send to Intruder\tCtrl+I",
+            "Send to Repeater\tCtrl+R",
+            "Send to Sequencer",
+            "Send to Organizer\tCtrl+O",
+            "Send to Comparer (request)",
+            "Send to Comparer (response)",
+        ]
+    );
+    let e = super::views::organizer_entry(&app.shared.organizer.lock().get(id).cloned().unwrap());
+    assert_eq!(
+        (e.method.as_str(), e.path.as_str(), e.status.as_str()),
+        ("GET", "/org-933", "201")
+    );
+    assert_eq!(
+        (e.host.as_str(), e.port, e.https),
+        ("lab.local", 8443, true)
+    );
+
+    let tabs = app.shared.repeaters.lock().len();
+    super::views::organizer_command(&mut app, id, "repeater");
+    assert_eq!(app.shared.repeaters.lock().len(), tabs + 1);
+    assert!(app.tab == Tab::Repeater);
+
+    super::views::organizer_command(&mut app, id, "intruder");
+    assert!(app.tab == Tab::Intruder);
+
+    super::views::organizer_command(&mut app, id, "sequencer");
+    assert!(app.tab == Tab::Sequencer);
+    assert_eq!(app.sequencer.requests.last().unwrap().path, "/org-933");
+
+    super::views::organizer_command(&mut app, id, "cmp_req");
+    assert!(
+        app.comparer
+            .items
+            .last()
+            .unwrap()
+            .starts_with("GET /org-933")
+    );
+    super::views::organizer_command(&mut app, id, "cmp_resp");
+    assert!(app.comparer.items.last().unwrap().ends_with("org-body"));
+    assert!(app.tab == Tab::Comparer);
+
+    super::views::organizer_command(&mut app, id, "organizer");
+    let org = app.shared.organizer.lock();
+    assert_eq!(org.len(), 2);
+    assert_eq!(
+        org.list()
+            .iter()
+            .filter(|i| i.request.contains("/org-933"))
+            .count(),
+        2
+    );
+}

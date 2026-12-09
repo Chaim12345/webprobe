@@ -510,6 +510,61 @@ pub(crate) fn burp_ai(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// Organizer item menu, send-to entries (#933 slice 1): Burp's labels and
+/// order, the same commands as the Logger and Proxy history menus.
+pub(crate) const ORGANIZER_SEND_TO: &[(&str, &str)] = &[
+    ("Send to Intruder\tCtrl+I", "intruder"),
+    ("Send to Repeater\tCtrl+R", "repeater"),
+    ("Send to Sequencer", "sequencer"),
+    ("Send to Organizer\tCtrl+O", "organizer"),
+    ("Send to Comparer (request)", "cmp_req"),
+    ("Send to Comparer (response)", "cmp_resp"),
+];
+
+/// An Organizer item as a history entry, so the send-to commands of the
+/// other tools apply to it unchanged. The service is the one stored with
+/// the item (or its Host header, for older items).
+pub(crate) fn organizer_entry(item: &crate::organizer::OrganizerItem) -> net::HistEntry {
+    let (host, port, https) = item.http_service();
+    let mut first = item.request.lines().next().unwrap_or_default().split(' ');
+    let method = first.next().unwrap_or_default().to_string();
+    let path = first.next().unwrap_or_default().to_string();
+    let status = item
+        .response
+        .lines()
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .unwrap_or_default()
+        .to_string();
+    net::HistEntry {
+        id: item.id,
+        ts: item.created,
+        method,
+        host,
+        port,
+        https,
+        path,
+        status,
+        resp_len: item.response.len(),
+        req_raw: item.request.as_bytes().to_vec().into(),
+        resp_raw: (!item.response.is_empty()).then(|| item.response.as_bytes().to_vec().into()),
+        ..Default::default()
+    }
+}
+
+/// Run one Organizer send-to command on item `id`.
+pub(crate) fn organizer_command(app: &mut App, id: u64, cmd: &str) {
+    let Some(item) = app.shared.organizer.lock().get(id).cloned() else {
+        return;
+    };
+    let e = organizer_entry(&item);
+    if cmd == "organizer" {
+        send_entry_to_organizer(app, &e, "Organizer");
+    } else {
+        logger_command(app, &e, cmd);
+    }
+}
+
 /// Logger right-click menu: label and command; an empty label is a separator.
 pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
     ("Add to scope", "scope"),
@@ -1326,6 +1381,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             // #271: status and highlight set from the row menu.
                             let mut status_set: Option<(u64, crate::organizer::Status)> = None;
                             let mut highlight_set: Option<(u64, Option<u8>)> = None;
+                            let mut send_to: Option<(u64, &'static str)> = None;
                             let sel = app.org.sel;
                             let h = ui.available_height();
                             table::table_body(
@@ -1372,6 +1428,13 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                         pick = Some(it.id);
                                     }
                                     row.context_menu(|ui| {
+                                        // #933 slice 1: Burp's send-to entries first.
+                                        for (label, cmd) in ORGANIZER_SEND_TO {
+                                            if menu_action(ui, label) {
+                                                send_to = Some((it.id, *cmd));
+                                            }
+                                        }
+                                        ui.separator();
                                         ui.menu_button("Status", |ui| {
                                             for status in crate::organizer::Status::ALL {
                                                 if ui.selectable_label(it.status == status, status.label()).clicked() {
@@ -1447,6 +1510,9 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                         editor: None,
                                     })
                                 });
+                            }
+                            if let Some((id, cmd)) = send_to {
+                                organizer_command(app, id, cmd);
                             }
                             if let Some((id, status)) = status_set {
                                 app.shared.organizer.lock().set_status(id, status);
