@@ -370,10 +370,12 @@ impl CompiledCapture {
             "script" => f.mime_script,
             "XML" => f.mime_xml,
             "CSS" => f.mime_css,
-            "JSON" | "text" => f.mime_other_text,
-            "PNG" | "JPEG" | "GIF" | "ICO" | "image" => f.mime_images,
+            // Burp files JSON under script (burp.Zsvz), and RTF with other text.
+            "JSON" => f.mime_script,
+            "text" | "RTF" => f.mime_other_text,
+            "PNG" | "JPEG" | "GIF" | "BMP" | "TIFF" | "image" => f.mime_images,
             "flash" => f.mime_flash,
-            "app" => f.mime_other_binary,
+            "app" | "sound" | "video" | "woff" => f.mime_other_binary,
             _ => true,
         };
         if !type_kept {
@@ -3137,11 +3139,17 @@ mod tests {
             ..Default::default()
         });
         assert!(!no_html.keeps(&html) && no_html.keeps(&json));
+        // Burp files JSON under script, not other text.
+        let no_script = filter(CaptureFilter {
+            mime_script: false,
+            ..Default::default()
+        });
+        assert!(no_script.keeps(&html) && !no_script.keeps(&json));
         let no_text = filter(CaptureFilter {
             mime_other_text: false,
             ..Default::default()
         });
-        assert!(no_text.keeps(&html) && !no_text.keeps(&json));
+        assert!(no_text.keeps(&json));
         // Items without responses.
         let discard = filter(CaptureFilter {
             discard_without_response: true,
