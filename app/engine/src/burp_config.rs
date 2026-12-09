@@ -984,7 +984,10 @@ pub fn cookie_jar_monitors_from_options(
         notes.push("sessions is not an object; ignored".to_string());
         return None;
     };
-    for key in sessions.keys().filter(|k| *k != "cookie_jar") {
+    for key in sessions
+        .keys()
+        .filter(|k| *k != "cookie_jar" && *k != "macros")
+    {
         notes.push(format!("unsupported setting `sessions.{key}` ignored"));
     }
     let jar = match sessions.get("cookie_jar")? {
