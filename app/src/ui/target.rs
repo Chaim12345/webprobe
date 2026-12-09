@@ -1209,19 +1209,40 @@ fn crawl_summary(app: &mut App, ui: &mut Ui) {
         .size(egui_extras::Size::remainder())
         .horizontal(|mut strip| {
             strip.cell(|ui| {
-                // The crawl's processed proxy responses, oldest first
-                // (Burp appends). Until the crawl keeps its own processed
-                // set (#1324's counters/log follow-up), these are the
-                // history rows with a response.
-                let mut items: Vec<net::HistEntry> = app.shared.history.with_rows(|h| {
-                    h.iter()
-                        .rev()
-                        .filter(|e| e.resp_raw.is_some())
-                        .take(200)
-                        .cloned()
-                        .collect()
-                });
-                items.reverse();
+                // #1329: the panel lists the responses the crawl processed
+                // (its own record, so a row captured while Capturing was
+                // off never shows), oldest first the way Burp appends. The
+                // rows rebuild only when the history or the crawl's record
+                // changed: a frame does not walk the history (and hold its
+                // lock) for nothing.
+                type Cache = ((usize, u64, usize), std::sync::Arc<Vec<net::HistEntry>>);
+                let cache_id = egui::Id::unique("dash_crawl_items_rows");
+                let stamp = (
+                    app.shared.history.len(),
+                    app.shared.history.max_id(),
+                    app.shared.crawl.captured.lock().len(),
+                );
+                let cached: Option<Cache> = ui.data_mut(|d| d.get_temp(cache_id));
+                let items = match cached {
+                    Some((at, rows)) if at == stamp => rows,
+                    _ => {
+                        let captured: std::collections::HashSet<u64> =
+                            app.shared.crawl.captured.lock().iter().cloned().collect();
+                        let rows = std::sync::Arc::new(app.shared.history.with_rows(|h| {
+                            h.iter()
+                                .filter(|e| captured.contains(&e.id))
+                                .rev()
+                                .take(200)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<Vec<_>>()
+                        }));
+                        ui.data_mut(|d| d.insert_temp::<Cache>(cache_id, (stamp, rows.clone())));
+                        rows
+                    }
+                };
                 let view_map = summary_card(ui, "Items added to site map", theme::icon::GLOBE, Some("View site map"), &mut |ui| {
                     egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -1231,7 +1252,7 @@ fn crawl_summary(app: &mut App, ui: &mut Ui) {
                                 ui.label(RichText::new(h).size(12.5).color(theme::ink()));
                             }
                             ui.end_row();
-                            for e in &items {
+                            for e in items.iter() {
                                 // Burp's Host cell is the bare host
                                 // ("127.0.0.1 GET /rand 200 JSON").
                                 ui.label(RichText::new(&e.host).size(12.5).color(theme::ink_dim()));

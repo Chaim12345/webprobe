@@ -2311,3 +2311,82 @@ fn organizer_scan_and_browser_entries() {
     // The passive scan runs on the stored item without sending anything.
     super::views::organizer_item_action(&mut app, &ctx, id, "passive");
 }
+
+/// #1329: the live crawl card's Summary renders Burp's panels: "Items added
+/// to site map" lists the responses the crawl processed, beside the Task
+/// cards; a row the crawl never processed is not a crawl item.
+#[test]
+fn the_crawl_summary_lists_the_crawls_own_items() {
+    let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+    app.dash.task = 0;
+    let crawled = net::HistEntry {
+        id: 5,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port: 80,
+        path: "/rand".into(),
+        status: "200".into(),
+        req_raw: b"GET /rand HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            .to_vec()
+            .into(),
+        resp_raw: Some(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"/f\">x</a>"
+                .to_vec()
+                .into(),
+        ),
+        ..Default::default()
+    };
+    app.shared.push_history(crawled);
+    let not_crawled = net::HistEntry {
+        id: 6,
+        method: "GET".into(),
+        host: "other.test".into(),
+        port: 80,
+        path: "/not-crawled".into(),
+        status: "200".into(),
+        resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
+        ..Default::default()
+    };
+    app.shared.push_history(not_crawled);
+    app.shared.crawl.captured.lock().push_back(5);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let mut texts: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| target::dashboard(&mut app, ui));
+        texts = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+    }
+    let joined = texts.join("\n");
+    for want in [
+        "Items added to site map",
+        "View site map",
+        "Task configuration",
+        "Task progress",
+        "Task log",
+        "127.0.0.1",
+        "/rand",
+        "HTML",
+    ] {
+        assert!(joined.contains(want), "missing {want:?}");
+    }
+    assert!(
+        !joined.contains("other.test"),
+        "a response the crawl never processed is not a crawl item"
+    );
+    assert!(
+        !joined.contains("Audit items"),
+        "the crawl card has Burp's one sub-tab"
+    );
+}

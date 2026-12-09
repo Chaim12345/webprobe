@@ -14,7 +14,15 @@ pub struct CrawlState {
     /// Items requested by the crawler (site map contents that are not proxy
     /// history, as in Burp).
     pub items: webprobe_session::history::ProxyHistory,
+    /// #1329: history ids of the responses the live crawl processed (the
+    /// rows of its "Items added to site map" panel), oldest first; bounded,
+    /// the oldest drops first.
+    pub captured: Mutex<std::collections::VecDeque<u64>>,
 }
+
+/// #1329: how many processed responses the live crawl remembers for its
+/// "Items added to site map" panel.
+pub const CRAWL_CAPTURED_MAX: usize = 10_000;
 
 impl Default for CrawlState {
     fn default() -> Self {
@@ -22,6 +30,7 @@ impl Default for CrawlState {
             capture: AtomicBool::new(true),
             links: Mutex::new(std::collections::BTreeSet::new()),
             items: Default::default(),
+            captured: Default::default(),
         }
     }
 }
