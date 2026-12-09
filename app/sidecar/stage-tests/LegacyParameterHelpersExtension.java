@@ -1,8 +1,8 @@
-// Legacy helpers stage test (#631): updateParameter on a parameter the
-// request lacks adds it, as real Burp 2026.3.3 does (lane probe, recorded in
-// docs/specs/legacy-shim-lane-gate.md). Param Miner's bulk guess depends on
-// this. Dual entry, compiled against the user-supplied Burp jar; no legacy
-// interface source is committed.
+// Legacy helpers stage test (#631, #1018): updateParameter on a parameter the
+// request lacks adds it, and delimiter, percent-encoded and bodyless-body
+// cases follow real Burp. Param Miner's bulk guess depends on this. Dual
+// entry, compiled against the user-supplied Burp jar; no legacy interface
+// source is committed.
 
 import burp.IBurpExtender;
 import burp.IBurpExtenderCallbacks;
@@ -12,19 +12,67 @@ import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
 
 public class LegacyParameterHelpersExtension implements BurpExtension, IBurpExtender {
+    private static IBurpExtenderCallbacks CB;
+
     @Override
     public void registerExtenderCallbacks(IBurpExtenderCallbacks cb) {
+        CB = cb;
         cb.setExtensionName("Legacy Parameter Helpers");
         IExtensionHelpers h = cb.getHelpers();
-        byte[] req = h.stringToBytes("GET /pm?a=1 HTTP/1.1\r\nHost: x\r\n\r\n");
-        cb.printOutput("missing empty: " + line(h, h.updateParameter(req, h.buildParameter("TCZq", "", IParameter.PARAM_URL))));
-        cb.printOutput("missing valued: " + line(h, h.updateParameter(req, h.buildParameter("zz", "v", IParameter.PARAM_URL))));
-        cb.printOutput("existing: " + line(h, h.updateParameter(req, h.buildParameter("a", "2", IParameter.PARAM_URL))));
+        String getA1 = "GET /pm?a=1 HTTP/1.1\r\nHost: x\r\n\r\n";
+        updateLine("missing empty", h, getA1, "TCZq", "", IParameter.PARAM_URL);
+        updateLine("missing valued", h, getA1, "zz", "v", IParameter.PARAM_URL);
+        updateLine("existing", h, getA1, "a", "2", IParameter.PARAM_URL);
+
+        String semi = "GET /pm?a=1;b=2 HTTP/1.1\r\nHost: x\r\n\r\n";
+        update("semicolon existing b", h, semi, "b", "3", IParameter.PARAM_URL);
+        update("semicolon missing c", h, semi, "c", "4", IParameter.PARAM_URL);
+        update("semicolon trailing missing c", h,
+                "GET /pm?a=1; HTTP/1.1\r\nHost: x\r\n\r\n", "c", "4", IParameter.PARAM_URL);
+        update("ampersand existing a", h,
+                "GET /pm?a=1&b=2 HTTP/1.1\r\nHost: x\r\n\r\n", "a", "9", IParameter.PARAM_URL);
+
+        String bodySemi = "POST /pm HTTP/1.1\r\nHost: x\r\n"
+                + "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\na=1;b=2";
+        update("body semicolon existing b", h, bodySemi, "b", "3", IParameter.PARAM_BODY);
+        update("body semicolon missing c", h, bodySemi, "c", "4", IParameter.PARAM_BODY);
+
+        update("percent add raw name value", h, getA1, "a b", "x y&z", IParameter.PARAM_URL);
+        update("percent add encoded name value", h, getA1, "a%20b", "x%26y", IParameter.PARAM_URL);
+        update("percent update encoded name with raw", h,
+                "GET /pm?a%20b=old HTTP/1.1\r\nHost: x\r\n\r\n", "a b", "new", IParameter.PARAM_URL);
+        update("percent update encoded name with encoded", h,
+                "GET /pm?a%20b=old HTTP/1.1\r\nHost: x\r\n\r\n", "a%20b", "new", IParameter.PARAM_URL);
+        String encQ = "GET /pm?q=x%20y HTTP/1.1\r\nHost: x\r\n\r\n";
+        update("percent update value raw space", h, encQ, "q", "a b", IParameter.PARAM_URL);
+        update("percent update value encoded space", h, encQ, "q", "a%20b", IParameter.PARAM_URL);
+        update("percent update value plus", h, encQ, "q", "a+b", IParameter.PARAM_URL);
+        update("percent add body raw", h, bodySemi, "a b", "x y&z", IParameter.PARAM_BODY);
+
+        update("bodyless GET body param", h, getA1, "debug", "1", IParameter.PARAM_BODY);
+        update("bodyless POST body param", h,
+                "POST /pm HTTP/1.1\r\nHost: x\r\n\r\n", "debug", "1", IParameter.PARAM_BODY);
+        update("bodyless POST form body param", h,
+                "POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n",
+                "debug", "1", IParameter.PARAM_BODY);
+        update("zero-length POST form body param", h,
+                "POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\n\r\n",
+                "debug", "1", IParameter.PARAM_BODY);
+        update("existing body add body param", h, bodySemi, "debug", "1", IParameter.PARAM_BODY);
     }
 
-    private static String line(IExtensionHelpers h, byte[] r) {
-        String s = h.bytesToString(r);
-        return s.substring(0, s.indexOf("\r\n"));
+    private static void updateLine(String label, IExtensionHelpers h, String req,
+            String name, String value, byte type) {
+        byte[] out = h.updateParameter(h.stringToBytes(req), h.buildParameter(name, value, type));
+        String s = h.bytesToString(out);
+        CB.printOutput(label + ": " + s.substring(0, s.indexOf("\r\n")));
+    }
+
+    private static void update(String label, IExtensionHelpers h, String req,
+            String name, String value, byte type) {
+        byte[] out = h.updateParameter(h.stringToBytes(req), h.buildParameter(name, value, type));
+        String s = h.bytesToString(out).replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n");
+        CB.printOutput(label + ": " + s);
     }
 
     @Override

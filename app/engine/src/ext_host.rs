@@ -2749,11 +2749,12 @@ mod tests {
     }
 
     /// A failing legacy entry must not stop the Montoya entry.
-    /// #631: legacy `helpers.updateParameter` on a parameter the request
-    /// lacks adds it (real Burp 2026.3.3, lane probe in
-    /// docs/specs/legacy-shim-lane-gate.md); Montoya's withUpdatedParameters
-    /// alone is a no-op there, which stopped Param Miner's bulk guess.
-    /// Needs the user-supplied Burp jar; skips loudly without it.
+    /// #631/#1018: legacy `helpers.updateParameter` adds a missing parameter
+    /// and matches real Burp's delimiter, percent-encoded and bodyless-body
+    /// behaviour (real Burp 2026.7.1, lane probe in
+    /// docs/specs/legacy-shim-lane-gate.md). Montoya's withUpdatedParameters
+    /// alone is a no-op for a missing parameter, which stopped Param Miner's
+    /// bulk guess. Needs the user-supplied Burp jar; skips loudly without it.
     #[test]
     fn legacy_update_parameter_adds_a_missing_parameter() {
         let Some(legacy) = legacy_burp_jar() else {
@@ -2771,6 +2772,25 @@ mod tests {
             "[out] missing empty: GET /pm?a=1&TCZq= HTTP/1.1",
             "[out] missing valued: GET /pm?a=1&zz=v HTTP/1.1",
             "[out] existing: GET /pm?a=2 HTTP/1.1",
+            "[out] semicolon existing b: GET /pm?a=1;b=2&b=3 HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] semicolon missing c: GET /pm?a=1;b=2&c=4 HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] semicolon trailing missing c: GET /pm?a=1;&c=4 HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] ampersand existing a: GET /pm?b=2&a=9 HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] body semicolon existing b: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 11\\r\\n\\r\\na=1;b=2&b=3",
+            "[out] body semicolon missing c: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 11\\r\\n\\r\\na=1;b=2&c=4",
+            "[out] percent add raw name value: GET /pm?a=1&a b=x y&z HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] percent add encoded name value: GET /pm?a=1&a%20b=x%26y HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] percent update encoded name with raw: GET /pm?a%20b=old&a b=new HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] percent update encoded name with encoded: GET /pm?a%20b=new HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] percent update value raw space: GET /pm?q=a b HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] percent update value encoded space: GET /pm?q=a%20b HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] percent update value plus: GET /pm?q=a+b HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n",
+            "[out] percent add body raw: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 17\\r\\n\\r\\na=1;b=2&a b=x y&z",
+            "[out] bodyless GET body param: GET /pm?a=1 HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 7\\r\\n\\r\\ndebug=1",
+            "[out] bodyless POST body param: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 7\\r\\n\\r\\ndebug=1",
+            "[out] bodyless POST form body param: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 7\\r\\n\\r\\ndebug=1",
+            "[out] zero-length POST form body param: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 7\\r\\n\\r\\ndebug=1",
+            "[out] existing body add body param: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 15\\r\\n\\r\\na=1;b=2&debug=1",
         ] {
             assert!(
                 log.iter().any(|l| l == want),
