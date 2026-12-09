@@ -552,6 +552,82 @@ pub(crate) fn organizer_entry(item: &crate::organizer::OrganizerItem) -> net::Hi
     }
 }
 
+/// Organizer item menu, slice 2 of #933: Burp's copy and notes entries
+/// (Export as CSV is a submenu with its file field).
+pub(crate) const ORGANIZER_ITEM_ACTIONS: &[(&str, &str)] = &[
+    // Slice 3.
+    ("Add to scope", "scope"),
+    ("Delete item", "delete"),
+    // Slice 2.
+    ("Copy URL", "copy_url"),
+    ("Copy as curl command (bash)", "copy_curl"),
+    ("Add notes", "notes"),
+];
+
+/// What Copy URL / Copy as curl command (bash) put on the clipboard for an
+/// item: the same text as the Proxy history entries.
+pub(crate) fn organizer_copy_text(
+    item: &crate::organizer::OrganizerItem,
+    cmd: &str,
+) -> Option<String> {
+    let e = organizer_entry(item);
+    match cmd {
+        "copy_url" => Some(history_url(&e)),
+        "copy_curl" => Some(curl_command_of(&e)),
+        _ => None,
+    }
+}
+
+/// Export one item as CSV: the Organizer export's columns, one row.
+pub(crate) fn export_organizer_item(
+    item: &crate::organizer::OrganizerItem,
+    path: &str,
+) -> std::io::Result<()> {
+    std::fs::write(path.trim(), crate::organizer::to_csv(&[item], history_time))
+}
+
+/// Id of the "focus the Notes field" request that Add notes leaves.
+pub(crate) fn org_notes_focus_id() -> egui::Id {
+    egui::Id::unique("organizer_focus_notes")
+}
+
+/// One Organizer item menu command: copy, export, notes, or a send-to.
+pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64, cmd: &str) {
+    let Some(item) = app.shared.organizer.lock().get(id).cloned() else {
+        return;
+    };
+    match cmd {
+        "copy_url" | "copy_curl" => {
+            if let Some(text) = organizer_copy_text(&item, cmd) {
+                ctx.copy_text(text);
+            }
+        }
+        "delete" => {
+            app.shared.organizer.lock().remove(id);
+            if app.org.sel == Some(id) {
+                app.org.sel = None;
+            }
+        }
+        "notes" => {
+            app.org.sel = Some(id);
+            ctx.data_mut(|d| d.insert_temp(org_notes_focus_id(), true));
+        }
+        "export_csv" => {
+            let path: String = ctx
+                .data_mut(|d| d.get_temp(egui::Id::unique("organizer_item_export_path")))
+                .unwrap_or_else(|| "webprobe-organizer-item.csv".into());
+            match export_organizer_item(&item, &path) {
+                Ok(()) => feedback::toast(
+                    feedback::Level::Success,
+                    format!("Exported the item to {}", path.trim()),
+                ),
+                Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
+            }
+        }
+        _ => organizer_command(app, id, cmd),
+    }
+}
+
 /// Run one Organizer send-to command on item `id`.
 pub(crate) fn organizer_command(app: &mut App, id: u64, cmd: &str) {
     let Some(item) = app.shared.organizer.lock().get(id).cloned() else {
@@ -1435,6 +1511,32 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                             }
                                         }
                                         ui.separator();
+                                        // #933 slice 2: copy, export and notes.
+                                        for (label, cmd) in ORGANIZER_ITEM_ACTIONS {
+                                            if menu_action(ui, label) {
+                                                send_to = Some((it.id, *cmd));
+                                            }
+                                        }
+                                        egui::menu::MenuButton::new("Export as CSV")
+                                            .config(egui::menu::MenuConfig::new().close_behavior(
+                                                crate::file_chooser::close_behavior(ui.ctx(), &["organizer_item_export"]),
+                                            ))
+                                            .ui(ui, |ui| {
+                                                let pid = egui::Id::unique("organizer_item_export_path");
+                                                let mut path: String = ui.data_mut(|d| d.get_temp(pid)).unwrap_or_else(|| {
+                                                    std::env::current_dir()
+                                                        .map(|d| d.join("webprobe-organizer-item.csv").display().to_string())
+                                                        .unwrap_or_else(|_| "webprobe-organizer-item.csv".into())
+                                                });
+                                                ui.label("Save to");
+                                                crate::file_chooser::path_field(ui, "organizer_item_export", &mut path, "webprobe-organizer-item.csv", 320.0, crate::file_chooser::Mode::Save);
+                                                if ui.button("Export").clicked() {
+                                                    send_to = Some((it.id, "export_csv"));
+                                                    ui.close();
+                                                }
+                                                ui.data_mut(|d| d.insert_temp(pid, path));
+                                            });
+                                        ui.separator();
                                         ui.menu_button("Status", |ui| {
                                             for status in crate::organizer::Status::ALL {
                                                 if ui.selectable_label(it.status == status, status.label()).clicked() {
@@ -1457,7 +1559,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                             }
                                         });
                                         ui.separator();
-                                        ui.menu_button("Move to collection", |ui| {
+                                        ui.menu_button("Move to", |ui| {
                                             for (cid, cname) in &targets {
                                                 if ui.button(cname).clicked() {
                                                     act = Some((it.id, 0, *cid));
@@ -1465,7 +1567,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                                 }
                                             }
                                         });
-                                        ui.menu_button("Copy to collection", |ui| {
+                                        ui.menu_button("Copy to", |ui| {
                                             for (cid, cname) in &targets {
                                                 if ui.button(cname).clicked() {
                                                     act = Some((it.id, 1, *cid));
@@ -1512,7 +1614,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                 });
                             }
                             if let Some((id, cmd)) = send_to {
-                                organizer_command(app, id, cmd);
+                                organizer_item_action(app, ui.ctx(), id, cmd);
                             }
                             if let Some((id, status)) = status_set {
                                 app.shared.organizer.lock().set_status(id, status);
@@ -1543,13 +1645,15 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             };
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("Notes").size(12.5).color(theme::ink()));
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut item.note)
-                                            .desired_width(ui.available_width() - 10.0),
-                                    )
-                                    .changed()
-                                {
+                                let notes = ui.add(
+                                    egui::TextEdit::singleline(&mut item.note)
+                                        .desired_width(ui.available_width() - 10.0),
+                                );
+                                // #933: "Add notes" puts the caret here.
+                                if ui.data_mut(|d| d.remove_temp::<bool>(org_notes_focus_id())).unwrap_or(false) {
+                                    notes.request_focus();
+                                }
+                                if notes.changed() {
                                     app.shared
                                         .organizer
                                         .lock()

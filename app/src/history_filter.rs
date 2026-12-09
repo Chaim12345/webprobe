@@ -895,12 +895,12 @@ mod tests {
     fn in_scope_uses_the_shared_scope_list() {
         let shared = shared();
         let e = entry("GET", "api.example.com", "/v1", "200", None);
-        // An empty scope means "everything is in scope", as in the original.
+        // An empty scope holds nothing, as in Burp (#909).
         let f = HistoryFilter {
             in_scope_only: true,
             ..Default::default()
         };
-        assert!(f.matches(&e, &shared));
+        assert!(!f.matches(&e, &shared));
 
         // With an include rule, only matching URLs pass.
         shared.scope.lock().push(net::ScopeRule {

@@ -11,6 +11,7 @@ pub use webprobe_bambda::bambda_library;
 pub mod bambda_rows;
 pub mod bambda_scan;
 pub use webprobe_bcheck::bcheck;
+pub mod bcheck_library;
 pub use webprobe_engine::burp_config;
 pub use webprobe_engine::ca_export;
 pub mod collab_pump;

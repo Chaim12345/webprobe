@@ -581,6 +581,7 @@ mod tests {
                     "comparer_export",
                     "logger_export",
                     "organizer_export",
+                    "organizer_item_export",
                 ][..],
             ),
             (include_str!("project_start.rs"), &["project_start"]),
@@ -591,7 +592,7 @@ mod tests {
             ),
             (
                 include_str!("extensions_ui.rs"),
-                &["extension_add", "bcheck_load"],
+                &["extension_add", "bcheck_load", "bcheck_import"],
             ),
             (
                 include_str!("sitemap_compare_ui.rs"),

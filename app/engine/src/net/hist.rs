@@ -318,7 +318,12 @@ pub fn record_entry_verbatim(
         );
         // Scope rules match full URLs ("https://host/..."): the location key
         // has no scheme, so with any include rule nothing was ever in scope.
-        let within_scope = in_scope(shared, &(history_host(&e) + &e.path));
+        // This built-in live audit covers all traffic until a scope is set
+        // (#909: said explicitly, not through an empty scope).
+        let within_scope = shared
+            .scope
+            .lock()
+            .in_scope_or_unscoped(&(history_host(&e) + &e.path));
         let within_cap = {
             let mut locs = shared.scan_cfg.locations.lock();
             if locs.contains(&loc) || locs.len() < hooks.crawl_max_unique_locations() {

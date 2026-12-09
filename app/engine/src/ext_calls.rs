@@ -1790,6 +1790,12 @@ mod tests {
     #[test]
     fn redirect_same_origin_hop_keeps_credentials() {
         let shared = crate::net::Shared::in_memory();
+        // In-scope mode needs the hop in scope: an empty scope holds
+        // nothing (#909).
+        shared
+            .scope
+            .lock()
+            .push(crate::net::ScopeRule::include("127.0.0.1", false));
         let svc = webprobe_support::ext::HttpService::new("127.0.0.1", 8080, false);
         for mode in [
             RedirectMode::Always,

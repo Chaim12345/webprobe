@@ -651,3 +651,25 @@ pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config
         .keep_alive
         .store(http.keep_alive, std::sync::atomic::Ordering::SeqCst);
 }
+
+/// #1007: the enabled checks of the user's BCheck library, kept apart from
+/// the project's own [`ScanConfig::bchecks`] so a project file never takes
+/// them in. The front end puts them in force at start and after every
+/// library change; every audit reads both lists.
+#[derive(Clone, Default)]
+struct LibraryBchecks(std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>);
+
+/// Put the library's enabled BCheck sources in force.
+pub fn set_library_bchecks(shared: &crate::net::Shared, sources: Vec<String>) {
+    *shared.tool_state.get_or_insert::<LibraryBchecks>().0.lock() = sources;
+}
+
+/// The library's enabled BCheck sources in force now.
+pub fn library_bchecks(shared: &crate::net::Shared) -> Vec<String> {
+    shared
+        .tool_state
+        .get_or_insert::<LibraryBchecks>()
+        .0
+        .lock()
+        .clone()
+}

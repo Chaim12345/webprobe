@@ -428,6 +428,9 @@ pub struct SidecarOptions {
     pub prefs_dir: Option<std::path::PathBuf>,
     /// A copy of each JVM line, for the extension's output routing.
     pub tap: Option<LineTap>,
+    /// Jars of the Java library folder (#1009), on the JVM's class path
+    /// after the Montoya classes.
+    pub library_jars: Vec<std::path::PathBuf>,
 }
 
 impl SidecarOptions {
@@ -437,9 +440,85 @@ impl SidecarOptions {
             && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|d| d.is_empty());
         SidecarOptions {
             headless: no_display,
+            library_jars: load_ext_settings().library_jars(),
             ..Default::default()
         }
     }
+}
+
+/// Extensions > Extensions settings (#1009), saved per user beside the
+/// installed list: Burp's Java items. Python and Ruby are not here.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ExtSettings {
+    /// "Automatically reload extensions on startup" (Burp's default: on).
+    /// Off: the installed extensions are listed but not loaded at start.
+    pub reload_on_startup: bool,
+    /// Do not show the load dialog when an extension loads successfully.
+    pub hide_reload_dialog: bool,
+    /// "Folder for loading library JAR files (optional)".
+    pub java_library_dir: String,
+}
+
+impl Default for ExtSettings {
+    fn default() -> Self {
+        ExtSettings {
+            reload_on_startup: true,
+            hide_reload_dialog: false,
+            java_library_dir: String::new(),
+        }
+    }
+}
+
+impl ExtSettings {
+    /// The .jar files directly in the library folder, by name. None set,
+    /// or a folder that cannot be read: no jars.
+    pub fn library_jars(&self) -> Vec<std::path::PathBuf> {
+        let dir = self.java_library_dir.trim();
+        if dir.is_empty() {
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut jars: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar")))
+            .collect();
+        jars.sort();
+        jars
+    }
+}
+
+/// Where [`ExtSettings`] are kept: `extension-settings.json` in the
+/// configuration folder (`WEBPROBE_CONFIG_DIR`, else WebProbe's own).
+pub fn ext_settings_file() -> Option<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("WEBPROBE_CONFIG_DIR") {
+        return Some(std::path::PathBuf::from(d).join("extension-settings.json"));
+    }
+    crate::tls::default_ca_dir().map(|d| d.join("extension-settings.json"))
+}
+
+/// The saved settings; Burp's defaults when there are none or the file
+/// cannot be read.
+pub fn load_ext_settings() -> ExtSettings {
+    ext_settings_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Save the settings for the next start and every later extension load.
+pub fn save_ext_settings(settings: &ExtSettings) -> std::io::Result<()> {
+    let file = ext_settings_file().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no configuration folder")
+    })?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
+    std::fs::write(file, text)
 }
 
 /// Montoya annotations of one exchange: the comment and highlight Proxy
