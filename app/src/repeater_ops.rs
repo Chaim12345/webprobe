@@ -2442,7 +2442,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToDecoder => {
-            app.decoder.input = req;
+            app.decoder.input = req.into_bytes();
             app.tab = Tab::Decoder;
         }
         RepAction::ToOrganizer => {

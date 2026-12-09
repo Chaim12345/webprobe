@@ -140,12 +140,16 @@ impl Default for ComparerState {
 pub struct DecoderState {
     /// Decoder: the input pane shows hex.
     pub hex: bool,
-    /// Decoder stages after the input: (text, hex view).
-    pub chain: Vec<(String, bool)>,
-    pub input: String,
+    /// Decoder stages after the input: (bytes, hex view). Stages hold
+    /// bytes, so a lone non-UTF-8 byte passes through exactly (#958).
+    pub chain: Vec<(Vec<u8>, bool)>,
+    pub input: Vec<u8>,
     pub results: Vec<(String, String)>,
     /// Latest Decoder output (P-07).
-    pub output: String,
+    pub output: Vec<u8>,
+    /// #958: a stage's Hex view text while it is being edited (by stage
+    /// index); its bytes follow once the text is whole hex pairs.
+    pub hex_edit: std::collections::HashMap<usize, String>,
     /// The last transform that failed. Kept off the stage stack so a bad
     /// decode does not become the next pane.
     pub error: String,
