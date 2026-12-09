@@ -1035,32 +1035,46 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
         selected.as_ref(),
         selected.as_ref().and_then(|t| t.config_name.as_deref()),
     );
-    let view_cfg = summary_card(ui, "Task configuration", theme::icon::GEAR, Some("View configuration"), &mut |ui| {
-        egui::Grid::new("dash_cfg").num_columns(2).spacing([40.0, 8.0]).show(ui, |ui| {
-            for (k, v) in [
-                ("Task type:", cfg.task_type),
-                ("Scope:", cfg.scope.as_str()),
-                ("Configuration:", cfg.configuration.as_str()),
-            ] {
-                ui.label(RichText::new(k).strong().size(12.5).color(theme::ink()));
-                ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
-                ui.end_row();
-            }
-            if cfg.show_capturing {
-                ui.label(RichText::new("Capturing").strong().size(12.5).color(theme::ink()));
-                let flag = if app.dash.task == 0 {
-                    &app.shared.crawl.capture
-                } else {
-                    &app.shared.scan_cfg.enabled
-                };
-                let mut on = flag.load(Ordering::SeqCst);
-                if ui.add(crate::history_filter::toggle(&mut on)).changed() {
-                    flag.store(on, Ordering::SeqCst);
-                }
-                ui.end_row();
-            }
-        });
-    });
+    let view_cfg = summary_card(
+        ui,
+        "Task configuration",
+        theme::icon::GEAR,
+        Some("View configuration"),
+        &mut |ui| {
+            egui::Grid::new("dash_cfg")
+                .num_columns(2)
+                .spacing([40.0, 8.0])
+                .show(ui, |ui| {
+                    for (k, v) in [
+                        ("Task type:", cfg.task_type),
+                        ("Scope:", cfg.scope.as_str()),
+                        ("Configuration:", cfg.configuration.as_str()),
+                    ] {
+                        ui.label(RichText::new(k).strong().size(12.5).color(theme::ink()));
+                        ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
+                        ui.end_row();
+                    }
+                    if cfg.show_capturing {
+                        ui.label(
+                            RichText::new("Capturing")
+                                .strong()
+                                .size(12.5)
+                                .color(theme::ink()),
+                        );
+                        let flag = if app.dash.task == 0 {
+                            &app.shared.crawl.capture
+                        } else {
+                            &app.shared.scan_cfg.enabled
+                        };
+                        let mut on = flag.load(Ordering::SeqCst);
+                        if ui.add(crate::history_filter::toggle(&mut on)).changed() {
+                            flag.store(on, Ordering::SeqCst);
+                        }
+                        ui.end_row();
+                    }
+                });
+        },
+    );
     let total = app.shared.history.len();
     let (done, all, busy) = (
         app.shared.scan.done.load(Ordering::SeqCst),
@@ -1069,7 +1083,12 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
     );
     let msgs = app.shared.messages.load(Ordering::SeqCst);
     let (audited, net_errors) = {
-        app.shared.history.with_rows(|h| (h.iter().filter(|e| e.audited).count(), h.iter().filter(|e| e.resp_raw.is_none()).count()))
+        app.shared.history.with_rows(|h| {
+            (
+                h.iter().filter(|e| e.audited).count(),
+                h.iter().filter(|e| e.resp_raw.is_none()).count(),
+            )
+        })
     };
     // #578: progress belongs to the selected card. A queued
     // scan task carries its own counters; the crawl card
@@ -1078,12 +1097,7 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
     // counters, which are theirs alone either way.
     let queued = if app.dash.task >= 1000 {
         let id = (app.dash.task - 1000) as u64;
-        app.shared
-            .tasks
-            .lock()
-            .iter()
-            .find(|t| t.id == id)
-            .cloned()
+        app.shared.tasks.lock().iter().find(|t| t.id == id).cloned()
     } else {
         None
     };
@@ -1127,23 +1141,57 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
         app.shell.settings_open = true;
     }
     summary_card(ui, "Task progress", theme::icon::CLOCK, None, &mut |ui| {
-        egui::Grid::new("dash_prog").num_columns(4).spacing([30.0, 8.0]).show(ui, |ui| {
-            let row = |ui: &mut Ui, a: &str, av: String, b: &str, bv: String| {
-                ui.label(RichText::new(a).strong().size(12.5).color(theme::ink()));
-                ui.label(RichText::new(av).size(12.5).color(theme::ink_dim()));
-                ui.label(RichText::new(b).strong().size(12.5).color(theme::ink()));
-                ui.label(RichText::new(bv).size(12.5).color(theme::ink_dim()));
-                ui.end_row();
-            };
-            row(ui, "Total audit items:", prog_total.to_string(), "Requests:", prog_requests.to_string());
-            row(ui, "Audit items pending:", prog_pending.to_string(), "Network errors:", prog_errors.clone());
-            row(ui, "Audit items in progress:", prog_in_progress.to_string(), "", String::new());
-            row(ui, "Audit items completed:", prog_completed.to_string(), "", String::new());
-        });
+        egui::Grid::new("dash_prog")
+            .num_columns(4)
+            .spacing([30.0, 8.0])
+            .show(ui, |ui| {
+                let row = |ui: &mut Ui, a: &str, av: String, b: &str, bv: String| {
+                    ui.label(RichText::new(a).strong().size(12.5).color(theme::ink()));
+                    ui.label(RichText::new(av).size(12.5).color(theme::ink_dim()));
+                    ui.label(RichText::new(b).strong().size(12.5).color(theme::ink()));
+                    ui.label(RichText::new(bv).size(12.5).color(theme::ink_dim()));
+                    ui.end_row();
+                };
+                row(
+                    ui,
+                    "Total audit items:",
+                    prog_total.to_string(),
+                    "Requests:",
+                    prog_requests.to_string(),
+                );
+                row(
+                    ui,
+                    "Audit items pending:",
+                    prog_pending.to_string(),
+                    "Network errors:",
+                    prog_errors.clone(),
+                );
+                row(
+                    ui,
+                    "Audit items in progress:",
+                    prog_in_progress.to_string(),
+                    "",
+                    String::new(),
+                );
+                row(
+                    ui,
+                    "Audit items completed:",
+                    prog_completed.to_string(),
+                    "",
+                    String::new(),
+                );
+            });
     });
     summary_card(ui, "Task log", theme::icon::CLOCK, None, &mut |ui| {
-        let events: Vec<String> =
-            app.shared.events.lock().iter().rev().take(8).cloned().collect();
+        let events: Vec<String> = app
+            .shared
+            .events
+            .lock()
+            .iter()
+            .rev()
+            .take(8)
+            .cloned()
+            .collect();
         for ev in events {
             let msg = ev.split_once("] ").map(|x| x.1.to_string()).unwrap_or(ev);
             ui.label(RichText::new(msg).size(12.0).color(theme::ink_dim()));
