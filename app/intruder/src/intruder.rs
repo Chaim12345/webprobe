@@ -3502,7 +3502,16 @@ mod tests {
             process("a b/c", &[Processor::UrlEncodeAll]).unwrap(),
             "%61%20%62%2f%63"
         );
-        assert_eq!(process("a b", &[Processor::UrlEncodeKey]).unwrap(), "a%20b");
+        // Burp, same session (#894): key characters only, a space as `+`.
+        assert_eq!(process("a b", &[Processor::UrlEncodeKey]).unwrap(), "a+b");
+        assert_eq!(
+            process(
+                "!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~",
+                &[Processor::UrlEncodeKey]
+            )
+            .unwrap(),
+            "!\"%23$%25%26'()*%2b,-./09%3a%3b<%3d>%3f%40AZ[\\]^_`az{|}~"
+        );
     }
 
     #[test]

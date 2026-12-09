@@ -1,0 +1,21 @@
+Burp Suite Professional v2026.7.3, isolated profile, Xvfb :92, 2026-12-09 (#894).
+
+Intruder, Sniper attack. Request: GET /?q=§x§ to a loopback listener on 127.0.0.1:18777, which logged each request line.
+Payloads (Simple list):
+1. !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~
+2. a b
+
+A. No processing rule; Payload encoding "URL-encode these characters" on, with the default list ./\=<>?+&*;:"{}|^`#
+   GET /?q=!%22%23$%%26'()%2a%2b,-%2e%2f09%3a%3b%3c%3d%3e%3f@AZ[%5c]%5e_%60az%7b%7c%7d~ HTTP/1.1
+   GET /?q=a%20b HTTP/1.1
+   -> lowercase hex. A space is encoded too.
+
+B. Processing rule "Encode: URL-encode key characters"; payload encoding off.
+   GET /?q=!"%23$%25%26'()*%2b,-./09%3a%3b<%3d>%3f%40AZ[\]^_`az{|}~ HTTP/1.1
+   GET /?q=a+b HTTP/1.1
+   -> only # % & + : ; = ? @ are encoded, in lowercase. A space becomes +.
+
+C. Processing rule "Encode: URL-encode all characters"; payload encoding off.
+   GET /?q=%21%22%23%24%25%26%27%28%29%2a%2b%2c%2d%2e%2f%30%39%3a%3b%3c%3d%3e%3f%40%41%5a%5b%5c%5d%5e%5f%60%61%7a%7b%7c%7d%7e HTTP/1.1
+   GET /?q=%61%20%62 HTTP/1.1
+   -> every byte, in lowercase. WebProbe already matched this.
