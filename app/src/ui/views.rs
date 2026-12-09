@@ -1079,6 +1079,16 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             }
                             ui.close();
                         }
+                        // #930: the header's Share, from the rail too.
+                        if ui.button("Share collection").clicked() {
+                            if app.org.coll != id {
+                                // The old collection's item is not shown any more.
+                                app.org.coll = id;
+                                app.org.sel = None;
+                            }
+                            app.org.share_modal = Some(id);
+                            ui.close();
+                        }
                         if ui.button("Delete collection").clicked() {
                             app.org.delete_modal = Some(id);
                             ui.close();
@@ -1693,26 +1703,31 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
             .default_size(egui::vec2(420.0, 320.0))
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("Copy this export and send it to the person you want to share the collection with.")
+                    RichText::new(SHARE_COLLECTION_NOTE)
                         .size(12.5)
                         .color(theme::ink_dim()),
                 );
                 ui.add_space(4.0);
                 let avail = ui.available_height() - 30.0;
-                egui::ScrollArea::vertical().max_height(avail).show(ui, |ui| {
-                    let mut t = export.clone();
-                    ui.add(
-                        egui::TextEdit::multiline(&mut t)
-                            .desired_width(f32::INFINITY)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(avail)
+                    .show(ui, |ui| {
+                        let mut t = export.clone();
+                        ui.add(
+                            egui::TextEdit::multiline(&mut t)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                    });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Copy to clipboard").clicked() {
                             ctx.copy_text(export.clone());
-                            feedback::toast(feedback::Level::Success, "Collection copied to the clipboard".to_string());
+                            feedback::toast(
+                                feedback::Level::Success,
+                                "Collection copied to the clipboard".to_string(),
+                            );
                         }
                         if ui.button("Close").clicked() {
                             cancel = true;
@@ -1725,6 +1740,10 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
         }
     }
 }
+
+/// What the Share collection dialog says (#930): sharing is a local JSON
+/// copy; nothing is uploaded anywhere.
+pub(crate) const SHARE_COLLECTION_NOTE: &str = "Copy this JSON to share the collection; nothing is uploaded. Send it to the person you want to share it with.";
 
 /// The response the Logger pane shows: the mirrored history entry's stored
 /// body or the tool row's own copy, borrowed as is (no whole-body copy; the
@@ -1739,6 +1758,18 @@ fn logger_response<'a>(
 #[cfg(test)]
 mod logger_selection_tests {
     use super::*;
+
+    /// #930: the Share dialog says plainly that sharing uploads nothing.
+    #[test]
+    fn share_note_says_nothing_is_uploaded() {
+        assert!(SHARE_COLLECTION_NOTE.contains("Copy this JSON"));
+        assert!(SHARE_COLLECTION_NOTE.contains("nothing is uploaded"));
+        // No other claim about uploading, which could contradict it.
+        assert_eq!(SHARE_COLLECTION_NOTE.matches("upload").count(), 1);
+        // The dialog shows this constant, not a copy of the text.
+        let src = include_str!("views.rs");
+        assert!(src.contains("RichText::new(SHARE_COLLECTION_NOTE)"));
+    }
 
     #[test]
     fn logger_selection_borrows_the_response_instead_of_copying_it() {
