@@ -1197,6 +1197,9 @@ pub struct ClosedTab {
     pub response_sources: Vec<Option<net::RepResponseSource>>,
     /// Its "Override SNI" (#972), restored with the tab.
     pub sni: Option<String>,
+    /// A WebSocket tab's upgrade request (#1131): reopening makes a new,
+    /// disconnected session with it.
+    pub ws_handshake: Option<String>,
 }
 
 impl ClosedTab {
@@ -1212,6 +1215,7 @@ impl ClosedTab {
             history: t.history,
             response_sources: t.response_sources,
             sni: None,
+            ws_handshake: None,
         }
     }
 
@@ -1931,6 +1935,11 @@ pub fn apply_tab_command(
         }
         TabCommand::Close(which) => {
             let before: Vec<u64> = reps.iter().map(|t| t.id).collect();
+            // #1131: each WebSocket tab's session, by tab id.
+            let ws_of: std::collections::HashMap<u64, u64> = reps
+                .iter()
+                .filter_map(|t| t.ws.map(|s| (t.id, s)))
+                .collect();
             let fallback = close_tabs(&mut reps, idx, which, &mut st.closed, || {
                 shared.rep.new_tab_id()
             });
@@ -1944,6 +1953,16 @@ pub fn apply_tab_command(
             let start = st.closed.len() - n;
             for (c, id) in st.closed[start..].iter_mut().zip(&gone[gone.len() - n..]) {
                 c.sni = sni.get(id).cloned();
+                c.ws_handshake = ws_of
+                    .get(id)
+                    .and_then(|s| webprobe_core::ws_repeater::session_by_id(shared, *s))
+                    .map(|s| s.handshake.lock().clone());
+            }
+            // #1131: a closed WebSocket tab's session goes with it.
+            for id in &gone {
+                if let Some(s) = ws_of.get(id) {
+                    webprobe_core::ws_repeater::forget(shared, *s);
+                }
             }
             for id in &gone {
                 sni.remove(id);
@@ -1957,14 +1976,39 @@ pub fn apply_tab_command(
             if let Some(name) = reps.get(idx).and_then(|t| sni.get(&t.id)).cloned() {
                 sni.insert(id, name);
             }
-            duplicate_tab(&mut reps, idx, id).unwrap_or(selected)
+            let src_ws = reps.get(idx).and_then(|t| t.ws);
+            let at = duplicate_tab(&mut reps, idx, id);
+            // #1131: a duplicated WebSocket tab gets a session of its own
+            // (Burp's Clone), not the original's or none.
+            if let Some(at) = at
+                && let Some(src) =
+                    src_ws.and_then(|s| webprobe_core::ws_repeater::session_by_id(shared, s))
+            {
+                reps[at].ws = Some(webprobe_core::ws_repeater::clone_session(shared, &src).id);
+            }
+            at.unwrap_or(selected)
         }
         TabCommand::Reopen => {
             let id = shared.rep.new_tab_id();
             if let Some(name) = st.closed.last().and_then(|c| c.sni.clone()) {
                 sni.insert(id, name);
             }
-            reopen_tab(&mut reps, &mut st.closed, id).unwrap_or(selected)
+            let ws = st.closed.last().and_then(|c| {
+                c.ws_handshake
+                    .clone()
+                    .map(|h| (c.host.clone(), c.port, c.https, h))
+            });
+            let at = reopen_tab(&mut reps, &mut st.closed, id);
+            // #1131: a reopened WebSocket tab is a WebSocket tab again.
+            if let (Some(at), Some((host, port, tls, handshake))) = (at, ws) {
+                reps[at].ws = Some(
+                    webprobe_core::ws_repeater::new_session(
+                        shared, &host, port, tls, &handshake, None,
+                    )
+                    .id,
+                );
+            }
+            at.unwrap_or(selected)
         }
     }
 }
@@ -4480,6 +4524,7 @@ mod tests {
             request_body_b64: None,
             history: Vec::new(),
             sni: None,
+            ws: None,
         };
         let d = crate::project::ProjectData {
             repeaters: vec![

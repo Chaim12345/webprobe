@@ -2029,3 +2029,89 @@ fn organizer_send_to_entries_reach_every_tool() {
         2
     );
 }
+
+/// #1131: a WebSocket Repeater tab survives a project save and reopen and
+/// a close and reopen, still a WebSocket tab with its upgrade request; a
+/// closed tab leaves no session behind, and a duplicate gets its own.
+#[test]
+fn websocket_repeater_tabs_survive_save_and_reopen() {
+    use crate::repeater_ops::{CloseWhich, TabCommand, apply_tab_command};
+    use webprobe_core::ws_repeater;
+    let handshake_of = |shared: &net::Shared, at: usize| {
+        let id = shared.repeaters.lock()[at].ws.expect("a WebSocket tab");
+        ws_repeater::session_by_id(shared, id)
+            .unwrap()
+            .handshake
+            .lock()
+            .clone()
+    };
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let at = crate::repeater_ops::open_ws_tab(&app.shared, "wss://lab.local:8443/chat").unwrap();
+    let hs = handshake_of(&app.shared, at);
+    assert!(hs.starts_with("GET /chat HTTP/1.1"), "{hs}");
+
+    // Project save and open.
+    let data = crate::project_io::project_snapshot(&mut app);
+    let json = serde_json::to_string(&data).unwrap();
+    let data: webprobe_core::project::ProjectData = serde_json::from_str(&json).unwrap();
+    let mut other = crate::App::new(net::Shared::in_memory());
+    crate::project_io::apply_project(&mut other, &data, true);
+    let back = other
+        .shared
+        .repeaters
+        .lock()
+        .iter()
+        .position(|t| t.ws.is_some())
+        .unwrap();
+    assert_eq!(handshake_of(&other.shared, back), hs);
+    {
+        let t = &other.shared.repeaters.lock()[back];
+        assert_eq!(
+            (t.host.as_str(), t.port, t.https),
+            ("lab.local", 8443, true)
+        );
+    }
+
+    // Duplicate: a session of its own.
+    let dup = apply_tab_command(
+        &other.shared,
+        &mut other.rops,
+        &mut other.repeater.sni,
+        back,
+        back,
+        TabCommand::Duplicate,
+    );
+    let (a, b) = {
+        let reps = other.shared.repeaters.lock();
+        (reps[back].ws.unwrap(), reps[dup].ws.unwrap())
+    };
+    assert_ne!(a, b);
+
+    // Close: the session goes; reopen: a WebSocket tab again.
+    let sessions_before = ws_repeater::sessions(&other.shared).len();
+    apply_tab_command(
+        &other.shared,
+        &mut other.rops,
+        &mut other.repeater.sni,
+        back,
+        back,
+        TabCommand::Close(CloseWhich::This),
+    );
+    assert!(
+        ws_repeater::session_by_id(&other.shared, a).is_none(),
+        "no session left for the closed tab"
+    );
+    assert_eq!(
+        ws_repeater::sessions(&other.shared).len(),
+        sessions_before - 1
+    );
+    let re = apply_tab_command(
+        &other.shared,
+        &mut other.rops,
+        &mut other.repeater.sni,
+        0,
+        0,
+        TabCommand::Reopen,
+    );
+    assert_eq!(handshake_of(&other.shared, re), hs);
+}
