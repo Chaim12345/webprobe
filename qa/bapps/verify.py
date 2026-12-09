@@ -693,11 +693,19 @@ def drive_turbointruder(name):
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row "
                       "(#624: legacy context-menu factory not bridged)")
-    key("Return")  # Send to turbo intruder
-    wid = activate_window(r"Turbo Intruder")
+    before = visible_app_window_ids()
+    click_flyout_item("Send to turbo intruder")
+    # Turbo Intruder starts Jython on first use: allow for a slow start.
+    wait_new_window(before, 90, "Turbo Intruder")
+    wid = activate_window(r"Turbo Intruder", timeout_s=30)
     shot(name, "ti-window")
     click_in_window(wid, None, None)  # Run button: bottom-center
-    sent = wait_count_at_least(lambda r: r.get("kind") == "http", 5, 20,
+    # The default script queues ten payloads: all ten must reach the plant,
+    # not the first five (#706 item 17). The table itself is Swing pixels,
+    # which the accessibility tree cannot read; the settled X-root capture
+    # below is its evidence.
+    sent = wait_count_at_least(lambda r: r.get("kind") == "http"
+                               and "/ti/" in (r.get("path") or ""), 10, 30,
                                "Turbo Intruder requests", after=off)
     # CTO follow-up: pixel proof the results table fills with responses.
     sh("xdotool", "windowactivate", wid, timeout=10)
@@ -790,8 +798,12 @@ def drive_stepper(name):
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row (Stepper)")
     shot(name, "stepper-menu")
-    key("Return")
-    time.sleep(4)
+    before = visible_app_window_ids()
+    click_flyout_item("Add 1 item to Stepper > New Sequence")
+    # Type only once the name dialog exists and has the keyboard.
+    dialog = wait_new_window(before, 60, "Stepper's sequence-name dialog")
+    sh("xdotool", "windowactivate", "--sync", dialog, timeout=10)
+    time.sleep(0.5)
     sh("xdotool", "type", "--delay", "60", "m6seq", timeout=15)
     time.sleep(0.5)
     key("Return")
@@ -861,9 +873,51 @@ def drive_reshaper(name):
     sh("xdotool", "windowactivate", wid, timeout=10)
     time.sleep(0.5)
     xroot_shot(name, "swing-window")
+    ran = reshaper_rule_check(name)
     return (f"sidecar-load line in the Event log, Extension UI tab "
             f"registered, Reshaper Swing window rendered after Open "
-            f"(id {wid}), no errors at load")
+            f"(id {wid}), no errors at load; the saved rule set "
+            f"X-Reshaped on {ran} proxied request(s)")
+
+
+# One saved Reshaper rule, in the form Reshaper 2.5.3 stores under its
+# "Reshaper.rules" preference (generated with Reshaper's own Serializer, in a
+# network-less sandbox, from a Rule with one WhenEventDirection(Request) and
+# one ThenSetValue): on every request, set the header X-Reshaped: rule-ran.
+RESHAPER_RULES = "[{\"whens\":[{\"@class\":\".WhenEventDirection\",\"negate\":false,\"useOrCondition\":false,\"dataDirection\":\"Request\"}],\"thens\":[{\"@class\":\".ThenSetValue\",\"useMessageValue\":false,\"sourceIdentifierPlacement\":\"Last\",\"sourceMessageValueType\":\"Text\",\"useReplace\":false,\"text\":\"rule-ran\",\"destinationMessageValueType\":\"Text\",\"destinationMessageValue\":\"HttpRequestHeader\",\"destinationIdentifier\":\"X-Reshaped\",\"destinationIdentifierPlacement\":\"Only\"}],\"enabled\":true,\"autoRun\":true,\"name\":\"wp-harness-rule\"}]"
+
+
+def seed_reshaper_rule():
+    """Write the rule into Reshaper's preferences file before the app starts.
+    The file is the one WebProbe hands the sidecar: extension-preferences in
+    WEBPROBE_CONFIG_DIR (qa.sh sets it to QA_DATA_DIR/config). Both names the
+    bridge can pick are written: the extension's own name, and the jar's file
+    name for a preferences() call made before setName."""
+    cfg = os.path.join(os.environ.get("QA_DATA_DIR", "/tmp/webprobe-qa-data"),
+                       "config", "extension-preferences")
+    os.makedirs(cfg, exist_ok=True)
+    data = json.dumps({"String": {"Reshaper.rules": RESHAPER_RULES}})
+    for fname in ("Reshaper.json", "reshaper.jar.json"):
+        with open(os.path.join(cfg, fname), "w", encoding="utf-8") as fh:
+            fh.write(data)
+
+
+def reshaper_rule_check(name):
+    """#880/#881 functional check: the saved rule runs on proxied traffic. A
+    request sent through the proxy must reach the plant with the header the
+    rule sets; nothing else on the path adds it."""
+    off = plant_offset()
+    seed_traffic(("/reshaped",))
+    try:
+        hits = wait_plant(
+            lambda r: r.get("kind") == "http" and r.get("path") == "/reshaped"
+            and (r.get("headers") or {}).get("x-reshaped") == "rule-ran",
+            20, "a proxied request rewritten by the Reshaper rule", after=off)
+    except Harness:
+        raise Harness("FUNCTIONAL: the saved Reshaper rule did not run: the "
+                      "proxied /reshaped request reached the plant without "
+                      "X-Reshaped: rule-ran (#880, #881)")
+    return len(hits)
 
 
 def drive_sharpener(name):
@@ -987,6 +1041,34 @@ def owned_by_app(wid):
         return os.getsid(int(r.stdout.strip())) == sid
     except (ValueError, ProcessLookupError, PermissionError):
         return False
+
+
+def visible_app_window_ids():
+    """Every visible window the app's session owns (Java dialogs can have
+    an empty title, so match on the class)."""
+    r = sh("xdotool", "search", "--onlyvisible", "--class", ".", timeout=10)
+    return {w for w in r.stdout.split() if w.strip() and owned_by_app(w)}
+
+
+def wait_new_window(before, timeout_s, desc):
+    """The first window that appears after BEFORE was taken. Swing start-up
+    under load can take far longer than a fixed sleep (2026-12-09 late
+    sweep: Stepper's name dialog appeared after the name had been typed,
+    and Turbo Intruder's window after the 15 s search ended)."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        new = visible_app_window_ids() - before
+        if new:
+            return sorted(new, key=int)[-1]
+        time.sleep(0.5)
+    raise Harness(f"no new window for {desc} within {timeout_s}s")
+
+
+def click_flyout_item(label):
+    """Activate an extension's menu item by its accessible label; Return
+    only if the label cannot be found (it activates the highlighted item)."""
+    if not mcp_click(label, exact=True, role="Button"):
+        key("Return")
 
 
 def app_windows(name_re):
@@ -1280,6 +1362,8 @@ def run_bapp(name):
         return run_scan_type(name)
     try:
         jar = verify_jar(name)  # a bad jar fails THIS case, not the sweep
+        if name in PREPARE:
+            PREPARE[name]()
         up(name, jar)
         time.sleep(8)  # sidecar + extension settle
         if name != "sharpener":  # its own driver reads the #627 signature
@@ -1300,6 +1384,11 @@ def run_bapp(name):
     finally:
         down()
 
+
+# Set-up before the app starts (saved extension state).
+PREPARE = {
+    "reshaper": seed_reshaper_rule,
+}
 
 DRIVERS = {
     "paramminer": drive_paramminer,
