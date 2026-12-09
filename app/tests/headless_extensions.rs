@@ -4,8 +4,20 @@
 use std::process::{Command, Stdio};
 
 fn headless(args: &[&str], data_dir: &std::path::Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
-        .args(args)
+    headless_with(args, data_dir, None)
+}
+
+/// [`headless`] with `WEBPROBE_BURP_JAR` pointing at `api` when given.
+fn headless_with(
+    args: &[&str],
+    data_dir: &std::path::Path,
+    api: Option<&std::path::Path>,
+) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"));
+    if let Some(api) = api {
+        cmd.env("WEBPROBE_BURP_JAR", api);
+    }
+    cmd.args(args)
         .env("WEBPROBE_DATA_DIR", data_dir)
         .env_remove("WEBPROBE_EXT_JAR")
         .stdin(Stdio::null())
@@ -273,7 +285,7 @@ public final class StagedHeadlessCheck implements BurpExtension {
 /// through the legacy shim, and its issue reaches the report.
 #[test]
 fn a_staged_legacy_scanner_check_runs_in_a_headless_scan() {
-    let Some((java, _)) = java_tools() else {
+    let Some((java, montoya)) = java_tools() else {
         eprintln!("skipping: no JDK or Montoya API jar");
         return;
     };
@@ -338,9 +350,12 @@ public class BurpExtender implements IBurpExtender {
 "#,
         None,
     );
+    // A Burp install's jar carries both APIs; CI has the two published API
+    // jars instead, so the run gets one jar holding both.
+    let api = combined_api_jar(&java, &dir, &[&montoya, &legacy_api]);
     let port = origin();
     let report = dir.join("report.xml");
-    let out = headless(
+    let out = headless_with(
         &[
             "scan",
             "--extension",
@@ -350,6 +365,7 @@ public class BurpExtender implements IBurpExtender {
             &format!("http://127.0.0.1:{port}/"),
         ],
         &dir,
+        Some(&api),
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
@@ -360,4 +376,43 @@ public class BurpExtender implements IBurpExtender {
         "the legacy check's issue is in the report: {err}\n{xml}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One jar holding the classes of every jar in `jars` (later jars win).
+fn combined_api_jar(
+    java: &std::path::Path,
+    dir: &std::path::Path,
+    jars: &[&std::path::Path],
+) -> std::path::PathBuf {
+    let tree = dir.join("api-classes");
+    std::fs::create_dir_all(&tree).unwrap();
+    for jar in jars {
+        let out = Command::new(java)
+            .args(["-m", "jdk.jartool/sun.tools.jar.Main", "xf"])
+            .arg(jar)
+            .current_dir(&tree)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(tree.join("META-INF"));
+    let combined = dir.join("burp-apis.jar");
+    let out = Command::new(java)
+        .args(["-m", "jdk.jartool/sun.tools.jar.Main", "cf"])
+        .arg(&combined)
+        .arg("-C")
+        .arg(&tree)
+        .arg(".")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    combined
 }
