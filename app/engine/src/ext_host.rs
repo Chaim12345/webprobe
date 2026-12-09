@@ -2791,6 +2791,10 @@ mod tests {
             "[out] bodyless POST form body param: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 7\\r\\n\\r\\ndebug=1",
             "[out] zero-length POST form body param: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 7\\r\\n\\r\\ndebug=1",
             "[out] existing body add body param: POST /pm HTTP/1.1\\r\\nHost: x\\r\\nContent-Type: application/x-www-form-urlencoded\\r\\nContent-Length: 15\\r\\n\\r\\na=1;b=2&debug=1",
+            // #894: legacy urlEncode, verbatim from Burp 2026.7.3 on the same inputs.
+            r##"[out] legacy urlEncode: +!"%23$%25%26'()*%2b,-./09%3a%3b<%3d>%3f%40AZ[\]^_`az{|}~é"##,
+            r##"[out] legacy urlEncode controls: \x09\x0a\x0d\x00\x7f\x80ÿ\x00¬"##,
+            r##"[out] legacy urlEncode bytes: \x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f+!"%23$%25%26'()*%2b,-./0123456789%3a%3b<%3d>%3f%40ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7f\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b\x8c\x8d\x8e\x8f\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9a\x9b\x9c\x9d\x9e\x9f ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ"##,
         ] {
             assert!(
                 log.iter().any(|l| l == want),

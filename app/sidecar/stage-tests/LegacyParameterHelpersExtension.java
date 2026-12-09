@@ -59,6 +59,25 @@ public class LegacyParameterHelpersExtension implements BurpExtension, IBurpExte
                 "POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\n\r\n",
                 "debug", "1", IParameter.PARAM_BODY);
         update("existing body add body param", h, bodySemi, "debug", "1", IParameter.PARAM_BODY);
+
+        // #894: urlEncode, against Burp 2026.7.3's output for the same inputs.
+        CB.printOutput("legacy urlEncode: "
+                + h.urlEncode(" !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\u00e9"));
+        CB.printOutput("legacy urlEncode controls: "
+                + esc(h.urlEncode("\t\n\r\u0000\u007f\u0080\u00ff\u0100\u20ac")));
+        byte[] all = new byte[256];
+        for (int i = 0; i < 256; i++) all[i] = (byte) i;
+        CB.printOutput("legacy urlEncode bytes: " + esc(h.bytesToString(h.urlEncode(all))));
+    }
+
+    /** Control and C1 chars as \xNN, so each log line stays one printable line. */
+    private static String esc(String s) {
+        StringBuilder b = new StringBuilder();
+        for (char c : s.toCharArray()) {
+            if (c < 0x20 || c == 0x7f || (c >= 0x80 && c < 0xa0)) b.append(String.format("\\x%02x", (int) c));
+            else b.append(c);
+        }
+        return b.toString();
     }
 
     private static void updateLine(String label, IExtensionHelpers h, String req,
