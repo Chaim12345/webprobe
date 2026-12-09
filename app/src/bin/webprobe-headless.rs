@@ -1688,10 +1688,11 @@ mod tests {
     #[test]
     fn decode_runs_the_named_operations_in_order() {
         assert_eq!(run_decode("hex-encode", "255"), Ok("ff".into()));
-        // "hi?" -> base64 "aGk/" -> URL-encoded "aGk%2F".
+        // "hi?" -> base64 "aGk/" -> URL-encoded, every byte as Burp's
+        // Decoder does (#894).
         assert_eq!(
             run_decode("base64-encode,url-encode", "hi?"),
-            Ok("aGk%2F".into())
+            Ok("%61%47%6b%2f".into())
         );
         assert_eq!(
             run_decode("Base64-Decode, rot13", "dXJ5eWI="),

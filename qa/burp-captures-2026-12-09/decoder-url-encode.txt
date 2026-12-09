@@ -1,0 +1,15 @@
+Burp Suite Professional v2026.7.3, isolated profile, Xvfb :92, 2026-12-09 (#894).
+
+Decoder, Text mode. Input typed into the first pane:
+ !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~é
+
+Encode as ... > URL:
+%20%21%22%23%24%25%26%27%28%29%2a%2b%2c%2d%2e%2f%30%39%3a%3b%3c%3d%3e%3f%40%41%5a%5b%5c%5d%5e%5f%60%61%7a%7b%7c%7d%7e%e9
+
+- Every byte is encoded, letters and digits included.
+- Hex is lowercase.
+- é is one byte (e9): Burp's text pane holds the character as a single byte. The hex view of the input showed e9.
+
+Smart decode:
+- a%20b%26c%3Dd -> a b&c=d
+- %61%20%62 -> a b
