@@ -1250,6 +1250,11 @@ pub fn dispatch(
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
             crate::burp_config::add_streaming_options(&mut all, &shared.streaming.lock());
+            {
+                let request = shared.mr_request.lock().clone();
+                let response = shared.mr_response.lock().clone();
+                crate::burp_config::add_match_replace_options(&mut all, request.rules(), response.rules());
+            }
             let scope_notes = {
                 let scope = shared.scope.lock();
                 crate::burp_config::add_scope_options(&mut all, &scope);
@@ -1305,6 +1310,16 @@ pub fn dispatch(
                     String::new()
                 }
             };
+            // #633 row 2: proxy.match_replace_rules replaces both rule lists.
+            let mr_line = match crate::burp_config::match_replace_from_options(&tree, &mut notes) {
+                Some((request, response)) => {
+                    let line = format!(", match and replace: {} request and {} response rule(s)", request.len(), response.len());
+                    *shared.mr_request.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(request));
+                    *shared.mr_response.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(response));
+                    line
+                }
+                None => String::new(),
+            };
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
                 *shared.scope.lock() = scope;
                 shared.wake();
@@ -1316,7 +1331,7 @@ pub fn dispatch(
                 crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
-            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
         // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
