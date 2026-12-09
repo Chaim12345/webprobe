@@ -1206,11 +1206,11 @@ impl MapNode {
     }
 }
 
+/// The site map tree nodes for a path: its folders (with their trailing
+/// slash) and the file. The query is left out, so every query variant of
+/// a path sits under one node and shows as a Contents row (#951, as Burp).
 pub(crate) fn path_segments(path: &str) -> Vec<String> {
-    let (p, q) = match path.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (path, None),
-    };
+    let p = path.split(['?', '#']).next().unwrap_or(path);
     let mut v: Vec<String> = Vec::new();
     let trimmed = p.trim_start_matches('/');
     if !trimmed.is_empty() {
@@ -1226,10 +1226,6 @@ pub(crate) fn path_segments(path: &str) -> Vec<String> {
                 v.push(seg.to_string())
             }
         }
-    }
-    if let Some(q) = q {
-        let last = v.pop().unwrap_or_default();
-        v.push(format!("{last}?{q}"));
     }
     v
 }
@@ -1527,7 +1523,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         entries
                             .iter()
                             .enumerate()
-                            .filter(|(_, e)| origin.is_empty() || (e.path.starts_with(&prefix) && history_host(e) == origin))
+                            .filter(|(_, e)| origin.is_empty() || (crate::site_map::node_holds(&e.path, &prefix) && history_host(e) == origin))
                             .map(|(i, _)| i)
                             .collect(),
                     );
@@ -1676,6 +1672,22 @@ pub(crate) fn find_site_entry<'a>(
 #[cfg(test)]
 mod site_selection_tests {
     use super::*;
+
+    /// #951: query variants share one tree node and are its Contents rows.
+    #[test]
+    fn query_variants_share_one_node() {
+        for q in ["?case=alpha", "?case=delta", "?case=regexed9", ""] {
+            assert_eq!(path_segments(&format!("/mr-probe{q}")), ["mr-probe"]);
+        }
+        assert_eq!(path_segments("/a/b.php?x=1#f"), ["a/", "b.php"]);
+        assert!(crate::site_map::node_holds(
+            "/mr-probe?case=alpha",
+            "/mr-probe"
+        ));
+        assert!(crate::site_map::node_holds("/mr-probe", "/mr-probe"));
+        assert!(!crate::site_map::node_holds("/mr-probe2", "/mr-probe"));
+        assert!(crate::site_map::node_holds("/a/b?x", "/a/"));
+    }
 
     /// #952: Burp's Contents columns, Notes and Time requested included.
     #[test]

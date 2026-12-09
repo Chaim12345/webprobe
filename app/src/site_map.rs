@@ -22,13 +22,25 @@ impl SiteFilter {
     }
 }
 
+/// Whether a request path belongs under the site map node `node` (its
+/// path from the root): a folder holds everything below it; a file holds
+/// itself with any query, but not a longer name (`/app` is not `/apple`).
+pub fn node_holds(path: &str, node: &str) -> bool {
+    if node.is_empty() || node.ends_with('/') {
+        return path.starts_with(node);
+    }
+    path.strip_prefix(node)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['?', '#']))
+}
+
 /// The most severe issue (lowest severity index: 0 = High) located at or
-/// under `prefix` on `host`, or `None`.
+/// under the node `prefix` on `host`, or `None`. A file node takes only
+/// its own issues (any query), not a longer sibling's (#951 review).
 pub fn worst_issue(issues: &[(String, String, usize)], host: &str, prefix: &str) -> Option<usize> {
     let prefix = if prefix.is_empty() { "/" } else { prefix };
     issues
         .iter()
-        .filter(|(h, p, _)| h == host && p.starts_with(prefix))
+        .filter(|(h, p, _)| h == host && node_holds(p, prefix))
         .map(|(_, _, rank)| *rank)
         .min()
 }
@@ -67,5 +79,13 @@ mod tests {
         assert_eq!(worst_issue(&issues, "a.test", "/blog"), Some(3));
         assert_eq!(worst_issue(&issues, "a.test", "/none"), None);
         assert_eq!(worst_issue(&issues, "b.test", ""), Some(1));
+        // A file node is not marked by a longer sibling or a child path.
+        let more = vec![
+            ("a.test".to_string(), "/apple".to_string(), 0),
+            ("a.test".to_string(), "/app/child".to_string(), 1),
+            ("a.test".to_string(), "/app?x=1".to_string(), 2),
+        ];
+        assert_eq!(worst_issue(&more, "a.test", "/app"), Some(2));
+        assert_eq!(worst_issue(&more, "a.test", "/app/"), Some(1));
     }
 }
