@@ -4329,7 +4329,15 @@ mod tests {
         // A tab outside any group sends itself whatever the menu says.
         assert_eq!(par.effective(false), SendMode::Tab);
         assert_eq!(par.button_label(false), "Send");
-        assert_eq!(SendMode::ALL.len(), 4);
+        assert_eq!(
+            SendMode::ALL,
+            [
+                SendMode::Tab,
+                SendMode::Group(G::SingleConnection),
+                SendMode::Group(G::Separate),
+                SendMode::Group(G::Parallel),
+            ]
+        );
     }
 
     #[test]

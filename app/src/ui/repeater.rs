@@ -557,6 +557,15 @@ pub(crate) fn repeater_send(app: &mut App) {
     if app.shared.repeaters.lock().is_empty() {
         return;
     }
+    // #971 review: while a group send runs, its workers own the members'
+    // responses and history; a tab send waits for it.
+    if crate::repeater_groups::is_sending(app) {
+        crate::feedback::toast(
+            crate::feedback::Level::Error,
+            "Repeater: a group send is running; wait for it or cancel it",
+        );
+        return;
+    }
     if app.repeater.update_cl {
         let mut reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
