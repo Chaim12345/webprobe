@@ -463,13 +463,342 @@ pub enum NumberBase {
     Hex,
 }
 
-impl NumberBase {
-    fn render(self, magnitude: u64) -> String {
-        match self {
-            NumberBase::Decimal => magnitude.to_string(),
-            NumberBase::Hex => format!("{magnitude:x}"),
+/// A number as typed in one of Numbers' fields. Older projects stored the
+/// bounds as integers, so both forms load.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NumText(pub String);
+
+impl From<i64> for NumText {
+    fn from(v: i64) -> Self {
+        NumText(v.to_string())
+    }
+}
+
+impl From<&str> for NumText {
+    fn from(v: &str) -> Self {
+        NumText(v.to_string())
+    }
+}
+
+impl serde::Serialize for NumText {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for NumText {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Int(i64),
+            Text(String),
+        }
+        Ok(match Any::deserialize(d)? {
+            Any::Int(v) => NumText(v.to_string()),
+            Any::Text(t) => NumText(t),
+        })
+    }
+}
+
+/// Burp's automatic Max integer digits (burp.Zrvd.ZA): the length of each
+/// bound written in decimal (a minus sign counts), the longer of the two.
+/// None when either bound cannot be read, and Burp leaves the field alone.
+pub fn bound_digits(from: &str, to: &str, hex: bool) -> Option<usize> {
+    let len = |t: &str| -> Option<usize> {
+        let v = if hex {
+            i32::from_str_radix(t.trim(), 16).ok()?
+        } else {
+            t.trim().parse::<i32>().ok()?
+        };
+        Some(v.to_string().len())
+    };
+    Some(len(from)?.max(len(to)?))
+}
+
+fn max_digits_default() -> usize {
+    127
+}
+
+/// An exact decimal: `mant` x 10^-`scale`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dec {
+    mant: i128,
+    scale: u32,
+}
+
+impl Dec {
+    const ZERO: Dec = Dec { mant: 0, scale: 0 };
+
+    /// Plain decimal text ("-12", "0.25", ".5"); anything else is None.
+    fn parse(text: &str) -> Option<Dec> {
+        let t = text.trim();
+        let (neg, body) = match t.strip_prefix('-') {
+            Some(b) => (true, b),
+            None => (false, t.strip_prefix('+').unwrap_or(t)),
+        };
+        let (int, frac) = body.split_once('.').unwrap_or((body, ""));
+        if int.is_empty() && frac.is_empty()
+            || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
+            || int.len() + frac.len() > 36
+        {
+            return None;
+        }
+        let mant: i128 = format!("{int}{frac}").parse().ok()?;
+        Some(Dec {
+            mant: if neg { -mant } else { mant },
+            scale: frac.len() as u32,
+        })
+    }
+
+    /// Hex text as Burp reads it in hex mode (BigInteger(text, 16)).
+    fn parse_hex(text: &str) -> Option<Dec> {
+        let t = text.trim();
+        let (neg, body) = match t.strip_prefix('-') {
+            Some(b) => (true, b),
+            None => (false, t.strip_prefix('+').unwrap_or(t)),
+        };
+        let v = i128::from_str_radix(body, 16).ok()?;
+        if body.is_empty() || body.starts_with(['+', '-']) {
+            return None;
+        }
+        Some(Dec {
+            mant: if neg { -v } else { v },
+            scale: 0,
+        })
+    }
+
+    fn rescale(self, scale: u32) -> Option<i128> {
+        self.mant
+            .checked_mul(10i128.checked_pow(scale.checked_sub(self.scale)?)?)
+    }
+
+    fn align(a: Dec, b: Dec) -> Option<(i128, i128, u32)> {
+        let s = a.scale.max(b.scale);
+        Some((a.rescale(s)?, b.rescale(s)?, s))
+    }
+
+    fn add(self, o: Dec) -> Option<Dec> {
+        let (a, b, s) = Dec::align(self, o)?;
+        Some(Dec {
+            mant: a.checked_add(b)?,
+            scale: s,
+        })
+    }
+
+    fn cmp(self, o: Dec) -> std::cmp::Ordering {
+        match Dec::align(self, o) {
+            Some((a, b, _)) => a.cmp(&b),
+            None => self.to_f64().total_cmp(&o.to_f64()),
         }
     }
+
+    fn signum(self) -> i128 {
+        self.mant.signum()
+    }
+
+    fn to_f64(self) -> f64 {
+        self.mant as f64 / 10f64.powi(self.scale as i32)
+    }
+
+    /// Integer part, cut toward zero (BigDecimal.toBigInteger).
+    fn trunc(self) -> i128 {
+        self.mant / 10i128.pow(self.scale.min(38))
+    }
+
+    fn is_integer(self) -> bool {
+        self.mant % 10i128.pow(self.scale.min(38)) == 0
+    }
+
+    fn from_f64(v: f64) -> Dec {
+        // Shortest text that reads back as v, like BigDecimal.valueOf.
+        let text = format!("{v:?}");
+        Dec::parse(&text).unwrap_or(Dec::ZERO)
+    }
+}
+
+/// java.text.NumberFormat with grouping off and the given digit limits,
+/// rounding HALF_EVEN (the JDK default Burp keeps).
+fn java_number_format(
+    v: Dec,
+    min_int: usize,
+    max_int: usize,
+    min_frac: usize,
+    max_frac: usize,
+) -> String {
+    // NumberFormat raises a maximum to a larger minimum set after it.
+    let max_int = max_int.max(min_int);
+    let max_frac = max_frac.max(min_frac);
+    let neg = v.mant < 0;
+    let mag = v.mant.unsigned_abs();
+    let max_frac = max_frac.min(38) as u32;
+    // Round to max_frac fraction digits.
+    let (digits, scale) = if v.scale > max_frac {
+        let cut = 10u128.pow(v.scale - max_frac);
+        let (q, r) = (mag / cut, mag % cut);
+        let half = cut / 2;
+        let up = r > half || (r == half && q % 2 == 1);
+        (q + up as u128, max_frac)
+    } else {
+        (mag, v.scale)
+    };
+    let mut text = digits.to_string();
+    if text.len() <= scale as usize {
+        text = format!("{}{text}", "0".repeat(scale as usize + 1 - text.len()));
+    }
+    let (int_part, frac_part) = text.split_at(text.len() - scale as usize);
+    let mut frac = frac_part.trim_end_matches('0').to_string();
+    while frac.len() < min_frac {
+        frac.push('0');
+    }
+    let mut int = int_part.trim_start_matches('0').to_string();
+    if int.len() > max_int {
+        int = int[int.len() - max_int..].to_string();
+    }
+    while int.len() < min_int {
+        int.insert(0, '0');
+    }
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    if int.is_empty() && frac.is_empty() {
+        out.push('0');
+        return out;
+    }
+    out.push_str(&int);
+    if !frac.is_empty() {
+        out.push('.');
+        out.push_str(&frac);
+    }
+    out
+}
+
+/// Burp's hex payload text (burp.Zccg.ZrC): lowercase BigInteger hex, zeros
+/// inserted at the very front up to `min`, then cut to its first `max`
+/// characters.
+fn burp_hex(v: i128, min: usize, max: usize) -> String {
+    let mut s = if v < 0 {
+        format!("-{:x}", v.unsigned_abs())
+    } else {
+        format!("{v:x}")
+    };
+    while s.len() < min {
+        s.insert(0, '0');
+    }
+    s.truncate(max);
+    s
+}
+
+/// A small random source for Numbers' random mode: Burp draws from
+/// Math.random, so no seed is kept.
+fn random_unit(state: &mut u64) -> f64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 11) as f64 / (1u64 << 53) as f64
+}
+
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(0x9e37_79b9_7f4a_7c15);
+    h.finish() | 1
+}
+
+fn numbers_payloads(
+    random: bool,
+    from: &NumText,
+    to: &NumText,
+    step: &NumText,
+    how_many: u32,
+    base: NumberBase,
+    digits: (usize, usize, usize, usize),
+) -> Vec<String> {
+    let hex = base == NumberBase::Hex;
+    // Burp's panel stores "0" for a field it cannot read.
+    let read = |t: &NumText| {
+        if hex {
+            Dec::parse_hex(&t.0)
+        } else {
+            Dec::parse(&t.0)
+        }
+        .unwrap_or(Dec::ZERO)
+    };
+    let (from, to, step) = (read(from), read(to), read(step));
+    let (min_i, max_i, min_f, max_f) = digits;
+    let write = |v: Dec| {
+        if hex {
+            burp_hex(v.trunc(), min_i, max_i)
+        } else {
+            java_number_format(v, min_i, max_i, min_f, max_f)
+        }
+    };
+    let mut out = Vec::new();
+    if random {
+        let mut seed = random_seed();
+        let (lo, span) = (from.to_f64(), to.to_f64() - from.to_f64());
+        for _ in 0..(how_many as usize).min(MAX_PAYLOADS) {
+            let v = Dec::from_f64(lo + random_unit(&mut seed) * span);
+            out.push(write(if hex {
+                Dec {
+                    mant: v.trunc(),
+                    scale: 0,
+                }
+            } else {
+                v
+            }));
+        }
+        return out;
+    }
+    // burp.Zemz.Zl: no payloads for a zero step, a fractional hex step or a
+    // step pointing away from `to`.
+    let rising = to.cmp(from) != std::cmp::Ordering::Less;
+    if step.signum() == 0
+        || (hex && !step.is_integer())
+        || (from.cmp(to) == std::cmp::Ordering::Greater && step.signum() > 0)
+        || (to.cmp(from) == std::cmp::Ordering::Greater && step.signum() < 0)
+    {
+        return out;
+    }
+    let (mut v, step) = if hex {
+        (
+            Dec {
+                mant: from.trunc(),
+                scale: 0,
+            },
+            Dec {
+                mant: step.trunc(),
+                scale: 0,
+            },
+        )
+    } else {
+        (from, step)
+    };
+    let to = if hex {
+        Dec {
+            mant: to.trunc(),
+            scale: 0,
+        }
+    } else {
+        to
+    };
+    while out.len() < MAX_PAYLOADS {
+        let past = if rising {
+            v.cmp(to) == std::cmp::Ordering::Greater
+        } else {
+            v.cmp(to) == std::cmp::Ordering::Less
+        };
+        if past {
+            break;
+        }
+        out.push(write(v));
+        match v.add(step) {
+            Some(next) => v = next,
+            None => break,
+        }
+    }
+    out
 }
 
 /// Where a payload set comes from. `generate` is deterministic: the same source
@@ -487,14 +816,29 @@ pub enum PayloadSource {
     SimpleList { items: Vec<String> },
     /// Lines of a file, read when the set is generated (not when it is edited).
     RuntimeFile { path: String },
-    /// An arithmetic run in base 10 or 16, zero-padded to `min_digits`.
+    /// Burp's Numbers payloads (burp.Zccg, settings burp.Zht4, 2026.7.1):
+    /// a sequential run from `from` towards `to` by `step`, or `how_many`
+    /// random values between them; decimal values are written the way
+    /// java.text.NumberFormat writes them with the four digit limits, hex
+    /// values as lowercase hex padded to `min_digits` and cut to
+    /// `max_int_digits`. Bounds are decimal text, as in Burp's fields.
     Numbers {
-        from: i64,
-        to: i64,
-        step: i64,
+        #[serde(default)]
+        random: bool,
+        from: NumText,
+        to: NumText,
+        step: NumText,
+        #[serde(default)]
+        how_many: u32,
         base: NumberBase,
+        /// Minimum integer digits.
         min_digits: usize,
+        #[serde(default = "max_digits_default")]
+        max_int_digits: usize,
+        /// Minimum fraction digits.
         fraction_digits: usize,
+        #[serde(default = "max_digits_default")]
+        max_fraction_digits: usize,
     },
     /// Every combination over `charset`, shortest first, charset order preserved.
     BruteForcer {
@@ -502,21 +846,45 @@ pub enum PayloadSource {
         min_len: usize,
         max_len: usize,
     },
-    /// Unix timestamps rendered with a strftime subset, UTC only.
+    /// Burp's Dates payloads (burp.Zccj, settings burp.Zbtv, panel
+    /// burp.Zrvf, 2026.7.1): each date from `from` to `to` inclusive,
+    /// stepping `step` `unit`s, written with one of Burp's six preset
+    /// formats or a java.time DateTimeFormatter pattern.
     Dates {
-        from: u64,
-        to: u64,
-        step_secs: u64,
+        from: DateText,
+        to: DateText,
+        #[serde(default = "one_step")]
+        step: u32,
+        #[serde(default)]
+        unit: DateUnit,
+        /// Index into `DATE_PRESETS`; None uses the custom `format`.
+        #[serde(default)]
+        preset: Option<u8>,
+        #[serde(deserialize_with = "legacy_date_format")]
         format: String,
+        /// Older projects stepped in seconds; read once, never written.
+        #[serde(default, skip_serializing)]
+        step_secs: Option<u64>,
     },
     /// The base string repeated and truncated to each length in the range.
+    /// Burp's character blocks (burp.Zccr, 2026.7.1): the base string's
+    /// bytes repeated and cut to each length from `min_len` to `max_len`
+    /// by `step`.
     CharacterBlocks {
         base: String,
         min_len: usize,
         max_len: usize,
+        #[serde(default = "one_usize")]
+        step: usize,
     },
     /// Empty payloads (the request is sent unchanged `count` times).
-    NullPayloads { count: usize },
+    /// Burp's "Continue indefinitely" is `indefinite`; WebProbe stops at
+    /// MAX_PAYLOADS empty payloads.
+    NullPayloads {
+        count: usize,
+        #[serde(default)]
+        indefinite: bool,
+    },
     /// Each list item in every selected case form, in Burp's option order.
     CaseModification {
         items: Vec<String>,
@@ -527,7 +895,10 @@ pub enum PayloadSource {
         proper_name: bool,
     },
     /// The base value with each character position in turn bumped by one.
-    CharacterFrobber { base: String },
+    /// Burp's frobber (burp.Zcc0): each byte of the base in turn raised by
+    /// one (0xff wraps to 0x00). `base` None operates on the payload
+    /// position's base value, Burp's default.
+    CharacterFrobber { base: Option<String> },
     /// Burp's custom iterator (burp.Zcce): up to eight positions, each a list
     /// of items written followed by that position's separator; position 1
     /// varies fastest. `lists` and `separators` hold eight entries each.
@@ -1223,34 +1594,48 @@ impl PayloadSource {
                 percent_prefix: true,
                 lowercase: true,
             },
+            // burp.Zrvo: base "A", lengths 100 to 1000 by 50.
             PayloadSource::CharacterBlocks {
                 base: "A".into(),
-                min_len: 10,
-                max_len: 100,
+                min_len: 100,
+                max_len: 1000,
+                step: 50,
             },
+            // burp.Zrvd: From and To blank, Step 1, Sequential, Decimal and
+            // every digit field 0 until From or To is typed.
             PayloadSource::Numbers {
-                from: 1,
-                to: 10,
-                step: 1,
+                random: false,
+                from: NumText::default(),
+                to: NumText::default(),
+                step: "1".into(),
+                how_many: 0,
                 base: NumberBase::Decimal,
-                min_digits: 1,
+                min_digits: 0,
+                max_int_digits: 0,
                 fraction_digits: 0,
+                max_fraction_digits: 0,
             },
+            // burp.Zrvf: From and To today, Step 1 Days, the first preset.
             PayloadSource::Dates {
-                from: 1_700_000_000,
-                to: 1_700_000_000 + 6 * 86_400,
-                step_secs: 86_400,
-                format: "%Y-%m-%d".into(),
+                from: DateText::of(local_today()),
+                to: DateText::of(local_today()),
+                step: 1,
+                unit: DateUnit::Days,
+                preset: Some(0),
+                format: DATE_CUSTOM_DEFAULT.into(),
+                step_secs: None,
             },
             PayloadSource::BruteForcer {
                 charset: "abcdefghijklmnopqrstuvwxyz0123456789".into(),
                 min_len: 4,
                 max_len: 4,
             },
-            PayloadSource::NullPayloads { count: 10 },
-            PayloadSource::CharacterFrobber {
-                base: String::new(),
+            PayloadSource::NullPayloads {
+                count: 10,
+                indefinite: false,
             },
+            // burp.Zrv_: "Base value of payload position" selected.
+            PayloadSource::CharacterFrobber { base: None },
             // burp.Zxnb: base value of the position, literal, all 8 bits.
             PayloadSource::BitFlipper {
                 base: None,
@@ -1358,6 +1743,7 @@ impl PayloadSource {
             self,
             PayloadSource::BitFlipper { base: None, .. }
                 | PayloadSource::EcbBlockShuffler { base: None, .. }
+                | PayloadSource::CharacterFrobber { base: None }
         )
     }
 
@@ -1375,6 +1761,7 @@ impl PayloadSource {
                 block_size,
                 extra,
             } => ecb_shuffles(position_base, *hex, *block_size, extra),
+            PayloadSource::CharacterFrobber { base: None } => frob(position_base),
             other => other.generate(),
         }
     }
@@ -1419,18 +1806,30 @@ impl PayloadSource {
                 }
             }
             PayloadSource::Numbers {
+                random,
                 from,
                 to,
                 step,
+                how_many,
                 base,
                 min_digits,
+                max_int_digits,
                 fraction_digits,
-            } => {
-                let step = if *step == 0 { 1 } else { *step };
-                number_run(*from, *to, step)
-                    .map(|v| format_number(v, *base, *min_digits, *fraction_digits))
-                    .collect()
-            }
+                max_fraction_digits,
+            } => numbers_payloads(
+                *random,
+                from,
+                to,
+                step,
+                *how_many,
+                *base,
+                (
+                    *min_digits,
+                    *max_int_digits,
+                    *fraction_digits,
+                    *max_fraction_digits,
+                ),
+            ),
             PayloadSource::BruteForcer {
                 charset,
                 min_len,
@@ -1439,30 +1838,33 @@ impl PayloadSource {
             PayloadSource::Dates {
                 from,
                 to,
-                step_secs,
+                step,
+                unit,
+                preset,
                 format,
+                step_secs,
             } => {
-                let step = if *step_secs == 0 { 1 } else { *step_secs };
-                date_run(*from, *to, step)
-                    .map(|t| format_date(t, format))
-                    .collect()
+                let (step, unit) = match step_secs {
+                    Some(secs) => (((secs / 86_400).max(1)) as u32, DateUnit::Days),
+                    None => (*step, *unit),
+                };
+                dates_payloads(from, to, step, unit, *preset, format)
             }
             PayloadSource::CharacterBlocks {
                 base,
                 min_len,
                 max_len,
-            } => {
-                let chars: Vec<char> = base.chars().collect();
-                if chars.is_empty() || min_len > max_len {
-                    return Vec::new();
-                }
-                (*min_len..=*max_len)
-                    .take(MAX_PAYLOADS)
-                    .map(|len| chars.iter().copied().cycle().take(len).collect())
-                    .collect()
-            }
-            PayloadSource::NullPayloads { count } => {
-                vec![String::new(); (*count).min(MAX_PAYLOADS)]
+                step,
+            } => character_blocks(base, *min_len, *max_len, *step),
+            PayloadSource::NullPayloads { count, indefinite } => {
+                vec![
+                    String::new();
+                    if *indefinite {
+                        MAX_PAYLOADS
+                    } else {
+                        (*count).min(MAX_PAYLOADS)
+                    }
+                ]
             }
             PayloadSource::Extension { payloads, .. } => {
                 payloads.iter().take(MAX_PAYLOADS).cloned().collect()
@@ -1480,16 +1882,7 @@ impl PayloadSource {
                 .flat_map(|i| case_forms(i, *no_change, *lower, *upper, *propername, *proper_name))
                 .take(MAX_PAYLOADS)
                 .collect(),
-            PayloadSource::CharacterFrobber { base } => {
-                let chars: Vec<char> = base.chars().collect();
-                (0..chars.len())
-                    .map(|i| {
-                        let mut v = chars.clone();
-                        v[i] = char::from_u32(v[i] as u32 + 1).unwrap_or(v[i]);
-                        v.into_iter().collect()
-                    })
-                    .collect()
-            }
+            PayloadSource::CharacterFrobber { base } => frob(base.as_deref().unwrap_or("")),
             PayloadSource::CustomIterator { lists, separators } => {
                 custom_iterations(lists, separators)
             }
@@ -1554,9 +1947,12 @@ impl PayloadSource {
             )
             .map(|text| read_payload_lines(&text).len())
             .unwrap_or(0),
-            PayloadSource::Numbers { from, to, step, .. } => {
-                number_run(*from, *to, if *step == 0 { 1 } else { *step }).count()
-            }
+            PayloadSource::Numbers {
+                random: true,
+                how_many,
+                ..
+            } => (*how_many as usize).min(MAX_PAYLOADS),
+            PayloadSource::Numbers { .. } => self.generate().len(),
             PayloadSource::BruteForcer {
                 charset,
                 min_len,
@@ -1574,24 +1970,15 @@ impl PayloadSource {
                 }
                 total
             }
-            PayloadSource::Dates {
-                from,
-                to,
-                step_secs,
-                ..
-            } => date_run(*from, *to, if *step_secs == 0 { 1 } else { *step_secs }).count(),
-            PayloadSource::CharacterBlocks {
-                base,
-                min_len,
-                max_len,
-            } => {
-                if base.is_empty() || min_len > max_len {
-                    0
+            PayloadSource::Dates { .. } => self.generate().len(),
+            PayloadSource::CharacterBlocks { .. } => self.generate().len(),
+            PayloadSource::NullPayloads { count, indefinite } => {
+                if *indefinite {
+                    MAX_PAYLOADS
                 } else {
-                    (max_len - min_len + 1).min(MAX_PAYLOADS)
+                    (*count).min(MAX_PAYLOADS)
                 }
             }
-            PayloadSource::NullPayloads { count } => (*count).min(MAX_PAYLOADS),
             PayloadSource::Extension { payloads, .. } => payloads.len().min(MAX_PAYLOADS),
             PayloadSource::CaseModification { .. } | PayloadSource::CharacterFrobber { .. } => {
                 self.generate().len()
@@ -2201,87 +2588,448 @@ fn read_payload_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The numbers of a run, capped at `MAX_PAYLOADS`; an empty or inverted range
-/// yields nothing. Iterates without materialising, so `len` stays cheap.
-fn number_run(from: i64, to: i64, step: i64) -> impl Iterator<Item = i64> {
-    let step = step.abs();
-    let mut current = from;
-    std::iter::from_fn(move || {
-        if (step > 0 && current > to) || (step == 0) {
-            return None;
-        }
-        let value = current;
-        current = current.saturating_add(step);
-        Some(value)
-    })
-    .take(MAX_PAYLOADS)
+/// A calendar date as "YYYY-MM-DD". Older projects stored Unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DateText(pub String);
+
+impl DateText {
+    pub fn of(date: time::Date) -> Self {
+        DateText(format!(
+            "{:04}-{:02}-{:02}",
+            date.year(),
+            u8::from(date.month()),
+            date.day()
+        ))
+    }
+
+    pub fn date(&self) -> Option<time::Date> {
+        let mut it = self.0.trim().splitn(3, '-');
+        let y: i32 = it.next()?.parse().ok()?;
+        let m: u8 = it.next()?.parse().ok()?;
+        let d: u8 = it.next()?.parse().ok()?;
+        let month = time::Month::try_from(m).ok()?;
+        time::Date::from_calendar_date(y, month, d.min(month.length(y))).ok()
+    }
 }
 
-fn format_number(
-    value: i64,
-    base: NumberBase,
-    min_digits: usize,
-    fraction_digits: usize,
-) -> String {
-    let magnitude = value.unsigned_abs();
-    let digits = base.render(magnitude);
-    let padded = format!("{digits:0>min_digits$}");
+impl serde::Serialize for DateText {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DateText {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Secs(u64),
+            Text(String),
+        }
+        Ok(match Any::deserialize(d)? {
+            Any::Secs(s) => DateText::of(
+                time::OffsetDateTime::from_unix_timestamp(s.min(253_402_300_799) as i64)
+                    .map(|t| t.date())
+                    .unwrap_or(time::Date::MIN),
+            ),
+            Any::Text(t) => DateText(t),
+        })
+    }
+}
+
+/// Burp's step units (Days, Weeks, Months, Years).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum DateUnit {
+    #[default]
+    Days,
+    Weeks,
+    Months,
+    Years,
+}
+
+impl DateUnit {
+    pub const ALL: [DateUnit; 4] = [
+        DateUnit::Days,
+        DateUnit::Weeks,
+        DateUnit::Months,
+        DateUnit::Years,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DateUnit::Days => "Days",
+            DateUnit::Weeks => "Weeks",
+            DateUnit::Months => "Months",
+            DateUnit::Years => "Years",
+        }
+    }
+}
+
+/// Burp's six preset date formats (burp.Ze78, en_US): SHORT, MEDIUM and
+/// LONG localized dates, then three fixed patterns.
+pub const DATE_PRESETS: [&str; 6] = [
+    "M/d/yy",
+    "MMM d, y",
+    "MMMM d, y",
+    "E d/M/y",
+    "MM/yy",
+    "MM/yyyy",
+];
+
+/// The custom format Burp's panel starts with.
+pub const DATE_CUSTOM_DEFAULT: &str = "E dd.MM.yyyy";
+
+fn one_usize() -> usize {
+    1
+}
+
+/// Burp's frobber over its byte view of `base`: one payload per byte, that
+/// byte raised by one and wrapped, as Java's byte++ does.
+fn frob(base: &str) -> Vec<String> {
+    let bytes = latin1_bytes(base);
+    (0..bytes.len().min(MAX_PAYLOADS))
+        .map(|i| {
+            let mut v = bytes.clone();
+            v[i] = v[i].wrapping_add(1);
+            latin1_string(&v)
+        })
+        .collect()
+}
+
+/// Burp's character blocks: the base bytes repeated and cut to each length.
+fn character_blocks(base: &str, min_len: usize, max_len: usize, step: usize) -> Vec<String> {
+    let bytes = latin1_bytes(base);
+    if bytes.is_empty() || step == 0 || min_len > max_len {
+        return Vec::new();
+    }
+    (min_len..=max_len)
+        .step_by(step)
+        .take(MAX_PAYLOADS)
+        .map(|len| latin1_string(&bytes.iter().copied().cycle().take(len).collect::<Vec<u8>>()))
+        .collect()
+}
+
+fn one_step() -> u32 {
+    1
+}
+
+/// Older projects held a strftime subset; turn it into the same java.time
+/// pattern. A pattern without % codes is read as it is.
+fn legacy_date_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = <String as serde::Deserialize>::deserialize(d)?;
+    if !text.contains('%') {
+        return Ok(text);
+    }
     let mut out = String::new();
-    if value < 0 {
-        out.push('-');
-    }
-    out.push_str(&padded);
-    if fraction_digits > 0 {
-        out.push('.');
-        out.extend(std::iter::repeat_n('0', fraction_digits));
-    }
-    out
-}
-
-fn date_run(from: u64, to: u64, step: u64) -> impl Iterator<Item = u64> {
-    let mut current = from;
-    std::iter::from_fn(move || {
-        if current > to {
-            return None;
+    let mut literal = String::new();
+    let flush = |out: &mut String, literal: &mut String| {
+        if !literal.is_empty() {
+            out.push('\'');
+            out.push_str(&literal.replace('\'', "''"));
+            out.push('\'');
+            literal.clear();
         }
-        let value = current;
-        current = current.saturating_add(step);
-        Some(value)
-    })
-    .take(MAX_PAYLOADS)
+    };
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let code = if c == '%' { chars.next() } else { None };
+        let field = match code {
+            Some('Y') => "yyyy",
+            Some('m') => "MM",
+            Some('d') => "dd",
+            Some('H') => "HH",
+            Some('M') => "mm",
+            Some('S') => "ss",
+            Some(other) => {
+                if other != '%' {
+                    literal.push('%');
+                }
+                literal.push(other);
+                continue;
+            }
+            None if c == '%' => {
+                literal.push('%');
+                continue;
+            }
+            None => {
+                if c.is_ascii_alphabetic() || c == '\'' {
+                    literal.push(c);
+                } else {
+                    flush(&mut out, &mut literal);
+                    out.push(c);
+                }
+                continue;
+            }
+        };
+        flush(&mut out, &mut literal);
+        out.push_str(field);
+    }
+    flush(&mut out, &mut literal);
+    Ok(out)
 }
 
-/// strftime subset for Intruder dates: `%Y %m %d %H %M %S %s`, plus `%%`.
-/// Anything else is copied through untouched.
-fn format_date(secs: u64, format: &str) -> String {
-    // The calendar comes from the `time` crate, which stops at the year
-    // 9999; a later value is shown as its last second.
-    const LAST_SECOND: u64 = 253_402_300_799;
-    let at = time::OffsetDateTime::from_unix_timestamp(secs.min(LAST_SECOND) as i64)
-        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-    let (year, month, day) = (at.year(), u8::from(at.month()), at.day());
-    let (hour, minute, second) = (at.hour(), at.minute(), at.second());
-    let mut out = String::with_capacity(format.len() + 8);
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
+/// The offset the zone fields (X, Z, O, z) are written for. Burp uses the
+/// system zone; WebProbe carries no time-zone data and writes UTC.
+fn local_offset() -> time::UtcOffset {
+    time::UtcOffset::UTC
+}
+
+/// Today in the local zone, for a new Dates set (Burp fills in today).
+pub fn local_today() -> time::Date {
+    time::OffsetDateTime::now_utc()
+        .to_offset(local_offset())
+        .date()
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// java.time.format.DateTimeFormatter.ofPattern(pattern) in en_US, applied
+/// to a local date-time at `offset`. None for a pattern Java refuses.
+/// Zone names need a time-zone database WebProbe does not carry, so z and
+/// V write the offset as GMT+hh:mm.
+pub fn java_date_format(
+    pattern: &str,
+    at: time::PrimitiveDateTime,
+    offset: time::UtcOffset,
+) -> Option<String> {
+    let date = at.date();
+    let (year, month, day) = (date.year(), u8::from(date.month()), date.day());
+    let sun0 = date.weekday().number_days_from_sunday() as i64;
+    let hour = at.hour();
+    let pad = |v: i64, n: usize| {
+        if v < 0 {
+            format!("-{:0>n$}", -v)
+        } else {
+            format!("{v:0>n$}")
+        }
+    };
+    // Week-based year and week (US: weeks start Sunday, week 1 holds 1 Jan).
+    let week_start = date - time::Duration::days(sun0);
+    let week_end = week_start + time::Duration::days(6);
+    let (wb_year, wb_week) = if week_end.year() > year {
+        (year + 1, 1)
+    } else {
+        let jan1 = time::Date::from_calendar_date(year, time::Month::January, 1).ok()?;
+        let off = jan1.weekday().number_days_from_sunday() as i64;
+        (year, (date.ordinal() as i64 - 1 + off) / 7 + 1)
+    };
+    let first = date.replace_day(1).ok()?;
+    let week_of_month = (day as i64 - 1 + first.weekday().number_days_from_sunday() as i64) / 7 + 1;
+    let secs = offset.whole_seconds();
+    let (oh, om) = (
+        (secs.abs() / 3600) as i64,
+        ((secs.abs() % 3600) / 60) as i64,
+    );
+    let sign = if secs < 0 { '-' } else { '+' };
+    let nano = at.nanosecond() as i64;
+    let year_text = |y: i64, n: usize| match n {
+        2 => format!("{:02}", y.rem_euclid(100)),
+        1 => y.to_string(),
+        _ => pad(y, n),
+    };
+    let mut out = String::new();
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            // 'literal', '' is one quote.
+            if chars.get(i + 1) == Some(&'\'') {
+                out.push('\'');
+                i += 2;
+                continue;
+            }
+            let mut j = i + 1;
+            loop {
+                match chars.get(j) {
+                    None => return None,
+                    Some('\'') if chars.get(j + 1) == Some(&'\'') => {
+                        out.push('\'');
+                        j += 2;
+                    }
+                    Some('\'') => break,
+                    Some(&ch) => {
+                        out.push(ch);
+                        j += 1;
+                    }
+                }
+            }
+            i = j + 1;
             continue;
         }
-        match chars.next() {
-            Some('Y') => out.push_str(&format!("{year:04}")),
-            Some('m') => out.push_str(&format!("{month:02}")),
-            Some('d') => out.push_str(&format!("{day:02}")),
-            Some('H') => out.push_str(&format!("{hour:02}")),
-            Some('M') => out.push_str(&format!("{minute:02}")),
-            Some('S') => out.push_str(&format!("{second:02}")),
-            Some('s') => out.push_str(&secs.to_string()),
-            Some('%') => out.push('%'),
-            Some(other) => {
-                out.push('%');
-                out.push(other);
+        if matches!(c, '{' | '}' | '#') {
+            return None;
+        }
+        if c == '[' || c == ']' {
+            i += 1;
+            continue;
+        }
+        if !c.is_ascii_alphabetic() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let mut n = 1;
+        while chars.get(i + n) == Some(&c) {
+            n += 1;
+        }
+        i += n;
+        let m = month as usize;
+        let text = match (c, n) {
+            ('G', 1..=3) => "AD".to_string(),
+            ('G', 4) => "Anno Domini".into(),
+            ('G', 5) => "A".into(),
+            ('y' | 'u', _) => year_text(year as i64, n),
+            ('Y', _) => year_text(wb_year as i64, n),
+            ('M' | 'L', 1) => month.to_string(),
+            ('M' | 'L', 2) => pad(month as i64, 2),
+            ('M' | 'L', 3) => MONTHS[m - 1][..3].to_string(),
+            ('M' | 'L', 4) => MONTHS[m - 1].to_string(),
+            ('M' | 'L', 5) => MONTHS[m - 1][..1].to_string(),
+            ('d', 1..=2) => pad(day as i64, n),
+            ('D', 1..=3) => pad(date.ordinal() as i64, n),
+            ('Q' | 'q', 1..=2) => pad((m as i64 - 1) / 3 + 1, n),
+            ('Q' | 'q', 3) => format!("Q{}", (m - 1) / 3 + 1),
+            ('Q' | 'q', 4) => ["1st", "2nd", "3rd", "4th"][(m - 1) / 3].to_string() + " quarter",
+            ('Q' | 'q', 5) => ((m - 1) / 3 + 1).to_string(),
+            ('E', 1..=3) | ('e' | 'c', 3) => DAYS[sun0 as usize][..3].to_string(),
+            ('E' | 'e' | 'c', 4) => DAYS[sun0 as usize].to_string(),
+            ('E' | 'e' | 'c', 5) => DAYS[sun0 as usize][..1].to_string(),
+            ('e', 1..=2) => pad(sun0 + 1, n),
+            ('c', 1) => (sun0 + 1).to_string(),
+            ('w', 1..=2) => pad(wb_week, n),
+            ('W', 1) => week_of_month.to_string(),
+            ('F', 1) => ((day as i64 - 1) / 7 + 1).to_string(),
+            ('a', 1) => if hour < 12 { "AM" } else { "PM" }.to_string(),
+            ('h', 1..=2) => pad(
+                if hour.is_multiple_of(12) {
+                    12
+                } else {
+                    hour as i64 % 12
+                },
+                n,
+            ),
+            ('K', 1..=2) => pad(hour as i64 % 12, n),
+            ('k', 1..=2) => pad(if hour == 0 { 24 } else { hour as i64 }, n),
+            ('H', 1..=2) => pad(hour as i64, n),
+            ('m', 1..=2) => pad(at.minute() as i64, n),
+            ('s', 1..=2) => pad(at.second() as i64, n),
+            ('S', 1..=9) => format!("{nano:09}")[..n].to_string(),
+            ('n', _) => pad(nano, n),
+            ('A', _) => pad(
+                ((hour as i64 * 60 + at.minute() as i64) * 60 + at.second() as i64) * 1000
+                    + nano / 1_000_000,
+                n,
+            ),
+            ('N', _) => pad(
+                ((hour as i64 * 60 + at.minute() as i64) * 60 + at.second() as i64) * 1_000_000_000
+                    + nano,
+                n,
+            ),
+            ('X', 1..=5) if secs == 0 => "Z".into(),
+            ('X' | 'x', 1) => {
+                if om == 0 {
+                    format!("{sign}{oh:02}")
+                } else {
+                    format!("{sign}{oh:02}{om:02}")
+                }
             }
-            None => out.push('%'),
+            ('X' | 'x', 2 | 4) | ('Z', 1..=3) => format!("{sign}{oh:02}{om:02}"),
+            ('X' | 'x', 3 | 5) => format!("{sign}{oh:02}:{om:02}"),
+            ('Z', 5) if secs == 0 => "Z".into(),
+            ('Z', 5) => format!("{sign}{oh:02}:{om:02}"),
+            ('O' | 'Z', 4) | ('z', 4) | ('V', 2) if secs == 0 => "GMT".into(),
+            ('O', 1) if secs == 0 => "GMT".into(),
+            ('O', 1) => {
+                if om == 0 {
+                    format!("GMT{sign}{oh}")
+                } else {
+                    format!("GMT{sign}{oh}:{om:02}")
+                }
+            }
+            ('O' | 'Z', 4) | ('z', 1..=4) | ('V', 2) => format!("GMT{sign}{oh:02}:{om:02}"),
+            _ => return None,
+        };
+        out.push_str(&text);
+    }
+    Some(out)
+}
+
+/// One step of Burp's date run (ZonedDateTime.plus): months and years keep
+/// the day where the month allows it, as java.time does.
+fn date_plus(date: time::Date, step: u32, unit: DateUnit) -> Option<time::Date> {
+    let add_months = |date: time::Date, months: i64| {
+        let total = date.year() as i64 * 12 + u8::from(date.month()) as i64 - 1 + months;
+        let (y, m) = (
+            total.div_euclid(12) as i32,
+            (total.rem_euclid(12) + 1) as u8,
+        );
+        let month = time::Month::try_from(m).ok()?;
+        time::Date::from_calendar_date(y, month, date.day().min(month.length(y))).ok()
+    };
+    match unit {
+        DateUnit::Days => date.checked_add(time::Duration::days(step as i64)),
+        DateUnit::Weeks => date.checked_add(time::Duration::weeks(step as i64)),
+        DateUnit::Months => add_months(date, step as i64),
+        DateUnit::Years => add_months(date, step as i64 * 12),
+    }
+}
+
+fn dates_payloads(
+    from: &DateText,
+    to: &DateText,
+    step: u32,
+    unit: DateUnit,
+    preset: Option<u8>,
+    format: &str,
+) -> Vec<String> {
+    let pattern = match preset {
+        Some(p) => DATE_PRESETS
+            .get(p as usize)
+            .copied()
+            .unwrap_or(DATE_PRESETS[0]),
+        None => format,
+    };
+    let (Some(mut date), Some(last)) = (from.date(), to.date()) else {
+        return Vec::new();
+    };
+    let offset = local_offset();
+    let mut out = Vec::new();
+    // Burp's From is midnight and its To noon, so the To day is included.
+    while step > 0 && date <= last && out.len() < MAX_PAYLOADS {
+        match java_date_format(
+            pattern,
+            time::PrimitiveDateTime::new(date, time::Time::MIDNIGHT),
+            offset,
+        ) {
+            Some(text) => out.push(text),
+            None => return Vec::new(),
+        }
+        match date_plus(date, step, unit) {
+            Some(next) => date = next,
+            None => break,
         }
     }
     out
@@ -2543,13 +3291,17 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
         match rule {
             Processor::AddRaw { before: true } => current = format!("{payload}{current}"),
             Processor::AddRaw { before: false } => current.push_str(payload),
+            // burp.Zu_r / burp.Zwt4: cut on Burp's byte view.
             Processor::SubstringLen { offset, length } => {
-                current = current.chars().skip(*offset).take(*length).collect();
+                let bytes = burp_bytes(&current);
+                let start = (*offset).min(bytes.len());
+                let end = start.saturating_add(*length).min(bytes.len());
+                current = latin1_string(&bytes[start..end]);
             }
             Processor::ReverseSubstring { offset, length } => {
-                let chars: Vec<char> = current.chars().collect();
-                let end = chars.len().saturating_sub(*offset);
-                current = chars[end.saturating_sub(*length)..end].iter().collect();
+                let bytes = burp_bytes(&current);
+                let end = bytes.len().saturating_sub(*offset);
+                current = latin1_string(&bytes[end.saturating_sub(*length)..end]);
             }
             Processor::UrlDecode => {
                 current = latin1_string(&burp_url_decode(&burp_bytes(&current)))
@@ -3874,67 +4626,168 @@ mod tests {
         assert_eq!(source.len(), 0);
     }
 
-    #[test]
-    fn numbers_pad_in_decimal_and_hex() {
-        let decimal = PayloadSource::Numbers {
-            from: 8,
-            to: 10,
-            step: 1,
-            base: NumberBase::Decimal,
-            min_digits: 3,
-            fraction_digits: 0,
-        };
-        assert_eq!(decimal.generate(), ["008", "009", "010"]);
-        assert_eq!(decimal.len(), 3);
-
-        let hex = PayloadSource::Numbers {
-            from: 10,
-            to: 12,
-            step: 1,
-            base: NumberBase::Hex,
-            min_digits: 2,
-            fraction_digits: 0,
-        };
-        assert_eq!(hex.generate(), ["0a", "0b", "0c"]);
+    fn numbers(
+        from: &str,
+        to: &str,
+        step: &str,
+        base: NumberBase,
+        digits: (usize, usize, usize, usize),
+    ) -> PayloadSource {
+        PayloadSource::Numbers {
+            random: false,
+            from: from.into(),
+            to: to.into(),
+            step: step.into(),
+            how_many: 0,
+            base,
+            min_digits: digits.0,
+            max_int_digits: digits.1,
+            fraction_digits: digits.2,
+            max_fraction_digits: digits.3,
+        }
     }
 
     #[test]
-    fn numbers_handle_fractions_negatives_and_zero_step() {
-        let fractional = PayloadSource::Numbers {
-            from: 1,
-            to: 2,
-            step: 0, // rejected, treated as 1
-            base: NumberBase::Decimal,
-            min_digits: 3,
-            fraction_digits: 2,
-        };
-        assert_eq!(fractional.generate(), ["001.00", "002.00"]);
+    fn numbers_write_like_java_number_format() {
+        // JDK NumberFormat, grouping off, HALF_EVEN (qa/.../reflection/numfmt.txt):
+        // (min int, max int, min frac, max frac), value, text.
+        type Case = ((usize, usize, usize, usize), &'static str, &'static str);
+        let cases: &[Case] = &[
+            ((0, 0, 0, 0), "5", "0"),
+            ((0, 0, 0, 0), "-5", "-0"),
+            ((0, 127, 0, 0), "1.5", "2"),
+            ((0, 127, 0, 0), "2.5", "2"),
+            ((0, 127, 0, 0), "-0.4", "-0"),
+            ((0, 127, 0, 0), "-100.75", "-101"),
+            ((0, 127, 0, 127), "0.5", ".5"),
+            ((0, 127, 0, 127), "-0.4", "-.4"),
+            ((1, 127, 0, 2), "0.125", "0.12"),
+            ((1, 127, 0, 2), "0.0001", "0"),
+            ((3, 127, 2, 2), "0", "000.00"),
+            ((3, 127, 2, 2), "-0.4", "-000.40"),
+            ((0, 2, 0, 3), "12345", "45"),
+            ((0, 2, 0, 3), "100", "00"),
+            ((0, 2, 0, 3), "-100.75", "-00.75"),
+            ((0, 2, 0, 3), "3.14159", "3.142"),
+            ((4, 3, 1, 1), "12345", "2345.0"),
+            ((4, 3, 1, 1), "-100.75", "-0100.8"),
+            ((0, 1, 0, 0), "100", "0"),
+            ((2, 2, 0, 0), "-100.75", "-01"),
+        ];
+        for ((min_i, max_i, min_f, max_f), value, want) in cases {
+            let v = Dec::parse(value).unwrap();
+            assert_eq!(
+                java_number_format(v, *min_i, *max_i, *min_f, *max_f),
+                *want,
+                "{value} with {min_i},{max_i},{min_f},{max_f}"
+            );
+        }
+    }
 
-        let negative = PayloadSource::Numbers {
-            from: -2,
-            to: 0,
-            step: 1,
-            base: NumberBase::Decimal,
-            min_digits: 1,
-            fraction_digits: 0,
-        };
-        assert_eq!(negative.generate(), ["-2", "-1", "0"]);
+    #[test]
+    fn numbers_run_like_burp() {
+        let d = NumberBase::Decimal;
+        assert_eq!(
+            numbers("8", "10", "1", d, (3, 127, 0, 0)).generate(),
+            ["008", "009", "010"]
+        );
+        // Decimal steps are exact.
+        assert_eq!(
+            numbers("0", "1", "0.25", d, (1, 127, 0, 2)).generate(),
+            ["0", "0.25", "0.5", "0.75", "1"]
+        );
+        // Counting down needs a negative step; a step away from To gives nothing.
+        assert_eq!(
+            numbers("3", "1", "-1", d, (0, 127, 0, 0)).generate(),
+            ["3", "2", "1"]
+        );
+        assert!(
+            numbers("3", "1", "1", d, (0, 127, 0, 0))
+                .generate()
+                .is_empty()
+        );
+        assert!(
+            numbers("1", "3", "0", d, (0, 127, 0, 0))
+                .generate()
+                .is_empty()
+        );
+        // Burp's fresh panel: blank From/To read as 0, max integer digits 0.
+        let fresh = PayloadSource::defaults()
+            .into_iter()
+            .find(|s| matches!(s, PayloadSource::Numbers { .. }))
+            .unwrap();
+        assert_eq!(fresh.generate(), ["0"]);
+        // Unreadable text counts as 0, as Burp's panel stores it.
+        assert_eq!(
+            numbers("x", "1", "1", d, (0, 127, 0, 0)).generate(),
+            ["0", "1"]
+        );
+    }
 
-        let inverted = PayloadSource::Numbers {
-            from: 5,
-            to: 1,
-            step: 1,
+    #[test]
+    fn numbers_hex_like_burp() {
+        let h = NumberBase::Hex;
+        // Fields are hex text; output is lowercase, padded at the front.
+        assert_eq!(
+            numbers("a", "c", "1", h, (2, 127, 0, 0)).generate(),
+            ["0a", "0b", "0c"]
+        );
+        // Burp cuts the hex text to its FIRST max digits (burp.Zccg.ZrC).
+        assert_eq!(
+            numbers("1ff", "1ff", "1", h, (0, 2, 0, 0)).generate(),
+            ["1f"]
+        );
+        // A negative value is padded before its sign, as Burp's StringBuilder does.
+        assert_eq!(
+            numbers("-a", "-a", "1", h, (4, 127, 0, 0)).generate(),
+            ["00-a"]
+        );
+        // A fractional step is refused in hex mode.
+        assert!(
+            numbers("1", "5", "0.5", h, (0, 127, 0, 0))
+                .generate()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn numbers_random_stay_in_range() {
+        let source = PayloadSource::Numbers {
+            random: true,
+            from: "10".into(),
+            to: "20".into(),
+            step: "1".into(),
+            how_many: 50,
             base: NumberBase::Decimal,
-            min_digits: 1,
+            min_digits: 0,
+            max_int_digits: 127,
             fraction_digits: 0,
+            max_fraction_digits: 0,
         };
-        assert!(inverted.generate().is_empty());
+        let out = source.generate();
+        assert_eq!(out.len(), 50);
+        assert_eq!(source.len(), 50);
+        assert!(
+            out.iter()
+                .all(|v| (10..=20).contains(&v.parse::<i64>().unwrap()))
+        );
+    }
+
+    #[test]
+    fn numbers_load_old_integer_projects() {
+        let old = r#"{"Numbers":{"from":1,"to":3,"step":1,"base":"Decimal","min_digits":2,"fraction_digits":0}}"#;
+        let source: PayloadSource = serde_json::from_str(old).unwrap();
+        assert_eq!(source.generate(), ["01", "02", "03"]);
     }
 
     #[test]
     fn null_case_and_frobber_payloads() {
         assert_eq!(
-            PayloadSource::NullPayloads { count: 3 }.generate(),
+            PayloadSource::NullPayloads {
+                count: 3,
+                indefinite: false
+            }
+            .generate(),
             vec!["", "", ""]
         );
         let c = PayloadSource::CaseModification {
@@ -3952,7 +4805,9 @@ mod tests {
             vec!["peTer", "PeTer", "Peter", "PETER", "peter"]
         );
         assert_eq!(c.len(), 5);
-        let f = PayloadSource::CharacterFrobber { base: "ab1".into() };
+        let f = PayloadSource::CharacterFrobber {
+            base: Some("ab1".into()),
+        };
         assert_eq!(f.generate(), vec!["bb1", "ac1", "ab2"]);
     }
 
@@ -3994,45 +4849,209 @@ mod tests {
         assert_eq!(source.generate().len(), MAX_PAYLOADS);
     }
 
+    fn dt(y: i32, m: u8, d: u8, h: u8) -> time::PrimitiveDateTime {
+        time::PrimitiveDateTime::new(
+            time::Date::from_calendar_date(y, time::Month::try_from(m).unwrap(), d).unwrap(),
+            time::Time::from_hms(h, 0, 0).unwrap(),
+        )
+    }
+
     #[test]
-    fn dates_use_the_strftime_subset_in_utc() {
-        let source = PayloadSource::Dates {
-            from: 0,
-            to: 86_400,
-            step_secs: 86_400,
-            format: "%Y-%m-%d %H:%M:%S %s".into(),
+    fn dates_format_like_java_date_time_formatter() {
+        // JDK DateTimeFormatter.ofPattern, en_US (qa/.../reflection/datepat.txt).
+        let at = [
+            dt(2026, 1, 5, 0),
+            dt(1999, 12, 31, 12),
+            dt(2024, 2, 29, 0),
+            dt(2026, 12, 27, 0),
+        ];
+        let cases: &[(&str, [&str; 4])] = &[
+            ("M/d/yy", ["1/5/26", "12/31/99", "2/29/24", "12/27/26"]),
+            (
+                "MMM d, y",
+                [
+                    "Jan 5, 2026",
+                    "Dec 31, 1999",
+                    "Feb 29, 2024",
+                    "Dec 27, 2026",
+                ],
+            ),
+            (
+                "E d/M/y",
+                [
+                    "Mon 5/1/2026",
+                    "Fri 31/12/1999",
+                    "Thu 29/2/2024",
+                    "Sun 27/12/2026",
+                ],
+            ),
+            (
+                "E dd.MM.yyyy",
+                [
+                    "Mon 05.01.2026",
+                    "Fri 31.12.1999",
+                    "Thu 29.02.2024",
+                    "Sun 27.12.2026",
+                ],
+            ),
+            (
+                "EEEE, MMMM d, uuuu",
+                [
+                    "Monday, January 5, 2026",
+                    "Friday, December 31, 1999",
+                    "Thursday, February 29, 2024",
+                    "Sunday, December 27, 2026",
+                ],
+            ),
+            (
+                "D DD DDD",
+                ["5 05 005", "365 365 365", "60 60 060", "361 361 361"],
+            ),
+            (
+                "Q QQ QQQ QQQQ",
+                [
+                    "1 01 Q1 1st quarter",
+                    "4 04 Q4 4th quarter",
+                    "1 01 Q1 1st quarter",
+                    "4 04 Q4 4th quarter",
+                ],
+            ),
+            ("h:mm a", ["12:00 AM", "12:00 PM", "12:00 AM", "12:00 AM"]),
+            ("K k", ["0 24", "0 12", "0 24", "0 24"]),
+            (
+                "'at' H 'o''clock'",
+                [
+                    "at 0 o'clock",
+                    "at 12 o'clock",
+                    "at 0 o'clock",
+                    "at 0 o'clock",
+                ],
+            ),
+            ("G GGGG GGGGG", ["AD Anno Domini A"; 4]),
+            (
+                "y yy yyy yyyy yyyyy",
+                [
+                    "2026 26 2026 2026 02026",
+                    "1999 99 1999 1999 01999",
+                    "2024 24 2024 2024 02024",
+                    "2026 26 2026 2026 02026",
+                ],
+            ),
+            (
+                "M MM MMM MMMM MMMMM",
+                [
+                    "1 01 Jan January J",
+                    "12 12 Dec December D",
+                    "2 02 Feb February F",
+                    "12 12 Dec December D",
+                ],
+            ),
+            (
+                "E EE EEE EEEE EEEEE",
+                [
+                    "Mon Mon Mon Monday M",
+                    "Fri Fri Fri Friday F",
+                    "Thu Thu Thu Thursday T",
+                    "Sun Sun Sun Sunday S",
+                ],
+            ),
+            (
+                "e ee eee eeee",
+                [
+                    "2 02 Mon Monday",
+                    "6 06 Fri Friday",
+                    "5 05 Thu Thursday",
+                    "1 01 Sun Sunday",
+                ],
+            ),
+            ("w ww", ["2 02", "1 01", "9 09", "1 01"]),
+            ("W", ["2", "5", "5", "5"]),
+            ("F", ["1", "5", "5", "4"]),
+            ("S SS SSS", ["0 00 000"; 4]),
+            ("A", ["0", "43200000", "0", "0"]),
+            ("[yyyy]", ["2026", "1999", "2024", "2026"]),
+            ("''", ["'"; 4]),
+            (
+                "Y YYYY",
+                ["2026 2026", "2000 2000", "2024 2024", "2027 2027"],
+            ),
+        ];
+        for (pattern, want) in cases {
+            for (a, w) in at.iter().zip(want) {
+                assert_eq!(
+                    java_date_format(pattern, *a, time::UtcOffset::UTC).as_deref(),
+                    Some(*w),
+                    "{pattern} at {a}"
+                );
+            }
+        }
+        for bad in ["{", "#", "b", "ddd", "'open"] {
+            assert_eq!(
+                java_date_format(bad, at[0], time::UtcOffset::UTC),
+                None,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn dates_step_like_java_time() {
+        let run = |from: &str, to: &str, step, unit, preset, format: &str| {
+            PayloadSource::Dates {
+                from: DateText(from.into()),
+                to: DateText(to.into()),
+                step,
+                unit,
+                preset,
+                format: format.into(),
+                step_secs: None,
+            }
+            .generate()
         };
+        // Inclusive of the To day.
+        assert_eq!(
+            run("2026-01-30", "2026-02-01", 1, DateUnit::Days, Some(5), ""),
+            ["01/2026", "01/2026", "02/2026"]
+        );
+        // Months keep the day where they can, as plusMonths does (31 Jan -> 29 Feb -> 29 Mar).
+        assert_eq!(
+            run(
+                "2024-01-31",
+                "2024-04-30",
+                1,
+                DateUnit::Months,
+                None,
+                "yyyy-MM-dd"
+            ),
+            ["2024-01-31", "2024-02-29", "2024-03-29", "2024-04-29"]
+        );
+        assert_eq!(
+            run(
+                "2024-02-29",
+                "2026-03-01",
+                1,
+                DateUnit::Years,
+                None,
+                "yyyy-MM-dd"
+            ),
+            ["2024-02-29", "2025-02-28", "2026-02-28"]
+        );
+        assert_eq!(
+            run("2026-01-01", "2026-01-15", 1, DateUnit::Weeks, None, "d"),
+            ["1", "8", "15"]
+        );
+        // A bad pattern or a zero step gives nothing.
+        assert!(run("2026-01-01", "2026-01-02", 1, DateUnit::Days, None, "{").is_empty());
+        assert!(run("2026-01-01", "2026-01-02", 0, DateUnit::Days, None, "d").is_empty());
+    }
+
+    #[test]
+    fn dates_load_old_projects() {
+        let old = r#"{"Dates":{"from":0,"to":172800,"step_secs":86400,"format":"%Y/%m/%d at %H"}}"#;
+        let source: PayloadSource = serde_json::from_str(old).unwrap();
         assert_eq!(
             source.generate(),
-            ["1970-01-01 00:00:00 0", "1970-01-02 00:00:00 86400"]
-        );
-        assert_eq!(source.len(), 2);
-
-        assert_eq!(
-            format_date(1_700_000_000, "%Y/%m/%d %H:%M"),
-            "2023/11/14 22:13"
-        );
-        assert_eq!(format_date(1_700_000_000, "%d%%%q"), "14%%q");
-        // Leap day, the epoch, and a value past the calendar's last year.
-        assert_eq!(
-            format_date(951_782_400, "%Y-%m-%d %H:%M:%S"),
-            "2000-02-29 00:00:00"
-        );
-        assert_eq!(format_date(0, "%Y-%m-%d %s"), "1970-01-01 0");
-        assert_eq!(
-            format_date(u64::MAX, "%Y-%m-%d %H:%M:%S"),
-            "9999-12-31 23:59:59"
-        );
-        // A zero step still advances one second instead of looping forever.
-        assert_eq!(
-            PayloadSource::Dates {
-                from: 5,
-                to: 6,
-                step_secs: 0,
-                format: "%s".into()
-            }
-            .generate(),
-            ["5", "6"]
+            ["1970/01/01 at 00", "1970/01/02 at 00", "1970/01/03 at 00"]
         );
     }
 
@@ -4042,6 +5061,7 @@ mod tests {
             base: "ab".into(),
             min_len: 1,
             max_len: 3,
+            step: 1,
         };
         assert_eq!(source.generate(), ["a", "ab", "aba"]);
         assert_eq!(source.len(), 3);
@@ -4049,11 +5069,77 @@ mod tests {
             PayloadSource::CharacterBlocks {
                 base: String::new(),
                 min_len: 1,
-                max_len: 3
+                max_len: 3,
+                step: 1,
             }
             .generate()
             .is_empty()
         );
+        // Burp's defaults: "A" from 100 to 1000 by 50 (burp.Zrvo, burp.Zccr).
+        let blocks = PayloadSource::defaults()
+            .into_iter()
+            .find(|s| matches!(s, PayloadSource::CharacterBlocks { .. }))
+            .unwrap()
+            .generate();
+        assert_eq!(blocks.len(), 19);
+        assert_eq!(blocks[0], "A".repeat(100));
+        assert_eq!(blocks[18], "A".repeat(1000));
+    }
+
+    #[test]
+    fn substrings_cut_burps_byte_view() {
+        // burp.Zu_r / Zwt4 on bytes: U+20AC is the single byte 0xAC to Burp.
+        let cut = |rule| process("a\u{20ac}bc", &[rule]).unwrap();
+        assert_eq!(
+            cut(Processor::SubstringLen {
+                offset: 1,
+                length: 2
+            }),
+            "\u{ac}b"
+        );
+        assert_eq!(
+            cut(Processor::SubstringLen {
+                offset: 9,
+                length: 2
+            }),
+            ""
+        );
+        assert_eq!(
+            cut(Processor::ReverseSubstring {
+                offset: 1,
+                length: 2
+            }),
+            "\u{ac}b"
+        );
+        assert_eq!(
+            cut(Processor::ReverseSubstring {
+                offset: 0,
+                length: 9
+            }),
+            "a\u{ac}bc"
+        );
+    }
+
+    #[test]
+    fn frobber_and_null_follow_burp() {
+        // Bytes, not characters: 0xff wraps to 0x00 (burp.Zcc0 byte++).
+        let f = PayloadSource::CharacterFrobber {
+            base: Some("a\u{ff}".into()),
+        };
+        assert_eq!(f.generate(), ["b\u{ff}", "a\u{0}"]);
+        // Burp's default operates on each position's base value.
+        let base_value = PayloadSource::CharacterFrobber { base: None };
+        assert!(base_value.uses_position_base());
+        assert_eq!(base_value.generate_for_base("az"), ["bz", "a{"]);
+        let forever = PayloadSource::NullPayloads {
+            count: 3,
+            indefinite: true,
+        };
+        assert_eq!(forever.len(), MAX_PAYLOADS);
+        // Older projects kept the frobber's base as a plain string.
+        let old: PayloadSource =
+            serde_json::from_str(r#"{"CharacterFrobber":{"base":"ab"}}"#).unwrap();
+        assert_eq!(old.generate(), ["bb", "ac"]);
     }
 
     #[test]
@@ -4063,12 +5149,16 @@ mod tests {
                 items: set(&["x", "y"]),
             },
             PayloadSource::Numbers {
-                from: 1,
-                to: 2,
-                step: 1,
+                random: false,
+                from: NumText::from(1),
+                to: NumText::from(2),
+                step: NumText::from(1),
+                how_many: 0,
                 base: NumberBase::Decimal,
                 min_digits: 1,
                 fraction_digits: 0,
+                max_int_digits: 127,
+                max_fraction_digits: 127,
             },
         ];
         assert_eq!(
@@ -4620,12 +5710,16 @@ mod tests {
     #[test]
     fn open_ended_number_ranges_stop_at_the_cap() {
         let source = PayloadSource::Numbers {
-            from: 0,
-            to: i64::MAX,
-            step: 1,
+            random: false,
+            from: NumText::from(0),
+            to: NumText::from(i64::MAX),
+            step: NumText::from(1),
+            how_many: 0,
             base: NumberBase::Decimal,
             min_digits: 1,
             fraction_digits: 0,
+            max_int_digits: 127,
+            max_fraction_digits: 127,
         };
         assert_eq!(source.len(), MAX_PAYLOADS);
     }
@@ -4660,12 +5754,16 @@ mod tests {
         let template = Template::parse("u=§a§&p=§b§").unwrap();
         let sources = [
             PayloadSource::Numbers {
-                from: 1,
-                to: 3,
-                step: 1,
+                random: false,
+                from: NumText::from(1),
+                to: NumText::from(3),
+                step: NumText::from(1),
+                how_many: 0,
                 base: NumberBase::Decimal,
                 min_digits: 2,
                 fraction_digits: 0,
+                max_int_digits: 127,
+                max_fraction_digits: 127,
             },
             PayloadSource::SimpleList {
                 items: set(&["x", "y"]),
@@ -5363,7 +6461,10 @@ mod tests {
             PayloadSource::SimpleList {
                 items: vec!["stale".into()],
             },
-            PayloadSource::NullPayloads { count: 3 },
+            PayloadSource::NullPayloads {
+                count: 3,
+                indefinite: false,
+            },
         ];
         let v = effective_sources(&texts, &srcs);
         assert_eq!(
@@ -5372,7 +6473,13 @@ mod tests {
                 items: vec!["a".into(), "b".into()]
             }
         );
-        assert_eq!(v[1], PayloadSource::NullPayloads { count: 3 });
+        assert_eq!(
+            v[1],
+            PayloadSource::NullPayloads {
+                count: 3,
+                indefinite: false
+            }
+        );
         // A set the panel never configured is a simple list, not dropped.
         assert_eq!(
             v[2],
@@ -5550,7 +6657,13 @@ mod tests {
         assert_eq!(p("abcdef", &[rev(0, 2)]), "ef");
         assert_eq!(p("abcdef", &[rev(2, 10)]), "abcd", "clamped");
         assert_eq!(p("abcdef", &[rev(9, 2)]), "");
-        assert_eq!(p("日本語", &[sub(1, 1)]), "本", "characters, not bytes");
+        // Burp works on bytes: net.portswigger.Zhs.Zq("日本語") is e5 2c 9e and
+        // Substring(1, 1) is 0x2c (reflection, qa/.../reflection/SubProbe.java).
+        assert_eq!(
+            p("日本語", &[sub(1, 1)]),
+            ",",
+            "Burp's bytes, not characters"
+        );
         let raw_after = [Processor::Md5, Processor::AddRaw { before: false }];
         assert_eq!(p("a", &raw_after), "0cc175b9c0f1b6a831c399e269772661a");
         assert_eq!(

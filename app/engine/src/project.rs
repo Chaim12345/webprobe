@@ -6154,12 +6154,16 @@ mod intruder_settings_tests {
         settings.encoding.enabled = false;
         let sources = vec![
             PayloadSource::Numbers {
-                from: 1,
-                to: 50,
-                step: 1,
+                random: false,
+                from: "1".into(),
+                to: "32".into(),
+                step: "1".into(),
+                how_many: 0,
                 base: NumberBase::Hex,
                 min_digits: 2,
+                max_int_digits: 127,
                 fraction_digits: 0,
+                max_fraction_digits: 0,
             },
             PayloadSource::BruteForcer {
                 charset: "ab".into(),

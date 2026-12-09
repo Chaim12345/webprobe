@@ -1681,7 +1681,10 @@ mod save_restore_tests {
             let mut app = crate::App::new(net::Shared::in_memory());
             app.proj.path = path;
             app.intr.sets = vec![String::new()];
-            app.intr.sources = vec![PayloadSource::NullPayloads { count: 7 }];
+            app.intr.sources = vec![PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false,
+            }];
             // #891: the set's processing rules, one of them off.
             app.intr.rules = vec![vec![
                 webprobe_core::intruder::ProcessingRule {
@@ -1727,7 +1730,10 @@ mod save_restore_tests {
             .expect("save/restore finished");
         assert_eq!(
             sources,
-            [PayloadSource::NullPayloads { count: 7 }],
+            [PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false
+            }],
             "{status}"
         );
         assert_eq!(settings.pool.max_concurrent, 2);
@@ -3314,14 +3320,20 @@ mod save_restore_tests {
                 provider: "gen".into(),
                 payloads: Vec::new(),
             },
-            PayloadSource::NullPayloads { count: 2 },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
         ];
         let fetched = vec![
             PayloadSource::Extension {
                 provider: "gen".into(),
                 payloads: vec!["alpha".into(), "beta".into()],
             },
-            PayloadSource::NullPayloads { count: 2 },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
         ];
         intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
         let data = project_snapshot(&mut app);
@@ -3334,7 +3346,10 @@ mod save_restore_tests {
                     provider: "gen".into(),
                     payloads: vec!["alpha".into(), "beta".into()],
                 },
-                PayloadSource::NullPayloads { count: 2 },
+                PayloadSource::NullPayloads {
+                    count: 2,
+                    indefinite: false
+                },
             ]
         );
     }

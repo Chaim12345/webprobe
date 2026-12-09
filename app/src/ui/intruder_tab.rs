@@ -308,11 +308,6 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                     for d in intruder::PayloadSource::defaults() {
                                         let l = d.label();
                                         if ui.selectable_label(current == l, l).clicked() && current != l {
-                                            let mut d = d;
-                                            // The frobber works on the position's base value.
-                                            if let intruder::PayloadSource::CharacterFrobber { base } = &mut d {
-                                                *base = intruder::Template::parse(&app.intr.req).ok().and_then(|t| t.position_values().get(set_n).cloned()).unwrap_or_default();
-                                            }
                                             app.intr.sources[set_n] = d;
                                         }
                                     }
@@ -505,55 +500,202 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
             });
         }
         P::Numbers {
+            random,
             from,
             to,
             step,
+            how_many,
             base,
             min_digits,
-            ..
+            max_int_digits,
+            fraction_digits,
+            max_fraction_digits,
         } => {
+            // Burp's Numbers panel (burp.Zrvd, 2026.7.1).
             note(
                 ui,
                 "This payload type generates numeric payloads within a given range and in a specified format.",
             );
+            ui.strong("Number range");
+            row(ui, "Type:", |ui| {
+                ui.radio_value(random, false, "Sequential");
+                ui.radio_value(random, true, "Random");
+            });
+            let hex = *base == intruder::NumberBase::Hex;
+            let mut bounds_changed = false;
             row(ui, "From:", |ui| {
-                ui.add(egui::DragValue::new(from));
+                bounds_changed |= ui
+                    .add(egui::TextEdit::singleline(&mut from.0).desired_width(120.0))
+                    .changed();
             });
             row(ui, "To:", |ui| {
-                ui.add(egui::DragValue::new(to));
+                bounds_changed |= ui
+                    .add(egui::TextEdit::singleline(&mut to.0).desired_width(120.0))
+                    .changed();
             });
             row(ui, "Step:", |ui| {
-                ui.add(egui::DragValue::new(step).range(1..=i64::MAX));
+                ui.add_enabled(
+                    !*random,
+                    egui::TextEdit::singleline(&mut step.0).desired_width(120.0),
+                );
             });
+            row(ui, "How many:", |ui| {
+                ui.add_enabled(*random, egui::DragValue::new(how_many));
+            });
+            if bounds_changed {
+                // Burp sets Max integer digits from the longer bound as typed.
+                if let Some(n) = intruder::bound_digits(&from.0, &to.0, hex) {
+                    *max_int_digits = n;
+                    *min_digits = (*min_digits).min(n);
+                }
+            }
+            ui.strong("Number format");
             row(ui, "Base:", |ui| {
                 ui.radio_value(base, intruder::NumberBase::Decimal, "Decimal");
                 ui.radio_value(base, intruder::NumberBase::Hex, "Hex");
             });
+            // Raising a minimum above its maximum raises the maximum, and the
+            // other way round, as Burp's fields do.
             row(ui, "Min integer digits:", |ui| {
-                ui.add(egui::DragValue::new(min_digits).range(0..=64));
+                if ui
+                    .add(egui::DragValue::new(min_digits).range(0..=127))
+                    .changed()
+                {
+                    *max_int_digits = (*max_int_digits).max(*min_digits);
+                }
+            });
+            row(ui, "Max integer digits:", |ui| {
+                if ui
+                    .add(egui::DragValue::new(max_int_digits).range(0..=127))
+                    .changed()
+                {
+                    *min_digits = (*min_digits).min(*max_int_digits);
+                }
+            });
+            row(ui, "Min fraction digits:", |ui| {
+                if ui
+                    .add_enabled(!hex, egui::DragValue::new(fraction_digits).range(0..=127))
+                    .changed()
+                {
+                    *max_fraction_digits = (*max_fraction_digits).max(*fraction_digits);
+                }
+            });
+            row(ui, "Max fraction digits:", |ui| {
+                if ui
+                    .add_enabled(
+                        !hex,
+                        egui::DragValue::new(max_fraction_digits).range(0..=127),
+                    )
+                    .changed()
+                {
+                    *fraction_digits = (*fraction_digits).min(*max_fraction_digits);
+                }
             });
         }
         P::Dates {
             from,
             to,
-            step_secs,
+            step,
+            unit,
+            preset,
             format,
+            step_secs,
         } => {
+            // Burp's Dates panel (burp.Zrvf, 2026.7.1).
             note(
                 ui,
-                "This payload type generates date payloads within a given range and in a specified format (UTC).",
+                "This payload type generates date payloads within a given range and in a specified format.",
             );
-            row(ui, "From (Unix time):", |ui| {
-                ui.add(egui::DragValue::new(from));
+            let today = intruder::local_today();
+            let mut edited = false;
+            for (label, value, id) in [("From:", &mut *from, "from"), ("To:", &mut *to, "to")] {
+                row(ui, label, |ui| {
+                    let current = value.date().unwrap_or(today);
+                    let (mut day, mut month, mut year) =
+                        (current.day(), u8::from(current.month()), current.year());
+                    let mut changed = ui
+                        .add(egui::DragValue::new(&mut day).range(1..=31))
+                        .changed();
+                    egui::ComboBox::from_id_salt(("intruder-dates-month", id))
+                        .selected_text(MONTH_NAMES[month as usize - 1])
+                        .show_ui(ui, |ui| {
+                            for (i, name) in MONTH_NAMES.iter().enumerate() {
+                                changed |= ui
+                                    .selectable_value(&mut month, i as u8 + 1, *name)
+                                    .changed();
+                            }
+                        });
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut year).range(1..=9999))
+                        .changed();
+                    if changed
+                        && let Ok(m) = time::Month::try_from(month)
+                        && let Ok(d) =
+                            time::Date::from_calendar_date(year, m, day.min(m.length(year)))
+                    {
+                        *value = intruder::DateText::of(d);
+                        edited = true;
+                    }
+                });
+            }
+            row(ui, "Step:", |ui| {
+                edited |= ui
+                    .add(egui::DragValue::new(step).range(1..=u32::MAX))
+                    .changed();
+                egui::ComboBox::from_id_salt("intruder-dates-unit")
+                    .selected_text(unit.label())
+                    .show_ui(ui, |ui| {
+                        for u in intruder::DateUnit::ALL {
+                            edited |= ui.selectable_value(unit, u, u.label()).changed();
+                        }
+                    });
             });
-            row(ui, "To (Unix time):", |ui| {
-                ui.add(egui::DragValue::new(to));
-            });
-            row(ui, "Step (seconds):", |ui| {
-                ui.add(egui::DragValue::new(step_secs).range(1..=u64::MAX));
-            });
+            if edited {
+                // The seconds step of an older project gives way to Burp's.
+                *step_secs = None;
+            }
+            let sample =
+                time::PrimitiveDateTime::new(from.date().unwrap_or(today), time::Time::MIDNIGHT);
+            let render = |pattern: &str| {
+                intruder::java_date_format(pattern, sample, time::UtcOffset::UTC)
+                    .unwrap_or_else(|| "invalid format".into())
+            };
             row(ui, "Format:", |ui| {
-                ui.add(egui::TextEdit::singleline(format).desired_width(160.0));
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        if ui.radio(preset.is_some(), "").clicked() && preset.is_none() {
+                            *preset = Some(0);
+                        }
+                        let chosen = preset.unwrap_or(0) as usize;
+                        ui.add_enabled_ui(preset.is_some(), |ui| {
+                            egui::ComboBox::from_id_salt("intruder-dates-preset")
+                                .selected_text(render(intruder::DATE_PRESETS[chosen]))
+                                .show_ui(ui, |ui| {
+                                    for (i, p) in intruder::DATE_PRESETS.iter().enumerate() {
+                                        if ui.selectable_label(chosen == i, render(p)).clicked() {
+                                            *preset = Some(i as u8);
+                                        }
+                                    }
+                                });
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.radio(preset.is_none(), "").clicked() {
+                            *preset = None;
+                        }
+                        ui.add_enabled(
+                            preset.is_none(),
+                            egui::TextEdit::singleline(format).desired_width(160.0),
+                        );
+                    });
+                });
+            });
+            let pattern = match preset {
+                Some(p) => intruder::DATE_PRESETS[*p as usize % 6].to_string(),
+                None => format.clone(),
+            };
+            row(ui, "Example:", |ui| {
+                ui.label(render(&pattern));
             });
         }
         P::BruteForcer {
@@ -575,15 +717,21 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
                 ui.add(egui::DragValue::new(max_len).range(0..=32));
             });
         }
-        P::NullPayloads { count } => {
+        P::NullPayloads { count, indefinite } => {
+            // Burp's Null payloads panel (burp.Zrvv).
             note(
                 ui,
                 "This payload type generates payloads whose value is an empty string. With no payload markers configured, this can be used to repeatedly issue the base request unmodified.",
             );
-            row(ui, "Generate:", |ui| {
-                ui.add(egui::DragValue::new(count).range(1..=1_000_000));
+            ui.horizontal(|ui| {
+                ui.radio_value(indefinite, false, "Generate");
+                ui.add_enabled(
+                    !*indefinite,
+                    egui::DragValue::new(count).range(0..=1_000_000),
+                );
                 ui.label("payloads");
             });
+            ui.radio_value(indefinite, true, "Continue indefinitely");
         }
         P::CollaboratorPayloads {
             include_location,
@@ -632,18 +780,43 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
             ui.checkbox(proper_name, "To ProperName");
         }
         P::CharacterFrobber { base } => {
+            // Burp's Character frobber panel (burp.Zrv_).
             note(
                 ui,
-                "This payload type operates on the base value of the payload position and modifies the value of each character position in turn by incrementing its ASCII code by one.",
+                "This payload type operates on a string input and modifies the value of each character position in turn. It is useful to quickly test which parts of a long string have an effect on the application's processing.",
             );
-            row(ui, "Base value:", |ui| {
-                ui.add(egui::TextEdit::singleline(base).desired_width(230.0));
+            row(ui, "Operate on:", |ui| {
+                ui.vertical(|ui| {
+                    if ui
+                        .radio(base.is_none(), "Base value of payload position")
+                        .clicked()
+                    {
+                        *base = None;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.radio(base.is_some(), "Specific string:").clicked() && base.is_none()
+                        {
+                            *base = Some(String::new());
+                        }
+                        let mut text = base.clone().unwrap_or_default();
+                        if ui
+                            .add_enabled(
+                                base.is_some(),
+                                egui::TextEdit::singleline(&mut text).desired_width(200.0),
+                            )
+                            .changed()
+                        {
+                            *base = Some(text);
+                        }
+                    });
+                });
             });
         }
         P::CharacterBlocks {
             base,
             min_len,
             max_len,
+            step,
         } => {
             note(
                 ui,
@@ -658,6 +831,9 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
             row(ui, "Max length:", |ui| {
                 ui.add(egui::DragValue::new(max_len).range(0..=100_000));
             });
+            row(ui, "Step:", |ui| {
+                ui.add(egui::DragValue::new(step).range(1..=100_000));
+            });
         }
         _ => crate::intruder_ui::source_config(ui, &mut *src),
     }
@@ -668,3 +844,19 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
             .color(theme::ink_hint()),
     );
 }
+
+/// The month names in Burp's Dates combo boxes.
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
