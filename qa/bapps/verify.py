@@ -406,6 +406,61 @@ def shape_template(q):
     return re.sub(r"[a-z0-9]{3,}", "#", q.lower())
 
 
+def nonce_shapes(jar_raw, ctl_raw):
+    """Probe shapes with only the nonces normalised (#1071 item 5).
+
+    A token (a run of letters and digits) is a nonce when it does not occur
+    in both passes: the scanner's random canaries, digits, .local hosts and
+    tag names differ between any two runs, while the payload's fixed words
+    (hello, and, echo, windows, script, ...) occur in both. Nonces become
+    '#'; every other character, punctuation included, is kept exactly.
+    shape_template() collapsed every token of 3+ characters, which could
+    make two different payloads look the same. Returns (jar, control) sets.
+    """
+    tok = re.compile(r"[A-Za-z0-9]+")
+    vocab = ({t for q in jar_raw for t in tok.findall(q)}
+             & {t for q in ctl_raw for t in tok.findall(q)})
+
+    def shape(q):
+        return tok.sub(lambda m: m.group(0) if m.group(0) in vocab else "#", q)
+    return {shape(q) for q in jar_raw}, {shape(q) for q in ctl_raw}
+
+
+def issue_rows(tree_file):
+    """The All issues table as a set of 'issue @ path' strings, read from an
+    egui-mcp tree dump: the cells follow the Severity, Confidence, Issue,
+    Host and Path column headers, five labels per row (#1071 item 5:
+    findings compared by identity, not by count)."""
+    try:
+        tree = json.load(open(tree_file, errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    seq = []
+
+    def walk(n):
+        if isinstance(n, dict):
+            if n.get("label") is not None:
+                seq.append((n.get("role"), n.get("label")))
+            for v in n.values():
+                walk(v)
+        elif isinstance(n, list):
+            for v in n:
+                walk(v)
+    walk(tree)
+    heads = [i for i, (role, lab) in enumerate(seq)
+             if role == "ColumnHeader" and lab == "Path"]
+    if not heads:
+        return None
+    rows, cells = set(), [lab for role, lab in seq[heads[0] + 1:]
+                          if role == "Label"]
+    for i in range(0, len(cells) - 4, 5):
+        sev, conf, issue, host, path = cells[i:i + 5]
+        if sev not in ("High", "Medium", "Low", "Information"):
+            break
+        rows.add(f"{issue} @ {path}")
+    return rows
+
+
 def backslash_evidence(name, control=False):
     """D1 #625 evidence as data: the probe shapes on /reflect and the
     scanner's issue count. Extension scanner checks only run inside a
@@ -428,8 +483,9 @@ def backslash_evidence(name, control=False):
         errs = [e for e in extensions_pane_errors() if UNSUPPORTED in e]
         if errs:
             raise Harness(f"unsupported calls logged: {errs[0][:120]}")
-    # Criterion 2 evidence: the Event log's scan.issues.reported lines in
-    # both passes; the All-issues view is captured on the jar pass only.
+    # Criterion 2 evidence: the Event log's scan.issues.reported lines and
+    # the All issues table, in both passes: the gate compares the issues by
+    # identity (#1071 item 5); the counts are kept as information.
     toggle_event_log()  # open
     time.sleep(1.5)
     rep = mcp("call", "find_by_label",
@@ -444,25 +500,28 @@ def backslash_evidence(name, control=False):
         pass
     toggle_event_log()  # close
     time.sleep(1)
-    if not control:
-        if not mcp_click("All issues", exact=True, role="Button"):
-            raise Harness("no All issues button in the status bar")
-        time.sleep(2)
-        shot(name, "all-issues")
-        # mcp() raises on a failed call or a tool error. The tree file must
-        # also be the one this call wrote: an older file left by an earlier
-        # step would be saved as this view's evidence.
-        tree_path = os.environ.get("UAR_TREE", "/tmp/uar/tree.json")
-        before = os.path.getmtime(tree_path) if os.path.exists(tree_path) else 0
-        mcp("tree", timeout=60)
-        captured = (os.path.exists(tree_path)
-                    and os.path.getmtime(tree_path) > before)
-        if captured:
-            with open(os.path.join(RESULTS, f"{name}-all-issues-tree.json"),
-                      "w") as fh:
-                fh.write(open(tree_path, errors="replace").read())
+    tag = "control-all-issues" if control else "all-issues"
+    issue_ids = None
+    if not mcp_click("All issues", exact=True, role="Button"):
+        raise Harness("no All issues button in the status bar")
+    time.sleep(2)
+    shot(name, tag)
+    # mcp() raises on a failed call or a tool error. The tree file must
+    # also be the one this call wrote: an older file left by an earlier
+    # step would be saved as this view's evidence.
+    tree_path = os.environ.get("UAR_TREE", "/tmp/uar/tree.json")
+    before = os.path.getmtime(tree_path) if os.path.exists(tree_path) else 0
+    mcp("tree", timeout=60)
+    captured = (os.path.exists(tree_path)
+                and os.path.getmtime(tree_path) > before)
+    if captured:
+        with open(os.path.join(RESULTS, f"{name}-{tag}-tree.json"),
+                  "w") as fh:
+            fh.write(open(tree_path, errors="replace").read())
+        issue_ids = issue_rows(tree_path)
     return {"shapes": shapes, "shapes_raw": raw, "issues": n_reported,
-            "tree_captured": captured}
+            "tree_captured": captured,
+            "issue_ids": sorted(issue_ids) if issue_ids is not None else None}
 
 
 def smuggler_clte_pred(r):
@@ -521,32 +580,38 @@ def smuggler_evidence(name, control=False):
 
 def gate_backslash(jar_ev, ctl_ev):
     """PASS only when the jar pass differs from the no-jar control in an
-    extension-attributable way (#666, #706 items 6-7)."""
-    extra = jar_ev["shapes"] - ctl_ev["shapes"]
-    if not jar_ev["shapes"]:
+    extension-attributable way (#666, #706 items 6-7): a probe shape the
+    control never sent (nonces normalised, nothing else; #1071 item 5) or an
+    issue (name and path) the control never reported. Issue counts alone
+    attribute nothing."""
+    jar_shapes, ctl_shapes = nonce_shapes(jar_ev["shapes_raw"],
+                                          ctl_ev["shapes_raw"])
+    extra = jar_shapes - ctl_shapes
+    ids_known = (jar_ev.get("issue_ids") is not None
+                 and ctl_ev.get("issue_ids") is not None)
+    new_ids = (sorted(set(jar_ev["issue_ids"]) - set(ctl_ev["issue_ids"]))
+               if ids_known else [])
+    if not jar_ev["shapes_raw"]:
         return False, ("no probe payloads on /reflect with the jar loaded "
                        "(the scan produced nothing; the no-jar control "
                        f"baseline is {len(ctl_ev['shapes'])} shape(s), "
                        f"issues={ctl_ev['issues']})")
-    if extra or jar_ev["issues"] > ctl_ev["issues"]:
+    ids_note = ("" if ids_known
+                else "; issue identities not captured in both passes")
+    if extra or new_ids:
         bits = []
         if extra:
             bits.append(f"{len(extra)} probe shape(s) the control never sent")
-        if jar_ev["issues"] > ctl_ev["issues"]:
-            bits.append(f"issues {ctl_ev['issues']} -> {jar_ev['issues']}")
+        if new_ids:
+            bits.append(f"{len(new_ids)} issue(s) the control never reported: "
+                        + "; ".join(new_ids[:3]))
         return True, ("attributable vs the no-jar control: "
                       + ", ".join(bits))
-    if (jar_ev["shapes"] == ctl_ev["shapes"]
-            and jar_ev["issues"] == ctl_ev["issues"]):
-        return None, (f"jar pass and no-jar control identical: "
-                      f"{len(jar_ev['shapes'])} probe shape(s) on /reflect, "
-                      f"issues={jar_ev['issues']} in each - nothing attributes "
-                      "to the extension (#625)")
-    return None, (f"jar pass weaker than the control (jar "
-                  f"{len(jar_ev['shapes'])} shape(s)/issues={jar_ev['issues']}, "
-                  f"control {len(ctl_ev['shapes'])} shape(s)/"
-                  f"issues={ctl_ev['issues']}); nothing attributes to the "
-                  "extension (#625)")
+    return None, (f"nothing attributes to the extension (#625): jar "
+                  f"{len(jar_shapes)} probe shape(s)/issues={jar_ev['issues']}, "
+                  f"control {len(ctl_shapes)} shape(s)/"
+                  f"issues={ctl_ev['issues']}, no shape or issue the control "
+                  f"lacks{ids_note}")
 
 
 def gate_smuggler(jar_ev, ctl_ev):
