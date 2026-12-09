@@ -45,6 +45,14 @@ public class PersistDeltaExtension implements BurpExtension {
         root.deleteBoolean("flag");
         root.setChildObject("old", PersistedObject.persistedObject());
         root.deleteChildObject("old");
+        // Preferences: WebProbe writes the file from prefs.* frames (#635).
+        var prefs = api.persistence().preferences();
+        prefs.setString("theme", "dark");
+        prefs.setString("gone", "x");
+        prefs.setInteger("n", 1);
+        prefs.setInteger("n", 2);
+        prefs.deleteString("gone");
+        prefs.setBoolean("flag", true);
         api.logging().logToOutput("persist sequence done");
     }
 }

@@ -55,6 +55,10 @@ final class Persist {
          *  set or delete anywhere under it goes to WebProbe as one delta frame
          *  instead of the whole store, fire-and-forget. */
         java.util.function.Consumer<String> deltaSink;
+        /** The frame family a root's deltas use ("persist" for extension data,
+         *  "prefs" for preferences) and, for preferences, the file they go to. */
+        String frame = "persist";
+        String fileKey;
 
         /** One change: a delta frame when this store hangs under a root that
          *  has a sink, else the old whole-store notification. A child that was
@@ -69,7 +73,9 @@ final class Persist {
                 at = at.parent;
             }
             if (at != null && at.deltaSink != null) {
-                StringBuilder b = new StringBuilder("{\"type\":\"persist.").append(op).append("\",\"path\":[");
+                StringBuilder b = new StringBuilder("{\"type\":\"").append(at.frame).append('.').append(op).append('"');
+                if (at.fileKey != null) b.append(",\"file\":").append(Wire.Json.esc(at.fileKey));
+                b.append(",\"path\":[");
                 int i = 0;
                 for (String p : path) b.append(i++ > 0 ? "," : "").append(Wire.Json.esc(p));
                 b.append("],\"kind\":").append(Wire.Json.esc(kind)).append(",\"key\":").append(Wire.Json.esc(key));
@@ -317,15 +323,13 @@ final class Persist {
                 Logs.error("[bridge] could not read preferences " + file + ": " + e);
             }
         }
-        s.onChange = () -> {
-            if (file == null) return;
-            try {
-                Files.createDirectories(file.getParent());
-                Files.writeString(file, toJson(s), StandardCharsets.UTF_8);
-            } catch (Exception e) {
-                Logs.error("[bridge] could not save preferences " + file + ": " + e);
-            }
-        };
+        // M5 (#635, ADR 0004): WebProbe owns the file. Each change goes to it
+        // as one prefs.put / prefs.delete frame; this side never writes.
+        if (file != null) {
+            s.frame = "prefs";
+            s.fileKey = file.getFileName().toString();
+            s.deltaSink = Wire::send;
+        }
         prefs = (Preferences) store(s, Preferences.class);
         return prefs;
     }
