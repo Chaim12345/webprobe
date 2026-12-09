@@ -1253,6 +1253,12 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     response.rules(),
                 );
             }
+            if let Some(proxy) = json.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
+                proxy.insert(
+                    "http_history_display_filter".to_string(),
+                    app.hist.filter.to_burp_options(),
+                );
+            }
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
@@ -1312,6 +1318,13 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         webprobe_core::burp_config::out_of_scope_from_options(&json, &mut notes)
                     {
                         webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
+                    }
+                    if let Some(f) = json
+                        .pointer("/proxy/http_history_display_filter")
+                        .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
+                    {
+                        app.hist.filter.apply_burp_options(f, &mut notes);
+                        app.hist.cache_key.clear();
                     }
                     if let Some((request, response)) =
                         webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)
