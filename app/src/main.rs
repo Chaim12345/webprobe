@@ -100,6 +100,7 @@ use webprobe_core::tls;
 mod tool_state;
 mod tools;
 mod ui;
+mod widgets;
 use webprobe_core::upstream;
 use webprobe_core::util;
 
