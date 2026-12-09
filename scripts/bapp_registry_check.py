@@ -103,14 +103,23 @@ def fetch_currentlist(path=None):
     return entries
 
 
-def download_bundle(entry, dest):
-    url = entry.get("DownloadUrl") or (
-        "https://portswigger.net/bappstore/bapps/download/%s/%s"
-        % (entry["uuid"], entry["serial"])
-    )
+def download_bundle(url, dest):
     with urllib.request.urlopen(url, timeout=300) as r, open(dest, "wb") as f:
         shutil.copyfileobj(r, f)
     return url
+
+
+def ensure_bundle(url, want_sha, dest):
+    """dest ends holding the store's bundle for re-verification by the
+    caller. A cached file is hash-verified on every use (cache contents are
+    untrusted) and a mismatch is re-fetched once: a partial or poisoned cache
+    entry must not read as a store update. Returns True when this call
+    downloaded."""
+    if os.path.exists(dest) and sha256_of(dest) == want_sha:
+        return False
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    download_bundle(url, dest)
+    return True
 
 
 def sha256_of(path):
@@ -287,8 +296,12 @@ def check_one(entry, args, store):
         return row
     os.makedirs(args.bundle_dir, exist_ok=True)
     bundle = os.path.join(args.bundle_dir, "%s-%s.bin" % (key, entry["serial"]))
-    if not os.path.exists(bundle):
-        row["url"] = download_bundle({"uuid": entry["uuid"], "serial": entry["serial"], "DownloadUrl": se.get("DownloadUrl")}, bundle)
+    url = se.get("DownloadUrl") or (
+        "https://portswigger.net/bappstore/bapps/download/%s/%s"
+        % (entry["uuid"], entry["serial"])
+    )
+    if ensure_bundle(url, entry["sha256"], bundle):
+        row["url"] = url
     got = sha256_of(bundle)
     if got != entry["sha256"]:
         row.update(

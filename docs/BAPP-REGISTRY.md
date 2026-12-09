@@ -4,7 +4,10 @@ Every night the `bapp-registry` workflow downloads each BApp below from the
 BApp Store at test time (never vendored), verifies the pinned bundle SHA-256
 and loads it headless against the Montoya sidecar
 (`bapp_compat_survey`, JDK 21, the pinned Montoya API 2026.7 jar and the
-pinned legacy Extender API 2.3 jar). `qa/bapps/registry.json` pins each
+pinned legacy Extender API 2.3 jar). Bundles and both API jars ride the
+cross-run cache keyed by their pinned SHA-256 (a cache hit is verified
+before use and a mismatch is re-fetched once; Maven Central rate limits
+stay off the critical path). `qa/bapps/registry.json` pins each
 bundle and records the baseline below; a run that drifts from the baseline
 fails its matrix job and files or updates an issue named
 `[bapp-registry] <BApp>: <verdict>` with the unsupported Montoya call. Jars
