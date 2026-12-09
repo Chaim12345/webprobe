@@ -1270,6 +1270,13 @@ pub fn dispatch(
                 shared.ws.intercept_server.load(Ordering::SeqCst),
                 shared.ws.intercept_in_scope.load(Ordering::SeqCst),
             );
+            if let Some(p) = all.get_mut("proxy").and_then(Value::as_object_mut) {
+                let rules = shared.ws.rules.lock().rules().to_vec();
+                p.insert(
+                    "ws_match_replace_rules".into(),
+                    serde_json::to_value(rules).unwrap_or_else(|_| json!([])),
+                );
+            }
             crate::burp_config::add_proxy_switches(
                 &mut all,
                 crate::burp_config::ProxySwitches {
@@ -1373,6 +1380,14 @@ pub fn dispatch(
                 }
                 None => String::new(),
             };
+            let ws_rules_line = match crate::burp_config::ws_rules_from_options(&tree, &mut notes) {
+                Some(rules) => {
+                    let n = rules.len();
+                    *shared.ws.rules.lock() = webprobe_session::ws_rules::CompiledWsRules::new(rules);
+                    format!(", {n} WebSocket match and replace rule(s)")
+                }
+                None => String::new(),
+            };
             let switches = crate::burp_config::proxy_switches_from_options(&tree, &mut notes);
             let mut switch_parts = Vec::new();
             if let Some(v) = switches.match_replace_in_scope_only {
@@ -1399,7 +1414,7 @@ pub fn dispatch(
                 crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
-            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{ws_rules_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
         // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
@@ -2462,6 +2477,53 @@ mod tests {
                 && log.contains(
                     "match and replace in-scope only on, strip Sec-WebSocket-Extensions off"
                 ),
+            "{log}"
+        );
+    }
+
+    /// #633 row 2: WebSocket match and replace rules round-trip in Burp's
+    /// `proxy.ws_match_replace_rules` shape; bad entries are reported.
+    #[test]
+    fn project_options_carry_websocket_match_replace_rules() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        assert_eq!(
+            export(&shared)["proxy"]["ws_match_replace_rules"],
+            json!([])
+        );
+        let text = json!({"proxy": {"ws_match_replace_rules": [
+            {"enabled": true, "rule_type": "client_to_server", "string_match": "ping", "string_replace": "pong", "is_simple_match": true, "comment": "c"},
+            {"enabled": true, "rule_type": "both_ways", "string_match": "a", "string_replace": "b", "is_simple_match": true},
+            {"enabled": "yes"}
+        ]}})
+        .to_string();
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": text }),
+        )
+        .unwrap();
+        let rules = shared.ws.rules.lock().rules().to_vec();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].string_replace, "pong");
+        let again = export(&shared);
+        assert_eq!(
+            again["proxy"]["ws_match_replace_rules"][0]["string_match"],
+            "ping"
+        );
+        assert_eq!(
+            again["proxy"]["ws_match_replace_rules"][0]["rule_type"],
+            "client_to_server"
+        );
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("rule 2 has unknown type \"both_ways\"")
+                && log.contains("rule 3 is not a rule")
+                && log.contains("1 WebSocket match and replace rule(s)"),
             "{log}"
         );
     }

@@ -767,6 +767,46 @@ pub fn ws_intercept_from_options(
     Some(out)
 }
 
+/// `proxy.ws_match_replace_rules` in an options tree (top level or under
+/// `project_options`): `None` when the key is absent. An entry that is not
+/// a rule, or whose `rule_type` is not `client_to_server` or
+/// `server_to_client`, is reported and skipped (#633 row 2).
+pub fn ws_rules_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Vec<webprobe_session::ws_rules::WsRule>> {
+    let list = json
+        .pointer("/proxy/ws_match_replace_rules")
+        .or_else(|| json.pointer("/project_options/proxy/ws_match_replace_rules"))?;
+    let Some(items) = list.as_array() else {
+        notes.push("proxy.ws_match_replace_rules is not a list; ignored".to_string());
+        return None;
+    };
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        match serde_json::from_value::<webprobe_session::ws_rules::WsRule>(item.clone()) {
+            Ok(rule)
+                if matches!(
+                    rule.rule_type.as_str(),
+                    "client_to_server" | "server_to_client"
+                ) =>
+            {
+                out.push(rule);
+            }
+            Ok(rule) => notes.push(format!(
+                "WebSocket match and replace rule {} has unknown type {:?}; skipped",
+                i + 1,
+                rule.rule_type
+            )),
+            Err(e) => notes.push(format!(
+                "WebSocket match and replace rule {} is not a rule ({e}); skipped",
+                i + 1
+            )),
+        }
+    }
+    Some(out)
+}
+
 /// Three proxy switches WebProbe models, in Burp's key names (#633 row 2;
 /// names and defaults from a Burp 2026 export,
 /// `qa/burp-comparison-2026-12-07/mcp/project-options.json`).
