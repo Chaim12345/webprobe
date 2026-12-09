@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use webprobe_core::project::ProjectIssue;
-use webprobe_core::scan::{passive_merge_key, ScanIssue, ORIGIN_SCOPED};
+use webprobe_core::scan::{ORIGIN_SCOPED, ScanIssue, passive_merge_key};
 use webprobe_core::util::html_encode;
 
 /// An issue's remediation status against a baseline scan.

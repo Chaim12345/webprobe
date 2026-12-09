@@ -1369,35 +1369,34 @@ fn scan_urls(mut args: Vec<String>) {
     );
     // Roadmap F-24: with --baseline, compare against that project's stored
     // issues by the engine's merge key (name, host, path, pervasive id).
-    let baseline_diff = baseline_file.as_deref().map(|path| {
-        match project::load(std::path::Path::new(path)) {
-            Ok(data) => {
-                let d = webprobe_report::diff::diff(&data.issues, &issues);
-                eprintln!(
-                    "baseline {path}: {} new, {} still open, {} resolved",
-                    d.new_issues.len(),
-                    d.open.len(),
-                    d.resolved.len()
-                );
-                d
-            }
-            Err(e) => {
-                eprintln!("could not read baseline {path}: {e}");
-                std::process::exit(1);
-            }
-        }
-    });
+    let baseline_diff =
+        baseline_file
+            .as_deref()
+            .map(|path| match project::load(std::path::Path::new(path)) {
+                Ok(data) => {
+                    let d = webprobe_report::diff::diff(&data.issues, &issues);
+                    eprintln!(
+                        "baseline {path}: {} new, {} still open, {} resolved",
+                        d.new_issues.len(),
+                        d.open.len(),
+                        d.resolved.len()
+                    );
+                    d
+                }
+                Err(e) => {
+                    eprintln!("could not read baseline {path}: {e}");
+                    std::process::exit(1);
+                }
+            });
     if let Some(path) = diff_report_file {
         match &baseline_diff {
-            Some(d) => {
-                match std::fs::write(&path, webprobe_report::diff::render_html(d)) {
-                    Ok(()) => eprintln!("scan diff written to {path}"),
-                    Err(e) => {
-                        eprintln!("could not write {path}: {e}");
-                        std::process::exit(1);
-                    }
+            Some(d) => match std::fs::write(&path, webprobe_report::diff::render_html(d)) {
+                Ok(()) => eprintln!("scan diff written to {path}"),
+                Err(e) => {
+                    eprintln!("could not write {path}: {e}");
+                    std::process::exit(1);
                 }
-            }
+            },
             None => {
                 eprintln!("--diff-report needs --baseline");
                 std::process::exit(1);
