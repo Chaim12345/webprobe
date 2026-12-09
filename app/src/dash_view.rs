@@ -163,7 +163,7 @@ fn live_audit() -> TaskConfiguration {
     }
 }
 
-/// The sub-tabs every Dashboard task has.
+/// The sub-tabs every auditing Dashboard task has.
 const TASK_TABS: [&str; 6] = [
     "Summary",
     "Audit items",
@@ -173,97 +173,40 @@ const TASK_TABS: [&str; 6] = [
     "Audit log",
 ];
 
-/// The live crawl card's own sub-tab (Burp's "Live crawl view"), after the
-/// shared ones.
-pub const LIVE_CRAWL_TAB: usize = TASK_TABS.len();
-
-/// The sub-tabs of the selected task: the live crawl card (0) adds its
-/// view of what the crawl found.
+/// The sub-tabs of the selected task. Burp's live passive crawl task has
+/// one sub-tab (Summary, with the crawl's own panels); the live audit and
+/// scan tasks have the six above (live Burp 2026.7.3, 2026-12-09; #1324).
 pub fn task_tabs(card: usize) -> Vec<&'static str> {
-    let mut tabs = TASK_TABS.to_vec();
     if card == 0 {
-        tabs.push("Live crawl view");
+        vec!["Summary"]
+    } else {
+        TASK_TABS.to_vec()
     }
-    tabs
 }
 
-/// The sub-tab to show for `card`: a tab that card does not have (the live
-/// crawl view of another task) falls back to Summary.
+/// The sub-tab to show for `card`: a tab index the card does not have (a
+/// stale selection left over from another card) falls back to Summary.
 pub fn task_sub(card: usize, sub: usize) -> usize {
     if sub < task_tabs(card).len() { sub } else { 0 }
-}
-
-/// What the Live crawl view's rows were built from: they are rebuilt when
-/// any of these changes (new traffic, deleted rows, a replaced project,
-/// new links).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LiveCrawlStamp {
-    pub history_rows: usize,
-    pub history_last: u64,
-    pub links: usize,
-}
-
-/// One location the live passive crawl found.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiveCrawlRow {
-    pub origin: String,
-    pub path: String,
-    /// A request for it is in the proxy history.
-    pub requested: bool,
-}
-
-/// The live crawl's locations in order (by origin, then path), each marked
-/// with whether it has been requested since.
-pub fn live_crawl_rows(
-    links: &std::collections::BTreeSet<(String, String)>,
-    requested: &std::collections::HashSet<(String, String)>,
-) -> Vec<LiveCrawlRow> {
-    links
-        .iter()
-        .map(|link| LiveCrawlRow {
-            origin: link.0.clone(),
-            path: link.1.clone(),
-            requested: requested.contains(link),
-        })
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// UI-DB-03: only the live crawl card has the Live crawl view, and its
-    /// rows say which found locations were requested since.
+    /// UI-DB-03 / #1324: Burp's live passive crawl task has one sub-tab
+    /// (Summary); the audit tasks have six. A stale sub-tab index falls
+    /// back to Summary.
     #[test]
-    fn the_live_crawl_card_has_its_own_view() {
-        assert_eq!(task_tabs(0).last(), Some(&"Live crawl view"));
-        assert_eq!(task_tabs(0).len(), LIVE_CRAWL_TAB + 1);
-        assert_eq!(task_tabs(1).len(), LIVE_CRAWL_TAB);
-        assert_eq!(task_sub(0, LIVE_CRAWL_TAB), LIVE_CRAWL_TAB);
-        assert_eq!(task_sub(1, LIVE_CRAWL_TAB), 0, "another task shows Summary");
+    fn the_live_crawl_card_has_only_the_summary_tab() {
+        assert_eq!(task_tabs(0), vec!["Summary"]);
+        assert_eq!(task_tabs(1).len(), 6);
+        assert_eq!(task_tabs(1004).len(), 6);
+        assert_eq!(task_sub(0, 0), 0);
+        assert_eq!(task_sub(0, 1), 0, "the crawl card has no second tab");
+        assert_eq!(task_sub(1, 5), 5);
+        assert_eq!(task_sub(1, 6), 0, "a stale index shows Summary");
         assert_eq!(task_sub(1004, 3), 3);
-
-        let link = |o: &str, p: &str| (o.to_string(), p.to_string());
-        let links: std::collections::BTreeSet<_> = [
-            link("https://b.test", "/z"),
-            link("https://a.test", "/login"),
-            link("https://a.test", "/about"),
-        ]
-        .into();
-        let requested: std::collections::HashSet<_> = [link("https://a.test", "/login")].into();
-        let rows = live_crawl_rows(&links, &requested);
-        let shown: Vec<(&str, &str, bool)> = rows
-            .iter()
-            .map(|r| (r.origin.as_str(), r.path.as_str(), r.requested))
-            .collect();
-        assert_eq!(
-            shown,
-            vec![
-                ("https://a.test", "/about", false),
-                ("https://a.test", "/login", true),
-                ("https://b.test", "/z", false),
-            ]
-        );
     }
 
     #[test]
