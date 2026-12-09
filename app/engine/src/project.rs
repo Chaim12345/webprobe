@@ -195,7 +195,9 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// as a blank HTTP tab.
 /// Floor 13: Intruder tabs besides the one shown (#663). An older build
 /// drops them on save, and their requests, payloads and results are lost.
-pub const PROJECT_VERSION_FLOOR: u32 = 13;
+/// Floor 14: crawl-only scan tasks (#1153). An older build reads them as
+/// crawl-and-audit tasks and audits the site when the task resumes.
+pub const PROJECT_VERSION_FLOOR: u32 = 14;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
