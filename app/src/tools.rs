@@ -385,16 +385,8 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                 .hint_text("host or *.example.com")
                 .desired_width(170.0),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut cert_path)
-                .hint_text("certificate.pem or file.p12")
-                .desired_width(190.0),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut key_path)
-                .hint_text("key.pem (blank: in the certificate file)")
-                .desired_width(230.0),
-        );
+        crate::file_chooser::path_field(ui, "client_cert_file", &mut cert_path, "certificate.pem or file.p12", 220.0, crate::file_chooser::Mode::Open);
+        crate::file_chooser::path_field(ui, "client_cert_key", &mut key_path, "key.pem (blank: in the certificate file)", 260.0, crate::file_chooser::Mode::Open);
         ui.add(
             egui::TextEdit::singleline(&mut password)
                 .password(true)
@@ -838,10 +830,13 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut opts_path)
-                .desired_width(330.0)
-                .font(egui::TextStyle::Monospace),
+        crate::file_chooser::path_field(
+            ui,
+            "project_options_file",
+            &mut opts_path,
+            "project options .json",
+            360.0,
+            crate::file_chooser::Mode::Save,
         );
     });
     ui.horizontal(|ui| {

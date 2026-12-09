@@ -334,7 +334,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
             });
             ui.horizontal(|ui| {
                 ui.label(".bambda file:");
-                ui.add(egui::TextEdit::singleline(&mut state.import_path).hint_text("Path to a .bambda file").desired_width(340.0));
+                crate::file_chooser::path_field(ui, "bambda_import", &mut state.import_path, "Path to a .bambda file", 370.0, crate::file_chooser::Mode::Open);
                 if ui.add_enabled(allow_switch, egui::Button::new("Import into editor")).clicked() {
                     match Script::load(std::path::Path::new(&state.import_path)) {
                         Ok(script) => { state.select(script); state.status = "Imported into editor, not executed or saved. Review it, then Save to library. Existing IDs require replacement confirmation.".into(); }
@@ -387,7 +387,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Export file:");
-                    ui.add(egui::TextEdit::singleline(&mut state.export_path).hint_text("New .bambda file path").desired_width(340.0));
+                    crate::file_chooser::path_field(ui, "bambda_export", &mut state.export_path, "New .bambda file path", 370.0, crate::file_chooser::Mode::Save);
                     if ui.button("Export").clicked() {
                         state.status = match script.export(std::path::Path::new(&state.export_path)) { Ok(()) => "Exported with the same ID. No code was executed.".into(), Err(e) => e.to_string() };
                     }

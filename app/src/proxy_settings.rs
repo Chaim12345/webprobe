@@ -333,20 +333,26 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut cert_path)
-                .hint_text("ca.pem or ca.der")
-                .desired_width(220.0),
+        crate::file_chooser::path_field(
+            ui,
+            "ca_import_cert",
+            &mut cert_path,
+            "ca.pem or ca.der",
+            250.0,
+            crate::file_chooser::Mode::Open,
         );
         ui.label(
             RichText::new("Private key")
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut key_path)
-                .hint_text("key.pem (PKCS#8)")
-                .desired_width(220.0),
+        crate::file_chooser::path_field(
+            ui,
+            "ca_import_key",
+            &mut key_path,
+            "key.pem (PKCS#8)",
+            250.0,
+            crate::file_chooser::Mode::Open,
         );
         let ready = !cert_path.trim().is_empty() && !key_path.trim().is_empty();
         if ui

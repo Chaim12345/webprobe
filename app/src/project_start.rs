@@ -216,11 +216,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 RichText::new("New project on disk, or open an existing project file").strong(),
             );
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.proj.chooser.path)
-                        .hint_text("/path/to/project.json")
-                        .desired_width(330.0)
-                        .font(egui::TextStyle::Monospace),
+                crate::file_chooser::path_field(
+                    ui,
+                    "project_start",
+                    &mut app.proj.chooser.path,
+                    "/path/to/project.json",
+                    360.0,
+                    crate::file_chooser::Mode::Save,
                 );
                 let path = app.proj.chooser.path.trim().to_string();
                 if ui

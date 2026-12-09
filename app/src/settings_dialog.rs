@@ -364,10 +364,13 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
             .size(12.0)
             .color(theme::ink_faint()),
     );
-    ui.add(
-        egui::TextEdit::singleline(&mut path)
-            .desired_width(300.0)
-            .font(egui::TextStyle::Monospace),
+    crate::file_chooser::path_field(
+        ui,
+        "settings_file",
+        &mut path,
+        "settings .json",
+        330.0,
+        crate::file_chooser::Mode::Save,
     );
     if ui.button("Save settings").clicked() {
         match snapshot(app).and_then(|d| {

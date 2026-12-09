@@ -256,12 +256,16 @@ fn source_picker(
     ui.radio_value(src, Source::Current, "Use current site map");
     ui.horizontal(|ui| {
         ui.radio_value(src, Source::Project, "Load from project file");
-        ui.add_enabled(
-            *src == Source::Project,
-            egui::TextEdit::singleline(path)
-                .hint_text("/path/to/project.json")
-                .desired_width(320.0),
-        );
+        ui.add_enabled_ui(*src == Source::Project, |ui| {
+            crate::file_chooser::path_field(
+                ui,
+                "sitemap_compare_project",
+                path,
+                "/path/to/project.json",
+                350.0,
+                crate::file_chooser::Mode::Open,
+            );
+        });
     });
     if allow_rerequest {
         ui.radio_value(

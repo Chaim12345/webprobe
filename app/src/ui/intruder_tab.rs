@@ -367,7 +367,8 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                             });
                             ui.horizontal(|ui| {
                                 ui.add_space(100.0);
-                                ui.add(egui::TextEdit::singleline(&mut app.intr.load_path).hint_text("File to load (Load ...)").desired_width(ui.available_width() - 8.0));
+                                let w = ui.available_width() - 8.0;
+                                crate::file_chooser::path_field(ui, "intruder_payload_load", &mut app.intr.load_path, "File to load (Load ...)", w, crate::file_chooser::Mode::Open);
                             });
                             }
                             crate::intruder_ui::processing_rules_panel(ui, app, set_n);
@@ -443,10 +444,13 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
                 "This payload type lets you configure a file from which to read payload strings at runtime.",
             );
             row(ui, "Select file:", |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(path)
-                        .hint_text("/path/to/payloads.txt")
-                        .desired_width(230.0),
+                crate::file_chooser::path_field(
+                    ui,
+                    "intruder_runtime_file",
+                    path,
+                    "/path/to/payloads.txt",
+                    260.0,
+                    crate::file_chooser::Mode::Open,
                 );
             });
         }

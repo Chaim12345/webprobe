@@ -156,10 +156,14 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         );
                     }
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.comparer.load_path)
-                        .hint_text("file path")
-                        .desired_width(btn_w),
+                // #991: the typed path stays; "Select file..." opens the chooser.
+                crate::file_chooser::path_field(
+                    ui,
+                    "comparer_load",
+                    &mut app.comparer.load_path,
+                    "file path",
+                    btn_w,
+                    crate::file_chooser::Mode::Open,
                 );
                 if b(ui, "Remove")
                     && let Some(i) = app.comparer.sel1.or(app.comparer.sel2)
@@ -299,9 +303,13 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                 ),
                             }
                         }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.comparer.export_path)
-                                .desired_width(220.0),
+                        crate::file_chooser::path_field(
+                            ui,
+                            "comparer_export",
+                            &mut app.comparer.export_path,
+                            "diff.html",
+                            250.0,
+                            crate::file_chooser::Mode::Save,
                         );
                     });
                 });
@@ -574,7 +582,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                     .unwrap_or_else(|_| "webprobe-logger.csv".into());
             }
             ui.label("Save to");
-            ui.add(egui::TextEdit::singleline(&mut app.eng.log_export_path).desired_width(320.0));
+            crate::file_chooser::path_field(ui, "logger_export", &mut app.eng.log_export_path, "webprobe-logger.csv", 350.0, crate::file_chooser::Mode::Save);
             if ui.button("Export as CSV").clicked() {
                 // L-04/R-16: the export writes the rows the table shows, so a
                 // Bambda filter applies here too.
@@ -1150,7 +1158,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     .unwrap_or_else(|_| "webprobe-organizer.csv".into())
                             });
                             ui.label("Save to");
-                            ui.add(egui::TextEdit::singleline(&mut path).desired_width(320.0));
+                            crate::file_chooser::path_field(ui, "organizer_export", &mut path, "webprobe-organizer.csv", 350.0, crate::file_chooser::Mode::Save);
                             ui.data_mut(|d| d.insert_temp(path_id, path.clone()));
                             if ui.button("Export as CSV").clicked() {
                                 let q = app.org.search.to_ascii_lowercase();
