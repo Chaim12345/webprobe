@@ -202,6 +202,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         };
                         app.comparer.unit_label = label;
                         // The items' real bytes: a binary body's text is lossy.
+                        app.comparer.diff_cursor = [None; 2];
                         app.comparer.result = Some(crate::compare::compare(
                             &app.comparer.bytes_of(a),
                             &app.comparer.bytes_of(b),
@@ -333,6 +334,9 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                 };
                 let (hex, sync) = (app.comparer.hex, app.comparer.sync);
                 let mut scroll = app.comparer.scroll;
+                let mut cursor = app.comparer.diff_cursor;
+                let pending = app.comparer.diff_pending;
+                let mut new_pending: [Option<f32>; 2] = [None; 2];
                 ui.columns(2, |cols2| {
                     for (side, col) in cols2.iter_mut().enumerate() {
                         let raw = if side == 0 {
@@ -348,14 +352,56 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         } else {
                             raw
                         };
-                        col.label(
-                            RichText::new(format!(
-                                "#{}  Length: {len}",
-                                if side == 0 { a + 1 } else { b + 1 }
-                            ))
-                            .size(12.5)
-                            .color(theme::ink_dim()),
-                        );
+                        // Where each difference starts, in shown characters
+                        // (adjacent changed spans are one difference).
+                        let starts: Vec<usize> = {
+                            let (mut v, mut at, mut in_diff) = (Vec::new(), 0usize, false);
+                            for sp in spans.iter() {
+                                let diff = sp.kind != crate::compare::Kind::Same;
+                                if diff && !in_diff {
+                                    v.push(at);
+                                }
+                                in_diff = diff;
+                                at += sp.text.chars().count();
+                            }
+                            v
+                        };
+                        // Burp's previous/next difference arrows for each pane.
+                        let mut moved = false;
+                        col.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "#{}  Length: {len}",
+                                    if side == 0 { a + 1 } else { b + 1 }
+                                ))
+                                .size(12.5)
+                                .color(theme::ink_dim()),
+                            );
+                            let cur = cursor[side];
+                            let last = starts.len().checked_sub(1);
+                            if ui
+                                .add_enabled(
+                                    cur.is_some_and(|k| k > 0),
+                                    egui::Button::new(theme::icon::CARET_LEFT).small(),
+                                )
+                                .on_hover_text("Previous difference")
+                                .clicked()
+                            {
+                                cursor[side] = cur.map(|k| k - 1);
+                                moved = true;
+                            }
+                            if ui
+                                .add_enabled(
+                                    last.is_some_and(|l| cur.is_none_or(|k| k < l)),
+                                    egui::Button::new(theme::icon::CARET_RIGHT).small(),
+                                )
+                                .on_hover_text("Next difference")
+                                .clicked()
+                            {
+                                cursor[side] = Some(cur.map_or(0, |k| k + 1));
+                                moved = true;
+                            }
+                        });
                         let mut area = egui::ScrollArea::both()
                             .id_salt(("cmpw", side))
                             .auto_shrink([false, false]);
@@ -364,10 +410,30 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                 .vertical_scroll_offset(scroll.y)
                                 .horizontal_scroll_offset(scroll.x);
                         }
+                        if let Some(y) = pending[side] {
+                            area = area.vertical_scroll_offset(y);
+                            if sync {
+                                scroll.y = y;
+                            }
+                        }
                         let shown_area = area.show(col, |ui| {
                             let font = egui::FontId::monospace(12.5);
                             let mut job = egui::text::LayoutJob::default();
+                            let mut ordinal: Option<usize> = None;
+                            let mut in_diff = false;
                             for sp in spans {
+                                let diff = sp.kind != crate::compare::Kind::Same;
+                                if diff && !in_diff {
+                                    ordinal = Some(ordinal.map_or(0, |o| o + 1));
+                                }
+                                in_diff = diff;
+                                // The difference the arrows are on is underlined.
+                                let underline =
+                                    if diff && ordinal.is_some() && ordinal == cursor[side] {
+                                        egui::Stroke::new(2.0, egui::Color32::BLACK)
+                                    } else {
+                                        egui::Stroke::NONE
+                                    };
                                 let bg = match sp.kind {
                                     crate::compare::Kind::Same => egui::Color32::TRANSPARENT,
                                     crate::compare::Kind::Modified => c(0x9FBBD4),
@@ -391,6 +457,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                         font_id: font.clone(),
                                         color: fg,
                                         background: bg,
+                                        underline,
                                         ..Default::default()
                                     },
                                 );
@@ -400,8 +467,21 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                             } else {
                                 ui.available_width()
                             };
-                            ui.label(job);
+                            let galley = ui.painter().layout_job(job);
+                            let target = cursor[side]
+                                .filter(|_| moved)
+                                .and_then(|k| starts.get(k))
+                                .map(|&at| {
+                                    galley.pos_from_cursor(egui::text::CCursor::new(at)).min.y
+                                });
+                            ui.label(galley);
+                            target
                         });
+                        // Bring the difference into view, a third of the way down.
+                        if let Some(y) = shown_area.inner {
+                            new_pending[side] =
+                                Some((y - shown_area.inner_rect.height() / 3.0).max(0.0));
+                        }
                         // With Sync views, whichever side moved leads both.
                         if sync && shown_area.state.unclamped_offset() != scroll {
                             scroll = shown_area.state.unclamped_offset();
@@ -409,6 +489,11 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                     }
                 });
                 app.comparer.scroll = scroll;
+                app.comparer.diff_cursor = cursor;
+                app.comparer.diff_pending = new_pending;
+                if new_pending.iter().any(Option::is_some) {
+                    ui.ctx().request_repaint();
+                }
             });
         if !open {
             app.comparer.window = None;

@@ -3364,6 +3364,7 @@ mod save_restore_tests {
 
         let mut app = crate::App::new(net::Shared::in_memory());
         app.comparer.window = Some((0, 1, false));
+        app.comparer.diff_cursor = [None; 2];
         app.comparer.result = Some(crate::compare::compare(
             b"one two",
             b"one three",

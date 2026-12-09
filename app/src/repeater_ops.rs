@@ -2444,9 +2444,10 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         RepAction::CopyPython => ctx.copy_text(python_for_tab(&req, &svc)),
         RepAction::CopyRaw => ctx.copy_text(req.clone()),
         RepAction::BothToComparer => {
-            app.comparer
-                .push_bytes(&crate::util::restore_binary_body(req.as_bytes()));
-            app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
+            app.comparer.push_pair(
+                &crate::util::restore_binary_body(req.as_bytes()),
+                resp.as_deref().unwrap_or_default(),
+            );
             toast(Level::Success, "Request and response sent to Comparer");
         }
         RepAction::CompareWithPrevious => {
@@ -2460,8 +2461,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_response(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer.push_bytes(&prev);
-                    app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
+                    app.comparer
+                        .push_pair(&prev, resp.as_deref().unwrap_or_default());
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -2483,8 +2484,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_request(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer.items.push(prev);
-                    app.comparer.items.push(req.clone());
+                    app.comparer.push_pair(prev.as_bytes(), req.as_bytes());
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
