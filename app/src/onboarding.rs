@@ -210,8 +210,8 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
             crate::proxy_settings::export_ca(
                 app,
                 &dir,
-                "webprobe-ca.pem",
-                app.shared.mitm.ca_pem().as_bytes(),
+                webprobe_core::ca_export::PEM_NAME,
+                app.shared.mitm.ca_pem().as_bytes().to_vec(),
             );
         }
         ui.hyperlink_to(
