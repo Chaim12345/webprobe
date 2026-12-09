@@ -117,6 +117,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(14.0);
                 if ui.button(RichText::new("Resume").strong()).clicked() {
                     app.shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+                    // #1324: responses that queued with the live crawl while
+                    // task execution was paused process now.
+                    crate::net::drain_live_crawl(&app.shared);
                 }
             });
         });
@@ -1075,7 +1078,47 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
                 });
         },
     );
-    let total = app.shared.history.len();
+    if view_cfg {
+        // Burp's "View configuration" shows the configuration the
+        // task runs with (#1207): the configuration library, where
+        // a recorded library configuration is listed by name.
+        app.shell.settings_help = crate::ui::SettingsPane::ConfigurationLibrary;
+        app.shell.settings_open = true;
+    }
+    if app.dash.task == 0 {
+        // #1324: the live crawl's own counters (live Burp 2026.7.3,
+        // 2026-12-09): Site map items added, Responses processed,
+        // Responses queued.
+        let (added, processed, queued) = (
+            app.shared.crawl.added.lock().len(),
+            app.shared.crawl.processed.load(Ordering::SeqCst),
+            app.shared.crawl.queue.lock().len(),
+        );
+        summary_card(ui, "Task progress", theme::icon::CLOCK, None, &mut |ui| {
+            egui::Grid::new("dash_prog")
+                .num_columns(2)
+                .spacing([30.0, 8.0])
+                .show(ui, |ui| {
+                    for (k, v) in [
+                        ("Site map items added:", added.to_string()),
+                        ("Responses processed:", processed.to_string()),
+                        ("Responses queued:", queued.to_string()),
+                    ] {
+                        ui.label(RichText::new(k).strong().size(12.5).color(theme::ink()));
+                        ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
+                        ui.end_row();
+                    }
+                });
+        });
+        // #1324: the crawl task's own log ("> Adding response <url> to site
+        // map"), oldest first, the way Burp appends.
+        summary_card(ui, "Task log", theme::icon::CLOCK, None, &mut |ui| {
+            for line in app.shared.crawl.log.lock().iter() {
+                ui.label(RichText::new(line).size(12.0).color(theme::ink_dim()));
+            }
+        });
+        return;
+    }
     let (done, all, busy) = (
         app.shared.scan.done.load(Ordering::SeqCst),
         app.shared.scan.total.load(Ordering::SeqCst),
@@ -1091,10 +1134,10 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
         })
     };
     // #578: progress belongs to the selected card. A queued
-    // scan task carries its own counters; the crawl card
-    // counts captured history; the live audit (and the
+    // scan task carries its own counters; the live audit (and the
     // direct scan, card 2) keep the shared scan-engine
-    // counters, which are theirs alone either way.
+    // counters, which are theirs alone either way. The crawl card
+    // returned above with its own counters (#1324).
     let queued = if app.dash.task >= 1000 {
         let id = (app.dash.task - 1000) as u64;
         app.shared.tasks.lock().iter().find(|t| t.id == id).cloned()
@@ -1112,15 +1155,6 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
                 t.done,
                 "\u{2013}".to_string(),
             )
-        } else if app.dash.task == 0 {
-            (
-                total,
-                audited,
-                total.saturating_sub(audited),
-                usize::from(busy),
-                msgs + done,
-                net_errors.to_string(),
-            )
         } else if busy {
             (
                 all,
@@ -1133,13 +1167,6 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
         } else {
             (audited, audited, 0, 0, msgs + done, net_errors.to_string())
         };
-    if view_cfg {
-        // Burp's "View configuration" shows the configuration the
-        // task runs with (#1207): the configuration library, where
-        // a recorded library configuration is listed by name.
-        app.shell.settings_help = crate::ui::SettingsPane::ConfigurationLibrary;
-        app.shell.settings_open = true;
-    }
     summary_card(ui, "Task progress", theme::icon::CLOCK, None, &mut |ui| {
         egui::Grid::new("dash_prog")
             .num_columns(4)

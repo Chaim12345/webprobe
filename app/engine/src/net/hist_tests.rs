@@ -364,3 +364,184 @@ fn the_crawls_record_stays_bounded_and_its_stamp_keeps_counting() {
     drop(captured);
     assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), n);
 }
+
+// #1324: the live passive crawl queues responses while task execution is
+// paused and processes them on Resume, with Burp's counters and task log.
+
+fn crawl_response(id: u64, path: &str, body: &str) -> HistEntry {
+    HistEntry {
+        id,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port: 80,
+        path: path.into(),
+        req_raw: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .as_bytes()
+            .to_vec()
+            .into(),
+        resp_raw: Some(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{body}")
+                .as_bytes()
+                .to_vec()
+                .into(),
+        ),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_live_crawl_queues_while_paused_and_drains_on_resume() {
+    crate::scan::register_scan_hooks();
+    let shared = Shared::in_memory();
+    shared
+        .scan_cfg
+        .enabled
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let e = crawl_response(41, "/rand", "<a href=\"/found-page\">x</a>");
+    shared.push_history(e.clone());
+    live_crawl_on_response(&shared, &e);
+    assert_eq!(shared.crawl.queue.lock().len(), 1, "queued while paused");
+    assert_eq!(
+        shared
+            .crawl
+            .processed
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(shared.crawl.links.lock().is_empty());
+    assert!(shared.crawl.log.lock().is_empty());
+
+    shared
+        .scan_cfg
+        .enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    drain_live_crawl(&shared);
+    assert!(shared.crawl.queue.lock().is_empty());
+    assert_eq!(
+        shared
+            .crawl
+            .processed
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert!(
+        shared
+            .crawl
+            .links
+            .lock()
+            .contains(&("http://127.0.0.1".to_string(), "/found-page".to_string())),
+        "the drained response's links joined the site map"
+    );
+    assert_eq!(shared.crawl.added.lock().len(), 1, "one new location");
+    let log = shared.crawl.log.lock();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0], "> Adding response http://127.0.0.1/rand to site map");
+}
+
+#[test]
+fn the_live_crawl_counts_a_location_once() {
+    crate::scan::register_scan_hooks();
+    let shared = Shared::in_memory();
+    shared
+        .scan_cfg
+        .enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for id in 1..=3 {
+        let e = crawl_response(id, "/rand", "<a href=\"/f\">x</a>");
+        shared.push_history(e.clone());
+        live_crawl_on_response(&shared, &e);
+    }
+    assert_eq!(
+        shared
+            .crawl
+            .processed
+            .load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    assert_eq!(
+        shared.crawl.added.lock().len(),
+        1,
+        "the same location adds once"
+    );
+    assert!(
+        shared.crawl.queue.lock().is_empty(),
+        "nothing queues while running"
+    );
+}
+
+#[test]
+fn the_live_crawl_ignores_uncaptured_and_deleted_rows() {
+    crate::scan::register_scan_hooks();
+    let shared = Shared::in_memory();
+    shared
+        .scan_cfg
+        .enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .crawl
+        .capture
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let e = crawl_response(7, "/rand", "<a href=\"/f\">x</a>");
+    shared.push_history(e.clone());
+    live_crawl_on_response(&shared, &e);
+    assert_eq!(
+        shared
+            .crawl
+            .processed
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "capturing off"
+    );
+    assert!(shared.crawl.queue.lock().is_empty());
+
+    // A row that left the history before Resume is skipped on drain.
+    shared
+        .crawl
+        .capture
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .scan_cfg
+        .enabled
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let e = crawl_response(99, "/gone", "x");
+    live_crawl_on_response(&shared, &e); // queued, never pushed to the history
+    assert_eq!(shared.crawl.queue.lock().len(), 1);
+    shared
+        .scan_cfg
+        .enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    drain_live_crawl(&shared);
+    assert!(shared.crawl.queue.lock().is_empty());
+    assert_eq!(
+        shared
+            .crawl
+            .processed
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a deleted row is skipped"
+    );
+}
+
+#[test]
+fn the_drain_records_rows_admitted_before_the_capture_switch_flipped() {
+    crate::scan::register_scan_hooks();
+    let shared = Shared::in_memory();
+    // Paused and capturing: the response queues, admitted at arrival.
+    shared.scan_cfg.enabled.store(false, Ordering::SeqCst);
+    let e = crawl_response(51, "/rand", "<a href=\"/queued-page\">x</a>");
+    shared.push_history(e.clone());
+    live_crawl_on_response(&shared, &e);
+    assert_eq!(shared.crawl.queue.lock().len(), 1, "queued while paused");
+    // The capture switch flips off before Resume. Capture and pause are
+    // different gates: the row was admitted at arrival, so the drain
+    // still processes and records it.
+    shared.crawl.capture.store(false, Ordering::SeqCst);
+    shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+    drain_live_crawl(&shared);
+    assert!(shared.crawl.queue.lock().is_empty());
+    assert_eq!(shared.crawl.processed.load(Ordering::SeqCst), 1);
+    assert!(
+        shared.crawl.captured.lock().iter().copied().eq([51]),
+        "a queued row was admitted at arrival; the drain records it"
+    );
+}

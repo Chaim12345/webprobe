@@ -15,6 +15,86 @@ pub fn history_host(e: &HistEntry) -> String {
     }
 }
 
+/// Live passive crawl on a response that just landed in the history (#1324):
+/// while task execution is paused the response queues (Burp's "Responses
+/// queued"); otherwise what queued earlier drains first and the response is
+/// processed. The capture switch gates here, at arrival: a response that
+/// arrived while capturing was off is neither processed nor queued, and a
+/// queued one was admitted, so the drain records it whatever the switch
+/// reads then.
+pub(crate) fn live_crawl_on_response(shared: &Shared, e: &HistEntry) {
+    if !shared.crawl.capture.load(Ordering::SeqCst) || e.resp_raw.is_none() {
+        return;
+    }
+    if shared.scan_cfg.enabled.load(Ordering::SeqCst) {
+        drain_live_crawl(shared);
+        live_crawl_process(shared, e);
+    } else {
+        let mut q = shared.crawl.queue.lock();
+        if q.len() < crawl_state::CRAWL_QUEUE_MAX {
+            q.push_back(e.id);
+        }
+    }
+}
+
+/// Process what queued while task execution was paused, oldest first
+/// (#1324). Called on Resume and before each new response is processed. A
+/// row deleted from the history while it was queued is skipped.
+pub fn drain_live_crawl(shared: &Shared) {
+    loop {
+        let id = shared.crawl.queue.lock().pop_front();
+        let Some(id) = id else { break };
+        let row = shared
+            .history
+            .with_rows(|h| h.iter().find(|e| e.id == id).cloned());
+        if let Some(row) = row {
+            live_crawl_process(shared, &row);
+        }
+    }
+}
+
+/// One response through the live passive crawl (#1324): its links join the
+/// site map, "Responses processed" moves, a new location moves "Site map
+/// items added", and the task log records the add (Burp: "> Adding
+/// response <url> to site map").
+pub(crate) fn live_crawl_process(shared: &Shared, e: &HistEntry) {
+    let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks()) else {
+        return;
+    };
+    let origin = history_host(e);
+    {
+        let mut links = shared.crawl.links.lock();
+        for path in hooks.crawl_links(&origin, &e.path, resp) {
+            links.insert((origin.clone(), path));
+        }
+    }
+    shared.crawl.processed.fetch_add(1, Ordering::SeqCst);
+    // #1329: the crawl's "Items added to site map" panel lists the
+    // responses the crawl processed. Unconditional here: every caller
+    // passed the arrival-time capture gate (a queued row was admitted
+    // while capturing; pause only deferred it), so the switch's reading
+    // at drain time does not apply.
+    shared.crawl.record_processed(e.id);
+    {
+        let loc = format!(
+            "{}|{}:{}{}",
+            e.method,
+            e.host,
+            e.port,
+            e.path.split('?').next().unwrap_or("")
+        );
+        let mut added = shared.crawl.added.lock();
+        if added.len() < crawl_state::CRAWL_ADDED_MAX {
+            added.insert(loc);
+        }
+    }
+    let mut log = shared.crawl.log.lock();
+    if log.len() >= crawl_state::CRAWL_LOG_MAX {
+        log.pop_front();
+    }
+    log.push_back(format!("> Adding response {origin}{} to site map", e.path));
+}
+
 /// Text of the first HTML `<title>` element, or empty when there is none.
 ///
 /// The tags match ASCII case-insensitively (`<TITLE>`, `<Title lang="en">`,
@@ -291,21 +371,9 @@ pub fn record_entry_verbatim(
         schedule_host_dns(shared, &e.host);
     }
     // Live passive crawl (Dashboard task 1): "Add links. Add item itself, same
-    // domain and URLs in suite scope."
-    if shared.crawl.capture.load(Ordering::SeqCst)
-        && let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks())
-    {
-        let origin = history_host(&e);
-        let mut links = shared.crawl.links.lock();
-        for path in hooks.crawl_links(&origin, &e.path, resp) {
-            links.insert((origin.clone(), path));
-        }
-        drop(links);
-        // #1329: the crawl's "Items added to site map" panel lists the
-        // responses the crawl processed, so a response that arrived while
-        // capturing was off never shows as a crawl item.
-        shared.crawl.note_processed(e.id);
-    }
+    // domain and URLs in suite scope." While task execution is paused the
+    // response queues instead (#1324).
+    live_crawl_on_response(shared, &e);
     // live passive audit (AuditDefaults.json: scan_type_passive enabled),
     // bounded by the crawler's unique-location cap (CrawlDefaults.json: 1500)
     let hooks =
