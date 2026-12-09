@@ -2445,6 +2445,9 @@ fn the_audit_log_tab_lists_the_cards_issue_events() {
     assert!(has("Found issue"));
     assert!(has("High"));
     assert!(has("Certain"));
-    assert!(!has("Another task issue"), "another card's issue is not listed");
+    assert!(
+        !has("Another task issue"),
+        "another card's issue is not listed"
+    );
     assert!(!has("Nothing logged yet."));
 }

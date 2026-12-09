@@ -813,8 +813,15 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                     .striped(true)
                                     .show(ui, |ui| {
                                         for h in [
-                                            "#", "Time", "Source", "Action", "Issue type",
-                                            "Host", "Path", "Severity", "Confidence",
+                                            "#",
+                                            "Time",
+                                            "Source",
+                                            "Action",
+                                            "Issue type",
+                                            "Host",
+                                            "Path",
+                                            "Severity",
+                                            "Confidence",
                                         ] {
                                             ui.label(
                                                 RichText::new(h)
