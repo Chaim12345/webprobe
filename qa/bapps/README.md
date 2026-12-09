@@ -2,7 +2,8 @@
 
 `verify.py` drives the desktop app on the QA display (Xvfb `:97`) with
 unmodified, SHA-256-pinned store jars against two planted servers from
-`planted_server.py` (HTTP `127.0.0.1:17668`, WebSocket echo `17669`).
+`planted_server.py` (HTTP and WebSocket echo on two free loopback ports
+picked per run; `PLANT_HTTP` and `PLANT_WS` pin them).
 Pass criteria are fixed per BApp; some are still
 negative-only or traffic-only (tracked in #666). See
 `evidence/` for the captured runs and `docs/MONTOYA-COVERAGE.md` for the
@@ -15,6 +16,14 @@ Environment notes:
   visible in the plant log. It is not a vulnerability in the harness.
 - The Xvfb display runs with no X auth, by design: the QA box is
   single-lane and the display is local-only.
+- The harness runs only on its own Xvfb display (`QA_DISPLAY`, default
+  `:97`): `xroot.py` captures the whole X root, so a desktop display would
+  put every window on it into the evidence. `:0` and a display no Xvfb
+  serves are refused at startup.
+- Dependencies: `python3`, `Xvfb`, `xdotool`, `xwd` (package
+  `x11-apps`), `dbus-daemon`, `pgrep`, `curl`, and a JDK for the
+  sidecar (`WEBPROBE_JAVA`). A missing `xwd` fails the capture with a
+  HARNESS message.
 
 Harness properties that keep a PASS honest (see #666):
 
@@ -28,6 +37,17 @@ Harness properties that keep a PASS honest (see #666):
   overrides); the plant log from a previous run is deleted at startup.
 - The harness reaps its D-Bus session daemon and stale AT-SPI buses so
   repeated runs do not leak them.
+- The plant listens on per-run ports and serves a per-run token (on
+  `/__plant` and in its WebSocket handshake); the startup preflight
+  requires the token on both ports, so a stale plant holding a port cannot
+  pass as this run's (#706 items 5, 12).
+- A Swing window counts only when the app's session owns it: the
+  window's `_NET_WM_PID` must be in the session of the PID `qa.sh`
+  started (`QA_PIDFILE`), so a same-titled window from anything else on
+  the display never satisfies a driver (#706 item 18).
+- The Turbo Intruder results-table capture waits for the screen to stop
+  changing (`xroot.py --settle`), since the JTable repaints late on Xvfb
+  (#706 item 15).
 
 Verdicts:
 
