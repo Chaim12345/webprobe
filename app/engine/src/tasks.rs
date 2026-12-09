@@ -454,6 +454,16 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     {
         settings.install(shared);
     }
+    // #1120: the task reads its own copy from here on; edits made while it
+    // runs are for later tasks.
+    struct RunGuard<'a>(&'a Shared);
+    impl Drop for RunGuard<'_> {
+        fn drop(&mut self) {
+            crate::scan_config::end_run(self.0);
+        }
+    }
+    crate::scan_config::begin_run(shared);
+    let _run = RunGuard(shared);
     let issues_before = shared.issues.lock().len();
     // Tasks run one at a time, so the failed sends counted from the claim
     // (`claim_next` stored the base) to the task's end are its own (#661).

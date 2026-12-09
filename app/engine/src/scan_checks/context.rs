@@ -83,11 +83,11 @@ impl ScanCtx {
         host_scope: Arc<crate::host_probe_state::AttemptScope>,
         collect_gen: u64,
     ) -> ScanCtx {
-        let stored_report = crate::scan_config::shared_config(&shared)
+        let stored_report = crate::scan_config::run_config(&shared)
             .lock()
             .check_enabled(STORED_INPUT_ID);
         let host_hdr = util::get_header(&parts.headers, "Host").unwrap_or_default();
-        let http2_enabled = crate::scan_config::shared_config(&shared)
+        let http2_enabled = crate::scan_config::run_config(&shared)
             .lock()
             .http
             .http2_enabled;
@@ -214,8 +214,8 @@ impl ScanCtx {
     /// WebProbe's own probes only with "WebProbe extra checks" on, so a
     /// default scan sends only the traffic Burp's scan would.
     pub fn runs(&self, issue: &str) -> bool {
-        (is_burp_issue(issue) || self.shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
-            && crate::scan_config::shared_config(&self.shared)
+        (is_burp_issue(issue) || crate::scan_config::run_extra_checks(&self.shared))
+            && crate::scan_config::run_config(&self.shared)
                 .lock()
                 .issue_allowed(issue, true)
     }
@@ -225,11 +225,11 @@ impl ScanCtx {
     /// "WebProbe extra checks" is on, the same rule as passive issues, so the
     /// default issue list is the one Burp would produce.
     pub fn report(&self, mut issues: Vec<ScanIssue>) {
-        if !self.shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
+        if !crate::scan_config::run_extra_checks(&self.shared) {
             issues.retain(|i| is_burp_issue(&i.name));
         }
         {
-            let cfg_slot = crate::scan_config::shared_config(&self.shared);
+            let cfg_slot = crate::scan_config::run_config(&self.shared);
             let config = cfg_slot.lock();
             issues.retain(|i| config.issue_allowed(&i.name, true));
         }

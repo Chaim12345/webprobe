@@ -13,10 +13,7 @@ pub fn passive_check(e: &HistEntry) -> Vec<ScanIssue> {
 /// [`passive_check`] with the checks switched off in `shared`'s scan
 /// configuration left out (Settings > Scanner > scan configuration).
 pub fn passive_check_for(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
-    let filter = crate::scan_config::shared_config(shared)
-        .lock()
-        .issues
-        .clone();
+    let filter = crate::scan_config::run_config(shared).lock().issues.clone();
     passive_check_filtered(shared, e, filter.as_ref())
 }
 
@@ -32,7 +29,7 @@ pub fn passive_check_filtered(
     e: &HistEntry,
     issues: Option<&webprobe_support::scan_filter::IssueFilter>,
 ) -> Vec<ScanIssue> {
-    let config = crate::scan_config::shared_config(shared).lock().clone();
+    let config = crate::scan_config::run_config(shared).lock().clone();
     let mut v = passive_check_budgeted(
         e,
         &|id| config.check_enabled(id),

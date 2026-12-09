@@ -115,6 +115,83 @@ pub fn shared_config(
     shared.tool_state.get_or_insert()
 }
 
+/// #1120: the scanner settings of the scan task running now, its own copy:
+/// an edit made in Settings or the configuration editor while it runs goes
+/// to the shared settings (for later tasks) and does not reach it. Tasks run
+/// one at a time, so one slot holds it. The resource pool (concurrency) is
+/// not in it: as in Burp, that can change while a task runs.
+#[derive(Clone)]
+pub struct RunSettings {
+    pub config: std::sync::Arc<webprobe_support::sync::Mutex<ScanConfig>>,
+    pub speed: u8,
+    pub accuracy: u8,
+    pub extra_checks: bool,
+}
+
+crate::net::tool_slot!(
+    /// The running task's [`RunSettings`], if a task is running.
+    RunningSettings(webprobe_support::sync::Mutex<Option<RunSettings>>)
+);
+
+fn running(shared: &crate::net::Shared) -> Option<RunSettings> {
+    let slot: RunningSettings = shared.tool_state.get_or_insert();
+    slot.lock().clone()
+}
+
+/// Freeze the settings in force now as the running task's own, until
+/// [`end_run`].
+pub fn begin_run(shared: &crate::net::Shared) {
+    use std::sync::atomic::Ordering;
+    let run = RunSettings {
+        config: std::sync::Arc::new(webprobe_support::sync::Mutex::new(
+            shared_config(shared).lock().clone(),
+        )),
+        speed: shared.scan_cfg.speed.load(Ordering::SeqCst),
+        accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+        extra_checks: shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
+    };
+    let slot: RunningSettings = shared.tool_state.get_or_insert();
+    *slot.lock() = Some(run);
+}
+
+/// The running task ended: scans read the shared settings again.
+pub fn end_run(shared: &crate::net::Shared) {
+    let slot: RunningSettings = shared.tool_state.get_or_insert();
+    *slot.lock() = None;
+}
+
+/// The scan configuration a scan reads: the running task's own copy, else
+/// the shared one ([`shared_config`], which Settings edits).
+pub fn run_config(
+    shared: &crate::net::Shared,
+) -> std::sync::Arc<webprobe_support::sync::Mutex<ScanConfig>> {
+    running(shared).map_or_else(|| shared_config(shared), |r| r.config)
+}
+
+/// Audit speed a scan reads (0 fast, 1 normal, 2 thorough); see [`run_config`].
+pub fn run_speed(shared: &crate::net::Shared) -> u8 {
+    use std::sync::atomic::Ordering;
+    running(shared).map_or_else(|| shared.scan_cfg.speed.load(Ordering::SeqCst), |r| r.speed)
+}
+
+/// Audit accuracy a scan reads; see [`run_config`].
+pub fn run_accuracy(shared: &crate::net::Shared) -> u8 {
+    use std::sync::atomic::Ordering;
+    running(shared).map_or_else(
+        || shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+        |r| r.accuracy,
+    )
+}
+
+/// WebProbe extra checks on or off, as a scan reads it; see [`run_config`].
+pub fn run_extra_checks(shared: &crate::net::Shared) -> bool {
+    use std::sync::atomic::Ordering;
+    running(shared).map_or_else(
+        || shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
+        |r| r.extra_checks,
+    )
+}
+
 /// Version of [`SettingsSnapshot`]'s shape. Bump when a field is added or
 /// repurposed; project files keep their own format version.
 pub const SETTINGS_SNAPSHOT_VERSION: u32 = 2;
@@ -576,6 +653,40 @@ mod concurrency_setting_tests {
 
     /// AR-05: the setting is absent from older projects and from projects
     /// that keep the default; a chosen value survives a save and a load.
+    /// #1120: a running task reads its own settings; an edit made while it
+    /// runs reaches the shared settings (later tasks), not the task.
+    #[test]
+    fn a_running_task_keeps_its_own_settings() {
+        use crate::scan_config::{
+            begin_run, end_run, run_accuracy, run_config, run_extra_checks, run_speed,
+            shared_config,
+        };
+        use std::sync::atomic::Ordering;
+        let shared = crate::net::Shared::in_memory();
+        shared.scan_cfg.speed.store(0, Ordering::SeqCst);
+        shared.scan_cfg.accuracy.store(0, Ordering::SeqCst);
+        shared.scan_cfg.extra_checks.store(false, Ordering::SeqCst);
+        shared_config(&shared).lock().static_js = true;
+        begin_run(&shared);
+        shared.scan_cfg.speed.store(2, Ordering::SeqCst);
+        shared.scan_cfg.accuracy.store(2, Ordering::SeqCst);
+        shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+        shared_config(&shared).lock().static_js = false;
+        assert_eq!(run_speed(&shared), 0);
+        assert_eq!(run_accuracy(&shared), 0);
+        assert!(!run_extra_checks(&shared));
+        assert!(
+            run_config(&shared).lock().static_js,
+            "the edit waits for later tasks"
+        );
+        assert!(!shared_config(&shared).lock().static_js, "the edit is kept");
+        end_run(&shared);
+        assert_eq!(run_speed(&shared), 2);
+        assert_eq!(run_accuracy(&shared), 2);
+        assert!(run_extra_checks(&shared));
+        assert!(!run_config(&shared).lock().static_js);
+    }
+
     /// AR-03: one snapshot carries the scan config (with the HTTP
     /// options) and the ScanSettings switches, and `http_options`
     /// reads back exactly what `apply_http_options` put in force.
