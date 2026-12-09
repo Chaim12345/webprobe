@@ -873,6 +873,7 @@ mod resolve_ip_tests {
             8080,
             false,
             &Default::default(),
+            Default::default(),
         );
         assert_eq!(shared.history.last().unwrap().ip, "");
         assert!(

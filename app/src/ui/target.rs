@@ -190,11 +190,14 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     }
                     if ui
                         .add(orange("New live task"))
-                        .on_hover_text("Live audit of proxy traffic")
+                        .on_hover_text("Add a live audit or live passive crawl")
                         .clicked()
                     {
-                        app.shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
-                        app.dash.task = 1;
+                        // #1028: Burp's dialog, not a switch on the built-in task.
+                        app.dash.new_live = crate::live_task_ui::draft();
+                        app.dash.new_live_scope = 0;
+                        app.dash.new_live_custom.clear();
+                        app.dash.new_live_open = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
@@ -580,6 +583,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         app.dash.task = id;
                     }
                 }
+                crate::live_task_ui::cards(app, ui, rail_w - 46.0);
             });
             // ---------------- Selected task ----------------
             strip.cell(|ui| {
@@ -772,6 +776,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
             });
         });
 
+    crate::live_task_ui::dialog(app, ui.ctx());
     if app.dash.new_scan_open {
         let mut open = true;
         egui::Window::new("New scan").default_pos(crate::theme::window_pos(ui.ctx()))

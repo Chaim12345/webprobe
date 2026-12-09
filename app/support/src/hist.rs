@@ -28,6 +28,12 @@ pub struct HistEntry {
     pub params: bool,
     /// Whether the user edited the message (intercept, match/replace).
     pub edited: bool,
+    /// #942: the request and the response as they were before
+    /// match-and-replace rules, session rules or extensions changed them
+    /// (Burp's "Original" view beside "Auto-modified"); None when nothing
+    /// changed that side.
+    pub orig_req: Option<crate::body::Body>,
+    pub orig_resp: Option<crate::body::Body>,
     /// URL file extension (lower case, no dot); empty when there is none.
     pub extension: String,
     /// HTML <title> text, empty for non-HTML responses.

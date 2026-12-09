@@ -267,44 +267,74 @@ pub fn parse_target(text: &str) -> Option<(String, u16)> {
     (!host.is_empty()).then(|| (host.to_string(), port))
 }
 
-/// Burp's "Import / export CA certificate" and "Regenerate CA certificate".
-pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
-    heading(ui, "CA certificate");
-    ui.label(RichText::new("Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.").size(12.5).color(theme::ink_dim()));
-    let dir_id = egui::Id::unique("proxy_ca_export_dir");
+/// #1038: where the CA export folder is kept, one value for Proxy settings
+/// and Discover alike.
+pub(crate) fn ca_export_dir_id() -> egui::Id {
+    egui::Id::unique("proxy_ca_export_dir")
+}
+
+/// #1038: the folder CA exports go to, one value shared by Proxy settings
+/// and Discover; the working directory until the user types another.
+pub(crate) fn ca_folder_field(ui: &mut Ui) -> String {
+    let dir_id = ca_export_dir_id();
     let mut dir: String = ui.data_mut(|d| d.get_temp(dir_id)).unwrap_or_else(|| {
         std::env::current_dir()
             .map(|d| d.display().to_string())
             .unwrap_or_else(|_| ".".into())
     });
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Folder").size(12.0).color(theme::ink_faint()));
-        ui.add(
-            egui::TextEdit::singleline(&mut dir)
-                .desired_width(300.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        let save = |name: &str, bytes: &[u8]| {
-            let path = std::path::Path::new(dir.trim()).join(name);
-            match std::fs::write(&path, bytes) {
-                Ok(()) => feedback::toast(
+    ui.label(RichText::new("Folder").size(12.0).color(theme::ink_faint()));
+    ui.add(
+        egui::TextEdit::singleline(&mut dir)
+            .desired_width(300.0)
+            .font(egui::TextStyle::Monospace),
+    );
+    ui.data_mut(|d| d.insert_temp(dir_id, dir.clone()));
+    dir
+}
+
+/// Write one CA export off the UI thread (a stalled network folder must not
+/// freeze the window), then toast and log the outcome.
+pub(crate) fn export_ca(app: &App, dir: &str, name: &'static str, bytes: Vec<u8>) {
+    let shared = app.shared.clone();
+    let dir = dir.to_string();
+    webprobe_core::util::spawn_contained("ca-export", move || {
+        match webprobe_core::ca_export::write_ca(&dir, name, &bytes) {
+            Ok(path) => {
+                shared.log(&format!("CA certificate exported to {}", path.display()));
+                feedback::toast(
                     Level::Success,
                     format!("CA certificate written to {}", path.display()),
-                ),
-                Err(e) => feedback::toast(
-                    Level::Error,
-                    format!("Could not write {}: {e}", path.display()),
-                ),
+                );
             }
-        };
+            Err(e) => feedback::toast(Level::Error, e.to_string()),
+        }
+        shared.wake();
+    });
+}
+
+/// Burp's "Import / export CA certificate" and "Regenerate CA certificate".
+pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
+    heading(ui, "CA certificate");
+    ui.label(RichText::new("Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.").size(12.5).color(theme::ink_dim()));
+    ui.horizontal(|ui| {
+        let dir = ca_folder_field(ui);
         if ui.button("Export certificate (PEM)").clicked() {
-            save("webprobe-ca.pem", app.shared.mitm.ca_pem().as_bytes());
+            export_ca(
+                app,
+                &dir,
+                webprobe_core::ca_export::PEM_NAME,
+                app.shared.mitm.ca_pem().as_bytes().to_vec(),
+            );
         }
         if ui.button("Export certificate (DER)").clicked() {
-            save("webprobe-ca.der", app.shared.mitm.ca_der().as_ref());
+            export_ca(
+                app,
+                &dir,
+                webprobe_core::ca_export::DER_NAME,
+                app.shared.mitm.ca_der().to_vec(),
+            );
         }
     });
-    ui.data_mut(|d| d.insert_temp(dir_id, dir));
     ui.horizontal(|ui| {
         if ui.button("Regenerate CA certificate").clicked() {
             match crate::tls::default_ca_dir() {
@@ -693,7 +723,19 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
 
 /// Burp's "WebSocket match and replace rules" (Zcgm): enabled, type
 /// (client to server / server to client), match, replace, regex, comment;
-/// Add / Remove / Up / Down; "Only apply to in-scope items".
+/// Add / Edit / Remove / Up / Down; "Only apply to in-scope items".
+/// The WebSocket rules table's columns, Burp's order; the last one holds
+/// the row actions.
+pub(crate) const WS_RULE_COLUMNS: [&str; 7] = [
+    "Enabled",
+    "Direction",
+    "Match",
+    "Replace",
+    "Type",
+    "Comment",
+    "",
+];
+
 pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     use webprobe_core::ws_rules::WsRule;
     heading(ui, "WebSocket match and replace rules");
@@ -715,14 +757,16 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     let mut rules = app.shared.ws.rules.lock().rules().to_vec();
     let before = rules.clone();
     let mut action: Option<(usize, i32)> = None;
+    let edit_id = egui::Id::unique("ws_mr_edit");
+    let mut editing: Option<(usize, WsRule)> = ui.data(|d| d.get_temp(edit_id)).flatten();
     egui::Grid::new("ws_mr_rules")
         .striped(true)
         .num_columns(7)
         .spacing([8.0, 3.0])
         .show(ui, |ui| {
-            for h in [
-                "Enabled", "Type", "Match", "Replace", "Regex", "Comment", "",
-            ] {
+            // #941: Burp's columns: Enabled, Direction, Match, Replace,
+            // Type (Literal / Regex), Comment. Rows edit in place.
+            for h in WS_RULE_COLUMNS {
                 ui.label(RichText::new(h).size(12.0).color(theme::ink_faint()));
             }
             ui.end_row();
@@ -747,11 +791,22 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
                 r.rule_type = kind;
                 ui.add(egui::TextEdit::singleline(&mut r.string_match).desired_width(160.0));
                 ui.add(egui::TextEdit::singleline(&mut r.string_replace).desired_width(160.0));
-                let mut regex = !r.is_simple_match;
-                ui.checkbox(&mut regex, "");
-                r.is_simple_match = !regex;
+                egui::ComboBox::from_id_salt(("ws_mr_match_type", i))
+                    .selected_text(if r.is_simple_match {
+                        "Literal"
+                    } else {
+                        "Regex"
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut r.is_simple_match, true, "Literal");
+                        ui.selectable_value(&mut r.is_simple_match, false, "Regex");
+                    });
                 ui.add(egui::TextEdit::singleline(&mut r.comment).desired_width(140.0));
                 ui.horizontal(|ui| {
+                    // #941 review: Burp's Edit opens the rule in a dialog.
+                    if ui.small_button("Edit").clicked() {
+                        editing = Some((i, r.clone()));
+                    }
                     if ui.small_button("Up").clicked() {
                         action = Some((i, -1));
                     }
@@ -772,10 +827,23 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     {
         rules.push(WsRule::new(true, "", ""));
     }
+    if let Some((i, rule)) = editing.take() {
+        match ws_rule_dialog(ui.ctx(), rule) {
+            WsEdit::Open(rule) => editing = Some((i, rule)),
+            WsEdit::Ok(rule) => {
+                if let Some(slot) = rules.get_mut(i) {
+                    *slot = rule;
+                }
+            }
+            WsEdit::Cancel => {}
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(edit_id, editing.clone()));
     if let Some((i, d)) = action {
         match d {
             0 => {
                 rules.remove(i);
+                ui.data_mut(|d| d.insert_temp::<Option<(usize, WsRule)>>(edit_id, None));
             }
             -1 if i > 0 => rules.swap(i, i - 1),
             1 if i + 1 < rules.len() => rules.swap(i, i + 1),
@@ -784,6 +852,114 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     }
     if rules != before {
         *app.shared.ws.rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
+    }
+}
+
+/// What the WebSocket rule dialog did this frame.
+pub(crate) enum WsEdit {
+    Open(webprobe_core::ws_rules::WsRule),
+    Ok(webprobe_core::ws_rules::WsRule),
+    Cancel,
+}
+
+/// #941: Burp's "Edit WebSocket match/replace rule" dialog for one rule.
+pub(crate) fn ws_rule_dialog(
+    ctx: &egui::Context,
+    mut rule: webprobe_core::ws_rules::WsRule,
+) -> WsEdit {
+    let mut out = None;
+    let mut open = true;
+    egui::Window::new("Edit WebSocket match/replace rule")
+        .id(egui::Id::unique("ws_mr_edit_window"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            egui::Grid::new("ws_mr_edit_grid")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Enabled:");
+                    ui.checkbox(&mut rule.enabled, "");
+                    ui.end_row();
+                    ui.label("Direction:");
+                    egui::ComboBox::from_id_salt("ws_mr_edit_dir")
+                        .selected_text(rule.type_label())
+                        .show_ui(ui, |ui| {
+                            for (v, l) in [
+                                ("client_to_server", "Client to server"),
+                                ("server_to_client", "Server to client"),
+                                ("both", "Both directions"),
+                            ] {
+                                ui.selectable_value(&mut rule.rule_type, v.to_string(), l);
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Match:");
+                    ui.add(egui::TextEdit::singleline(&mut rule.string_match).desired_width(260.0));
+                    ui.end_row();
+                    ui.label("Replace:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut rule.string_replace).desired_width(260.0),
+                    );
+                    ui.end_row();
+                    ui.label("Type:");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut rule.is_simple_match, true, "Literal");
+                        ui.radio_value(&mut rule.is_simple_match, false, "Regex");
+                    });
+                    ui.end_row();
+                    ui.label("Comment:");
+                    ui.add(egui::TextEdit::singleline(&mut rule.comment).desired_width(260.0));
+                    ui.end_row();
+                });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    out = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    out = Some(false);
+                }
+            });
+        });
+    match out {
+        Some(true) => WsEdit::Ok(rule),
+        Some(false) => WsEdit::Cancel,
+        None if !open => WsEdit::Cancel,
+        None => WsEdit::Open(rule),
+    }
+}
+
+#[cfg(test)]
+mod ws_rule_column_tests {
+    /// #941 review: the WebSocket rules table uses Burp's column names.
+    #[test]
+    fn websocket_rule_columns_follow_burp() {
+        assert_eq!(
+            super::WS_RULE_COLUMNS[..6],
+            [
+                "Enabled",
+                "Direction",
+                "Match",
+                "Replace",
+                "Type",
+                "Comment"
+            ]
+        );
+    }
+
+    /// #941 review: Edit opens the rule in a dialog that keeps it until
+    /// OK or Cancel.
+    #[test]
+    fn the_edit_dialog_keeps_the_rule_until_closed() {
+        let ctx = egui::Context::default();
+        let rule = webprobe_core::ws_rules::WsRule::new(true, "a", "b");
+        let mut seen = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            seen = Some(super::ws_rule_dialog(ui.ctx(), rule.clone()));
+        })
+        .drop_without_applying_deltas();
+        assert!(matches!(seen, Some(super::WsEdit::Open(r)) if r == rule));
     }
 }
 
@@ -802,5 +978,26 @@ mod tests {
         for bad in ["app.test", ":80", "app.test:0", "app.test:port", ""] {
             assert_eq!(super::parse_target(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ca_export_tests {
+    use super::*;
+
+    /// #1038 review: the folder typed on one screen is the one the other
+    /// reads: both go through `ca_folder_field` and its one id.
+    #[test]
+    fn the_ca_folder_is_one_value_for_both_screens() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(ca_export_dir_id(), "/chosen".to_string()));
+        let mut seen = Vec::new();
+        ctx.run_ui(Default::default(), |ui| {
+            // Discover's row, then the Proxy settings row, in one frame.
+            ui.horizontal(|ui| seen.push(ca_folder_field(ui)));
+            ui.horizontal(|ui| seen.push(ca_folder_field(ui)));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(seen, ["/chosen", "/chosen"]);
     }
 }

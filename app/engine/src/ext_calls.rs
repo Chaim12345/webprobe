@@ -389,6 +389,14 @@ fn entry_json(e: &HistEntry) -> Value {
     if let Some(r) = &e.resp_raw {
         v["response"] = util::b64_encode(r).into();
     }
+    // #942: an auto-modified item's messages before the proxy's rules,
+    // hooks or interception changed them.
+    if let Some(r) = &e.orig_req {
+        v["originalRequest"] = util::b64_encode(r).into();
+    }
+    if let Some(r) = &e.orig_resp {
+        v["originalResponse"] = util::b64_encode(r).into();
+    }
     v
 }
 

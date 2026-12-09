@@ -43,6 +43,7 @@ fn proxied_responses_feed_the_jar_unless_proxy_monitoring_is_off() {
         8080,
         false,
         &Default::default(),
+        Default::default(),
     );
     {
         let jar = shared.session.cookie_jar.lock();
@@ -80,6 +81,7 @@ fn proxied_responses_feed_the_jar_unless_proxy_monitoring_is_off() {
         8080,
         false,
         &Default::default(),
+        Default::default(),
     );
     assert!(shared.session.cookie_jar.lock().cookies.is_empty());
 }

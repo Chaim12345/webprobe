@@ -847,6 +847,7 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
         listener_port(&shared),
         false,
         &Default::default(),
+        Default::default(),
     );
     if util::parse_http(&response).status != "101" {
         shared.log(&format!(
@@ -1153,6 +1154,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         listener_port(shared),
         false,
         &Default::default(),
+        Default::default(),
     );
     if util::parse_http(&response).status != "101" {
         return;

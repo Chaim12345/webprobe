@@ -19,6 +19,12 @@ pub struct DashView {
     /// Shared table state for the scanner issue list.
     pub scan_table: table::TableState,
     pub scan_sel: Option<u64>,
+    /// #1028: the New live task dialog: open, its task, URL scope choice
+    /// (0 everything, 1 suite, 2 custom) and custom prefixes.
+    pub new_live_open: bool,
+    pub new_live: webprobe_core::net::LiveTask,
+    pub new_live_scope: usize,
+    pub new_live_custom: String,
 }
 
 impl Default for DashView {
@@ -34,6 +40,10 @@ impl Default for DashView {
             scan_lib: Default::default(),
             scan_table: table::TableState::sorted(),
             scan_sel: None,
+            new_live_open: false,
+            new_live: crate::live_task_ui::draft(),
+            new_live_scope: 0,
+            new_live_custom: String::new(),
         }
     }
 }

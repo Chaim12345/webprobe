@@ -140,12 +140,19 @@ impl State {
 
 /// Open `pick` on a history-style message, with a toast when Burp would do
 /// nothing.
-pub fn open_for_entry(app: &mut crate::App, pick: Pick, e: &crate::net::HistEntry, request: &[u8]) {
-    let response = e.resp_raw.as_ref().map(|b| b.to_vec());
+/// `request` and `response` are the messages as the panes show them (an
+/// item's Original or Auto-modified view, #942).
+pub fn open_for_entry(
+    app: &mut crate::App,
+    pick: Pick,
+    e: &crate::net::HistEntry,
+    request: &[u8],
+    response: Option<&[u8]>,
+) {
     if !app
         .eng
         .manual_issue
-        .open(pick, &e.host, e.port, e.https, request, response.as_deref())
+        .open(pick, &e.host, e.port, e.https, request, response)
     {
         crate::feedback::toast(
             crate::feedback::Level::Warn,
