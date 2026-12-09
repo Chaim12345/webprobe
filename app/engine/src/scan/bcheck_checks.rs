@@ -22,10 +22,17 @@ use webprobe_support::util;
 /// BChecks at import time; the UI validates at load, so a failure here
 /// means the config was edited by hand).
 fn configured_defs(shared: &Shared) -> Arc<Vec<Definition>> {
-    let sources = crate::scan_config::shared_config(shared)
+    let mut sources = crate::scan_config::shared_config(shared)
         .lock()
         .bchecks
         .clone();
+    // #1007: and the enabled checks of the user's library; a check that is
+    // in both runs once.
+    for src in crate::scan_config::library_bchecks(shared) {
+        if !sources.contains(&src) {
+            sources.push(src);
+        }
+    }
     if let Some((srcs, defs)) = &*defs_cache(shared).0.lock()
         && *srcs == sources
     {

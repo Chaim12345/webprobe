@@ -922,6 +922,11 @@ fn proxy(mut args: Vec<String>) {
     if let Some(oos) = config_oos.clone() {
         net::set_out_of_scope_requests(&shared, oos);
     }
+    // #1007: the user's enabled library BChecks run here too.
+    webprobe_core::bcheck_library::install(
+        &shared,
+        webprobe_core::bcheck_library::library_dir().as_deref(),
+    );
     apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
     let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
@@ -1281,6 +1286,11 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(oos) = config_oos.clone() {
         net::set_out_of_scope_requests(&shared, oos);
     }
+    // #1007: the user's enabled library BChecks run here too.
+    webprobe_core::bcheck_library::install(
+        &shared,
+        webprobe_core::bcheck_library::library_dir().as_deref(),
+    );
     apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
     static_js.apply(&shared);
