@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::sync::atomic::Ordering;
 
 use super::*;
 
@@ -1039,7 +1038,7 @@ impl PointCheck for OsCommandInjection {
         // WebProbe's own payloads, not Burp's Collaborator nslookup below.
         // They run only with "WebProbe extra checks" on. A command whose
         // output comes back needs no Collaborator and no timing.
-        if cx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst)
+        if crate::scan_config::run_extra_checks(&cx.shared)
             && let Some((payload, new_req, resp)) = os_cmd_output_hit(&ip.value, |value| {
                 if cx.stopped() {
                     return None;

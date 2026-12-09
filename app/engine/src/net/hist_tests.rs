@@ -255,6 +255,7 @@ fn repeat_of_a_post_builds_an_escaped_auto_submitting_form() {
 fn browser_item_routes_reject_bad_ids_and_missing_bodies() {
     let shared = Shared::new();
     assert!(browser_item_response(&shared, "/show/abc").is_none());
+    assert!(browser_item_response(&shared, "/show/organizer/404").is_none());
     assert!(browser_item_response(&shared, "/show/").is_none());
     assert!(
         browser_item_response(&shared, "/show/404").is_none(),
@@ -284,4 +285,37 @@ fn burp_mime_of_follows_the_response_content_type() {
         Some("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"),
     );
     assert_eq!(burp_mime_of(&json), "JSON");
+}
+
+/// #933 slice 5: an Organizer item opens in the browser from its stored
+/// service, request and response.
+#[test]
+fn organizer_items_open_in_the_browser() {
+    let shared = Shared::in_memory();
+    let id = shared.organizer.lock().add_with_service(
+        "item",
+        "",
+        "GET /org-item?x=1 HTTP/1.1\r\nHost: lab.local:8443\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        1,
+        "lab.local",
+        8443,
+        true,
+    );
+    let show = String::from_utf8(
+        browser_item_response(&shared, &format!("/show/organizer/{id}")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        show.starts_with("HTTP/1.1 200 OK") && show.ends_with("ok"),
+        "{show}"
+    );
+    let rep = String::from_utf8(
+        browser_item_response(&shared, &format!("/repeat/organizer/{id}/")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        rep.contains("Location: https://lab.local:8443/org-item?x=1"),
+        "{rep}"
+    );
 }

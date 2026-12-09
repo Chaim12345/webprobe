@@ -124,7 +124,7 @@ impl StoredCheck for OpenRedirectionStored {
             let chain = cx.send_following(&pair.retrieval, &pair.retrieval.req);
             record(chain.into_iter().next())
         };
-        let speed = ScanSpeed::from_u8(cx.shared.scan_cfg.speed.load(Ordering::SeqCst));
+        let speed = ScanSpeed::from_u8(crate::scan_config::run_speed(&cx.shared));
         if let Some(hit) = run_open_redirect_check(&ip.value, speed, send) {
             let log = log.borrow();
             let ev: Vec<ScanEvidence> = log.iter().rev().take(2).rev().cloned().collect();
@@ -213,7 +213,7 @@ impl StoredCheck for SqlInjectionSecondOrder {
             resp?;
             Some(String::from_utf8_lossy(&retrieve(true)?).into_owned())
         };
-        let speed = ScanSpeed::from_u8(cx.shared.scan_cfg.speed.load(Ordering::SeqCst));
+        let speed = ScanSpeed::from_u8(crate::scan_config::run_speed(&cx.shared));
         if let Some(hit) = run_sql_error_check(&ip.value, &baseline, speed, send) {
             let general = hit.database == "General";
             let text = format!(
@@ -362,7 +362,7 @@ impl StoredCheck for StaticJsStored {
     }
     fn run(&self, cx: &PairCtx) {
         let (on, budget) = {
-            let slot = crate::scan_config::shared_config(&cx.shared);
+            let slot = crate::scan_config::run_config(&cx.shared);
             let config = slot.lock();
             (config.static_js, config.static_js_budget())
         };
@@ -616,11 +616,11 @@ impl PairCtx {
     }
 
     pub fn report(&self, mut issues: Vec<ScanIssue>) {
-        if !self.shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
+        if !crate::scan_config::run_extra_checks(&self.shared) {
             issues.retain(|i| is_burp_issue(&i.name));
         }
         {
-            let cfg_slot = crate::scan_config::shared_config(&self.shared);
+            let cfg_slot = crate::scan_config::run_config(&self.shared);
             let config = cfg_slot.lock();
             issues.retain(|i| config.issue_allowed(&i.name, true));
         }
@@ -747,11 +747,10 @@ fn retrievable(item: &webprobe_stored::stored::Item) -> bool {
 /// the other items' points.
 fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
     let report = {
-        let slot = crate::scan_config::shared_config(shared);
+        let slot = crate::scan_config::run_config(shared);
         let config = slot.lock();
         config.check_enabled(STORED_INPUT_ID)
-            && (is_burp_issue(STORED_INPUT_ISSUE)
-                || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
+            && (is_burp_issue(STORED_INPUT_ISSUE) || crate::scan_config::run_extra_checks(shared))
             && config.issue_allowed(STORED_INPUT_ISSUE, true)
     };
     for (index, item) in shared.stored.items().into_iter().enumerate() {
@@ -786,7 +785,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
     if pairs.is_empty() {
         return;
     }
-    let config = crate::scan_config::shared_config(shared).lock().clone();
+    let config = crate::scan_config::run_config(shared).lock().clone();
     shared.event(
         webprobe_support::diagnostics::Level::Info,
         "scan.stored.started",
@@ -800,7 +799,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         let cx = PairCtx::new(shared.clone(), pair.clone()).with_collect_gen(collect_gen);
         for check in STORED_CHECKS {
             let runs = (is_burp_issue(check.issue())
-                || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
+                || crate::scan_config::run_extra_checks(shared))
                 && config.issue_allowed(check.issue(), true);
             if runs
                 && check.applies_to(&pair.point)
@@ -843,7 +842,7 @@ pub fn run_stored_stage_budgeted(
     // Only the fixed registry selection crosses the configuration lock.
     // Do not clone arbitrary project sets/strings into the bounded stage.
     let enabled: [bool; 5] = {
-        let config_slot = crate::scan_config::shared_config(shared);
+        let config_slot = crate::scan_config::run_config(shared);
         let config = config_slot.lock();
         std::array::from_fn(|i| {
             config.issue_allowed(STORED_CHECKS[i].issue(), true)
@@ -890,7 +889,7 @@ pub fn run_stored_stage_budgeted(
             if permit.validate_shared(shared).is_err() || permit.ledger().reserve(&[]).is_err() {
                 return Finish::Incomplete;
             }
-            if (is_burp_issue(check.issue()) || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
+            if (is_burp_issue(check.issue()) || crate::scan_config::run_extra_checks(shared))
                 && enabled
                 && check.applies_to(&cx.pair.point)
                 && !(check.server_side() && cx.pair.point.skips_server_side())

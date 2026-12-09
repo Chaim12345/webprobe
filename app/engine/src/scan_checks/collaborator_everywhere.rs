@@ -299,7 +299,7 @@ pub fn zibp_zu_value_ok(v: &str) -> bool {
 /// (AR-05); with 1 they go strictly in order. A point's own checks always
 /// run one after another. No new point is started once the scan is stopped.
 pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
-    let config = crate::scan_config::shared_config(&cx.shared).lock().clone();
+    let config = crate::scan_config::run_config(&cx.shared).lock().clone();
     // Scan-wide state. A point starts from what the points finished before
     // it left here and adds its own when it is done.
     let state = webprobe_support::sync::Mutex::new(ScanState::default());
@@ -424,7 +424,7 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
 /// The request phase: every request-level check once, honouring groups.
 pub fn run_request_checks(cx: &ScanCtx) {
     let mut open: Vec<(&'static str, bool)> = Vec::new();
-    let config = crate::scan_config::shared_config(&cx.shared).lock().clone();
+    let config = crate::scan_config::run_config(&cx.shared).lock().clone();
     for check in REQUEST_CHECKS {
         if !config.check_enabled(check.id()) || !cx.runs(check.issue()) {
             continue;

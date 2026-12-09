@@ -189,7 +189,7 @@ fn fetch_raw(
 
 /// Whether the scan's detailed scope excludes `url` (#1027).
 pub fn excluded(shared: &Shared, url: &str) -> bool {
-    crate::scan_config::shared_config(shared)
+    crate::scan_config::run_config(shared)
         .lock()
         .crawl
         .excluded(url)
@@ -316,10 +316,7 @@ pub fn crawl_expanding_with(
     let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
     let origin = origin_key(start_url);
 
-    let limits = crate::scan_config::shared_config(shared)
-        .lock()
-        .crawl
-        .clone();
+    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let started = std::time::Instant::now();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
@@ -1616,10 +1613,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
         .map_err(|m| m.to_string())?
         .display()
         .to_string();
-    let limits = crate::scan_config::shared_config(shared)
-        .lock()
-        .crawl
-        .clone();
+    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let started = std::time::Instant::now();
     let (scheme, rest) = start_url.split_once("://").unwrap_or(("http", start_url));
     let authority = rest.split('/').next().unwrap_or("").to_string();
@@ -1683,7 +1677,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
         // #1027: the browser does not load an excluded URL either.
-        let blocked: Vec<String> = crate::scan_config::shared_config(shared)
+        let blocked: Vec<String> = crate::scan_config::run_config(shared)
             .lock()
             .crawl
             .exclude

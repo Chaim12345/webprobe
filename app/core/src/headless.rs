@@ -438,10 +438,7 @@ pub fn js_crawl(
     shared: &Arc<Shared>,
     start_url: &str,
 ) -> Result<Vec<String>, String> {
-    let limits = crate::scan_config::shared_config(shared)
-        .lock()
-        .crawl
-        .clone();
+    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let started = std::time::Instant::now();
     let proxy_port = shared
         .listen

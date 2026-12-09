@@ -552,6 +552,36 @@ pub(crate) fn organizer_entry(item: &crate::organizer::OrganizerItem) -> net::Hi
     }
 }
 
+/// Organizer item menu, slice 4 of #933: scan the item's message, as the
+/// Proxy history menu does.
+pub(crate) const ORGANIZER_SCAN: &[(&str, &str)] = &[
+    ("Passive scan selected message", "passive"),
+    ("Active scan selected message", "scan"),
+];
+
+/// Organizer item menu, slice 5 of #933: the item in WebProbe's browser.
+/// The response entry needs a response.
+pub(crate) const ORGANIZER_BROWSER: &[(&str, &str)] = &[
+    ("Open response in browser", "show_browser"),
+    ("Request in browser", "req_browser"),
+];
+
+/// The browser URL for an Organizer item command (`show_browser` or
+/// `req_browser`): the proxy answers it from the stored item.
+pub(crate) fn organizer_browser_url(id: u64, cmd: &str) -> Option<(String, String)> {
+    match cmd {
+        "show_browser" => Some((
+            "Show response in browser".into(),
+            format!("http://webprobe/show/organizer/{id}"),
+        )),
+        "req_browser" => Some((
+            "Request in browser".into(),
+            format!("http://webprobe/repeat/organizer/{id}"),
+        )),
+        _ => None,
+    }
+}
+
 /// Organizer item menu, slice 2 of #933: Burp's copy and notes entries
 /// (Export as CSV is a submenu with its file field).
 pub(crate) const ORGANIZER_ITEM_ACTIONS: &[(&str, &str)] = &[
@@ -608,6 +638,7 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
                 app.org.sel = None;
             }
         }
+        "show_browser" | "req_browser" => app.browser_url = organizer_browser_url(id, cmd),
         "notes" => {
             app.org.sel = Some(id);
             ctx.data_mut(|d| d.insert_temp(org_notes_focus_id(), true));
@@ -1504,9 +1535,24 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                         pick = Some(it.id);
                                     }
                                     row.context_menu(|ui| {
-                                        // #933 slice 1: Burp's send-to entries first.
+                                        // #933 slice 4: scan the item's message.
+                                        for (label, cmd) in ORGANIZER_SCAN {
+                                            if menu_action(ui, label) {
+                                                send_to = Some((it.id, *cmd));
+                                            }
+                                        }
+                                        ui.separator();
+                                        // #933 slice 1: Burp's send-to entries.
                                         for (label, cmd) in ORGANIZER_SEND_TO {
                                             if menu_action(ui, label) {
+                                                send_to = Some((it.id, *cmd));
+                                            }
+                                        }
+                                        // #933 slice 5: the item in the browser.
+                                        for (label, cmd) in ORGANIZER_BROWSER {
+                                            if (*cmd != "show_browser" || !it.response.is_empty())
+                                                && menu_action(ui, label)
+                                            {
                                                 send_to = Some((it.id, *cmd));
                                             }
                                         }
