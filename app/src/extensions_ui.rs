@@ -787,15 +787,13 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         );
                     }
                 }
-                if want_err {
-                    for e in hooks.errors() {
-                        ui.label(
-                            RichText::new(e)
-                                .monospace()
-                                .size(12.0)
-                                .color(theme::ink_dim()),
-                        );
-                    }
+                for e in stream_lines(hooks.as_ref(), want_err) {
+                    ui.label(
+                        RichText::new(e)
+                            .monospace()
+                            .size(12.0)
+                            .color(theme::ink_dim()),
+                    );
                 }
             }
         });
@@ -828,6 +826,19 @@ impl AddResult {
 /// #1002: an extension's kept lines split into its output and its errors.
 /// Sidecar lines carry "[out] " / "[error] "; a process extension's are
 /// "stderr: " lines (errors).
+/// The lines an installed extension's Output (`want_err` false) or Errors
+/// tab shows. The sidecar keeps both streams in one list, `[out] ` marking
+/// the extension's output; before this the Errors tab showed all of it and
+/// the Output tab showed none (an extension's printOutput was invisible
+/// where Burp shows it).
+pub(crate) fn stream_lines(
+    hooks: &dyn webprobe_core::ext_host::ProxyHooks,
+    want_err: bool,
+) -> Vec<String> {
+    let (output, errors) = split_streams(hooks.errors());
+    if want_err { errors } else { output }
+}
+
 pub(crate) fn split_streams(lines: Vec<String>) -> (Vec<String>, Vec<String>) {
     let mut output = Vec::new();
     let mut errors = Vec::new();
@@ -1627,6 +1638,30 @@ mod add_dialog_tests {
         let r = super::add_result_of(Err("no class | at line 3".into()));
         assert!(!r.loaded);
         assert_eq!(r.lines().1, ["no class", "at line 3"]);
+    }
+
+    /// An installed extension's Output tab shows its printOutput lines and
+    /// its Errors tab everything else, as in Burp.
+    #[test]
+    fn installed_output_and_errors_tabs_split_the_streams() {
+        struct Lines;
+        impl webprobe_core::ext_host::ProxyHooks for Lines {
+            fn extension_name(&self) -> &str {
+                "x"
+            }
+            fn errors(&self) -> Vec<String> {
+                vec![
+                    "[out] Loaded v1".into(),
+                    "[error] bad".into(),
+                    "[out] Print request: GET /".into(),
+                ]
+            }
+        }
+        assert_eq!(
+            super::stream_lines(&Lines, false),
+            ["Loaded v1", "Print request: GET /"]
+        );
+        assert_eq!(super::stream_lines(&Lines, true), ["bad"]);
     }
 
     /// #1002 review: the result screen reads the added instance's lines as
