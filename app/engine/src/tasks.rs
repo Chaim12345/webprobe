@@ -219,6 +219,7 @@ pub fn enqueue_with(
         TaskKind::CrawlAudit { .. } => None,
     };
     shared.tasks.lock().push(ScanTask {
+        config_name: None,
         id,
         name: name.into(),
         kind,
@@ -234,6 +235,15 @@ pub fn enqueue_with(
     notify_change(shared);
     shared.wake();
     id
+}
+
+/// Record the scan configuration a task was started with (#830), so the
+/// Dashboard can name it and a saved project keeps it.
+pub fn set_config_name(shared: &Shared, id: u64, name: Option<String>) {
+    if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
+        t.config_name = name;
+    }
+    notify_change(shared);
 }
 
 /// Queue an extension audit of one request under its plan (M4 rows 9-10).
@@ -676,6 +686,7 @@ mod tests {
     fn parked(shared: &Shared, state: TaskState) -> u64 {
         let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
         shared.tasks.lock().push(ScanTask {
+            config_name: None,
             id,
             name: "parked".into(),
             kind: TaskKind::Audit(Vec::new()),
