@@ -1,0 +1,223 @@
+//! F-19: the project switcher in the title bar. Burp 2026.11's title bar
+//! shows the open project and switches it from there: the centered
+//! "WebProbe - <project>" label in the menu bar is the menu. It switches
+//! project in this window or opens one in a new window. A new window is
+//! another WebProbe process with the same `--project-file` the desktop
+//! already takes on its command line; a bare process shows the start
+//! chooser, as it does when launched without one.
+
+use crate::ui::*;
+use crate::*;
+
+/// What the title bar calls the open project: "Temporary project" while
+/// the session lives in a per-process temporary file, the file's stem
+/// otherwise.
+pub fn project_display_name(proj: &ProjectView) -> String {
+    if is_temporary_path(&proj.path) {
+        return "Temporary project".into();
+    }
+    let stem = std::path::Path::new(&proj.path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if stem.is_empty() {
+        "Untitled project".into()
+    } else {
+        stem.to_string()
+    }
+}
+
+/// A path made by `project_io::temporary_project_path`: the marker of a
+/// project that keeps its settings but drops its contents on exit.
+fn is_temporary_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|n| n.starts_with("webprobe-temporary-") && n.ends_with(".json"))
+        .unwrap_or(false)
+}
+
+/// The arguments for a new window: `--project-file` when a project is
+/// named, nothing otherwise (the new window then shows the start chooser).
+pub fn new_window_args(project: Option<&str>) -> Vec<String> {
+    match project {
+        Some(p) => vec!["--project-file".into(), p.to_string()],
+        None => Vec::new(),
+    }
+}
+
+/// Open another WebProbe window. The running executable re-launches with
+/// the arguments `new_window_args` builds.
+pub fn open_in_new_window(project: Option<&str>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this executable: {e}"))?;
+    std::process::Command::new(exe)
+        .args(new_window_args(project))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not start a new window: {e}"))
+}
+
+/// The switcher menu behind the title. The first three items switch the
+/// project in this window (the same calls the Project menu makes); the
+/// last two open another window instead.
+pub fn switcher_menu(app: &mut App, ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.spacing_mut().button_padding.y = 4.0;
+    if ui.button("New temporary project").clicked() {
+        if let Err(e) = crate::project_start::new_project(app, None) {
+            feedback::toast(feedback::Level::Error, e);
+        }
+        ui.close();
+    }
+    if ui.button("New or open project\u{2026}").clicked() {
+        app.proj.chooser.open = true;
+        app.proj.chooser.at_start = false;
+        ui.close();
+    }
+    let recent = webprobe_core::project_files::recent_file()
+        .map(|f| webprobe_core::project_files::load_recent(&f))
+        .unwrap_or_default();
+    ui.add_enabled_ui(!recent.is_empty(), |ui| {
+        ui.menu_button("Open recent project", |ui| {
+            for p in &recent {
+                let exists = std::path::Path::new(p).is_file();
+                if ui
+                    .add_enabled(exists, egui::Button::new(p.clone()))
+                    .clicked()
+                {
+                    if let Err(e) = crate::project_start::open(app, p) {
+                        feedback::toast(feedback::Level::Error, e);
+                    }
+                    ui.close();
+                }
+            }
+        });
+    });
+    ui.separator();
+    if ui.button("New window").clicked() {
+        if let Err(e) = open_in_new_window(None) {
+            feedback::toast(feedback::Level::Error, e);
+        }
+        ui.close();
+    }
+    ui.add_enabled_ui(!recent.is_empty(), |ui| {
+        ui.menu_button("Open recent in new window", |ui| {
+            for p in &recent {
+                let exists = std::path::Path::new(p).is_file();
+                if ui
+                    .add_enabled(exists, egui::Button::new(p.clone()))
+                    .clicked()
+                {
+                    if let Err(e) = open_in_new_window(Some(p)) {
+                        feedback::toast(feedback::Level::Error, e);
+                    }
+                    ui.close();
+                }
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F-19: clicking the title opens the project switcher, with both the
+    /// this-window items and the new-window ones.
+    #[test]
+    fn clicking_the_title_opens_the_project_switcher() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+        let frame = |events: Vec<egui::Event>, app: &mut App| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| crate::ui::show(app, ui));
+            let texts: Vec<(String, egui::Rect)> = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::epaint::Shape::Text(t) => {
+                        Some((t.galley.text().to_string(), t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+            texts
+        };
+        let mut title = None;
+        for _ in 0..3 {
+            let texts = frame(vec![], &mut app);
+            title = texts
+                .iter()
+                .find(|(t, _)| t.starts_with("WebProbe - "))
+                .map(|(_, r)| *r);
+        }
+        let title = title.expect("the project title is painted");
+        let at = title.center();
+        frame(
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            &mut app,
+        );
+        frame(
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            &mut app,
+        );
+        let texts = frame(vec![], &mut app);
+        for item in ["New temporary project", "New window"] {
+            assert!(
+                texts.iter().any(|(t, _)| t == item),
+                "the switcher shows {item:?}"
+            );
+        }
+    }
+
+    /// F-19: the title names a file-backed project by its file's stem and
+    /// a temporary project "Temporary project", as Burp's title bar does.
+    #[test]
+    fn project_display_name_follows_the_project_kind() {
+        let mut proj = ProjectView::default();
+        proj.path = "/home/user/audits/client-a.json".into();
+        assert_eq!(project_display_name(&proj), "client-a");
+        proj.path = crate::project_io::temporary_project_path(&std::env::temp_dir(), 4242, 7)
+            .display()
+            .to_string();
+        assert_eq!(project_display_name(&proj), "Temporary project");
+    }
+
+    /// A path with no usable stem still gets a label.
+    #[test]
+    fn project_display_name_without_a_stem_is_untitled() {
+        let mut proj = ProjectView::default();
+        proj.path = "/".into();
+        assert_eq!(project_display_name(&proj), "Untitled project");
+    }
+
+    /// F-19 "open in this/new window": a named project goes to the new
+    /// window's `--project-file`; a bare window starts at the chooser.
+    #[test]
+    fn new_window_args_carry_the_project_file() {
+        assert!(new_window_args(None).is_empty());
+        assert_eq!(
+            new_window_args(Some("/tmp/a.json")),
+            ["--project-file", "/tmp/a.json"]
+        );
+    }
+}
