@@ -27,6 +27,8 @@ pub type StartActiveScan = fn(Arc<Shared>, HistEntry, &[(String, String, String)
 
 pub struct ScanOps {
     pub crawl_and_audit: fn(&Arc<Shared>, &[String], bool),
+    /// New scan > Crawl (#1153).
+    pub crawl_only: fn(&Arc<Shared>, &[String]),
     pub start_active_scan: StartActiveScan,
     pub pooled_oob: fn(&Shared, &[u8]) -> OobSlots,
     /// Open the stored-input batch for one task (dropped as the task ends).
@@ -217,7 +219,7 @@ pub fn enqueue_with(
     let total = match &kind {
         TaskKind::Audit(e) => Some(e.len()),
         TaskKind::Single { .. } => Some(1),
-        TaskKind::CrawlAudit { .. } => None,
+        TaskKind::CrawlAudit { .. } | TaskKind::Crawl { .. } => None,
     };
     shared.tasks.lock().push(ScanTask {
         config_name: None,
@@ -492,6 +494,13 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             wait_idle(shared);
             Vec::new()
         }
+        TaskKind::Crawl { urls } => {
+            if let Some(ops) = scan_ops() {
+                (ops.crawl_only)(shared, &urls);
+            }
+            wait_idle(shared);
+            Vec::new()
+        }
     };
     if !items.is_empty() {
         shared.oob.want(true);
@@ -532,12 +541,14 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
         shared.oob.want(false);
     }
     drop(stored);
-    // #1027: excluded URL prefixes belong to this scan only.
-    crate::scan_config::shared_config(shared)
-        .lock()
-        .crawl
-        .exclude
-        .clear();
+    // #1027, #1154: excluded URL prefixes and login credentials belong to
+    // this scan only.
+    {
+        let slot = crate::scan_config::shared_config(shared);
+        let mut live = slot.lock();
+        live.crawl.exclude.clear();
+        live.crawl.login = None;
+    }
     shared.scan.running_task.store(0, Ordering::SeqCst);
     shared.scan.paused.store(false, Ordering::SeqCst);
     let found = shared.issues.lock().len().saturating_sub(issues_before);

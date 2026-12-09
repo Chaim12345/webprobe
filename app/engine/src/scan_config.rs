@@ -297,6 +297,10 @@ pub struct CrawlLimits {
     /// that starts with one of them is never requested by the crawl. A
     /// prefix starting with "/" is matched against the path on any origin.
     pub exclude: Vec<String>,
+    /// New scan > Application login (#1154): the credentials the crawl logs
+    /// in with. Like `exclude`, a scan's own; never written to a project
+    /// file.
+    pub login: Option<crate::crawl_login::LoginCredentials>,
 }
 
 impl Default for CrawlLimits {
@@ -314,6 +318,7 @@ impl Default for CrawlLimits {
             max_requests: 0,
             engine: String::new(),
             exclude: Vec::new(),
+            login: None,
         }
     }
 }
@@ -419,6 +424,7 @@ impl ScanConfig {
                 max_requests: s.crawl_max_requests.unwrap_or(d.max_requests),
                 engine: s.crawl_engine.clone().unwrap_or_default(),
                 exclude: s.crawl_exclude.clone(),
+                login: None,
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
                 webprobe_support::scan_filter::IssueFilter::from_tree(
@@ -574,6 +580,7 @@ mod tests {
             max_requests: 500,
             engine: "Lightpanda".into(),
             exclude: Vec::new(),
+            login: None,
         };
         let mut saved = ProjectScanner::default();
         c.save_into(&mut saved);

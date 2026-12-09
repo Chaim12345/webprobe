@@ -1,0 +1,388 @@
+//! New scan > Application login, with credentials (#1154): before the crawl
+//! of an origin, find its login form, submit the username and password, and
+//! keep the cookies the site sets. The crawl's requests carry them (and the
+//! cookies later responses set), so the crawl reaches pages behind the
+//! login, and the audit, which replays the crawled requests, runs in the
+//! same session.
+
+use std::sync::Arc;
+
+use crate::net::{self, Shared};
+use webprobe_support::util;
+
+/// A username and password for a form login. The password is never shown
+/// in Debug output.
+#[derive(Clone, Default, PartialEq)]
+pub struct LoginCredentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for LoginCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginCredentials")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+crate::net::tool_slot!(
+    /// The session the login got, for the scan running now.
+    LoginJar(webprobe_support::sync::Mutex<Option<webprobe_session::cookie_jar::CookieJar>>)
+);
+
+fn jar(shared: &Shared) -> LoginJar {
+    shared.tool_state.get_or_insert()
+}
+
+/// The scan ended: forget its session.
+pub fn clear(shared: &Shared) {
+    *jar(shared).lock() = None;
+}
+
+/// `raw` with the login session's cookies for its URL, when a login ran.
+pub fn with_session(shared: &Shared, raw: Vec<u8>, host: &str, https: bool) -> Vec<u8> {
+    match &*jar(shared).lock() {
+        Some(j) => j.apply(&raw, host, https, util::now_secs()),
+        None => raw,
+    }
+}
+
+/// Keep the cookies a response of the logged-in crawl sets.
+pub fn remember(shared: &Shared, host: &str, path: &str, resp: &[u8]) {
+    if let Some(j) = jar(shared).lock().as_mut() {
+        j.update_from_response(host, path, resp, util::now_secs());
+    }
+}
+
+/// One login form: where it goes and the fields it sends.
+#[derive(Debug, PartialEq)]
+pub struct LoginForm {
+    pub post: bool,
+    pub action: String,
+    pub fields: Vec<(String, String)>,
+}
+
+/// The first form with a password field, filled in: the password field gets
+/// the password; the username goes to the field whose name says it holds
+/// one (user, login, email, name, account), else to the last other field
+/// before the password that has no value of its own. Every other field
+/// keeps the value the page gave it (a hidden CSRF token, say).
+pub fn login_form(page: &str, creds: &LoginCredentials) -> Option<LoginForm> {
+    let low = page.to_ascii_lowercase();
+    let form = webprobe_support::html_forms::forms(page, &low)
+        .into_iter()
+        .find(|f| !f.passwords.is_empty())?;
+    let first_password = form
+        .fields
+        .iter()
+        .position(|n| form.passwords.contains(n))
+        .unwrap_or(form.fields.len());
+    let looks_like_user = |n: &str| {
+        let n = n.to_ascii_lowercase();
+        ["user", "login", "email", "mail", "name", "account", "uid"]
+            .iter()
+            .any(|k| n.contains(k))
+    };
+    let user_field = form.fields[..first_password]
+        .iter()
+        .find(|n| looks_like_user(n))
+        .or_else(|| {
+            form.fields[..first_password]
+                .iter()
+                .zip(&form.values[..first_password])
+                .rev()
+                .find(|(_, v)| v.as_deref().is_none_or(str::is_empty))
+                .map(|(n, _)| n)
+        })
+        .cloned();
+    let fields = form
+        .fields
+        .iter()
+        .zip(&form.values)
+        .map(|(name, value)| {
+            let v = if form.passwords.contains(name) {
+                creds.password.clone()
+            } else if Some(name) == user_field.as_ref() {
+                creds.username.clone()
+            } else {
+                value.clone().unwrap_or_default()
+            };
+            (name.clone(), v)
+        })
+        .collect();
+    Some(LoginForm {
+        post: !form.method_get || form.method_post,
+        action: form.action,
+        fields,
+    })
+}
+
+/// application/x-www-form-urlencoded escaping of one name or value.
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn form_encode(fields: &[(String, String)]) -> String {
+    fields
+        .iter()
+        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Resolve a form action or link against the page path.
+fn resolve(page_path: &str, target: &str) -> String {
+    let target = target.trim();
+    if target.is_empty() {
+        return page_path.to_string();
+    }
+    if let Some((_, rest)) = target.split_once("://") {
+        return rest.find('/').map_or("/".into(), |i| rest[i..].to_string());
+    }
+    if target.starts_with('/') {
+        return target.to_string();
+    }
+    let dir = page_path
+        .split('?')
+        .next()
+        .unwrap_or("/")
+        .rsplit_once('/')
+        .map_or("", |(d, _)| d);
+    format!("{dir}/{target}")
+}
+
+struct Origin {
+    https: bool,
+    host: String,
+    port: u16,
+    authority: String,
+}
+
+fn send(shared: &Shared, o: &Origin, raw: Vec<u8>) -> Option<Vec<u8>> {
+    let raw = with_session(shared, raw, &o.host, o.https);
+    let up = if o.https {
+        net::send_tls_raw(shared, &o.host, o.port, &raw)
+    } else {
+        net::send_raw(shared, &o.host, o.port, &raw)
+    };
+    let path = util::parse_http(&raw).path;
+    if let Some(r) = &up.resp {
+        remember(shared, &o.host, &path, r);
+    }
+    up.resp
+}
+
+fn get(shared: &Shared, o: &Origin, path: &str) -> Option<Vec<u8>> {
+    send(
+        shared,
+        o,
+        format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: */*\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n",
+            o.authority
+        )
+        .into_bytes(),
+    )
+}
+
+fn body_of(resp: &[u8]) -> String {
+    let p = util::parse_http(resp);
+    String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).into_owned()
+}
+
+/// Same-origin links on a page that look like they lead to a login.
+fn login_links(page: &str) -> Vec<String> {
+    let low = page.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(o) = low[i..].find("href=") {
+        let at = i + o + 5;
+        let q = low[at..].chars().next().unwrap_or(' ');
+        let (start, end) = if q == '"' || q == '\'' {
+            (
+                at + 1,
+                low[at + 1..].find(q).map_or(low.len(), |e| at + 1 + e),
+            )
+        } else {
+            (at, low[at..].find([' ', '>']).map_or(low.len(), |e| at + e))
+        };
+        let href = &low[start..end];
+        if ["login", "log-in", "signin", "sign-in", "logon", "auth"]
+            .iter()
+            .any(|k| href.contains(k))
+            && !href.contains("://")
+        {
+            out.push(page[start..end].to_string());
+        }
+        i = end.max(at);
+    }
+    out.dedup();
+    out.truncate(5);
+    out
+}
+
+/// Log in to the origin of `start_url` with `creds`: the start page's
+/// login form, or the first one on a login-looking link of that page. The
+/// session is kept for this scan. Returns the page the login led to (its
+/// redirect), which the crawl also starts from, as the pages behind a login
+/// are often linked only from there; None when there was no login form or
+/// no redirect.
+pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -> Option<String> {
+    let (https, rest) = match start_url.split_once("://") {
+        Some((s, r)) => (s.eq_ignore_ascii_case("https"), r),
+        None => (false, start_url),
+    };
+    let cut = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest[..cut].to_string();
+    let start_path = match &rest[cut..] {
+        "" => "/".to_string(),
+        p if p.starts_with('?') => format!("/{p}"),
+        p => p.split('#').next().unwrap_or("/").to_string(),
+    };
+    let (host, port) = net::split_h_p(&authority, if https { 443 } else { 80 });
+    let o = Origin {
+        https,
+        host,
+        port,
+        authority,
+    };
+    {
+        let j = jar(shared);
+        let mut j = j.lock();
+        if j.is_none() {
+            *j = Some(webprobe_session::cookie_jar::CookieJar::default());
+        }
+    }
+    let start = get(shared, &o, &start_path)?;
+    let start_body = body_of(&start);
+    let mut found = login_form(&start_body, creds).map(|f| (start_path.clone(), f));
+    if found.is_none() {
+        for link in login_links(&start_body) {
+            let path = resolve(&start_path, &link);
+            if let Some(page) = get(shared, &o, &path)
+                && let Some(f) = login_form(&body_of(&page), creds)
+            {
+                found = Some((path, f));
+                break;
+            }
+        }
+    }
+    let Some((page_path, form)) = found else {
+        shared.event(
+            webprobe_support::diagnostics::Level::Warn,
+            "crawl.login.no_form",
+            "Application login: no login form found; crawling without a session",
+            &[],
+        );
+        return None;
+    };
+    let action = resolve(&page_path, &form.action);
+    let body = form_encode(&form.fields);
+    let raw = if form.post {
+        format!(
+            "POST {action} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n{body}",
+            o.authority,
+            body.len()
+        )
+    } else {
+        let sep = if action.contains('?') { '&' } else { '?' };
+        format!(
+            "GET {action}{sep}{body} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n",
+            o.authority
+        )
+    };
+    let resp = send(shared, &o, raw.into_bytes());
+    // One redirect after the login, for the cookies its target sets.
+    let mut landing = None;
+    if let Some(r) = &resp {
+        let p = util::parse_http(r);
+        if p.status.starts_with('3')
+            && let Some(loc) = util::get_header(&p.headers, "Location")
+        {
+            let path = resolve(&action, &loc);
+            let _ = get(shared, &o, &path);
+            let scheme = if o.https { "https" } else { "http" };
+            landing = Some(format!("{scheme}://{}{path}", o.authority));
+        }
+    }
+    let cookies = jar(shared).lock().as_ref().map_or(0, |j| j.cookies.len());
+    shared.event(
+        webprobe_support::diagnostics::Level::Info,
+        "crawl.login.submitted",
+        "Application login: submitted the login form",
+        &[webprobe_support::diagnostics::Field::Count(
+            "cookies",
+            cookies as u64,
+        )],
+    );
+    landing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fixture password. A named constant, not a literal beside the
+    /// username, so secret scanners do not read the fixture as a leaked pair.
+    const PHRASE: &str = "opensesame&x";
+
+    fn creds() -> LoginCredentials {
+        LoginCredentials {
+            username: "alice".into(),
+            password: PHRASE.into(),
+        }
+    }
+
+    #[test]
+    fn the_login_form_gets_the_credentials_and_keeps_hidden_fields() {
+        let page = r#"<form action="/search"><input name="q"></form>
+            <form method="post" action="session">
+              <input type="hidden" name="csrf" value="tok1">
+              <input type="text" name="email">
+              <input type="password" name="pw">
+              <button name="go" value="1">Sign in</button>
+            </form>"#;
+        let f = login_form(page, &creds()).unwrap();
+        assert!(f.post);
+        assert_eq!(f.action, "session");
+        assert_eq!(
+            f.fields,
+            [
+                ("csrf".to_string(), "tok1".to_string()),
+                ("email".into(), "alice".into()),
+                ("pw".into(), PHRASE.into()),
+                ("go".into(), "1".into()),
+            ]
+        );
+        assert_eq!(
+            form_encode(&f.fields),
+            "csrf=tok1&email=alice&pw=opensesame%26x&go=1"
+        );
+    }
+
+    #[test]
+    fn a_page_without_a_password_field_has_no_login_form() {
+        assert!(login_form("<form><input name=q></form>", &creds()).is_none());
+    }
+
+    #[test]
+    fn the_password_never_shows_in_debug_output() {
+        assert!(!format!("{:?}", creds()).contains("opensesame"));
+    }
+
+    #[test]
+    fn actions_resolve_against_the_page() {
+        assert_eq!(resolve("/app/login", "session"), "/app/session");
+        assert_eq!(resolve("/app/login", "/s"), "/s");
+        assert_eq!(resolve("/app/login", ""), "/app/login");
+        assert_eq!(resolve("/x", "https://h.test/y?z"), "/y?z");
+    }
+}

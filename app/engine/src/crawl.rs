@@ -86,7 +86,9 @@ fn fetch(
     let raw = format!(
         "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: */*\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
     );
-    fetch_raw(shared, https, host, port, "GET", path, raw.into_bytes(), id)
+    // #1154: the Application login's session, when the scan logged in.
+    let raw = crate::crawl_login::with_session(shared, raw.into_bytes(), host, https);
+    fetch_raw(shared, https, host, port, "GET", path, raw, id)
 }
 
 /// Why a request file cannot be sent.
@@ -152,6 +154,10 @@ fn fetch_raw(
     } else {
         net::send_raw(shared, host, port, &raw)
     };
+    // #1154: a logged-in crawl keeps the cookies the site sets.
+    if let Some(r) = &up.resp {
+        crate::crawl_login::remember(shared, host, path, r);
+    }
     let status = up
         .resp
         .as_ref()
