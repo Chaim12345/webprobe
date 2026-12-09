@@ -98,6 +98,37 @@ pub struct ProcessExtension {
     tab_text: Mutex<String>,
 }
 
+/// How long a failed registration waits for the rest of the extension's
+/// standard error.
+const STDERR_GRACE: Duration = Duration::from_millis(500);
+
+/// #1002 review: a registration failure with what the extension wrote to
+/// standard error before it (its traceback), as " | "-separated lines, so
+/// the Add dialog's result shows them after the extension is dropped.
+fn with_stderr(
+    e: ProcessError,
+    errors: &Mutex<VecDeque<String>>,
+    eof: &Receiver<()>,
+) -> ProcessError {
+    let _ = eof.recv_timeout(STDERR_GRACE);
+    let tail: String = errors
+        .lock()
+        .iter()
+        .filter_map(|l| l.strip_prefix("stderr: "))
+        .map(|l| format!(" | {l}"))
+        .collect();
+    if tail.is_empty() {
+        return e;
+    }
+    match e {
+        ProcessError::Start(s) => ProcessError::Start(s + &tail),
+        ProcessError::Protocol(s) => ProcessError::Protocol(s + &tail),
+        ProcessError::Timeout(s) => ProcessError::Timeout(s + &tail),
+        ProcessError::Exited(s) => ProcessError::Exited(s + &tail),
+        ProcessError::Disconnected => ProcessError::Exited(format!("extension exited{tail}")),
+    }
+}
+
 fn push_error(errors: &Mutex<VecDeque<String>>, line: String) {
     let mut e = errors.lock();
     if e.len() >= MAX_ERRORS {
@@ -130,6 +161,17 @@ impl ProcessExtension {
     /// HOME, LANG and WEBPROBE_EXT_API, and the system temp directory as its
     /// working directory.
     pub fn spawn(program: &str, args: &[String], timeout: Duration) -> Result<Self, ProcessError> {
+        Self::spawn_tapped(program, args, timeout, None)
+    }
+
+    /// [`ProcessExtension::spawn`], with a copy of each standard-error line
+    /// going to `tap` (the extension's output routing, #1002).
+    pub fn spawn_tapped(
+        program: &str,
+        args: &[String],
+        timeout: Duration,
+        tap: Option<webprobe_support::ext::LineTap>,
+    ) -> Result<Self, ProcessError> {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .env_clear()
@@ -167,9 +209,11 @@ impl ProcessExtension {
             .stderr
             .take()
             .ok_or_else(|| ProcessError::Start("extension stderr unavailable".into()))?;
+        let errors = std::sync::Arc::new(Mutex::new(VecDeque::new()));
         // Bounded: a chatty extension waits for us instead of filling memory,
         // and one line is at most MAX_LINE bytes.
         let (tx, rx) = mpsc::sync_channel(64);
+        let (out_errors, out_tap) = (std::sync::Arc::clone(&errors), tap.clone());
         webprobe_support::util::try_spawn_named("ext-stdout", move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -188,17 +232,33 @@ impl ProcessExtension {
                 let line = String::from_utf8_lossy(&buf)
                     .trim_end_matches(['\r', '\n'])
                     .to_string();
+                // #1002 review: protocol messages are JSON objects; any
+                // other line is the extension's own output, kept and routed
+                // as standard output rather than read as a reply.
+                if !line.trim().is_empty() && !line.trim_start().starts_with('{') {
+                    if let Some(tap) = &out_tap {
+                        (tap.0)(webprobe_support::ext::Stream::Output, &line);
+                    }
+                    push_error(&out_errors, format!("[out] {line}"));
+                    continue;
+                }
                 if tx.send(line).is_err() {
                     break;
                 }
             }
         })
         .map_err(|e| ProcessError::Start(e.to_string()))?;
-        let errors = std::sync::Arc::new(Mutex::new(VecDeque::new()));
         let err2 = std::sync::Arc::clone(&errors);
+        // Closed when standard error ends: a failed registration waits for
+        // it briefly so the extension's traceback reaches the error.
+        let (err_open, err_eof) = mpsc::channel::<()>();
         webprobe_support::util::try_spawn_named("ext-stderr", move || {
+            let _open = err_open;
             // Bounded like stdout (MAX_LINE): no unbounded partial line.
             for line in webprobe_support::util::capped_lines(BufReader::new(stderr), MAX_LINE) {
+                if let Some(tap) = &tap {
+                    (tap.0)(webprobe_support::ext::Stream::Errors, &line);
+                }
                 push_error(&err2, format!("stderr: {line}"));
             }
         })
@@ -221,24 +281,32 @@ impl ProcessExtension {
             issues: Mutex::new(std::collections::HashMap::new()),
             tab_text: Mutex::new(String::new()),
         };
-        let reg = ext.call_within(
-            serde_json::json!({ "type": "hello", "api": API_VERSION }),
-            None,
-            REGISTER_TIMEOUT.max(timeout),
-        )?;
+        let reg = ext
+            .call_within(
+                serde_json::json!({ "type": "hello", "api": API_VERSION }),
+                None,
+                REGISTER_TIMEOUT.max(timeout),
+            )
+            .map_err(|e| with_stderr(e, &ext.errors, &err_eof))?;
         if reg.get("type").and_then(|t| t.as_str()) != Some("register") {
-            return Err(ProcessError::Protocol(format!(
-                "expected a register message, got {reg}"
-            )));
+            return Err(with_stderr(
+                ProcessError::Protocol(format!("expected a register message, got {reg}")),
+                &ext.errors,
+                &err_eof,
+            ));
         }
         let api = reg
             .get("api")
             .and_then(|a| a.as_u64())
             .unwrap_or(API_VERSION);
         if api != API_VERSION {
-            return Err(ProcessError::Protocol(format!(
-                "extension wants API {api}; this WebProbe speaks {API_VERSION}"
-            )));
+            return Err(with_stderr(
+                ProcessError::Protocol(format!(
+                    "extension wants API {api}; this WebProbe speaks {API_VERSION}"
+                )),
+                &ext.errors,
+                &err_eof,
+            ));
         }
         let fallback = std::path::Path::new(program)
             .file_name()

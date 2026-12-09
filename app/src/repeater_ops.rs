@@ -3719,6 +3719,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             })
         });
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

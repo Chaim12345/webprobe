@@ -643,8 +643,22 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     .color(theme::ink()),
                 );
             }
-            (k, Some((_, hooks, _))) => {
+            (k, Some((_, hooks, src))) => {
                 let want_err = k == 2;
+                // #1002: a stream routed to a file or the console says
+                // where it went; the lines kept here are the last ones.
+                let stream = if want_err {
+                    webprobe_core::ext_store::Stream::Errors
+                } else {
+                    webprobe_core::ext_store::Stream::Output
+                };
+                if let Some(note) = src.as_ref().and_then(|s| s.routing.elsewhere(stream)) {
+                    ui.label(
+                        RichText::new(format!("{note}. The last lines are kept here too."))
+                            .size(12.5)
+                            .color(theme::ink_dim()),
+                    );
+                }
                 let name = hooks.extension_name().to_string();
                 for ev in events.iter().filter(|e| {
                     e.contains(name.as_str()) || e.contains("Sidecar") || e.contains("Extension")
@@ -672,106 +686,289 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
-    if app.ext.add_open {
-        let mut open = true;
-        let loading = app.ext.loading.load(O::SeqCst);
-        egui::Window::new("Load extension")
-            .default_pos(crate::theme::window_pos(ui.ctx()))
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(560.0)
-            .show(ui.ctx(), |ui| {
-                ui.label(RichText::new("Extension details").strong().size(13.0));
-                ui.horizontal(|ui| {
-                    ui.label("Extension type:");
-                    ui.radio_value(
-                        &mut app.ext.add_kind,
-                        ext_store::Kind::Process,
-                        "WebProbe (process)",
-                    );
-                    ui.radio_value(
-                        &mut app.ext.add_kind,
-                        ext_store::Kind::Java,
-                        "Java (Montoya API, sidecar JVM)",
-                    );
-                });
-                ui.horizontal(|ui| {
-                    let (label, hint) = match app.ext.add_kind {
-                        ext_store::Kind::Process => (
-                            "Command:",
-                            "python3 -I extensions/examples/marker_reflection.py",
-                        ),
-                        ext_store::Kind::Java => {
-                            ("Extension file (.jar):", "/path/to/extension.jar")
-                        }
-                    };
-                    ui.label(label);
-                    ui.add_enabled_ui(!loading, |ui| {
-                        crate::file_chooser::path_field(
-                            ui,
-                            "extension_add",
-                            &mut app.ext.add_path,
-                            hint,
-                            390.0,
-                            crate::file_chooser::Mode::Open,
-                        );
-                    });
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let next = egui::Button::new(
-                        RichText::new(if loading { "Loading..." } else { "Next" })
-                            .strong()
-                            .color(egui::Color32::WHITE),
-                    )
-                    .fill(c(theme::ORANGE_1));
-                    if ui
-                        .add_enabled(!loading && !app.ext.add_path.trim().is_empty(), next)
-                        .clicked()
-                    {
-                        let item = ext_store::Installed {
-                            kind: app.ext.add_kind,
-                            source: app.ext.add_path.trim().to_string(),
-                            enabled: true,
-                        };
-                        app.ext.loading.store(true, O::SeqCst);
-                        let (flag, done, shared) = (
-                            std::sync::Arc::clone(&app.ext.loading),
-                            std::sync::Arc::clone(&app.ext.add_done),
-                            std::sync::Arc::clone(&app.shared),
-                        );
-                        ext_store::start_in_background(&app.shared, item, move |res| {
-                            flag.store(false, O::SeqCst);
-                            match res {
-                                Ok(name) => {
-                                    done.store(true, O::SeqCst);
-                                    // The dialog closes; its field is emptied when it
-                                    // opens again (ExtView::open_add_dialog).
-                                    if let Err(e) = ext_store::save(&ext_store::current(&shared)) {
-                                        shared.log(&format!(
-                                            "Could not save the extension list: {e}"
-                                        ));
-                                    }
-                                    crate::feedback::toast(
-                                        crate::feedback::Level::Success,
-                                        format!("Loaded extension {name}"),
-                                    );
-                                }
-                                Err(e) => crate::feedback::toast(
-                                    crate::feedback::Level::Error,
-                                    format!("Could not load the extension: {e}"),
-                                ),
+    add_dialog(app, ui.ctx());
+}
+
+/// The Add dialog's result screen (#1002): whether the load worked, and
+/// the extension's output and errors (or why it failed).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddResult {
+    pub loaded: bool,
+    pub name: String,
+    pub output: Vec<String>,
+    pub errors: Vec<String>,
+    /// The instance just added: its lines are read as they arrive, so
+    /// startup output written after the load still shows (#1002 review).
+    pub live: Option<webprobe_core::ext_store::LiveHooks>,
+}
+
+impl AddResult {
+    /// The output and error lines to show now.
+    pub fn lines(&self) -> (Vec<String>, Vec<String>) {
+        match &self.live {
+            Some(live) => split_streams(live.lines()),
+            None => (self.output.clone(), self.errors.clone()),
+        }
+    }
+}
+
+/// #1002: an extension's kept lines split into its output and its errors.
+/// Sidecar lines carry "[out] " / "[error] "; a process extension's are
+/// "stderr: " lines (errors).
+pub(crate) fn split_streams(lines: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let mut output = Vec::new();
+    let mut errors = Vec::new();
+    for line in lines {
+        if let Some(rest) = line.strip_prefix("[out] ") {
+            output.push(rest.to_string());
+        } else {
+            errors.push(
+                line.strip_prefix("[error] ")
+                    .or_else(|| line.strip_prefix("stderr: "))
+                    .unwrap_or(&line)
+                    .to_string(),
+            );
+        }
+    }
+    (output, errors)
+}
+
+/// The result screen for a finished load from the Add dialog.
+pub(crate) fn add_result_of(
+    res: Result<(String, webprobe_core::ext_store::LiveHooks), String>,
+) -> AddResult {
+    match res {
+        Ok((name, live)) => AddResult {
+            loaded: true,
+            name,
+            live: Some(live),
+            ..AddResult::default()
+        },
+        Err(e) => AddResult {
+            loaded: false,
+            errors: e.split(" | ").map(str::to_string).collect(),
+            ..AddResult::default()
+        },
+    }
+}
+
+/// One stream's choice in the Add dialog: Burp's three destinations.
+fn stream_choice(
+    ui: &mut Ui,
+    title: &str,
+    to: &mut webprobe_core::ext_store::OutputTo,
+    file: &mut String,
+    enabled: bool,
+) {
+    ui.label(RichText::new(title).strong().size(12.5));
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.radio_value(
+            to,
+            webprobe_core::ext_store::OutputTo::Console,
+            "Output to system console",
+        );
+        ui.horizontal(|ui| {
+            ui.radio_value(
+                to,
+                webprobe_core::ext_store::OutputTo::File,
+                "Save to file:",
+            );
+            ui.add_enabled(
+                *to == webprobe_core::ext_store::OutputTo::File,
+                egui::TextEdit::singleline(file)
+                    .hint_text("/path/to/output.txt")
+                    .desired_width(300.0),
+            );
+        });
+        ui.radio_value(to, webprobe_core::ext_store::OutputTo::Ui, "Show in UI");
+    });
+}
+
+/// Burp's "Load extension" dialog: the details, then the load's result
+/// with its output and errors (#1002).
+fn add_dialog(app: &mut App, ctx: &egui::Context) {
+    if !app.ext.add_open {
+        return;
+    }
+    let mut open = true;
+    let mut close = false;
+    let loading = app.ext.loading.load(std::sync::atomic::Ordering::SeqCst);
+    let result = app.ext.add_result.lock().ok().and_then(|r| r.clone());
+    egui::Window::new("Load extension")
+        .default_pos(crate::theme::window_pos(ctx))
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(600.0)
+        .show(ctx, |ui| {
+            if let Some(r) = &result {
+                ui.label(
+                    RichText::new(if r.loaded {
+                        format!("The extension loaded successfully: {}", r.name)
+                    } else {
+                        "The extension failed to load".to_string()
+                    })
+                    .strong()
+                    .size(13.0)
+                    .color(if r.loaded {
+                        theme::ink()
+                    } else {
+                        c(theme::BAD)
+                    }),
+                );
+                let (output, errors) = r.lines();
+                for (title, lines, id) in [
+                    ("Output", &output, "ext_add_out"),
+                    ("Errors", &errors, "ext_add_err"),
+                ] {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(title).strong().size(12.5));
+                    egui::ScrollArea::vertical()
+                        .id_salt(id)
+                        .max_height(140.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if lines.is_empty() {
+                                ui.label(
+                                    RichText::new("(none)").size(12.0).color(theme::ink_faint()),
+                                );
+                            }
+                            for l in lines {
+                                ui.label(
+                                    RichText::new(l)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(theme::ink_dim()),
+                                );
                             }
                         });
+                }
+                ui.add_space(8.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+                return;
+            }
+            ui.label(RichText::new("Extension details").strong().size(13.0));
+            ui.horizontal(|ui| {
+                ui.label("Extension type:");
+                ui.radio_value(
+                    &mut app.ext.add_kind,
+                    webprobe_core::ext_store::Kind::Process,
+                    "WebProbe (process)",
+                );
+                ui.radio_value(
+                    &mut app.ext.add_kind,
+                    webprobe_core::ext_store::Kind::Java,
+                    "Java (Montoya API, sidecar JVM)",
+                );
+            });
+            ui.horizontal(|ui| {
+                let (label, hint) = match app.ext.add_kind {
+                    webprobe_core::ext_store::Kind::Process => (
+                        "Command:",
+                        "python3 -I extensions/examples/marker_reflection.py",
+                    ),
+                    webprobe_core::ext_store::Kind::Java => {
+                        ("Extension file (.jar):", "/path/to/extension.jar")
                     }
-                    if ui.button("Cancel").clicked() {
-                        app.ext.add_open = false;
-                    }
+                };
+                ui.label(label);
+                ui.add_enabled_ui(!loading, |ui| {
+                    crate::file_chooser::path_field(
+                        ui,
+                        "extension_add",
+                        &mut app.ext.add_path,
+                        hint,
+                        390.0,
+                        crate::file_chooser::Mode::Open,
+                    );
                 });
             });
-        // Close once a load started from the dialog has finished.
-        if !open || app.ext.add_done.swap(false, O::SeqCst) {
-            app.ext.add_open = false;
+            ui.add_enabled(
+                !loading,
+                egui::Checkbox::new(
+                    &mut app.ext.add_auto_reload,
+                    "Reload extension automatically when file changes",
+                ),
+            );
+            ui.add_space(6.0);
+            let routing = &mut app.ext.add_routing;
+            stream_choice(
+                ui,
+                "Standard output",
+                &mut routing.output,
+                &mut routing.output_file,
+                !loading,
+            );
+            ui.add_space(4.0);
+            stream_choice(
+                ui,
+                "Standard error",
+                &mut routing.errors,
+                &mut routing.errors_file,
+                !loading,
+            );
+            ui.add_space(8.0);
+            let problem = app.ext.add_routing.problem();
+            ui.horizontal(|ui| {
+                let next = egui::Button::new(
+                    RichText::new(if loading { "Loading..." } else { "Next" })
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(c(theme::ORANGE_1));
+                if ui
+                    .add_enabled(
+                        !loading && !app.ext.add_path.trim().is_empty() && problem.is_none(),
+                        next,
+                    )
+                    .on_disabled_hover_text(problem.unwrap_or("Enter the extension first"))
+                    .clicked()
+                {
+                    let item = webprobe_core::ext_store::Installed {
+                        kind: app.ext.add_kind,
+                        source: app.ext.add_path.trim().to_string(),
+                        enabled: true,
+                        routing: app.ext.add_routing.clone(),
+                        auto_reload: app.ext.add_auto_reload,
+                    };
+                    app.ext
+                        .loading
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    let (flag, slot, shared) = (
+                        std::sync::Arc::clone(&app.ext.loading),
+                        std::sync::Arc::clone(&app.ext.add_result),
+                        std::sync::Arc::clone(&app.shared),
+                    );
+                    webprobe_core::ext_store::start_in_background_live(
+                        &app.shared,
+                        item,
+                        move |res| {
+                            if res.is_ok()
+                                && let Err(e) = webprobe_core::ext_store::save(
+                                    &webprobe_core::ext_store::current(&shared),
+                                )
+                            {
+                                shared.log(&format!("Could not save the extension list: {e}"));
+                            }
+                            let r = add_result_of(res.map_err(|e| e.to_string()));
+                            if let Ok(mut g) = slot.lock() {
+                                *g = Some(r);
+                            }
+                            flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                            shared.wake();
+                        },
+                    );
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+    if !open || close {
+        app.ext.add_open = false;
+        if let Ok(mut r) = app.ext.add_result.lock() {
+            *r = None;
         }
     }
 }
@@ -1120,5 +1317,52 @@ mod tests {
         let before = format!("{:?}", cache.summaries);
         cache.refresh(&[valid.to_string(), invalid.to_string()]);
         assert_eq!(format!("{:?}", cache.summaries), before);
+    }
+}
+
+#[cfg(test)]
+mod add_dialog_tests {
+    /// #1002: the result screen splits the kept lines into output and
+    /// errors, and a failed load shows why.
+    #[test]
+    fn the_result_screen_splits_output_and_errors() {
+        let (out, err) = super::split_streams(vec![
+            "[out] loaded v2".into(),
+            "[error] warn".into(),
+            "stderr: boom".into(),
+            "bridge: lost".into(),
+        ]);
+        assert_eq!(out, ["loaded v2"]);
+        assert_eq!(err, ["warn", "boom", "bridge: lost"]);
+        let r = super::add_result_of(Err("no class | at line 3".into()));
+        assert!(!r.loaded);
+        assert_eq!(r.lines().1, ["no class", "at line 3"]);
+    }
+
+    /// #1002 review: the result screen reads the added instance's lines as
+    /// they arrive, not a copy taken when the load finished.
+    #[test]
+    fn the_result_screen_follows_the_added_instance() {
+        struct Lines(std::sync::Mutex<Vec<String>>);
+        impl webprobe_core::ext_host::ProxyHooks for Lines {
+            fn extension_name(&self) -> &str {
+                "x"
+            }
+            fn errors(&self) -> Vec<String> {
+                self.0.lock().unwrap().clone()
+            }
+        }
+        let typed = std::sync::Arc::new(Lines(std::sync::Mutex::new(vec!["[out] v1".into()])));
+        let hooks: std::sync::Arc<dyn webprobe_core::ext_host::ProxyHooks> = typed.clone();
+        let live = webprobe_core::ext_store::LiveHooks(std::sync::Arc::downgrade(&hooks));
+        let r = super::add_result_of(Ok(("x".into(), live)));
+        assert_eq!(r.lines(), (vec!["v1".to_string()], vec![]));
+        typed.0.lock().unwrap().push("[error] late".into());
+        assert_eq!(
+            r.lines(),
+            (vec!["v1".to_string()], vec!["late".to_string()])
+        );
+        drop((hooks, typed));
+        assert_eq!(r.lines(), (vec![], vec![]), "unloaded: nothing to follow");
     }
 }

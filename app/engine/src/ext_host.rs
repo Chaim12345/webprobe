@@ -21,6 +21,16 @@ pub struct LoadedExtension {
     /// Where it was installed from, for extensions the user added (saved
     /// in the extension list); None for built-in / test-hook extensions.
     pub source: Option<webprobe_support::ext::Installed>,
+    /// How it was started, so an auto-reload starts it the same way.
+    pub launch: Launch,
+}
+
+/// How an extension was started: at startup (no UI opened yet) and in a
+/// headless run (#1002 review).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub startup: bool,
+    pub headless: bool,
 }
 
 impl LoadedExtension {
@@ -29,6 +39,7 @@ impl LoadedExtension {
             enabled: true,
             hooks: Arc::new(hooks),
             source: None,
+            launch: Launch::default(),
         }
     }
 }
@@ -502,12 +513,17 @@ impl JavaSidecar {
         let errors = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         if let Some(stderr) = child.stderr.take() {
             let errors = Arc::clone(&errors);
+            let tap = opts.tap.clone();
             webprobe_support::util::spawn_contained("ext_host", move || {
                 // Bounded lines: an extension printing without newlines
                 // cannot grow memory.
                 for line in
                     webprobe_support::util::capped_lines(BufReader::new(stderr), MAX_STDERR_LINE)
                 {
+                    // #1002: a copy for the extension's output routing.
+                    if let Some(tap) = &tap {
+                        tap.sidecar_line(&line);
+                    }
                     push_line(&errors, line);
                 }
             });
@@ -1680,6 +1696,7 @@ mod tests {
                     enabled: true,
                     hooks: Arc::new(DropExtension),
                     source: None,
+                    launch: Default::default(),
                 },
                 LoadedExtension {
                     enabled: true,
@@ -1687,6 +1704,7 @@ mod tests {
                         name: "Second".into(),
                     }),
                     source: None,
+                    launch: Default::default(),
                 },
             ],
         };
@@ -1713,6 +1731,7 @@ mod tests {
                     enabled: false,
                     hooks: Arc::new(DropExtension),
                     source: None,
+                    launch: Default::default(),
                 },
                 LoadedExtension {
                     enabled: true,
@@ -1720,6 +1739,7 @@ mod tests {
                         name: "Echo".into(),
                     }),
                     source: None,
+                    launch: Default::default(),
                 },
             ],
         };
@@ -1748,6 +1768,7 @@ mod tests {
                 enabled: true,
                 hooks: Arc::new(ExampleHeaderExtension),
                 source: None,
+                launch: Default::default(),
             }],
         };
         let mut req = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec();
@@ -1801,6 +1822,7 @@ mod tests {
                 enabled: true,
                 hooks: Arc::new(sidecar),
                 source: None,
+                launch: Default::default(),
             }],
         };
         // The demo extension drops any path containing "/admin-drop".
@@ -1885,6 +1907,7 @@ mod tests {
                 enabled: true,
                 hooks: Arc::new(sidecar),
                 source: None,
+                launch: Default::default(),
             }],
         };
         // The wrapped demo extension drops "/admin-drop" paths and stamps
@@ -2127,6 +2150,7 @@ mod tests {
             "[error] redirected stderr line",
             "[out] redirected stdout line",
             "[out] redirect survived",
+            "[out] plain stdout line",
         ] {
             assert!(
                 log.iter().filter(|l| *l == want).count() == 1,
@@ -2188,6 +2212,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-dropped")),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts)
             .expect("legacy scan extension loads");
@@ -2250,6 +2275,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan")),
+            tap: None,
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -2269,6 +2295,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             });
         });
         let entry = crate::net::HistEntry {
@@ -2465,6 +2492,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan-body")),
+            tap: None,
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -2483,6 +2511,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             });
         });
         let entry = crate::net::HistEntry {
@@ -2791,6 +2820,7 @@ mod tests {
             startup: false,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-tab")),
+            tap: None,
         };
         let sc =
             JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts).expect("extension loads");
@@ -3369,6 +3399,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             })
         });
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3860,6 +3891,7 @@ mod tests {
                 startup: true,
                 data: None,
                 prefs_dir: Some(std::env::temp_dir().join("wp-prefs-bapp-survey")),
+                tap: None,
             };
             let sc = match JavaSidecar::spawn_opts(
                 jar,
@@ -4234,6 +4266,7 @@ mod tests {
             startup: false,
             data,
             prefs_dir: Some(prefs.to_path_buf()),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("stage 3 loads");
         Some((sc, dir))
@@ -4268,6 +4301,7 @@ mod tests {
             startup: false,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-dereg")),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -4334,6 +4368,7 @@ mod tests {
             startup: false,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-shared")),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -4533,13 +4568,14 @@ mod tests {
         let source = webprobe_support::ext::Installed {
             kind: webprobe_support::ext::Kind::Java,
             source: dir.to_string_lossy().into_owned(),
-            enabled: true,
+            ..Default::default()
         };
         let mut host = ExtensionHost::default();
         host.extensions.push(LoadedExtension {
             enabled: true,
             hooks: Arc::new(sc),
             source: Some(source.clone()),
+            launch: Default::default(),
         });
         let saved = eventually(|| {
             host.data_to_save()
@@ -4567,6 +4603,7 @@ mod tests {
             startup: true,
             data: back.extension_data.get(&source.source).cloned(),
             prefs_dir: Some(prefs.clone()),
+            tap: None,
         };
         let again = JavaSidecar::spawn_opts(&source.source, None, opts).unwrap();
         let second = eventually(|| again.extension_data().filter(|d| d["Integer"]["runs"] == 2));
@@ -4822,6 +4859,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage4")),
+            tap: None,
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -4841,6 +4879,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             });
         });
         // A stopped scan: the check's request is refused, nothing is sent.
@@ -5442,6 +5481,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage5")),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("lanes loads");
         eventually(|| sc.ui().filter(|u| u.active_checks == 1));
