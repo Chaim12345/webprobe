@@ -1434,6 +1434,80 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
             ui.checkbox(&mut ap.case_sensitive, "Case-sensitive match");
         });
         ui.add_space(10.0);
+        // ---------------- Capture filter (burp.Zr3g) ----------------
+        heading(ui, "Capture filter");
+        note(ui, "Use this setting to keep only the results that match in the attack results. Every request is still sent; results that do not match are not stored.");
+        let cf = &mut x.settings.capture_filter;
+        ui.checkbox(&mut cf.enabled, "Apply capture filter");
+        ui.add_enabled_ui(cf.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Capture by status code:");
+                ui.checkbox(&mut cf.status_2xx, "2xx");
+                ui.checkbox(&mut cf.status_3xx, "3xx");
+                ui.checkbox(&mut cf.status_4xx, "4xx");
+                ui.checkbox(&mut cf.status_5xx, "5xx");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Capture by response type:");
+                ui.checkbox(&mut cf.mime_html, "HTML");
+                ui.checkbox(&mut cf.mime_script, "Script");
+                ui.checkbox(&mut cf.mime_xml, "XML");
+                ui.checkbox(&mut cf.mime_css, "CSS");
+                ui.checkbox(&mut cf.mime_other_text, "Other text");
+                ui.checkbox(&mut cf.mime_images, "Images");
+                ui.checkbox(&mut cf.mime_flash, "Flash");
+                ui.checkbox(&mut cf.mime_other_binary, "Other binary");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Capture by search term:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut cf.search)
+                        .desired_width(240.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut cf.regex, "Regex");
+                ui.checkbox(&mut cf.case_sensitive, "Case sensitive");
+                ui.checkbox(&mut cf.negative, "Negative search");
+            });
+            if let Err(e) = cf.pattern() {
+                ui.label(
+                    RichText::new(format!("Invalid regex: {e}"))
+                        .size(12.0)
+                        .color(theme::c(theme::BAD)),
+                )
+                .on_hover_text("An invalid term filters nothing; every result is kept.");
+            }
+            ui.checkbox(&mut cf.discard_without_response, "Discard items without responses");
+            ui.horizontal(|ui| {
+                if ui.button("Show all").clicked() {
+                    *cf = webprobe_core::intruder_run::CaptureFilter {
+                        enabled: true,
+                        ..Default::default()
+                    };
+                }
+                if ui.button("Hide all").clicked() {
+                    for on in [
+                        &mut cf.status_2xx,
+                        &mut cf.status_3xx,
+                        &mut cf.status_4xx,
+                        &mut cf.status_5xx,
+                        &mut cf.mime_html,
+                        &mut cf.mime_script,
+                        &mut cf.mime_xml,
+                        &mut cf.mime_css,
+                        &mut cf.mime_other_text,
+                        &mut cf.mime_images,
+                        &mut cf.mime_flash,
+                        &mut cf.mime_other_binary,
+                    ] {
+                        *on = false;
+                    }
+                }
+            });
+        });
+        ui.add_space(10.0);
         if ui.button("Show last attack results").clicked() {
             show_results = true;
         }
