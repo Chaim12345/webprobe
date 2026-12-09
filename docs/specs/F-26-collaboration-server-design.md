@@ -23,7 +23,8 @@ The roadmap also carries open question 4 — "Is a team server (F-26) in
 scope for this project, or does WebProbe stay single-user?" — and lists
 F-26 among the "bets, one at a time with owner sign-off". The owner's
 2026-12-10 "start all lanes" instruction assigns this lane the design
-review only; implementation still needs its own sign-off.
+review only; implementation still needs its own sign-off. The CEO
+confirmed the phase-1 scope on 2026-12-10 (§12).
 
 ## 2. Current state, from the source
 
@@ -87,11 +88,12 @@ was executed.
   layered modular monolith with gated boundaries; "Not required:
   horizontal scale, multi-user, high availability. Async everywhere is
   not a goal." The engine already runs a tokio runtime on its own thread
-  (`core/src/rt.rs`) for probe pools and timers, and the arch gate
+  (`app/rt/src/rt.rs`) for probe pools and timers, and the arch gate
   (`scripts/arch-gate.py`) caps `net::Shared`/`App` growth.
 - Threading model is thread-per-connection with a poison-tolerant
-  `Mutex` wrapper (`webprobe_core::sync::Mutex`); no async request
-  handling exists in the app.
+  `Mutex` wrapper (`webprobe_support::sync::Mutex`, re-exported as
+  `webprobe_core::sync::Mutex`); no async request handling exists in
+  the app.
 - **Name collision to avoid:** `collab` is taken. `app/src/collab_runtime.rs`
   and `webprobe_core::collaborator` are Burp Collaborator (out-of-band
   interaction) plumbing, unrelated to team collaboration. This design
@@ -230,9 +232,9 @@ Exporting a shared project to the format-2/3 file maps the annotation
 model onto Burp's pair:
 
 - `highlight` exports as-is.
-- `comments` flatten into `note`: the newest non-deleted comment becomes
-  the note when there is one comment; with several, the notes column
-  holds them oldest-first as `author: body` lines. The exact rule is
+- `comments` flatten into `note`: with one non-deleted comment, its body
+  becomes the note; with several, the note holds all of them
+  oldest-first, one `author: body` line per comment. The exact rule is
   written into the export path's docs when implemented; the audit log on
   the server keeps the un-flattened truth.
 
@@ -240,6 +242,11 @@ model onto Burp's pair:
 
 **Decision D2 — a separate binary, `webprobe-server`, in the existing
 workspace.** Not a thread inside the desktop app, not a new repository.
+Self-hosted only: teams run their own binary; no hosted service is in
+scope (CEO decision, 2026-12-10). The binary joins the arch-gate's
+allowed set as a new top-level binary with `publish = false` (CEO
+decision, 2026-12-10), so `scripts/arch-gate.py` covers it from the
+first implementation slice.
 
 - It reuses `webprobe-core`/`webprobe-support` types (`HistEntry`,
   `ProjectData`, `Body`) so a shared project and a file project are the
@@ -275,6 +282,29 @@ project (the server persists); the client's crash-recovery story for
 shared projects is "reconnect and re-pull", matching the
 single-user model where recovery comes from the file.
 
+**Decision D4 — import is explicit about what leaves the machine.**
+Uploading a local project to a server shares everything in it with
+every member of the shared project, and history bodies routinely
+contain credentials, session cookies and tokens. Client-certificate
+private keys are worse: today they can sit in the project file as
+cleartext PEM (#571, still undecided). So:
+
+- The upload flow (desktop dialog and CLI alike) states plainly what is
+  about to be shared and with whom, and needs an explicit confirmation;
+  there is no silent or one-click upload.
+- Client-cert private-key material is redacted on import: the server
+  never stores PEM keys, and the shared project refers to the key by
+  its keychain reference instead, as format 3 already does for the
+  file. Each member's own client resolves the reference locally.
+
+**Decision D5 — shared history is append-only in phase 1.** There are
+no item-delete or history-clear operations in a shared session: not in
+the protocol, not in the UI. When deletion is designed (with the live
+history ingest slice, which is out of phase-1 scope), it is an
+admin-only tombstoning operation through the same op log, audit-logged
+like every mutation, so the audit trail never has a silent gap. Logger
+rows in a shared session follow the same rule.
+
 ## 7. Audit log
 
 The acceptance criterion is "the audit log records who changed what".
@@ -301,22 +331,28 @@ The acceptance criterion is "the audit log records who changed what".
 
 ## 8. Accounts, access, transport security
 
-- **Accounts:** the server holds a small account file (username, salted
-  password hash or generated token). Accounts are created by a server
-  admin CLI; there is no self-registration in phase 1. The same CLI
-  revokes and rotates tokens, and the server reloads the account file
-  without a restart (review finding R7).
+- **Accounts:** phase-1 accounts authenticate with **generated tokens
+  only** — no passwords are stored, so no password-hashing primitive is
+  needed. That matters because the workspace has no argon2/bcrypt/
+  scrypt dependency (only `ring` and `sha2`); if a later slice adds
+  passwords, the named primitive is `ring::pbkdf2`, never a hand-rolled
+  hash. Accounts are created by the server admin CLI; there is no
+  self-registration in phase 1 (CEO decision, 2026-12-10: admin CLI
+  only, invite flows deferred). The same CLI revokes and rotates
+  tokens, and the server reloads the account file without a restart
+  (review finding R7).
 - **Membership and roles:** per project — `viewer` (read, including
   audit log), `annotator` (plus annotation ops), `admin` (plus
   membership and export). The first member is the uploader. Phase 1 has
   no per-item ACLs.
 - **Wire security:** the client authenticates with its token on every
-  request. Binding follows the existing REST API posture: **loopback by
-  default**, an explicit `--listen` to expose it on a LAN, and TLS via
-  the workspace's existing rustls dependency when not loopback. A
-  network-exposed server without TLS refuses annotation ops (reads
-  allowed) and says why at startup — the same fail-closed posture the
-  REST API's keyed path uses.
+  request. Binding follows and tightens the existing REST API posture:
+  **loopback by default**, and the server **refuses to bind a
+  non-loopback address without TLS configured** (rustls is already a
+  workspace dependency). There is no cleartext network mode at all —
+  reviewer finding: a read-only cleartext mode would still leak history
+  bodies and bearer tokens, and the REST API itself refuses to start
+  without auth, so the team server fails closed the same way.
 - The server gets its own versioned namespace (`/v1/team/...`), separate
   from the Burp-compatible `/v0.1` API, so Burp API compatibility is
   never bent by collaboration needs.
@@ -356,8 +392,9 @@ The acceptance criterion is "the audit log records who changed what".
    obligation the test encodes.
 2. **"Audit log records who changed what":** the same run then queries
    the audit log and shows, for every op, the authenticated user, the
-   operation, the item, and the before/after values, with the hash
-   chain verifying.
+   operation, the item, and the before/after values, with sequence
+   numbers monotonic and gap-free. Hash-chain verification is checked
+   only after the hardening slice lands it (§7).
 
 ### 10.2 Design-review findings and resolutions
 
@@ -392,6 +429,35 @@ SOUND-WITH-CHANGES. Findings and how this revision resolves them:
   Resolved: attach only from a clean session; server snapshot replaces
   state wholesale; no merge.
 
+Second review pass (company reviewer, 2026-12-10), findings and
+resolutions:
+
+- **F1 (§8):** the TLS-or-read-only rule was fail-open — cleartext
+  reads still leak history bodies and bearer tokens. Resolved: the
+  server refuses to bind non-loopback without TLS; no cleartext
+  network mode.
+- **F2 (§6):** import uploads raw history with credentials and
+  possibly cleartext client-cert keys (#571) to a server every viewer
+  can read. Resolved: Decision D4 — explicit consent flow stating what
+  is shared, and client-cert private-key redaction on import.
+- **F3 (§8):** password hashing was unspecified and the workspace has
+  no argon2/bcrypt/scrypt (only `ring` and `sha2`). Resolved: phase-1
+  accounts use generated tokens only; `ring::pbkdf2` is named if
+  passwords ever arrive.
+- **F4 (§6):** item delete and history clear in a shared session were
+  undefined. Resolved: Decision D5 — shared history is append-only in
+  phase 1; later deletion is admin-only, tombstoning, audit-logged.
+- **F5 (§10.1):** the acceptance demonstration required the deferred
+  hash chain. Resolved: acceptance now checks sequence integrity;
+  hash-chain verification moves with the hardening slice.
+- **F6 (§2.5, §5.3):** wrong paths (`core/src/rt.rs` →
+  `app/rt/src/rt.rs`; the Mutex lives in `webprobe_support::sync`,
+  re-exported by `webprobe_core::sync`) and a garbled flatten-rule
+  sentence. Resolved in place.
+- **F7:** the named-reviewer gate — satisfied by this review pass
+  itself (reviewer named in the PR description, different model from
+  the author).
+
 ## 11. Risks this design accepts or defers
 
 | Risk | Disposition |
@@ -399,25 +465,22 @@ SOUND-WITH-CHANGES. Findings and how this revision resolves them:
 | Single-user file model conflict (the issue's named risk) | Resolved by design: server-side store + import/export bridge (§3); the file format gains only optional fields (§4) |
 | Session-id identity collision across clients | Resolved: `item_uuid` (§4) |
 | Comment model breaks Burp parity of the single Notes field | Contained: local model unchanged; flattening rule only on export (§5.3); the Montoya `Annotations` pair is untouched |
-| First network-exposed surface beyond loopback | Mitigated: loopback default, TLS-or-read-only when exposed, token auth, explicit caps (§8) |
+| First network-exposed surface beyond loopback | Mitigated: loopback default, refuses non-loopback bind without TLS, token auth, explicit caps (§8) |
 | Server as single point of write/availability | Accepted: documented in §6; backups = export; no HA per ADR 0002 |
 | Audit log grows unbounded | Deferred: retention cap named in the implementation slice (§7) |
+| Import uploads credential-bearing history (and PEM keys, #571) to a shared store | Mitigated: explicit consent flow + client-cert key redaction on import (§6, D4) |
 | Scope creep into live history streaming / shared scanner state | Rejected for phase 1: annotations + audit log only (§1, §9) |
 
-## 12. Open questions for the owner / CTO
+## 12. Decisions on the open questions (CEO, 2026-12-10, on #1317)
 
-1. Confirm phase-1 scope: annotations + audit log only, online-only, no
-   offline queue (§9). Any offline requirement changes the sync model.
-2. Hosting model: is the team server a self-hosted binary teams run
-   (assumed here), or is any hosted service in scope?
-3. Comment model: per-comment objects with authorship (proposed) vs.
-   keeping Burp's single note string even in shared mode (simpler, but
-   "who changed what" then only ever names the last editor).
-4. Account creation: admin-CLI only (proposed), or should the desktop
-   app offer "invite" flows in phase 1?
-5. Does the team server count against the arch-gate's crate list, or
-   does `webprobe-server` get added to `scripts/arch-gate.py`'s allowed
-   set as a new top-level binary?
+1. **Phase-1 scope confirmed:** annotations + audit log only,
+   online-only, no offline queue (§9).
+2. **Hosting:** self-hosted binary only; no hosted service (§6, D2).
+3. **Comment model:** per-comment objects with authorship, as proposed
+   (§5.1).
+4. **Account creation:** admin CLI only; invite flows deferred (§8).
+5. **Arch gate:** `webprobe-server` joins `scripts/arch-gate.py`'s
+   allowed set as a new top-level binary, `publish = false` (§6, D2).
 
 ## 13. Suggested slices (for the implementation lane, not this PR)
 
