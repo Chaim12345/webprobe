@@ -2338,7 +2338,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                     crate::manual_issue_ui::Pick::AddTo
                 };
                 let req = e.req_raw.to_vec();
-                crate::manual_issue_ui::open_for_entry(app, pick, &e, &req);
+                crate::manual_issue_ui::open_for_entry(app, pick, &e, &req, e.resp_raw.as_deref());
             }
         }
         RepAction::PassiveScan => {

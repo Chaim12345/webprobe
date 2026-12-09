@@ -2524,6 +2524,11 @@ pub fn save_new(path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
     save_impl(path, data, true)
 }
 
+/// Whether a written project is past the size `load` accepts.
+fn written_too_large(len: u64) -> bool {
+    len > MAX_PROJECT_FILE_BYTES
+}
+
 fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
     let temporary = temporary_path(path)?;
     // First run: the default project lives in the per-user data directory,
@@ -2592,6 +2597,19 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
         return Err(ProjectError::WriteTemporary {
             path: temporary.clone(),
             source,
+        });
+    }
+    // A file `load` would refuse must not replace one it can open (#942
+    // review: kept originals make history larger).
+    if file
+        .metadata()
+        .is_ok_and(|meta| written_too_large(meta.len()))
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&temporary);
+        return Err(ProjectError::TooLarge {
+            path: path.to_path_buf(),
+            max: MAX_PROJECT_FILE_BYTES,
         });
     }
 
@@ -4217,6 +4235,13 @@ mod tests {
         assert!(!json.contains("original_"), "{json}");
         let back: ProjectHistory = serde_json::from_str(&json).unwrap();
         assert!(back.original_request.is_none() && back.original_response.is_none());
+    }
+
+    /// #942 review: save refuses what load would refuse.
+    #[test]
+    fn save_refuses_a_file_past_the_load_limit() {
+        assert!(!written_too_large(MAX_PROJECT_FILE_BYTES));
+        assert!(written_too_large(MAX_PROJECT_FILE_BYTES + 1));
     }
 
     #[test]

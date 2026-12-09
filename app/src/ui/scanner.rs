@@ -57,6 +57,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
         .map(|r| util::origin_form(r));
     let orig_resp = entry.as_ref().and_then(|e| e.orig_resp.clone());
     let (has_orig_req, has_orig_resp) = (orig_req.is_some(), orig_resp.is_some());
+    app.detail.follow_original_selection(app.hist.sel);
     let req = shown_message(req, orig_req, app.detail.req_original);
     let resp = shown_message(resp, orig_resp, app.detail.resp_original);
     // The editors' "Record an issue" submenu (burp.Zgmp), for a message with
@@ -197,7 +198,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
             });
         });
     if let (Some(pick), Some(e), Some(req)) = (record, &entry, &req) {
-        crate::manual_issue_ui::open_for_entry(app, pick, e, req);
+        crate::manual_issue_ui::open_for_entry(app, pick, e, req, resp.as_deref());
     }
 }
 
@@ -604,5 +605,19 @@ mod original_view_tests {
         assert_eq!(shown_message(Some("mod"), Some("orig"), false), Some("mod"));
         assert_eq!(shown_message(Some("mod"), None, true), Some("mod"));
         assert_eq!(shown_message::<&str>(None, None, false), None);
+    }
+
+    /// #942 review: Original picked for one item does not carry over to the
+    /// next; the same item keeps it.
+    #[test]
+    fn the_original_switch_resets_for_another_item() {
+        let mut d = crate::detail_view::DetailView::default();
+        d.follow_original_selection(Some(1));
+        d.req_original = true;
+        d.resp_original = true;
+        d.follow_original_selection(Some(1));
+        assert!(d.req_original && d.resp_original);
+        d.follow_original_selection(Some(2));
+        assert!(!d.req_original && !d.resp_original);
     }
 }

@@ -121,6 +121,7 @@ pub fn record(
     listener_port: u16,
     edited: bool,
     ann: &webprobe_support::ext::Annotations,
+    originals: Originals,
 ) -> u64 {
     // History shows the decoded message: chunked bodies reassembled and
     // content coding removed (MECHANICS.md A-01/A-02). The bytes forwarded to
@@ -138,6 +139,7 @@ pub fn record(
         edited,
         ann,
         true,
+        originals,
     )
 }
 
@@ -159,6 +161,7 @@ pub fn record_entry(
     edited: bool,
     ann: &webprobe_support::ext::Annotations,
     scan: bool,
+    originals: Originals,
 ) -> u64 {
     let req = webprobe_codec::codec::normalize_request(req);
     record_entry_verbatim(
@@ -172,6 +175,7 @@ pub fn record_entry(
         edited,
         ann,
         scan,
+        originals,
     )
 }
 
@@ -193,6 +197,7 @@ pub fn record_entry_verbatim(
     edited: bool,
     ann: &webprobe_support::ext::Annotations,
     scan: bool,
+    originals: Originals,
 ) -> u64 {
     let parts = util::parse_http(req);
     let (host, port) = host_of(&parts, default_port);
@@ -247,6 +252,13 @@ pub fn record_entry_verbatim(
     };
     let mut e = e;
     annotate(&mut e, ann);
+    // #942: the originals ride on the row from the start, so a snapshot,
+    // an autosave or the history table never sees the row without them.
+    if originals.req.is_some() || originals.resp.is_some() {
+        e.orig_req = originals.req.as_ref().map(webprobe_support::body::spill);
+        e.orig_resp = originals.resp.as_ref().map(webprobe_support::body::spill);
+        e.edited = true;
+    }
     let derived = derive_history_fields(&e);
     e.params = derived.0;
     e.extension = derived.1;
@@ -327,25 +339,14 @@ pub fn record_entry_verbatim(
     e.id
 }
 
-/// #942: keep what the client sent and what the server answered when the
-/// proxy's rules or extensions changed either before it went on, as Burp's
-/// "Original request" / "Original response" beside "Auto-modified". The
-/// entry is marked edited, as Burp's Edited column shows for it.
-pub fn set_original(shared: &Shared, id: u64, req: Option<Vec<u8>>, resp: Option<Vec<u8>>) {
-    if req.is_none() && resp.is_none() {
-        return;
-    }
-    let req = req.map(|r| {
-        webprobe_support::body::spill(&webprobe_codec::codec::normalize_request(&r).into())
-    });
-    let resp = resp.map(|r| {
-        webprobe_support::body::spill(&webprobe_codec::codec::normalize_response(&r).into())
-    });
-    shared.history.update(id, |h| {
-        h.orig_req = req;
-        h.orig_resp = resp;
-        h.edited = true;
-    });
+/// #942: what the client sent and what the server answered, when the
+/// proxy's rules, hooks or interception changed either before it went on
+/// (Burp's "Original request" / "Original response" beside
+/// "Auto-modified"), in the form history shows. Empty when nothing changed.
+#[derive(Clone, Debug, Default)]
+pub struct Originals {
+    pub req: Option<webprobe_support::body::Body>,
+    pub resp: Option<webprobe_support::body::Body>,
 }
 
 /// `/show/<id>`: the stored response verbatim. `/repeat/<id>`: make the

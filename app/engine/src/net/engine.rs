@@ -421,6 +421,7 @@ fn refuse_ambiguous<W: Write>(
         false,
         &ann,
         false,
+        Default::default(),
     );
     shared.log(&format!("Refused ambiguous request framing: {why:?}"));
 }
@@ -443,6 +444,7 @@ fn capture_unforwardable(shared: &Shared, bytes: &[u8], default_port: u16, https
         false,
         &ann,
         false,
+        Default::default(),
     );
     shared.log(&format!("Not forwarded: {why}"));
 }
@@ -1142,6 +1144,12 @@ impl ProxyIo for H2Stream<'_> {
     }
 }
 
+/// #942: the request as it entered the proxy's rule chain, in history's
+/// form, when what went on differs from it.
+fn original_request(received: &[u8], sent: &[u8]) -> Option<webprobe_support::body::Body> {
+    (received != sent).then(|| webprobe_codec::codec::normalize_request(received).into())
+}
+
 pub fn upstream_and_deliver<S: ProxyIo>(
     shared: &Shared,
     stream: &mut S,
@@ -1291,7 +1299,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             .nth(1)
             .unwrap_or("")
             .to_string();
-        let id = record_entry(
+        record_entry(
             shared,
             &req_out,
             Some(done.message),
@@ -1302,10 +1310,13 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             was_edited,
             &ann,
             done.stored,
+            // #942: a streamed response goes out as it arrives; only the
+            // request side can have been rewritten.
+            Originals {
+                req: original_request(&req, &req_out),
+                resp: None,
+            },
         );
-        // #942: a streamed response goes out as it arrives; only the request
-        // side can have been rewritten.
-        set_original(shared, id, (req_out != req).then(|| req.clone()), None);
         shared.log(&format!(
             "Streamed {} {host}:{port}{} -> {status}",
             parts.method,
@@ -1372,12 +1383,21 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 && super::conn_reuse::response_headers_allow_reuse(&resp)
                 && stream_head_reusable(&resp, &parts.method)
                 && webprobe_codec::codec::body_complete(&resp, &parts.method);
-            let orig_req = (req_out != req).then(|| req.clone());
+            let orig_req = original_request(&req, &req_out);
             if let Some(received) = received {
-                let id = record_entry(
+                // An incomplete exchange keeps the wire bytes as received.
+                // When rules, hooks or interception changed what the client
+                // got, the row shows that and the received bytes are its
+                // original (#942 review).
+                let (shown, orig_resp) = if resp != upstream {
+                    (resp, Some(webprobe_support::body::Body::from(received)))
+                } else {
+                    (received, None)
+                };
+                record_entry(
                     shared,
                     &req_out,
-                    Some(webprobe_support::body::Body::from(received)),
+                    Some(webprobe_support::body::Body::from(shown)),
                     incomplete_note,
                     default_port,
                     use_tls,
@@ -1385,11 +1405,18 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                     was_edited,
                     &ann,
                     true,
+                    Originals {
+                        req: orig_req,
+                        resp: orig_resp,
+                    },
                 );
-                set_original(shared, id, orig_req, None);
             } else {
-                let orig_resp = (resp != upstream).then_some(upstream);
-                let id = record(
+                let orig_resp = (resp != upstream).then(|| {
+                    webprobe_support::body::Body::from(webprobe_codec::codec::normalize_response(
+                        &upstream,
+                    ))
+                });
+                record(
                     shared,
                     &req_out,
                     Some(resp),
@@ -1399,8 +1426,11 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                     listener_port(shared),
                     was_edited,
                     &ann,
+                    Originals {
+                        req: orig_req,
+                        resp: orig_resp,
+                    },
                 );
-                set_original(shared, id, orig_req, orig_resp);
             }
             shared.log(&format!(
                 "Proxied {} {host}:{port}{} -> {}{}",
@@ -1422,7 +1452,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             );
             let _ = stream.write_all(msg.as_bytes());
             let note = up.error.clone().unwrap_or_else(|| "failed".into());
-            let id = record(
+            record(
                 shared,
                 &req_out,
                 None,
@@ -1432,8 +1462,11 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 listener_port(shared),
                 was_edited,
                 &ann,
+                Originals {
+                    req: original_request(&req, &req_out),
+                    resp: None,
+                },
             );
-            set_original(shared, id, (req_out != req).then(|| req.clone()), None);
             shared.log(&format!("Proxy error for {host}:{port}: {err}"));
         }
     }
