@@ -103,7 +103,8 @@ impl UiEvents {
     /// Take the events `wanted` picks, oldest first; the rest stay queued.
     fn take(&self, wanted: impl Fn(&EngineEvent) -> bool) -> Vec<EngineEvent> {
         let mut q = self.queue.lock();
-        let (taken, kept): (Vec<_>, VecDeque<_>) = q.events.drain(..).partition(|e| wanted(e));
+        let (taken, kept): (Vec<_>, Vec<_>) = q.events.drain(..).partition(|e| wanted(e));
+        let kept = VecDeque::from(kept);
         q.exchanges = kept
             .iter()
             .filter(|e| matches!(e, EngineEvent::ToolExchange(_)))
