@@ -409,26 +409,17 @@ pub(crate) fn members_to_create(picked: Option<&[u64]>, eligible: &[u64], tab: u
         .collect()
 }
 
-/// The group's items in tab-bar order, targets filled from the Host header
-/// for tabs without one (what a plain Send does).
+/// The group's items in tab-bar order, each with its tab's target (a tab
+/// with none is refused before the send, #972).
 pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
     let reps = app.shared.repeaters.lock();
     reps.iter()
         .filter(|r| send_group::group_of(&app.rep_groups, r.id).is_some_and(|g| g.id == group))
         .map(|r| {
-            let mut host = r.host.clone();
-            let mut port = r.port;
-            if host.trim().is_empty() {
-                let parts = crate::util::parse_http(r.request.as_bytes());
-                let h = crate::util::get_header(&parts.headers, "Host").unwrap_or_default();
-                let (h, p) = net::split_h_p(&h, if r.https { 443 } else { 80 });
-                host = h;
-                port = p;
-            }
             GroupItem {
                 tab: r.id,
-                host,
-                port,
+                host: r.host.clone(),
+                port: r.port,
                 https: r.https,
                 // AR-09: a binary body goes out as its bytes, not as
                 // the editor's lossy text.
@@ -439,10 +430,35 @@ pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
                     app.rops.normalize_line_endings && r.ws.is_none(),
                 ),
                 http2: crate::repeater_ops::is_http2(&r.request),
+                // #972: the tab's "Override SNI", given to the connection.
+                sni: app.repeater.sni.get(&r.id).cloned(),
                 websocket: r.ws.is_some(),
             }
         })
         .collect()
+}
+
+/// The "Override SNI" name a group send uses (#972), or why the group's tabs
+/// cannot go as they are: a tab with no target, or tabs whose SNI overrides
+/// differ.
+pub(crate) fn group_sni(app: &crate::App, group: u64) -> Result<Option<String>, String> {
+    let reps = app.shared.repeaters.lock();
+    let members: Vec<&net::RepTab> = reps
+        .iter()
+        .filter(|r| send_group::group_of(&app.rep_groups, r.id).is_some_and(|g| g.id == group))
+        .collect();
+    if let Some(r) = members.iter().find(|r| r.host.trim().is_empty()) {
+        return Err(format!(
+            "tab \"{}\" has no target; send it on its own once to set one",
+            r.name
+        ));
+    }
+    let mut names = members.iter().map(|r| app.repeater.sni.get(&r.id).cloned());
+    let first = names.next().flatten();
+    if names.any(|n| n != first) {
+        return Err("the tabs' Override SNI settings differ".to_string());
+    }
+    Ok(first)
 }
 
 /// "Send group": validate the group's items for the mode (burp.Zr4d), then
@@ -455,6 +471,16 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
         feedback::toast(
             feedback::Level::Error,
             "Send group: wait for the send in progress, or cancel it",
+        );
+        return;
+    }
+    // #972: every tab sends to its own target, so one with none is named
+    // and nothing goes (and nothing is edited); the tabs' "Override SNI"
+    // must agree (one ClientHello name per group send).
+    if let Err(problem) = group_sni(app, group) {
+        feedback::toast(
+            feedback::Level::Error,
+            format!("Send group refused: {problem}"),
         );
         return;
     }

@@ -229,13 +229,93 @@ impl Default for SequencerState {
     }
 }
 
+/// #972: Burp's "Configure target details": the fields as typed, for one
+/// tab. The target is only ever set from here (or the project), never from
+/// the request text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetDraft {
+    pub tab: u64,
+    pub host: String,
+    pub port: String,
+    pub https: bool,
+    pub sni_on: bool,
+    pub sni: String,
+    /// Opened by Send on a tab with no target: OK sends.
+    pub send_after: bool,
+}
+
+/// A target the dialog accepted: host, port, HTTPS and the SNI override.
+pub type Target = (String, u16, bool, Option<String>);
+
+impl TargetDraft {
+    /// The dialog for `tab`: its target, or (none yet) host and port
+    /// prefilled from the request's Host header.
+    pub fn for_tab(
+        tab: &webprobe_core::net::RepTab,
+        sni: Option<&String>,
+        send_after: bool,
+    ) -> Self {
+        let (host, port) = if tab.host.trim().is_empty() {
+            let parts = crate::util::parse_http(tab.request.as_bytes());
+            let header = crate::util::get_header(&parts.headers, "Host").unwrap_or_default();
+            let default = if tab.https { 443 } else { 80 };
+            if header.trim().is_empty() {
+                (String::new(), default)
+            } else {
+                webprobe_core::net::split_h_p(header.trim(), default)
+            }
+        } else {
+            (tab.host.clone(), tab.port)
+        };
+        TargetDraft {
+            tab: tab.id,
+            host,
+            port: port.to_string(),
+            https: tab.https,
+            sni_on: sni.is_some(),
+            sni: sni.cloned().unwrap_or_default(),
+            send_after,
+        }
+    }
+
+    /// The target these fields give, or what is wrong with them.
+    pub fn target(&self) -> Result<Target, &'static str> {
+        let host = self.host.trim();
+        if host.is_empty() {
+            return Err("Enter the host");
+        }
+        let port: u16 = self
+            .port
+            .trim()
+            .parse()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or("Enter a port from 1 to 65535")?;
+        let sni = if self.sni_on {
+            let name = self.sni.trim();
+            if !webprobe_core::net::sni_name_ok(name) {
+                return Err("The SNI name may hold only letters, digits, '.', '-' and '_'");
+            }
+            Some(name.to_string())
+        } else {
+            None
+        };
+        Ok((host.to_string(), port, self.https, sni))
+    }
+}
+
 /// Repeater UI only. The separate repeater_ops::State also owns Intercept and
 /// WebSocket behavior and is deliberately not folded into this view state.
 pub struct RepeaterState {
     pub split: f32,
     pub req_pane: crate::msgpane::PaneState,
     pub resp_pane: crate::msgpane::PaneState,
-    pub target_edit: bool,
+    /// #972: "Configure target details" while open: the draft, for which
+    /// tab, and whether OK sends (it was opened by Send on a tab with no
+    /// target).
+    pub target_dialog: Option<TargetDraft>,
+    /// #972: each tab's "Override SNI" server name, by tab id.
+    pub sni: std::collections::HashMap<u64, String>,
     pub update_cl: bool,
     pub sel: usize,
     /// Legacy response/request view choices. Kept even though current panes
@@ -354,7 +434,8 @@ impl Default for RepeaterState {
                 ..Default::default()
             },
             resp_pane: crate::msgpane::PaneState::default(),
-            target_edit: false,
+            target_dialog: None,
+            sni: Default::default(),
             update_cl: true,
             sel: 0,
             view: 0,
@@ -373,7 +454,7 @@ mod tests {
         assert_eq!(state.split, 0.5);
         assert_eq!(state.req_pane.view, 1);
         assert_eq!(state.resp_pane.view, 0);
-        assert!(!state.target_edit);
+        assert!(state.target_dialog.is_none());
         assert!(state.update_cl);
         assert_eq!(state.sel, 0);
         assert_eq!(state.view, 0);

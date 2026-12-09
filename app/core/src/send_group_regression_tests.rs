@@ -28,6 +28,7 @@ fn request(port: u16) -> GroupItem {
         request: b"GET http://localhost/resource HTTP/2\r\nHost: localhost\r\n\r\n".to_vec(),
         http2: false,
         websocket: false,
+        sni: None,
     }
 }
 fn trusted() -> Arc<Shared> {
@@ -513,7 +514,15 @@ fn timed_out_partial_response_poisons_socket_and_next_item_cannot_write_or_recon
     });
     let shared = Shared::new();
     let item = request(port);
-    let socket = open_conn(&shared, &item.host, item.port, false, false).unwrap();
+    let socket = open_conn(
+        &shared,
+        &item.host,
+        item.port,
+        false,
+        false,
+        item.sni.as_deref(),
+    )
+    .unwrap();
     if let UpstreamConn::Plain(tcp) = &socket {
         tcp.set_read_timeout(Some(Duration::from_millis(80)))
             .unwrap();

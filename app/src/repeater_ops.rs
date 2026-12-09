@@ -110,21 +110,10 @@ impl Service {
         )
     }
 
-    /// The service a Repeater tab sends to: the configured target, the Host
-    /// header's port overriding it as `repeater_send` does.
-    pub fn of_tab(host: &str, port: u16, https: bool, request: &str) -> Option<Self> {
-        let parts = util::parse_http(request.as_bytes());
-        let header = util::get_header(&parts.headers, "Host").unwrap_or_default();
-        let header = header.trim();
-        if header.is_empty() && host.is_empty() {
-            return None;
-        }
-        let (h, p) = if header.is_empty() {
-            (host.to_string(), port)
-        } else {
-            net::split_h_p(header, port)
-        };
-        Some(Self::new(&h, p, https))
+    /// The service a Repeater tab sends to: its target, and only that (the
+    /// Host header is request text, #972). None for a tab with no target.
+    pub fn of_tab(host: &str, port: u16, https: bool) -> Option<Self> {
+        (!host.trim().is_empty()).then(|| Self::new(host, port, https))
     }
 }
 
@@ -1206,6 +1195,8 @@ pub struct ClosedTab {
     pub result_line: String,
     pub history: Vec<net::RepHistoryEntry>,
     pub response_sources: Vec<Option<net::RepResponseSource>>,
+    /// Its "Override SNI" (#972), restored with the tab.
+    pub sni: Option<String>,
 }
 
 impl ClosedTab {
@@ -1220,6 +1211,7 @@ impl ClosedTab {
             result_line: t.result_line,
             history: t.history,
             response_sources: t.response_sources,
+            sni: None,
         }
     }
 
@@ -1923,6 +1915,7 @@ pub fn tab_menu(ui: &mut Ui, idx: usize, count: usize, can_reopen: bool) -> Opti
 pub fn apply_tab_command(
     shared: &net::Shared,
     st: &mut State,
+    sni: &mut std::collections::HashMap<u64, String>,
     idx: usize,
     selected: usize,
     cmd: TabCommand,
@@ -1937,19 +1930,40 @@ pub fn apply_tab_command(
             selected
         }
         TabCommand::Close(which) => {
+            let before: Vec<u64> = reps.iter().map(|t| t.id).collect();
             let fallback = close_tabs(&mut reps, idx, which, &mut st.closed, || {
                 shared.rep.new_tab_id()
             });
+            // #972 review: a closed tab's "Override SNI" goes with it onto
+            // the reopen stack (the newest entries, in closing order).
+            let gone: Vec<u64> = before
+                .into_iter()
+                .filter(|id| !reps.iter().any(|t| t.id == *id))
+                .collect();
+            let n = gone.len().min(st.closed.len());
+            let start = st.closed.len() - n;
+            for (c, id) in st.closed[start..].iter_mut().zip(&gone[gone.len() - n..]) {
+                c.sni = sni.get(id).cloned();
+            }
+            for id in &gone {
+                sni.remove(id);
+            }
             sel_id
                 .and_then(|id| reps.iter().position(|t| t.id == id))
                 .unwrap_or(fallback)
         }
         TabCommand::Duplicate => {
             let id = shared.rep.new_tab_id();
+            if let Some(name) = reps.get(idx).and_then(|t| sni.get(&t.id)).cloned() {
+                sni.insert(id, name);
+            }
             duplicate_tab(&mut reps, idx, id).unwrap_or(selected)
         }
         TabCommand::Reopen => {
             let id = shared.rep.new_tab_id();
+            if let Some(name) = st.closed.last().and_then(|c| c.sni.clone()) {
+                sni.insert(id, name);
+            }
             reopen_tab(&mut reps, &mut st.closed, id).unwrap_or(selected)
         }
     }
@@ -2006,8 +2020,14 @@ fn plus_menu(app: &mut crate::App, ui: &mut Ui) {
     if item(ui, "Reopen closed tab", can_reopen) {
         ui.close();
         let sel = app.repeater.sel;
-        app.repeater.sel =
-            apply_tab_command(&app.shared, &mut app.rops, sel, sel, TabCommand::Reopen);
+        app.repeater.sel = apply_tab_command(
+            &app.shared,
+            &mut app.rops,
+            &mut app.repeater.sni,
+            sel,
+            sel,
+            TabCommand::Reopen,
+        );
     }
     let any = !app.shared.repeaters.lock().is_empty();
     if item(ui, "Close all tabs", any) {
@@ -2015,6 +2035,7 @@ fn plus_menu(app: &mut crate::App, ui: &mut Ui) {
         app.repeater.sel = apply_tab_command(
             &app.shared,
             &mut app.rops,
+            &mut app.repeater.sni,
             0,
             0,
             TabCommand::Close(CloseWhich::All),
@@ -2244,7 +2265,14 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
         if c == TabCommand::Rename {
             app.rops.rename_focus = true;
         }
-        app.repeater.sel = apply_tab_command(&app.shared, &mut app.rops, i, app.repeater.sel, c);
+        app.repeater.sel = apply_tab_command(
+            &app.shared,
+            &mut app.rops,
+            &mut app.repeater.sni,
+            i,
+            app.repeater.sel,
+            c,
+        );
         if closed_any {
             crate::repeater_groups::prune(app);
         }
@@ -2275,7 +2303,7 @@ pub fn settings_menu(ui: &mut Ui, app: &mut crate::App) {
 pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>)> {
     let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
-    let service = Service::of_tab(&r.host, r.port, r.https, &r.request)?;
+    let service = Service::of_tab(&r.host, r.port, r.https)?;
     Some((r.request.clone(), service, r.response.clone()))
 }
 
@@ -2296,7 +2324,7 @@ fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>
     } else {
         (
             r.request.clone(),
-            Service::of_tab(&r.host, r.port, r.https, &r.request)?,
+            Service::of_tab(&r.host, r.port, r.https)?,
         )
     };
     Some((req, service, r.response.clone()))
@@ -4451,6 +4479,7 @@ mod tests {
             response_b64: None,
             request_body_b64: None,
             history: Vec::new(),
+            sni: None,
         };
         let d = crate::project::ProjectData {
             repeaters: vec![
