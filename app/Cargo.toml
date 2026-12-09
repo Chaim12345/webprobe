@@ -118,6 +118,7 @@ members = [
     "upstream",
     "url_payloads",
     "variations",
+    "wasmext",
     "xss",
 ]
 default-members = [".", "core"]

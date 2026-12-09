@@ -41,6 +41,7 @@ webprobe-inspector = { path = "../inspector" }
 webprobe-stored = { path = "../stored" }
 webprobe-bambda = { path = "../bambda" }
 webprobe-ext-process = { path = "../ext_process" }
+webprobe-wasmext = { path = "../wasmext" }
 webprobe-url-payloads = { path = "../url_payloads" }
 webprobe-bcheck = { path = "../bcheck" }
 webprobe-h2 = { path = "../h2" }

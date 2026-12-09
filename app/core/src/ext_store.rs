@@ -162,6 +162,15 @@ pub enum StartError {
     Process(#[from] crate::ext_process::ProcessError),
     #[error("empty command")]
     EmptyCommand,
+    /// The Wasm extension's manifest or module did not verify (F-25).
+    /// Carried as text like the other store errors: WasmExtError holds an
+    /// io::Error, which is neither Clone nor Eq.
+    #[error("{0}")]
+    Wasm(String),
+    /// The Wasm extension verified, but the wasmtime runtime is not in
+    /// this build (the `wasm-ext` feature lands with F-25 slice c).
+    #[error("Wasm extensions verify but cannot run yet: this build has no Wasm runtime (F-25)")]
+    WasmUnavailable,
 }
 
 /// Callers that still carry errors as text keep working with `?`.
@@ -322,6 +331,17 @@ pub fn start_with(
                 routing_tap(shared, &item.routing),
             )?)
         }
+        Kind::Wasm => {
+            // F-25 build slice b: the manifest parses and the module's
+            // SHA-256 verifies here, so a malformed or tampered extension
+            // reports its real error. The wasmtime host itself lands
+            // behind the `wasm-ext` feature with slice c; until then a
+            // verified extension still cannot start.
+            let _verified =
+                webprobe_wasmext::load_verified(std::path::Path::new(item.source.trim()))
+                    .map_err(|e| StartError::Wasm(e.to_string()))?;
+            return Err(StartError::WasmUnavailable);
+        }
     };
     loaded.enabled = item.enabled;
     loaded.source = Some(item.clone());
@@ -480,8 +500,9 @@ impl FileWatch {
     }
 }
 
-/// The files an installed extension is loaded from: the jar, or each word
-/// of a process command that names a file (its script).
+/// The files an installed extension is loaded from: the jar, each word
+/// of a process command that names a file (its script), or the Wasm
+/// extension's manifest and module.
 pub fn watched_files(item: &Installed) -> Vec<PathBuf> {
     match item.kind {
         Kind::Java => vec![PathBuf::from(item.source.trim())],
@@ -490,6 +511,14 @@ pub fn watched_files(item: &Installed) -> Vec<PathBuf> {
             .map(PathBuf::from)
             .filter(|p| p.is_file())
             .collect(),
+        Kind::Wasm => {
+            let manifest = PathBuf::from(item.source.trim());
+            let mut files = vec![manifest.clone()];
+            if let Ok(module) = webprobe_wasmext::module_path_for(&manifest) {
+                files.push(module);
+            }
+            files
+        }
     }
 }
 
@@ -1034,12 +1063,12 @@ impl CatalogueEntry {
         let d = dir.to_string_lossy();
         // A process command is split like a shell line, so the directory is
         // quoted (installations live under paths with spaces); a jar path
-        // is used as it is.
+        // or Wasm manifest path is used as it is.
         let filled = match self.kind {
             Kind::Process => self
                 .command
                 .replace("{dir}", &format!("'{}'", d.replace('\'', "'\\''"))),
-            Kind::Java => self.command.replace("{dir}", &d),
+            Kind::Java | Kind::Wasm => self.command.replace("{dir}", &d),
         };
         Installed {
             kind: self.kind,
@@ -1078,14 +1107,18 @@ pub fn program_available(program: &str) -> bool {
 }
 
 /// The runtime an installed extension depends on: the process command's
-/// program, or java for a Montoya jar.
-pub fn runtime_of(item: &Installed) -> String {
+/// program, or java for a Montoya jar. A Wasm extension's runtime is the
+/// wasmtime embedded in WebProbe, so there is nothing to find on PATH.
+pub fn runtime_of(item: &Installed) -> Option<String> {
     match item.kind {
-        Kind::Java => "java".into(),
-        Kind::Process => split_command(&item.source)
-            .into_iter()
-            .next()
-            .unwrap_or_default(),
+        Kind::Java => Some("java".into()),
+        Kind::Process => Some(
+            split_command(&item.source)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+        ),
+        Kind::Wasm => None,
     }
 }
 
@@ -1587,7 +1620,7 @@ mod tests {
                 .source,
         );
         assert_eq!(words, ["python3", "-I", "/opt/Craft Anything/it's/a.py"]);
-        assert_eq!(runtime_of(&item), "python3");
+        assert_eq!(runtime_of(&item).as_deref(), Some("python3"));
         assert!(program_available("sh"));
         assert!(!program_available("definitely-not-a-program-xyz"));
     }
@@ -1890,5 +1923,110 @@ mod tests {
         );
         crate::ext_host::with_host(&shared, |h| h.extensions.clear());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// F-25 slice b: a Wasm extension directory (extension.toml + module)
+    /// with the manifest's SHA-256 matching the module.
+    fn wasm_extension_dir(tag: &str, tamper: bool) -> std::path::PathBuf {
+        use sha2::Digest as _;
+        let dir = std::env::temp_dir().join(format!(
+            "webprobe-core-wasmext-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let module: &[u8] = if tamper { b"tampered" } else { b"\0asm demo" };
+        // The manifest always names the untampered hash, so `tamper`
+        // produces a module whose bytes no longer match.
+        let sha = sha2::Sha256::digest(b"\0asm demo")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        std::fs::write(
+            dir.join(webprobe_wasmext::MANIFEST_FILE),
+            format!(
+                "name = \"demo\"\nmodule = \"demo.wasm\"\nsha256 = \"{sha}\"\ngrants = [\"log\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("demo.wasm"), module).unwrap();
+        dir
+    }
+
+    #[test]
+    fn wasm_extension_verifies_then_reports_the_missing_runtime() {
+        let dir = wasm_extension_dir("verified", false);
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let shared = Shared::in_memory();
+        let err = start_with(&item, &shared, true, true)
+            .err()
+            .expect("fails closed");
+        assert!(
+            matches!(err, StartError::WasmUnavailable),
+            "a verified Wasm extension fails closed until slice c: {err}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wasm_extension_with_a_tampered_module_reports_the_mismatch() {
+        let dir = wasm_extension_dir("tampered", true);
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let shared = Shared::in_memory();
+        let err = start_with(&item, &shared, true, true)
+            .err()
+            .expect("fails closed");
+        assert!(
+            matches!(err, StartError::Wasm(_)),
+            "a tampered module is a verification error, not 'unavailable': {err}"
+        );
+        assert!(err.to_string().contains("sha256"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wasm_watched_files_cover_the_manifest_and_module() {
+        let dir = wasm_extension_dir("watched", false);
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let files = watched_files(&item);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert!(files[0].ends_with(webprobe_wasmext::MANIFEST_FILE));
+        assert!(files[1].ends_with("demo.wasm"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wasm_runtime_is_embedded_not_on_path() {
+        let item = item(Kind::Wasm, "/x/extension.toml", true);
+        assert_eq!(runtime_of(&item), None);
+    }
+
+    #[test]
+    fn catalogue_wasm_entry_uses_its_manifest_path_as_is() {
+        let entry = CatalogueEntry {
+            name: "demo".into(),
+            description: String::new(),
+            kind: Kind::Wasm,
+            command: "{dir}/demo/extension.toml".into(),
+            requires: vec![],
+        };
+        let installed = entry.installed(std::path::Path::new("/cat dir"));
+        assert_eq!(installed.kind, Kind::Wasm);
+        assert_eq!(installed.source, "/cat dir/demo/extension.toml");
     }
 }
