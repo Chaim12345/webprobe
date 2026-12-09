@@ -123,6 +123,26 @@ fn rule_for(issue: &ReportIssue) -> ReportingDescriptor {
     rule
 }
 
+/// GitHub code scanning only accepts checkout-relative artifact URIs (the
+/// demo workflow's first upload failed validation: the scanned URL's `http`
+/// scheme did not match the checkout's `file`). The URI is the scanned
+/// URL's path as a relative reference; the full URL stays in the result's
+/// message and its `url` property.
+pub fn artifact_uri(url: &str) -> String {
+    let after_scheme = url.split_once("://").map(|x| x.1).unwrap_or(url);
+    let path = after_scheme
+        .find('/')
+        .map(|i| &after_scheme[i..])
+        .unwrap_or("/");
+    let path = path.split(['?', '#']).next().unwrap_or("/");
+    let rel = path.trim_start_matches('/');
+    if rel.is_empty() {
+        "./".into()
+    } else {
+        rel.into()
+    }
+}
+
 /// The issues as one SARIF run.
 pub fn sarif_report(issues: &[ReportIssue], o: &ReportOptions) -> String {
     let mut rules: Vec<ReportingDescriptor> = Vec::new();
@@ -135,14 +155,15 @@ pub fn sarif_report(issues: &[ReportIssue], o: &ReportOptions) -> String {
             rules.len() as i64 - 1
         });
         let (level, score) = level_of(issue.severity);
+        let url = issue.url();
         let text = match issue.detail.as_deref().filter(|d| !d.trim().is_empty()) {
-            Some(detail) if o.issue_detail => format!("{}: {detail}", issue.name),
-            _ => issue.name.clone(),
+            Some(detail) if o.issue_detail => format!("{} at {url}: {detail}", issue.name),
+            _ => format!("{} at {url}", issue.name),
         };
         let mut location = Location::builder()
             .physical_location(
                 PhysicalLocation::builder()
-                    .artifact_location(ArtifactLocation::builder().uri(issue.url()).build())
+                    .artifact_location(ArtifactLocation::builder().uri(artifact_uri(&url)).build())
                     .build(),
             )
             .build();
@@ -164,6 +185,7 @@ pub fn sarif_report(issues: &[ReportIssue], o: &ReportOptions) -> String {
                     ("severity", issue.severity_label().into()),
                     ("confidence", issue.confidence_label().into()),
                     ("security-severity", score.into()),
+                    ("url", url.clone().into()),
                 ],
             ))
             .build();
@@ -262,11 +284,12 @@ mod tests {
         assert_eq!(results[2]["level"], "note");
         assert_eq!(
             results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
-            "https://shop.test/a?id=1"
+            "a"
         );
+        assert_eq!(results[0]["properties"]["url"], "https://shop.test/a?id=1");
         assert_eq!(
             results[0]["message"]["text"],
-            "SQL injection: The id parameter is injectable."
+            "SQL injection at https://shop.test/a?id=1: The id parameter is injectable."
         );
         assert_ne!(
             results[0]["partialFingerprints"]["webprobe/issue/v1"],
