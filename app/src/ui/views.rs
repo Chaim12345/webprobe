@@ -1312,9 +1312,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     .vertical(|mut col| {
                         col.cell(|ui| {
                             let mut st = app.org.table.clone();
-                            let mut items: Vec<(crate::organizer::OrganizerItem, crate::organizer::ItemColumns)> =
-                                items.iter().map(|i| (i.clone(), i.columns())).collect();
-                            table::sort_rows(&mut items, &st, |(it, ic), col| organizer_sort_key(it, ic, col));
+                            let items = organizer_rows(&items, &st, &mut app.org.columns);
                             let mut pick = None;
                             let mut act: Option<(u64, u8, u64)> = None;
                             // #271: status and highlight set from the row menu.
@@ -1352,18 +1350,12 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                                 &cols,
                                                 &table::TableState::default(),
                                                 19.0,
-                                                &[
-                                                    (0, it.id.to_string(), ink),
-                                                    (1, history_time(it.created), ink),
-                                                    (2, it.status.label().to_string(), ink),
-                                                    (3, it.tool.clone(), ink),
-                                                    (4, ic.method.clone(), ink),
-                                                    (5, ic.host.clone(), ink),
-                                                    (6, ic.path.clone(), ink),
-                                                    (7, ic.query.clone(), ink),
-                                                    (8, ic.params.to_string(), ink),
-                                                    (9, ic.status_code.clone(), ink),
-                                                ],
+                                                &it
+                                                    .cells(ic, history_time)
+                                                    .into_iter()
+                                                    .enumerate()
+                                                    .map(|(i, text)| (i, text, ink))
+                                                    .collect::<Vec<_>>(),
                                             );
                                         })
                                         .response
@@ -1783,17 +1775,51 @@ mod logger_selection_tests {
 /// The Organizer Contents columns, Burp's set and order (#931), with their
 /// starting widths.
 pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 10] = [
-    ("#", 50.0),
-    ("Time", 140.0),
-    ("Status", 90.0),
-    ("Tool", 80.0),
-    ("Method", 70.0),
-    ("Host", 180.0),
-    ("Path", 220.0),
-    ("Query", 160.0),
-    ("Param count", 90.0),
-    ("Status code", 90.0),
+    (crate::organizer::COLUMNS[0], 50.0),
+    (crate::organizer::COLUMNS[1], 140.0),
+    (crate::organizer::COLUMNS[2], 90.0),
+    (crate::organizer::COLUMNS[3], 80.0),
+    (crate::organizer::COLUMNS[4], 70.0),
+    (crate::organizer::COLUMNS[5], 180.0),
+    (crate::organizer::COLUMNS[6], 220.0),
+    (crate::organizer::COLUMNS[7], 160.0),
+    (crate::organizer::COLUMNS[8], 90.0),
+    (crate::organizer::COLUMNS[9], 90.0),
 ];
+
+/// The Contents table's rows: each item with its parsed columns (from
+/// `cache` when it has them), sorted as `state` says.
+pub(crate) fn organizer_rows(
+    items: &[crate::organizer::OrganizerItem],
+    state: &table::TableState,
+    cache: &mut crate::organizer::ColumnCache,
+) -> Vec<(
+    crate::organizer::OrganizerItem,
+    crate::organizer::ItemColumns,
+)> {
+    if cache.len() > 100_000 {
+        cache.clear();
+    }
+    let mut rows: Vec<_> = items
+        .iter()
+        .map(|i| {
+            let key = (i.request.len(), i.response.len());
+            let cols = match cache.get(&i.id) {
+                Some((k, c)) if *k == key => c.clone(),
+                _ => {
+                    let c = i.columns();
+                    cache.insert(i.id, (key, c.clone()));
+                    c
+                }
+            };
+            (i.clone(), cols)
+        })
+        .collect();
+    table::sort_rows(&mut rows, state, |(it, ic), col| {
+        organizer_sort_key(it, ic, col)
+    });
+    rows
+}
 
 /// The sort key of an Organizer row in column `col` of [`ORGANIZER_COLUMNS`].
 pub(crate) fn organizer_sort_key(
@@ -1869,6 +1895,49 @@ mod organizer_column_tests {
         assert_eq!(
             (c.params, c.status_code.as_str(), c.query.as_str()),
             (0, "", "")
+        );
+        // The table's rows, through the same path the tab uses: sorted by
+        // Param count, numerically, and shown with these cells.
+        let mut org = Organizer::default();
+        for (n, q) in [
+            (1, "?a=1"),
+            (2, "?a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10"),
+            (3, "?a=1&b=2"),
+        ] {
+            org.add(
+                &n.to_string(),
+                "",
+                &format!("GET /x{q} HTTP/1.1\r\nHost: h\r\n\r\n"),
+                "",
+                n,
+            );
+        }
+        let state = crate::table::TableState {
+            sort_col: 8,
+            sort_asc: true,
+            ..crate::table::TableState::sorted()
+        };
+        let mut cache = crate::organizer::ColumnCache::new();
+        let rows = super::organizer_rows(&org.items, &state, &mut cache);
+        let counts: Vec<usize> = rows.iter().map(|(_, c)| c.params).collect();
+        assert_eq!(counts, [1, 2, 10]);
+        assert_eq!(cache.len(), 3);
+        let (most, most_cols) = &rows[2];
+        assert_eq!(
+            most.cells(most_cols, |t| format!("t{t}")),
+            [
+                "1",
+                "t2",
+                "New",
+                "",
+                "GET",
+                "h",
+                "/x",
+                "a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10",
+                "10",
+                ""
+            ]
+            .map(String::from)
         );
         // Sorting by Param count is numeric.
         let k = |n: usize| {
