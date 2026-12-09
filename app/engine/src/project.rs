@@ -178,9 +178,11 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// Floor 5: the original request and response of a proxy history item that
 /// rules or extensions changed (#942). An older build drops them on save,
 /// and History then has no Original view for the item.
-/// Floor 6: the Organizer item's Tool (#931). An older build drops it on
+/// Floor 6: live tasks added with "New live task" (#1028). An older build
+/// drops them on save, and the Dashboard loses them.
+/// Floor 7: the Organizer item's Tool (#931). An older build drops it on
 /// save, and the Organizer's Tool column then goes blank.
-pub const PROJECT_VERSION_FLOOR: u32 = 6;
+pub const PROJECT_VERSION_FLOOR: u32 = 7;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -1571,6 +1573,10 @@ pub struct ProjectTasks {
     /// Scan tasks not yet finished; queued again when the project opens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scans: Vec<ProjectScanTask>,
+    /// Live tasks added with "New live task" (#1028), beside the two
+    /// built-in ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_tasks: Vec<crate::net::LiveTask>,
 }
 
 /// An unfinished scan task as saved.
@@ -1689,6 +1695,7 @@ impl Default for ProjectTasks {
             live_passive_crawl: true,
             live_audit: true,
             scans: Vec::new(),
+            live_tasks: Vec::new(),
         }
     }
 }
@@ -2499,6 +2506,8 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
             out.scanner = d.scanner;
             out.tasks = ProjectTasks {
                 scans: current.tasks.scans.clone(),
+                // Restoring the task settings keeps the tasks themselves.
+                live_tasks: current.tasks.live_tasks.clone(),
                 ..d.tasks
             };
         }
@@ -2986,6 +2995,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         .crawl
         .capture
         .store(data.tasks.live_passive_crawl, Ordering::SeqCst);
+    crate::net::live_tasks(shared).replace_all(data.tasks.live_tasks.clone());
     shared
         .scan_cfg
         .enabled
@@ -4057,6 +4067,7 @@ mod tests {
             tasks: ProjectTasks {
                 live_passive_crawl: false,
                 live_audit: true,
+                live_tasks: Vec::new(),
                 scans: vec![ProjectScanTask {
                     name: "Audit of https://example.com/".into(),
                     entries: Vec::new(),
@@ -4210,6 +4221,32 @@ mod tests {
         );
         let old: ProjectScanTask = serde_json::from_str(r#"{"name":"t"}"#).unwrap();
         assert!(old.config_name.is_none());
+    }
+
+    /// #1028: added live tasks survive the project file; an older file has
+    /// none.
+    #[test]
+    fn live_tasks_round_trip_through_the_project() {
+        let task = crate::net::LiveTask {
+            id: 3,
+            kind: crate::net::LiveKind::PassiveCrawl,
+            proxy: false,
+            repeater: true,
+            intruder: true,
+            url_scope: crate::net::LiveUrlScope::Custom(vec!["https://a.test/".into()]),
+            skip_duplicates: true,
+            paused: true,
+            taken: vec!["https:a.test:443:GET:/:".into()],
+        };
+        let tasks = ProjectTasks {
+            live_tasks: vec![task.clone()],
+            ..Default::default()
+        };
+        let back: ProjectTasks =
+            serde_json::from_str(&serde_json::to_string(&tasks).unwrap()).unwrap();
+        assert_eq!(back.live_tasks, [task]);
+        let old: ProjectTasks = serde_json::from_str("{}").unwrap();
+        assert!(old.live_tasks.is_empty());
     }
 
     /// #942: an auto-modified history item keeps its original request and

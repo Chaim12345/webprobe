@@ -441,6 +441,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         live_passive_crawl: app.shared.crawl.capture.load(Ordering::SeqCst),
         live_audit: settings.live_audit_enabled,
         scans: project::ProjectScanTask::save_all(&app.shared),
+        live_tasks: crate::net::live_tasks(&app.shared).save_list(),
     };
     // Copy Collaborator settings out and drop the lock before the project
     // value is built. The background pump locks the same state to mint
