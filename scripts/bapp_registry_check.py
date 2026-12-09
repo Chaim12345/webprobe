@@ -158,16 +158,18 @@ def parse_survey_line(text, bundle_path):
 
 
 def run_survey(test_binary, bundle, java, montoya_jar, legacy_jar, sandbox):
-    env = {
-        "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "HOME": tempfile.mkdtemp(prefix="bapp-home-"),
-        "LANG": "C.UTF-8",
-        "WEBPROBE_BAPP_JARS": os.path.abspath(bundle),
-        "WEBPROBE_BURP_JAR": os.path.abspath(montoya_jar),
-        "WEBPROBE_BURP_LEGACY_JAR": os.path.abspath(legacy_jar),
-        "WEBPROBE_JAVA": java,
-        "WEBPROBE_REQUIRE_JAVA": "1",
-    }
+    def env_for(mjar, ljar, bnd):
+        return {
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "HOME": tempfile.mkdtemp(prefix="bapp-home-"),
+            "LANG": "C.UTF-8",
+            "WEBPROBE_BAPP_JARS": os.path.abspath(bnd),
+            "WEBPROBE_BURP_JAR": os.path.abspath(mjar),
+            "WEBPROBE_BURP_LEGACY_JAR": os.path.abspath(ljar),
+            "WEBPROBE_JAVA": java,
+            "WEBPROBE_REQUIRE_JAVA": "1",
+        }
+
     cmd = [
         test_binary,
         SURVEY_TEST,
@@ -175,11 +177,38 @@ def run_survey(test_binary, bundle, java, montoya_jar, legacy_jar, sandbox):
         "--nocapture",
         "--test-threads=1",
     ]
+    env = env_for(montoya_jar, legacy_jar, bundle)
     note = None
     if sandbox:
         bwrap = shutil.which("bwrap")
+        usable = False
         if bwrap:
-            wrapped = [
+            try:
+                probe = subprocess.run(
+                    [bwrap, "--dev-bind", "/", "/", "--unshare-net",
+                     "--die-with-parent", "/usr/bin/env", "-i", "true"],
+                    capture_output=True, timeout=15,
+                )
+                usable = probe.returncode == 0
+                if not usable:
+                    note = "bwrap could not create the sandbox; ran with a cleared environment only"
+            except Exception as exc:  # bwrap present but unusable
+                note = "bwrap probe failed (%s); ran with a cleared environment only" % exc
+        else:
+            note = "bwrap not installed; ran with a cleared environment only"
+        if usable:
+            # Stage every input under /tmp first: the sandbox mounts empty
+            # tmpfs over /home and /root, and on hosted runners the API jars
+            # live in $RUNNER_TEMP under /home (the 2026-12-09 dispatch hid
+            # them and every BApp read as a load failure).
+            stage = tempfile.mkdtemp(prefix="bapp-stage-")
+            copies = {}
+            for src in (montoya_jar, legacy_jar, bundle):
+                dst = os.path.join(stage, os.path.basename(src))
+                shutil.copyfile(src, dst)
+                copies[src] = dst
+            env = env_for(copies[montoya_jar], copies[legacy_jar], copies[bundle])
+            cmd = [
                 bwrap,
                 "--dev-bind", "/", "/",
                 "--tmpfs", "/home",
@@ -188,21 +217,8 @@ def run_survey(test_binary, bundle, java, montoya_jar, legacy_jar, sandbox):
                 "--die-with-parent",
                 "/usr/bin/env", "-i",
             ] + ["%s=%s" % kv for kv in env.items()] + cmd
-            try:
-                probe = subprocess.run(
-                    [bwrap, "--dev-bind", "/", "/", "--unshare-net",
-                     "--die-with-parent", "/usr/bin/env", "-i", "true"],
-                    capture_output=True, timeout=15,
-                )
-                if probe.returncode == 0:
-                    cmd, env = wrapped, None
-                else:
-                    note = "bwrap could not create the sandbox; ran with a cleared environment only"
-            except Exception as exc:  # bwrap present but unusable
-                note = "bwrap probe failed (%s); ran with a cleared environment only" % exc
-        else:
-            note = "bwrap not installed; ran with a cleared environment only"
-    else:
+            env = {}  # the sandboxed process gets only what env -i names
+    if not sandbox:
         note = "sandbox disabled with --no-sandbox"
     try:
         r = subprocess.run(
@@ -229,6 +245,16 @@ def compare(entry, outcome):
         return "regression", "loads as %s, baseline is %s (%s)" % (
             got_status, want_status, outcome.get("detail", ""),
         )
+    if got_status == want_status == "load_failed":
+        # A load failure for a DIFFERENT reason is drift too (the 2026-12-09
+        # dispatch hid the API jars from the sandbox and four BApps read as
+        # "ok" while failing for a harness reason).
+        sig = base.get("failure_signature")
+        if sig and sig.lower() not in outcome.get("detail", "").lower():
+            return "regression", "fails differently from the baseline: expected %r in %s" % (
+                sig, outcome.get("detail", "")[:200],
+            )
+        return "ok", "fails as the baseline records (%s)" % (sig or "no signature")
     beyond = sorted(set(outcome.get("unsupported", [])) - want_unsupported)
     if beyond and RANK[got_status] == RANK[want_status]:
         return "regression", "reaches unsupported Montoya calls beyond the baseline: %s" % ", ".join(

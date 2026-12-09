@@ -51,8 +51,9 @@ coverage and the GUI harness verdicts.
 ## Drift handling
 
 - **regression** (fails where the baseline loads, or reaches new unsupported
-  calls): the issue names the calls; fix the bridge or move the baseline
-  with the fix that explains the change.
+  calls, or fails for a different reason than the baseline's recorded
+  `failure_signature`): the issue names the calls or the unexpected failure;
+  fix the bridge or move the baseline with the fix that explains the change.
 - **store_updated** (the download no longer matches the pin): the store
   serves a new build. Re-pin the registry to the new bundle's SHA-256 and
   re-measure the baseline in the same change.

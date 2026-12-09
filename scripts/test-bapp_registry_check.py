@@ -106,6 +106,23 @@ class CompareTests(unittest.TestCase):
         verdict, _ = module.compare(entry(), None)
         self.assertEqual(verdict, "harness_error")
 
+    def test_load_failed_with_matching_signature_is_ok(self):
+        e = entry(status="load_failed")
+        e["baseline"]["failure_signature"] = "ReshaperComponent"
+        verdict, _ = module.compare(
+            e, {"status": "load_failed", "detail": "sidecar closed stdout; at synfron.reshaper.burp.ui.components.ReshaperComponent.initComponents"},
+        )
+        self.assertEqual(verdict, "ok")
+
+    def test_load_failed_with_a_different_reason_is_drift(self):
+        e = entry(status="load_failed")
+        e["baseline"]["failure_signature"] = "ReshaperComponent"
+        verdict, detail = module.compare(
+            e, {"status": "load_failed", "detail": "a jar with the Montoya API not found"},
+        )
+        self.assertEqual(verdict, "regression")
+        self.assertIn("differently", detail)
+
 
 class StoreListTests(unittest.TestCase):
     def test_currentlist_parse(self):
