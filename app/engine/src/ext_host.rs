@@ -502,12 +502,17 @@ impl JavaSidecar {
         let errors = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         if let Some(stderr) = child.stderr.take() {
             let errors = Arc::clone(&errors);
+            let tap = opts.tap.clone();
             webprobe_support::util::spawn_contained("ext_host", move || {
                 // Bounded lines: an extension printing without newlines
                 // cannot grow memory.
                 for line in
                     webprobe_support::util::capped_lines(BufReader::new(stderr), MAX_STDERR_LINE)
                 {
+                    // #1002: a copy for the extension's output routing.
+                    if let Some(tap) = &tap {
+                        tap.sidecar_line(&line);
+                    }
                     push_line(&errors, line);
                 }
             });
@@ -2188,6 +2193,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-dropped")),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts)
             .expect("legacy scan extension loads");
@@ -2250,6 +2256,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan")),
+            tap: None,
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -2465,6 +2472,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan-body")),
+            tap: None,
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -2791,6 +2799,7 @@ mod tests {
             startup: false,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-tab")),
+            tap: None,
         };
         let sc =
             JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts).expect("extension loads");
@@ -3860,6 +3869,7 @@ mod tests {
                 startup: true,
                 data: None,
                 prefs_dir: Some(std::env::temp_dir().join("wp-prefs-bapp-survey")),
+                tap: None,
             };
             let sc = match JavaSidecar::spawn_opts(
                 jar,
@@ -4234,6 +4244,7 @@ mod tests {
             startup: false,
             data,
             prefs_dir: Some(prefs.to_path_buf()),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("stage 3 loads");
         Some((sc, dir))
@@ -4268,6 +4279,7 @@ mod tests {
             startup: false,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-dereg")),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -4334,6 +4346,7 @@ mod tests {
             startup: false,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-shared")),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -4533,7 +4546,7 @@ mod tests {
         let source = webprobe_support::ext::Installed {
             kind: webprobe_support::ext::Kind::Java,
             source: dir.to_string_lossy().into_owned(),
-            enabled: true,
+            ..Default::default()
         };
         let mut host = ExtensionHost::default();
         host.extensions.push(LoadedExtension {
@@ -4567,6 +4580,7 @@ mod tests {
             startup: true,
             data: back.extension_data.get(&source.source).cloned(),
             prefs_dir: Some(prefs.clone()),
+            tap: None,
         };
         let again = JavaSidecar::spawn_opts(&source.source, None, opts).unwrap();
         let second = eventually(|| again.extension_data().filter(|d| d["Integer"]["runs"] == 2));
@@ -4822,6 +4836,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage4")),
+            tap: None,
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -5442,6 +5457,7 @@ mod tests {
             startup: true,
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage5")),
+            tap: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("lanes loads");
         eventually(|| sc.ui().filter(|u| u.active_checks == 1));

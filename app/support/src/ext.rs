@@ -426,6 +426,8 @@ pub struct SidecarOptions {
     /// Where `preferences()` files go (default
     /// `~/.config/webprobe/extension-preferences`).
     pub prefs_dir: Option<std::path::PathBuf>,
+    /// A copy of each JVM line, for the extension's output routing.
+    pub tap: Option<LineTap>,
 }
 
 impl SidecarOptions {
@@ -529,13 +531,106 @@ pub enum ToolSend {
 }
 
 /// The kind of an installed extension.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A Montoya .jar run by the sidecar JVM.
     Java,
     /// A WebProbe API v1 executable (ext_process).
+    #[default]
     Process,
+}
+
+/// Where one of an extension's streams goes (#1002, Burp's "Standard
+/// output" / "Standard error" choice). The Extensions tab always keeps the
+/// last lines, so a failed load can still be explained.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputTo {
+    /// "Show in UI": the Output / Errors panes.
+    #[default]
+    Ui,
+    /// "Save to file": appended to a file.
+    File,
+    /// "Output to system console": WebProbe's own standard error.
+    Console,
+}
+
+/// An extension's two streams and where each goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OutputRouting {
+    #[serde(default)]
+    pub output: OutputTo,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_file: String,
+    #[serde(default)]
+    pub errors: OutputTo,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub errors_file: String,
+}
+
+impl OutputRouting {
+    pub fn is_ui(&self) -> bool {
+        self.output == OutputTo::Ui && self.errors == OutputTo::Ui
+    }
+
+    /// Why the choice cannot be used: a file target with no file name.
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.output == OutputTo::File && self.output_file.trim().is_empty() {
+            return Some("Choose a file for standard output");
+        }
+        if self.errors == OutputTo::File && self.errors_file.trim().is_empty() {
+            return Some("Choose a file for standard error");
+        }
+        None
+    }
+
+    /// Where `stream` goes, as the panes say it; None for "Show in UI".
+    pub fn elsewhere(&self, stream: Stream) -> Option<String> {
+        let (to, file) = match stream {
+            Stream::Output => (self.output, &self.output_file),
+            Stream::Errors => (self.errors, &self.errors_file),
+        };
+        match to {
+            OutputTo::Ui => None,
+            OutputTo::File => Some(format!("Saved to {}", file.trim())),
+            OutputTo::Console => Some("Sent to the system console".to_string()),
+        }
+    }
+}
+
+/// An extension's standard output or standard error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Output,
+    Errors,
+}
+
+/// What a [`LineTap`] calls with each line.
+pub type LineFn = dyn Fn(Stream, &str) + Send + Sync;
+
+/// A copy of each line an extension writes, for its routing (#1002).
+#[derive(Clone)]
+pub struct LineTap(pub std::sync::Arc<LineFn>);
+
+impl std::fmt::Debug for LineTap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LineTap")
+    }
+}
+
+impl LineTap {
+    /// The tap for a sidecar line: "[out] " is standard output, anything
+    /// else standard error; the marker is dropped.
+    pub fn sidecar_line(&self, line: &str) {
+        match line.strip_prefix("[out] ") {
+            Some(rest) => (self.0)(Stream::Output, rest),
+            None => (self.0)(
+                Stream::Errors,
+                line.strip_prefix("[error] ").unwrap_or(line),
+            ),
+        }
+    }
 }
 
 impl Kind {
@@ -556,6 +651,24 @@ pub struct Installed {
     pub source: String,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Where its output and errors go (#1002).
+    #[serde(default, skip_serializing_if = "OutputRouting::is_ui")]
+    pub routing: OutputRouting,
+    /// Burp's "Reload extension automatically when file changes" (#1002).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_reload: bool,
+}
+
+impl Default for Installed {
+    fn default() -> Self {
+        Installed {
+            kind: Kind::default(),
+            source: String::new(),
+            enabled: true,
+            routing: OutputRouting::default(),
+            auto_reload: false,
+        }
+    }
 }
 
 fn yes() -> bool {

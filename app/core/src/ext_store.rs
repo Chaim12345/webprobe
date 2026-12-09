@@ -13,7 +13,7 @@ use crate::ext_host::LoadedExtension;
 use crate::net::Shared;
 use webprobe_support::ext::ProxyHooks as _;
 
-pub use webprobe_support::ext::{Installed, Kind};
+pub use webprobe_support::ext::{Installed, Kind, OutputRouting, OutputTo, Stream};
 
 /// Per-call deadline for process extensions.
 pub const HOOK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -193,6 +193,7 @@ pub fn start_with(
             let mut opts = crate::ext_host::SidecarOptions {
                 startup,
                 data,
+                tap: routing_tap(shared, &item.routing),
                 ..crate::ext_host::SidecarOptions::for_this_session()
             };
             opts.headless |= headless;
@@ -208,16 +209,210 @@ pub fn start_with(
         Kind::Process => {
             let words = absolutize(split_command(&item.source));
             let (program, args) = words.split_first().ok_or(StartError::EmptyCommand)?;
-            LoadedExtension::new(crate::ext_process::ProcessExtension::spawn(
+            LoadedExtension::new(crate::ext_process::ProcessExtension::spawn_tapped(
                 program,
                 args,
                 HOOK_TIMEOUT,
+                routing_tap(shared, &item.routing),
             )?)
         }
     };
     loaded.enabled = item.enabled;
     loaded.source = Some(item.clone());
     Ok(loaded)
+}
+
+/// #1002: the tap that copies an extension's lines where its routing
+/// says: appended to a file, or to WebProbe's standard error ("system
+/// console"). None when both streams stay in the UI. A file that cannot be
+/// written is reported once in the event log.
+pub fn routing_tap(
+    shared: &Arc<Shared>,
+    routing: &webprobe_support::ext::OutputRouting,
+) -> Option<webprobe_support::ext::LineTap> {
+    use std::io::Write as _;
+    use webprobe_support::ext::{OutputTo, Stream};
+    if routing.is_ui() {
+        return None;
+    }
+    let routing = routing.clone();
+    // Weak: the tap lives in the extension, which the host in Shared owns.
+    let shared = Arc::downgrade(shared);
+    let files: std::sync::Mutex<std::collections::HashMap<String, std::fs::File>> =
+        Default::default();
+    let reported = std::sync::atomic::AtomicBool::new(false);
+    Some(webprobe_support::ext::LineTap(Arc::new(
+        move |stream, line| {
+            let (to, file) = match stream {
+                Stream::Output => (routing.output, routing.output_file.trim()),
+                Stream::Errors => (routing.errors, routing.errors_file.trim()),
+            };
+            match to {
+                OutputTo::Ui => {}
+                // The user chose the console for this stream.
+                OutputTo::Console => {
+                    let _ = writeln!(std::io::stderr(), "{line}");
+                }
+                OutputTo::File => {
+                    let Ok(mut open) = files.lock() else { return };
+                    let written = match open.entry(file.to_string()) {
+                        std::collections::hash_map::Entry::Occupied(e) => Ok(e.into_mut()),
+                        std::collections::hash_map::Entry::Vacant(v) => std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(file)
+                            .map(|f| v.insert(f)),
+                    }
+                    .and_then(|f| writeln!(f, "{line}"));
+                    if let Err(e) = written
+                        && !reported.swap(true, std::sync::atomic::Ordering::SeqCst)
+                        && let Some(shared) = shared.upgrade()
+                    {
+                        shared.log(&format!(
+                            "Extension output could not be saved to {file}: {e}"
+                        ));
+                    }
+                }
+            }
+        },
+    )))
+}
+
+/// #1002: what the auto-reload watcher knows of one watched extension:
+/// its files' last signature and whether a change is waiting to settle.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileWatch {
+    sig: Option<(std::time::SystemTime, u64)>,
+    changed: bool,
+}
+
+impl FileWatch {
+    /// Take this tick's signature; true when the file changed and has now
+    /// stayed the same for a tick (a jar still being written is not loaded
+    /// half-done). The first signature only starts the watch.
+    pub fn step(&mut self, sig: Option<(std::time::SystemTime, u64)>) -> bool {
+        let Some(sig) = sig else {
+            return false;
+        };
+        match self.sig.replace(sig) {
+            None => false,
+            Some(before) if before != sig => {
+                self.changed = true;
+                false
+            }
+            Some(_) => std::mem::take(&mut self.changed),
+        }
+    }
+}
+
+/// The files an installed extension is loaded from: the jar, or each word
+/// of a process command that names a file (its script).
+pub fn watched_files(item: &Installed) -> Vec<PathBuf> {
+    match item.kind {
+        Kind::Java => vec![PathBuf::from(item.source.trim())],
+        Kind::Process => absolutize(split_command(&item.source))
+            .into_iter()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .collect(),
+    }
+}
+
+/// The latest modification time and the total size of `files`.
+pub fn signature(files: &[PathBuf]) -> Option<(std::time::SystemTime, u64)> {
+    let mut latest = None;
+    let mut size = 0;
+    for f in files {
+        let m = std::fs::metadata(f).ok()?;
+        let t = m.modified().ok()?;
+        latest = Some(latest.map_or(t, |l: std::time::SystemTime| l.max(t)));
+        size += m.len();
+    }
+    latest.map(|t| (t, size))
+}
+
+/// One auto-reload tick: each loaded extension with "Reload extension
+/// automatically when file changes" whose files changed and settled is
+/// started again and takes its old place (the old one is unloaded). A
+/// reload that fails keeps the running one and says why in the event log.
+/// Returns how many were reloaded.
+pub fn reload_changed(
+    shared: &Arc<Shared>,
+    watches: &mut std::collections::HashMap<String, FileWatch>,
+) -> usize {
+    let watched: Vec<Installed> = crate::ext_host::with_host(shared, |h| {
+        h.extensions
+            .iter()
+            .filter_map(|e| e.source.clone())
+            .filter(|s| s.auto_reload)
+            .collect()
+    });
+    watches.retain(|k, _| watched.iter().any(|s| &s.source == k));
+    let mut reloaded = 0;
+    for item in watched {
+        let sig = signature(&watched_files(&item));
+        if !watches.entry(item.source.clone()).or_default().step(sig) {
+            continue;
+        }
+        match start(&item, shared, false) {
+            Ok(fresh) => {
+                let name = fresh.hooks.extension_name().to_string();
+                let old = crate::ext_host::with_host(shared, |h| {
+                    let at = h
+                        .extensions
+                        .iter()
+                        .position(|e| e.source.as_ref().is_some_and(|s| s.source == item.source));
+                    match at {
+                        Some(i) => {
+                            let enabled = h.extensions[i].enabled;
+                            let mut fresh = fresh;
+                            fresh.enabled = enabled;
+                            Some(std::mem::replace(&mut h.extensions[i], fresh))
+                        }
+                        None => None,
+                    }
+                });
+                // Unloaded outside the host lock: an unload can take time.
+                drop(old);
+                shared.log(&format!(
+                    "Extension reloaded after its file changed: {name} ({} {})",
+                    item.kind.label(),
+                    item.source
+                ));
+                reloaded += 1;
+            }
+            Err(e) => shared.log(&format!(
+                "Extension reload failed, the loaded one keeps running ({} {}): {e}",
+                item.kind.label(),
+                item.source
+            )),
+        }
+        shared.wake();
+    }
+    reloaded
+}
+
+/// Start the auto-reload watcher once per session: a tick a second while
+/// any extension asks for it. It ends with the session (the Shared it
+/// holds weakly is gone).
+pub fn watch_for_changes(shared: &Arc<Shared>) {
+    #[derive(Default, Clone)]
+    struct Watching(Arc<std::sync::atomic::AtomicBool>);
+    let flag = shared.tool_state.get_or_insert::<Watching>();
+    if flag.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let weak = Arc::downgrade(shared);
+    crate::util::spawn_contained("ext-auto-reload", move || {
+        let (_keep, tick) = std::sync::mpsc::channel::<()>();
+        let mut watches = std::collections::HashMap::new();
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            tick.recv_timeout(Duration::from_secs(1))
+        {
+            let Some(shared) = weak.upgrade() else { break };
+            reload_changed(&shared, &mut watches);
+        }
+    });
 }
 
 /// Load an extension in the background and append it to the host; the
@@ -230,6 +425,9 @@ pub fn start_in_background(
     let shared = Arc::clone(shared);
     crate::util::spawn_contained("ext_store", move || {
         let source = item.source.clone();
+        if item.auto_reload {
+            watch_for_changes(&shared);
+        }
         let result = start(&item, &shared, false).map(|ext| {
             crate::ext_host::with_host(&shared, move |host| {
                 let name = ext.hooks.extension_name().to_string();
@@ -282,6 +480,9 @@ pub fn load_all(shared: &Arc<Shared>) {
     }
     let shared = Arc::clone(shared);
     crate::util::spawn_contained("ext_store", move || {
+        if list.iter().any(|i| i.auto_reload) {
+            watch_for_changes(&shared);
+        }
         for item in list {
             match start(&item, &shared, true) {
                 Ok(ext) => {
@@ -338,7 +539,7 @@ impl HeadlessExtensions {
             .map(|jar| Installed {
                 kind: Kind::Java,
                 source: jar.clone(),
-                enabled: true,
+                ..Default::default()
             })
             .collect();
         if self.installed {
@@ -402,6 +603,11 @@ pub fn load_headless(
         .collect();
     if !failures.is_empty() {
         return Err(failures);
+    }
+    // #1002: installed extensions with auto-reload reload in a long batch
+    // run (headless proxy) too.
+    if plan.iter().any(|i| i.auto_reload) {
+        watch_for_changes(shared);
     }
     for item in plan {
         let what = format!("{} {}", item.kind.label(), item.source);
@@ -536,7 +742,7 @@ impl CatalogueEntry {
         Installed {
             kind: self.kind,
             source: filled,
-            enabled: true,
+            ..Default::default()
         }
     }
 }
@@ -597,6 +803,7 @@ mod tests {
             kind,
             source: source.into(),
             enabled,
+            ..Default::default()
         }
     }
 
@@ -857,11 +1064,18 @@ mod tests {
                 kind: Kind::Process,
                 source: "python3 -I a.py".into(),
                 enabled: true,
+                ..Default::default()
             },
             Installed {
                 kind: Kind::Java,
                 source: "/x/b.jar".into(),
                 enabled: false,
+                routing: webprobe_support::ext::OutputRouting {
+                    output: webprobe_support::ext::OutputTo::File,
+                    output_file: "/tmp/out.txt".into(),
+                    ..Default::default()
+                },
+                auto_reload: true,
             },
         ];
         save_to(&file, &list).unwrap();
@@ -869,5 +1083,110 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("\"kind\": \"process\""), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1002: a changed file reloads only once it has stayed the same for a
+    /// tick; the first look only starts the watch.
+    #[test]
+    fn a_changed_file_reloads_once_it_settles() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let t = |s| Some((UNIX_EPOCH + Duration::from_secs(s), 10));
+        let mut w = FileWatch::default();
+        assert!(!w.step(t(1)), "first look");
+        assert!(!w.step(t(1)), "unchanged");
+        assert!(!w.step(t(2)), "changed: wait");
+        assert!(!w.step(t(3)), "still changing");
+        assert!(w.step(t(3)), "settled: reload");
+        assert!(!w.step(t(3)), "once");
+        assert!(!w.step(None), "a missing file reloads nothing");
+    }
+
+    /// #1002: "Save to file" appends each stream's lines to its file.
+    #[test]
+    fn routed_lines_are_saved_to_their_files() {
+        use webprobe_support::ext::{OutputRouting, OutputTo, Stream};
+        let dir = std::env::temp_dir().join(format!("wp-ext-route-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (out, err) = (dir.join("out.txt"), dir.join("err.txt"));
+        let shared = Arc::new(Shared::in_memory());
+        let routing = OutputRouting {
+            output: OutputTo::File,
+            output_file: out.display().to_string(),
+            errors: OutputTo::File,
+            errors_file: err.display().to_string(),
+        };
+        assert!(routing_tap(&shared, &OutputRouting::default()).is_none());
+        let tap = routing_tap(&shared, &routing).unwrap();
+        tap.sidecar_line("[out] hello");
+        tap.sidecar_line("[error] oops");
+        (tap.0)(Stream::Errors, "process stderr");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "hello\n");
+        assert_eq!(
+            std::fs::read_to_string(&err).unwrap(),
+            "oops\nprocess stderr\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1002 acceptance (with a process extension, which needs no JDK):
+    /// with auto-reload on, replacing the extension's file reloads it in
+    /// its place, and the new load's output is what it keeps.
+    #[test]
+    fn auto_reload_replaces_a_changed_extension() {
+        if !program_available("python3") {
+            eprintln!("skipping: no python3");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wp-ext-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ext.py");
+        let body = |name: &str| {
+            format!(
+                "import json,sys\nsys.stderr.write('loaded {name}\\n');sys.stderr.flush()\nprint(json.dumps({{'type':'register','name':'{name}','hooks':[]}}),flush=True)\nfor _ in sys.stdin: pass\n"
+            )
+        };
+        std::fs::write(&script, body("v1")).unwrap();
+        let shared = Arc::new(Shared::in_memory());
+        let item = Installed {
+            kind: Kind::Process,
+            source: format!("python3 -I {}", script.display()),
+            auto_reload: true,
+            ..Default::default()
+        };
+        let ext = start(&item, &shared, false).expect("v1 loads");
+        crate::ext_host::with_host(&shared, |h| h.extensions.push(ext));
+        let mut watches = std::collections::HashMap::new();
+        assert_eq!(reload_changed(&shared, &mut watches), 0, "first look");
+        // A different size is a change even within the same mtime second.
+        std::fs::write(&script, body("v2-new")).unwrap();
+        assert_eq!(reload_changed(&shared, &mut watches), 0, "changed: settle");
+        assert_eq!(
+            reload_changed(&shared, &mut watches),
+            1,
+            "settled: reloaded"
+        );
+        let names = crate::ext_host::with_host(&shared, |h| {
+            h.extensions
+                .iter()
+                .map(|e| e.hooks.extension_name().to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, ["v2-new"], "reloaded in its place");
+        // The new process's stderr line arrives on its reader thread.
+        let (_keep, tick) = std::sync::mpsc::channel::<()>();
+        let mut lines = Vec::new();
+        for _ in 0..100 {
+            lines = crate::ext_host::with_host(&shared, |h| h.extensions[0].hooks.errors());
+            if lines.iter().any(|l| l.contains("loaded v2-new")) {
+                break;
+            }
+            let _ = tick.recv_timeout(Duration::from_millis(20));
+        }
+        assert!(
+            lines.iter().any(|l| l.contains("loaded v2-new")),
+            "{lines:?}"
+        );
+        crate::ext_host::with_host(&shared, |h| h.extensions.clear());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

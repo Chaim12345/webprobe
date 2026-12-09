@@ -130,6 +130,17 @@ impl ProcessExtension {
     /// HOME, LANG and WEBPROBE_EXT_API, and the system temp directory as its
     /// working directory.
     pub fn spawn(program: &str, args: &[String], timeout: Duration) -> Result<Self, ProcessError> {
+        Self::spawn_tapped(program, args, timeout, None)
+    }
+
+    /// [`ProcessExtension::spawn`], with a copy of each standard-error line
+    /// going to `tap` (the extension's output routing, #1002).
+    pub fn spawn_tapped(
+        program: &str,
+        args: &[String],
+        timeout: Duration,
+        tap: Option<webprobe_support::ext::LineTap>,
+    ) -> Result<Self, ProcessError> {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .env_clear()
@@ -199,6 +210,9 @@ impl ProcessExtension {
         webprobe_support::util::try_spawn_named("ext-stderr", move || {
             // Bounded like stdout (MAX_LINE): no unbounded partial line.
             for line in webprobe_support::util::capped_lines(BufReader::new(stderr), MAX_LINE) {
+                if let Some(tap) = &tap {
+                    (tap.0)(webprobe_support::ext::Stream::Errors, &line);
+                }
                 push_error(&err2, format!("stderr: {line}"));
             }
         })
