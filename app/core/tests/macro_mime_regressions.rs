@@ -45,8 +45,8 @@ fn form_mime_is_case_insensitive_and_accepts_parameters() {
         b"csrf=old&x=y",
     );
     let changed = substitute_param(&raw, "csrf", "new token");
-    assert_eq!(body(&changed), b"csrf=new%20token&x=y");
-    assert!(changed.windows(20).any(|w| w == b"Content-Length: 20\r\n"));
+    assert_eq!(body(&changed), b"csrf=new+token&x=y");
+    assert!(changed.windows(20).any(|w| w == b"Content-Length: 18\r\n"));
 }
 
 #[test]
