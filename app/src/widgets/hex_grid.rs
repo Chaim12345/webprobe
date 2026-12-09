@@ -72,6 +72,16 @@ impl<'a> HexGrid<'a> {
                                     .hint_text(if i == len { "+" } else { "" }),
                             );
                             if resp.gained_focus() {
+                                // Typing overwrites the byte, as in Burp: the two
+                                // digits are selected when the cell takes focus.
+                                let mut st =
+                                    egui::text_edit::TextEditState::load(ui.ctx(), resp.id)
+                                        .unwrap_or_default();
+                                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(cell.chars().count()),
+                                )));
+                                st.store(ui.ctx(), resp.id);
                                 // Focus moved here from another cell: that one's edit stands.
                                 if let Some(other) = editing.take().filter(|(j, _)| *j != i) {
                                     commits.push(other);
@@ -182,6 +192,7 @@ mod tests {
         for (n, events) in frames.into_iter().enumerate() {
             let raw = egui::RawInput {
                 screen_rect: Some(screen),
+                focused: true,
                 events,
                 ..Default::default()
             };

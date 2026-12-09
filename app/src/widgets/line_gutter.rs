@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn numbers_follow_the_galley_rows() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let galley = ui.painter().layout_no_wrap(
                 "GET / HTTP/1.1\nHost: a\n\nbody".into(),
                 egui::FontId::monospace(12.0),
@@ -92,6 +92,7 @@ mod tests {
             assert_eq!(line_starts(rows).len(), 4);
             let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(30.0, 100.0));
             paint_line_numbers(ui, rect, gutter_width(4), &galley, egui::pos2(30.0, 0.0));
-        });
+        })
+        .drop_without_applying_deltas();
     }
 }
