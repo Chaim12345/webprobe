@@ -490,7 +490,7 @@ pub fn apply_repeater_options(
 /// is skipped: it is not a rule the operator wrote. So are a blank rule and
 /// an invalid regex: `ScopeRules` compiles neither into a match, so leaving
 /// them out of the export changes nothing (#893).
-fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool)> {
+fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool, Unexportable)> {
     if scope.advanced_mode() {
         return Vec::new();
     }
@@ -501,10 +501,29 @@ fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool)> {
             r.enabled
                 && !(r.include && r.is_regex && r.pattern == NEVER_MATCHING)
                 && !matches_nothing(r)
-                && burp_prefix_of(r).is_none()
         })
-        .map(|r| (r.pattern.clone(), r.include))
+        .filter_map(|r| {
+            let why = match burp_prefix_of(r) {
+                None => Unexportable::NoBurpForm,
+                // #893 item 6 (decided 2026-12-09, fail closed as for #841):
+                // a literal exclude matches anywhere in a URL here but only
+                // at the start of one as a Burp prefix, so Burp would scan
+                // URLs WebProbe excludes.
+                Some(_) if !r.include && !r.is_regex => Unexportable::NarrowerExclude,
+                Some(_) => return None,
+            };
+            Some((r.pattern.clone(), r.include, why))
+        })
         .collect()
+}
+
+/// Why a simple scope rule keeps the whole scope out of an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unexportable {
+    /// No Burp form at all (a literal exports only as a URL-start prefix).
+    NoBurpForm,
+    /// A literal exclude Burp would apply only at the start of a URL.
+    NarrowerExclude,
 }
 
 /// A simple rule that can never match: blank, or an invalid regex.
@@ -551,28 +570,18 @@ pub fn scope_export_notes(scope: &crate::net::ScopeRules) -> Vec<String> {
     if !unexportable.is_empty() {
         return unexportable
             .iter()
-            .map(|(p, include)| {
-                format!(
+            .map(|(p, include, why)| match why {
+                Unexportable::NoBurpForm => format!(
                     "Scope export: the {} rule {p:?} has no form in Burp's simple list (a literal exports only as a URL-start prefix); the whole target.scope section was left out, so an importing Burp keeps its own scope",
                     if *include { "include" } else { "exclude" }
-                )
+                ),
+                Unexportable::NarrowerExclude => format!(
+                    "Scope export: the exclude rule {p:?} matches anywhere in a URL here but only at its start as a Burp prefix, so Burp would scan URLs WebProbe excludes; the whole target.scope section was left out, so an importing Burp keeps its own scope (use a regex exclude to export it)"
+                ),
             })
             .collect();
     }
-    if scope.advanced_mode() {
-        return Vec::new();
-    }
-    scope
-        .rules()
-        .iter()
-        .filter(|r| r.enabled && !r.include && !r.is_regex && burp_prefix_of(r).is_some())
-        .map(|r| {
-            format!(
-                "Scope export: the exclude rule {:?} matches anywhere in a URL here but only at its start in Burp's prefix; URLs that merely contain it are not excluded in the exported scope",
-                r.pattern
-            )
-        })
-        .collect()
+    Vec::new()
 }
 
 /// `target.scope` in Burp's key names, added to an exported options tree:
@@ -1804,12 +1813,12 @@ mod tests {
         );
     }
 
-    /// #768: a literal exclude that is a URL start is exported as a prefix,
-    /// which excludes less in Burp, and the export says so; includes and
-    /// rules read from a Burp prefix give no note. (An enabled rule with no
-    /// Burp form at all fails the export closed instead: the test below.)
+    /// #893 item 6 (decided 2026-12-09): a literal exclude that is a URL
+    /// start would be a Burp prefix, which excludes less there, so the scope
+    /// export fails closed (no section) and the note says why. Includes and
+    /// rules read from a Burp prefix mean the same there: no note.
     #[test]
-    fn an_anchored_literal_exclude_is_noted_at_export() {
+    fn an_anchored_literal_exclude_fails_the_scope_export_closed() {
         use crate::net::{ScopeRule, ScopeRules};
         let literal = |include: bool, pattern: &str| ScopeRule {
             enabled: true,
@@ -1825,7 +1834,12 @@ mod tests {
         let notes = scope_export_notes(&scope);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("https://a.test/logout"), "{notes:?}");
-        // A rule read from a Burp prefix means the same there: no note.
+        assert!(notes[0].contains("keeps its own scope"), "{notes:?}");
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        assert!(out.pointer("/target/scope").is_none(), "{out}");
+        // A rule read from a Burp prefix means the same there: no note, and
+        // the section is written.
         let read = scope_from_options(
             &json!({"target": {"scope": {"advanced_mode": false,
                 "include": [{"enabled": true, "prefix": "https://a.test/", "include_subdomains": false}],
@@ -1834,6 +1848,9 @@ mod tests {
         )
         .unwrap();
         assert!(scope_export_notes(&read).is_empty());
+        let mut out = json!({});
+        add_scope_options(&mut out, &read);
+        assert!(out.pointer("/target/scope").is_some(), "{out}");
         assert!(scope_export_notes(&ScopeRules::default()).is_empty());
     }
 
