@@ -1258,6 +1258,23 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     "http_history_display_filter".to_string(),
                     app.hist.filter.to_burp_options(),
                 );
+                proxy.insert(
+                    "web_sockets_history_display_filter".to_string(),
+                    app.rops.ws_filter.to_burp_options(),
+                );
+            }
+            if let Some(root) = json.as_object_mut() {
+                let l = &app.log.logger;
+                root.insert(
+                    "logger".to_string(),
+                    serde_json::json!({ "capture_filter": {
+                        "capture_memory_limit_mb": l.memory_limit / (1024 * 1024),
+                        "limit_request_response_size": {
+                            "capture_requests_up_to": crate::logger::size_label(l.request_cap),
+                            "capture_responses_up_to": crate::logger::size_label(l.response_cap)
+                        }
+                    }}),
+                );
             }
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
@@ -1325,6 +1342,35 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         app.hist.filter.apply_burp_options(f, &mut notes);
                         app.hist.cache_key.clear();
+                    }
+                    {
+                        let cf = json
+                            .pointer("/logger/capture_filter")
+                            .or_else(|| json.pointer("/project_options/logger/capture_filter"));
+                        let l = &mut app.log.logger;
+                        if let Some(mb) = cf.and_then(|c| c.get("capture_memory_limit_mb")).and_then(serde_json::Value::as_u64) {
+                            l.memory_limit = usize::try_from(mb).unwrap_or(usize::MAX / (1024 * 1024)).saturating_mul(1024 * 1024);
+                        }
+                        for (key, slot) in [
+                            ("capture_requests_up_to", &mut l.request_cap),
+                            ("capture_responses_up_to", &mut l.response_cap),
+                        ] {
+                            if let Some(s) = cf
+                                .and_then(|c| c.pointer(&format!("/limit_request_response_size/{key}")))
+                                .and_then(serde_json::Value::as_str)
+                            {
+                                match crate::logger::parse_size_label(s) {
+                                    Some(n) => *slot = n,
+                                    None => notes.push(format!("logger.capture_filter.limit_request_response_size.{key} {s:?} is not a size; ignored")),
+                                }
+                            }
+                        }
+                    }
+                    if let Some(f) = json
+                        .pointer("/proxy/web_sockets_history_display_filter")
+                        .or_else(|| json.pointer("/project_options/proxy/web_sockets_history_display_filter"))
+                    {
+                        app.rops.ws_filter.apply_burp_options(f, &mut notes);
                     }
                     if let Some((request, response)) =
                         webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)

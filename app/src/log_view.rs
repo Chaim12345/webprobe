@@ -26,7 +26,15 @@ pub struct LogView {
 impl Default for LogView {
     fn default() -> Self {
         LogView {
-            logger: logger::Logger::new(5000),
+            logger: {
+                // Burp's default memory limit follows its heap ceiling, which
+                // its launcher sets to half the machine's RAM.
+                let mut l = logger::Logger::new(5000);
+                let mut sys = sysinfo::System::new();
+                sys.refresh_memory();
+                l.memory_limit = logger::burp_memory_limit(sys.total_memory() / 2);
+                l
+            },
             filter: logger::LogQuery::default(),
             seen: 0,
             cursor: 0,
