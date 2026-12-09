@@ -1599,6 +1599,9 @@ pub fn inspector(
     resp: Option<&[u8]>,
     st: &mut InspectorState,
 ) {
+    // Read-only, so the request is looked at through its preview prefix too:
+    // the Inspector parses it every frame (#956 review).
+    let req = req.map(|r| preview_of(r).0);
     let _ = inspector_ex(ui, id, req, resp, st, false);
 }
 
