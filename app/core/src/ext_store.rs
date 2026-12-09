@@ -768,6 +768,9 @@ pub fn load_all_with(
     let shared = Arc::clone(shared);
     crate::ext_host::with_host(&shared, |h| h.startup_loading = true);
     crate::util::spawn_contained("ext_store", move || {
+        // Clears the flag even if a start panics (F-25 review): saves
+        // must not stay refused until WebProbe restarts.
+        let _settles = SettlesOnDrop(Arc::clone(&shared));
         if list.iter().any(|i| i.auto_reload) {
             watch_for_changes(&shared);
         }
@@ -794,10 +797,18 @@ pub fn load_all_with(
             }
             shared.wake();
         }
-        // The store now matches the file: saving covers every entry.
-        crate::ext_host::with_host(&shared, |h| h.startup_loading = false);
-        shared.wake();
     });
+}
+
+/// Clears the startup-loading flag when the load loop ends, however it
+/// ends (F-25 review).
+struct SettlesOnDrop(Arc<Shared>);
+
+impl Drop for SettlesOnDrop {
+    fn drop(&mut self) {
+        crate::ext_host::with_host(&self.0, |h| h.startup_loading = false);
+        self.0.wake();
+    }
 }
 
 /// What a batch run (`webprobe-headless`) asked to load before it starts
@@ -1455,6 +1466,38 @@ mod tests {
             !list.loading,
             "an empty known list starts nothing, so loading is done"
         );
+    }
+
+    /// F-25 review note 4: the flag really clears when the background
+    /// load finishes, even with every start failing (a moved jar), so a
+    /// save stops being refused.
+    #[test]
+    fn startup_loading_clears_when_the_load_finishes() {
+        let shared = Shared::in_memory();
+        let item = item(Kind::Java, "/nonexistent/wp-ext-missing.jar", true);
+        load_all_with(
+            &shared,
+            InstalledList {
+                known: vec![item],
+                ..Default::default()
+            },
+            &ExtSettings::default(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let loading = crate::ext_host::with_host(&shared, |h| h.startup_loading);
+            if !loading {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the startup load did not finish in 30 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let failed = crate::ext_host::with_host(&shared, |h| h.not_loaded.len());
+        assert_eq!(failed, 1, "the missing jar is kept as not loaded");
+        assert!(!current(&shared).loading, "a save is allowed again");
     }
 
     #[test]
