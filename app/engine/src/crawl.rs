@@ -428,7 +428,8 @@ pub fn crawl_expanding_with(
             }
         }
         out.push(e);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        // The pause between pages ends at once on a stop (AR-06).
+        shared.scan.stop.sleep(std::time::Duration::from_millis(10));
     }
     (out, expanded)
 }

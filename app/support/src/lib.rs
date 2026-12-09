@@ -4,6 +4,7 @@
 //! poison-tolerant sync wrappers.
 
 pub mod body;
+pub mod cancel;
 pub mod charset;
 pub mod compare;
 pub mod dedup;

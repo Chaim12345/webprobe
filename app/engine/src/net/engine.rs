@@ -116,10 +116,14 @@ pub fn start_proxy(shared: Arc<Shared>) {
                                         readiness = None;
                                         shared
                                             .log("Proxy readiness failed; using polling fallback");
-                                        std::thread::sleep(Duration::from_millis(50));
+                                        webprobe_support::io_traits::fallback_pause(
+                                            Duration::from_millis(50),
+                                        );
                                     }
                                 } else {
-                                    std::thread::sleep(Duration::from_millis(50));
+                                    webprobe_support::io_traits::fallback_pause(
+                                        Duration::from_millis(50),
+                                    );
                                 }
                             }
                             Err(_) => continue,
@@ -264,6 +268,9 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                 state.running.store(true, Ordering::SeqCst);
                 *state.error.lock() = None;
                 shared.log(&format!("Proxy listener started on {addr}"));
+                // Wait on the listener's readiness, as the main listener
+                // does, instead of polling accept every 100 ms (AR-06).
+                let mut readiness = super::accept_wait::Readiness::new(&l).ok();
                 loop {
                     if shared.listen.generation.load(Ordering::SeqCst) != r#gen {
                         break;
@@ -277,7 +284,18 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                             spawn_connection(sh, stream);
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(100));
+                            // A bounded wait, so a generation change is still
+                            // seen; the fallback pause only when the poller
+                            // is unavailable.
+                            let woke = readiness
+                                .as_mut()
+                                .is_some_and(|wait| wait.wait(Duration::from_millis(100)).is_ok());
+                            if !woke {
+                                readiness = None;
+                                webprobe_support::io_traits::fallback_pause(Duration::from_millis(
+                                    100,
+                                ));
+                            }
                             continue;
                         }
                         Err(_) => continue,

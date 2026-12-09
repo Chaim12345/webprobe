@@ -134,13 +134,14 @@ pub fn wait_writable(socket: &TcpStream, timeout: Duration) {
         }
     }
     let _ = socket;
-    fallback_pause(timeout);
+    fallback_pause(timeout.min(Duration::from_millis(2)));
 }
 
-/// What a readiness wait does where the kernel cannot be asked: a short
-/// sleep, as the loops did before they waited on sockets.
-fn fallback_pause(timeout: Duration) {
-    std::thread::sleep(timeout.min(Duration::from_millis(2)));
+/// What a readiness wait does where the kernel cannot be asked: a plain
+/// pause, as the loops did before they waited on sockets. The one place a
+/// socket loop sleeps (AR-06).
+pub fn fallback_pause(at_most: Duration) {
+    std::thread::sleep(at_most);
 }
 
 /// The peer closed or reset the connection, seen without consuming data.

@@ -22,9 +22,11 @@ pub struct ScanRun {
     busy: Mutex<bool>,
     pub dom_outcomes: Mutex<Vec<DomScanRecord>>,
     idle: Condvar,
-    /// Stop the running scan at the next check. Arc so cancellable
-    /// sub-operations (e.g. Bambda compiles) can share the flag.
-    pub stop: Arc<AtomicBool>,
+    /// Stop the running scan at the next check. A cancel token (AR-06):
+    /// setting it wakes every wait the scan is in. Arc so cancellable
+    /// sub-operations can share it; `flag()` hands out the bare flag to a
+    /// compile that only polls one.
+    pub stop: Arc<webprobe_support::cancel::CancelToken>,
     /// Scanner requests wait while this is set (a paused task).
     pub paused: AtomicBool,
     /// Progress: requests planned and done.
@@ -238,6 +240,26 @@ mod tests {
 #[cfg(test)]
 mod stale_stop_tests {
     use super::*;
+
+    /// Stopping the scan wakes a wait on its token at once (AR-06): the
+    /// pacing and polling waits inside a scan end with the stop, not after
+    /// their timer.
+    #[test]
+    fn a_stop_wakes_a_scan_wait() {
+        let scan = Arc::new(ScanRun::default());
+        let waiter = {
+            let scan = Arc::clone(&scan);
+            std::thread::spawn(move || {
+                let t0 = std::time::Instant::now();
+                (scan.stop.sleep(Duration::from_secs(30)), t0.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        scan.stop.store(true, Ordering::SeqCst);
+        let (stopped, waited) = waiter.join().unwrap();
+        assert!(stopped, "the wait reports the stop");
+        assert!(waited < Duration::from_secs(5), "woken by the stop");
+    }
 
     /// A stop left by a cancelled scan is cleared for work that starts with
     /// nothing running, and left alone while a task or a scan runs.

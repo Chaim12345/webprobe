@@ -125,7 +125,7 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
             Kind::PassiveCheck,
             &check.source,
             Duration::from_secs(60),
-            shared.scan.stop.clone(),
+            shared.scan.stop.flag(),
         ) {
             Ok(program) => program,
             Err(Error::Cancelled) => break,
