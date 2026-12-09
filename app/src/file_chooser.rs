@@ -581,6 +581,7 @@ mod tests {
                     "comparer_export",
                     "logger_export",
                     "organizer_export",
+                    "organizer_item_export",
                 ][..],
             ),
             (include_str!("project_start.rs"), &["project_start"]),
