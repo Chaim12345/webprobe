@@ -118,10 +118,19 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
       - name: Restore and verify pinned Montoya test API
         uses: ./.github/actions/montoya-api
+      - name: Fetch and verify the pinned legacy Extender API (#659)
+        # PortSwigger's published burp-extender-api 2.3, the same licence as
+        # the Montoya API jar above; verified by SHA-256, never committed.
+        run: >-
+          bash ../.github/actions/montoya-api/fetch.sh
+          https://repo1.maven.org/maven2/net/portswigger/burp/extender/burp-extender-api/2.3/burp-extender-api-2.3.jar
+          0b9b16048e1a3d10bb8f36219bb7dfa637dad2d54e116199d3506b4174518e54
+          "$RUNNER_TEMP/burp-extender-api.jar"
       - name: Check JVM gate failure detection
         run: python3 ../scripts/test-ci-jvm-tests.py
       - name: Execute existing Montoya stage contracts, reject skips and empty filters
         env:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
+          WEBPROBE_BURP_LEGACY_JAR: ${{ runner.temp }}/burp-extender-api.jar
         run: python3 ../scripts/ci-jvm-tests.py
