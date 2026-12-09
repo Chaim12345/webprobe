@@ -10,9 +10,37 @@ use std::collections::VecDeque;
 /// Default number of entries retained before the oldest is dropped.
 pub const DEFAULT_CAP: usize = 5000;
 
-/// Burp's default Logger memory limit for captured messages (live Burp
-/// 2026.7.3 capture filter: "Logger memory limit set to 50MB", #1206).
+/// Burp's default Logger memory limit for captured messages when its JVM may
+/// use at most 1GB (live Burp 2026.7.3 capture filter: "Logger memory limit
+/// set to 50MB", #1206). See [`burp_memory_limit`].
 pub const DEFAULT_MEMORY_LIMIT: usize = 50 * 1024 * 1024;
+
+/// Burp's default Logger memory limit for a JVM heap ceiling of `max_heap`
+/// bytes (burp.Zxu3: 100MB above 1GB, else 50MB; `ProjectDefaults.json`
+/// holds 100). Burp's launcher gives the JVM half the machine's RAM
+/// (`-XX:MaxRAMPercentage=50` in BurpSuite.vmoptions), so the desktop app
+/// passes half of its total memory.
+pub fn burp_memory_limit(max_heap: u64) -> usize {
+    if max_heap > 1024 * 1024 * 1024 {
+        100 * 1024 * 1024
+    } else {
+        DEFAULT_MEMORY_LIMIT
+    }
+}
+
+/// "1MB", "512KB", "100B" (Burp's `limit_request_response_size` values) as
+/// bytes; None for anything else.
+pub fn parse_size_label(s: &str) -> Option<usize> {
+    let s = s.trim();
+    let (num, mult) = if let Some(n) = s.strip_suffix("MB") {
+        (n, 1024 * 1024)
+    } else if let Some(n) = s.strip_suffix("KB") {
+        (n, 1024)
+    } else {
+        (s.strip_suffix('B')?, 1)
+    };
+    num.trim().parse::<usize>().ok()?.checked_mul(mult)
+}
 
 /// Burp captures requests and responses up to 1MB each by default; a longer
 /// message is stored cut at the cap and marked truncated (#1206).
@@ -436,6 +464,18 @@ mod tests {
             ..sample()
         });
         assert!(!log.get(fits).unwrap().truncated);
+    }
+
+    #[test]
+    fn memory_limit_and_size_labels_follow_burp() {
+        // burp.Zxu3: above a 1GB heap ceiling 100MB, else 50MB.
+        assert_eq!(super::burp_memory_limit(4 << 30), 100 << 20);
+        assert_eq!(super::burp_memory_limit(1 << 30), 50 << 20);
+        for (label, bytes) in [("1MB", 1 << 20), ("512KB", 512 << 10), ("100B", 100)] {
+            assert_eq!(super::parse_size_label(label), Some(bytes));
+            assert_eq!(super::size_label(bytes), label);
+        }
+        assert_eq!(super::parse_size_label("lots"), None);
     }
 
     #[test]

@@ -1164,6 +1164,89 @@ pub struct WsFilter {
     pub hide_control: bool,
 }
 
+/// Burp's `proxy.web_sockets_history_display_filter` in project options
+/// (shape and defaults from a Burp 2026.7 export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`). WebProbe's
+/// own "hide control frames" switch has no Burp key and is not written.
+impl WsFilter {
+    pub fn to_burp_options(&self) -> serde_json::Value {
+        serde_json::json!({
+            "by_annotation": {
+                "show_only_commented_items": false,
+                "show_only_highlighted_items": false
+            },
+            "by_listener": { "listener_port": "" },
+            "by_request_type": {
+                "hide_incoming_messages": self.hide_incoming,
+                "hide_outgoing_messages": self.hide_outgoing,
+                "show_only_in_scope_items": self.in_scope_only
+            },
+            "by_search": {
+                "case_sensitive": self.case_sensitive,
+                "negative_search": self.negative,
+                "regex": self.regex,
+                "term": self.term
+            },
+            "filter_disabled": false,
+            "filter_mode": "SETTINGS"
+        })
+    }
+
+    /// Absent keys keep their value; settings WebProbe does not offer,
+    /// when switched on, are reported in `notes`.
+    pub fn apply_burp_options(&mut self, v: &serde_json::Value, notes: &mut Vec<String>) {
+        let flag = |path: &str| v.pointer(path).and_then(serde_json::Value::as_bool);
+        for (slot, path) in [
+            (
+                &mut self.hide_incoming,
+                "/by_request_type/hide_incoming_messages",
+            ),
+            (
+                &mut self.hide_outgoing,
+                "/by_request_type/hide_outgoing_messages",
+            ),
+            (
+                &mut self.in_scope_only,
+                "/by_request_type/show_only_in_scope_items",
+            ),
+            (&mut self.case_sensitive, "/by_search/case_sensitive"),
+            (&mut self.negative, "/by_search/negative_search"),
+            (&mut self.regex, "/by_search/regex"),
+        ] {
+            if let Some(b) = flag(path) {
+                *slot = b;
+            }
+        }
+        if let Some(t) = v
+            .pointer("/by_search/term")
+            .and_then(serde_json::Value::as_str)
+        {
+            self.term = t.to_string();
+        }
+        for path in [
+            "/by_annotation/show_only_commented_items",
+            "/by_annotation/show_only_highlighted_items",
+            "/filter_disabled",
+        ] {
+            if flag(path) == Some(true) {
+                notes.push(format!(
+                    "proxy.web_sockets_history_display_filter{} is not supported; ignored",
+                    path.replace('/', ".")
+                ));
+            }
+        }
+        if v.pointer("/by_listener/listener_port")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|p| !p.is_empty())
+        {
+            notes.push(
+                "proxy.web_sockets_history_display_filter.by_listener.listener_port is not supported; ignored"
+                    .to_string(),
+            );
+        }
+    }
+}
+
 /// Burp's direction wording in WebSockets history and the intercept table.
 pub fn ws_direction_label(direction: &str) -> &'static str {
     match direction {
@@ -4553,6 +4636,23 @@ mod tests {
             payload: p.as_bytes().into(),
             socket: 0,
         };
+        // Burp's export round-trips, and a fresh filter writes its defaults.
+        let text = include_str!("../../qa/burp-comparison-2026-12-07/mcp/project-options.json");
+        let json: serde_json::Value = serde_json::from_str(text).unwrap();
+        let burp = json
+            .pointer("/proxy/web_sockets_history_display_filter")
+            .unwrap();
+        let mut g = WsFilter::default();
+        let mut notes = Vec::new();
+        g.apply_burp_options(burp, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(&g.to_burp_options(), burp);
+        assert_eq!(&WsFilter::default().to_burp_options(), burp);
+        g.apply_burp_options(
+            &serde_json::json!({"by_request_type": {"hide_outgoing_messages": true}, "by_annotation": {"show_only_highlighted_items": true}}),
+            &mut notes,
+        );
+        assert!(g.hide_outgoing && notes.len() == 1, "{notes:?}");
         let mut f = WsFilter::default();
         let out = e("client -> server", "text", "Hello");
         let inc = e("server -> client", "text", "world");
