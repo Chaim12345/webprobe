@@ -2154,8 +2154,8 @@ mod installed_table_tests {
         webprobe_core::ext_store::save_to(&file, &webprobe_core::ext_store::current(&shared))
             .unwrap();
         let restored = webprobe_core::ext_store::load_from(&file);
-        assert!(restored[3].auto_reload, "kept across a restart");
-        assert!(!restored[2].auto_reload);
+        assert!(restored.known[3].auto_reload, "kept across a restart");
+        assert!(!restored.known[2].auto_reload);
         let _ = std::fs::remove_file(&file);
         // A built-in extension has no file to watch.
         webprobe_core::ext_host::with_host(&shared, |h| {

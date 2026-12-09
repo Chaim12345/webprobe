@@ -97,6 +97,11 @@ pub struct ExtensionHost {
     /// Remembered extensions that failed to load this session (no `java`,
     /// a moved jar): kept so saving the list does not forget them.
     pub not_loaded: Vec<webprobe_support::ext::Installed>,
+    /// Raw entries from extensions.json this build does not understand (a
+    /// kind or fields a newer build wrote), kept verbatim so saving the
+    /// list does not drop them (F-25). Same idea as `not_loaded`, which
+    /// holds entries this build understands but could not start.
+    pub unknown_entries: Vec<serde_json::Value>,
     /// The project's saved extension data (Montoya `extensionData()`), by
     /// extension key ([`extension_key`]): handed to an extension when it
     /// starts and kept for extensions not running now.

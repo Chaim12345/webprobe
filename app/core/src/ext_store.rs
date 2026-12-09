@@ -28,26 +28,82 @@ pub fn store_file() -> Option<PathBuf> {
     crate::tls::default_ca_dir().map(|d| d.join("extensions.json"))
 }
 
-pub fn load() -> Vec<Installed> {
+/// The saved extension list as read: the entries this build understands,
+/// plus the raw JSON of entries it does not (a kind or fields a newer build
+/// wrote), kept verbatim so saving the list never drops them (F-25). Same
+/// idea as `ext_host`'s `not_loaded`, which keeps known entries that failed
+/// to start: what this build cannot use, it still owes safe-keeping.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InstalledList {
+    /// Entries that parsed as an [`Installed`] this build knows.
+    pub known: Vec<Installed>,
+    /// Entries that did not parse, exactly as they stood in the file.
+    pub unknown: Vec<serde_json::Value>,
+}
+
+impl InstalledList {
+    /// Parse the file's text entry by entry: the top level must be a JSON
+    /// array (anything else is a whole-file error), then each entry is an
+    /// [`Installed`] this build knows or is kept aside verbatim.
+    fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        let entries: Vec<serde_json::Value> = serde_json::from_str(text)?;
+        let mut out = InstalledList::default();
+        for entry in entries {
+            match serde_json::from_value::<Installed>(entry.clone()) {
+                Ok(known) => out.known.push(known),
+                Err(_) => out.unknown.push(entry),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The entries as one JSON array: the known ones in their current
+    /// state, then the unknown ones verbatim (appended like `not_loaded`
+    /// entries are: the file's order is the load order, and an entry no
+    /// build here loads has no order to keep).
+    fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
+        let mut entries: Vec<serde_json::Value> = self
+            .known
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        entries.extend(self.unknown.iter().cloned());
+        serde_json::to_vec_pretty(&entries)
+    }
+}
+
+pub fn load() -> InstalledList {
     store_file().map(|f| load_from(&f)).unwrap_or_default()
 }
 
 /// The saved list, with the reason when it cannot be had: a list that exists
 /// but cannot be read or parsed is an error here, not an empty list (a batch
 /// run that asked for the installed extensions must not quietly start
-/// without them). No file means nothing was ever installed.
-pub fn try_load() -> Result<Vec<Installed>, StoreError> {
+/// without them). No file means nothing was ever installed. An entry this
+/// build does not understand is an error too: the batch must not quietly
+/// start with a subset of what the operator installed.
+pub fn try_load() -> Result<InstalledList, StoreError> {
     try_load_from(&store_file().ok_or(StoreError::NoConfigDir)?)
 }
 
 /// [`try_load`] for a given file.
-pub fn try_load_from(file: &std::path::Path) -> Result<Vec<Installed>, StoreError> {
+pub fn try_load_from(file: &std::path::Path) -> Result<InstalledList, StoreError> {
     if !file.exists() {
-        return Ok(Vec::new());
+        return Ok(InstalledList::default());
     }
     let text = crate::util::read_text_file_capped(file, crate::util::MAX_TEXT_FILE_BYTES)
         .map_err(|e| StoreError::Read(format!("{}: {e}", file.display())))?;
-    serde_json::from_str(&text).map_err(|e| StoreError::Parse(format!("{}: {e}", file.display())))
+    let list = InstalledList::parse(&text)
+        .map_err(|e| StoreError::Parse(format!("{}: {e}", file.display())))?;
+    if !list.unknown.is_empty() {
+        return Err(StoreError::Parse(format!(
+            "{}: {} extension entr{} this build does not understand (written by a newer WebProbe?)",
+            file.display(),
+            list.unknown.len(),
+            if list.unknown.len() == 1 { "y" } else { "ies" },
+        )));
+    }
+    Ok(list)
 }
 
 /// Why the list of installed extensions could not be saved.
@@ -89,22 +145,22 @@ impl From<StartError> for String {
     }
 }
 
-pub fn save(list: &[Installed]) -> Result<(), StoreError> {
+pub fn save(list: &InstalledList) -> Result<(), StoreError> {
     save_to(&store_file().ok_or(StoreError::NoConfigDir)?, list)
 }
 
-pub fn load_from(f: &std::path::Path) -> Vec<Installed> {
+pub fn load_from(f: &std::path::Path) -> InstalledList {
     crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES)
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| InstalledList::parse(&t).ok())
         .unwrap_or_default()
 }
 
-pub fn save_to(f: &std::path::Path, list: &[Installed]) -> Result<(), StoreError> {
+pub fn save_to(f: &std::path::Path, list: &InstalledList) -> Result<(), StoreError> {
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d).map_err(|e| StoreError::Io(e.to_string()))?;
     }
-    let json = serde_json::to_vec_pretty(list).map_err(|e| StoreError::Encode(e.to_string()))?;
+    let json = list.to_json().map_err(|e| StoreError::Encode(e.to_string()))?;
     std::fs::write(f, json).map_err(|e| StoreError::Io(format!("{}: {e}", f.display())))
 }
 
@@ -594,9 +650,10 @@ impl Eq for LiveHooks {}
 
 /// The host's extensions that came from the store, in host order, with
 /// their current enabled state (what `save` should write).
-pub fn current(shared: &Shared) -> Vec<Installed> {
-    crate::ext_host::with_host(shared, |host| {
-        host.extensions
+pub fn current(shared: &Shared) -> InstalledList {
+    crate::ext_host::with_host(shared, |host| InstalledList {
+        known: host
+            .extensions
             .iter()
             .filter_map(|e| {
                 e.source.clone().map(|s| Installed {
@@ -607,7 +664,9 @@ pub fn current(shared: &Shared) -> Vec<Installed> {
             // Entries that failed to load stay remembered: saving after any other
             // change used to drop them from extensions.json.
             .chain(host.not_loaded.iter().cloned())
-            .collect()
+            .collect(),
+        // Entries this build does not understand stay verbatim (F-25).
+        unknown: host.unknown_entries.clone(),
     })
 }
 
@@ -621,9 +680,20 @@ pub fn load_all(shared: &Arc<Shared>) {
 /// loaded and none is started.
 pub fn load_all_with(
     shared: &Arc<Shared>,
-    list: Vec<Installed>,
+    list: InstalledList,
     settings: &webprobe_support::ext::ExtSettings,
 ) {
+    // Entries this build does not understand are kept for the next save
+    // before anything else can return early (F-25).
+    if !list.unknown.is_empty() {
+        shared.log(&format!(
+            "{} installed extension entr{} in extensions.json this build does not understand (written by a newer WebProbe?): kept in the file, not loaded",
+            list.unknown.len(),
+            if list.unknown.len() == 1 { "y" } else { "ies" },
+        ));
+        crate::ext_host::with_host(shared, |h| h.unknown_entries.extend(list.unknown.clone()));
+    }
+    let list = list.known;
     if list.is_empty() {
         return;
     }
@@ -711,7 +781,7 @@ impl HeadlessExtensions {
     /// cannot be read is an error.
     pub fn prepare(&self) -> Result<Vec<Installed>, StoreError> {
         let installed = if self.is_requested() && self.installed {
-            try_load()?
+            try_load()?.known
         } else {
             Vec::new()
         };
@@ -962,7 +1032,14 @@ mod tests {
             reload_on_startup: false,
             ..Default::default()
         };
-        load_all_with(&shared, vec![item.clone()], &off);
+        load_all_with(
+            &shared,
+            InstalledList {
+                known: vec![item.clone()],
+                unknown: Vec::new(),
+            },
+            &off,
+        );
         let (loaded, not_loaded) =
             crate::ext_host::with_host(&shared, |h| (h.extensions.len(), h.not_loaded.clone()));
         assert_eq!(loaded, 0);
@@ -1167,14 +1244,79 @@ mod tests {
         let file = dir.join("extensions.json");
         assert_eq!(
             try_load_from(&file),
-            Ok(Vec::new()),
+            Ok(InstalledList::default()),
             "no file: nothing installed"
         );
         std::fs::write(&file, "{ not json").unwrap();
         assert!(matches!(try_load_from(&file), Err(StoreError::Parse(_))));
         let list = vec![item(Kind::Java, "/x/a.jar", true)];
         std::fs::write(&file, serde_json::to_string(&list).unwrap()).unwrap();
-        assert_eq!(try_load_from(&file), Ok(list));
+        assert_eq!(
+            try_load_from(&file),
+            Ok(InstalledList {
+                known: list,
+                unknown: Vec::new()
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25: an entry a newer build wrote (a kind or fields this build does
+    /// not know) is not a whole-file error for the desktop load, and saving
+    /// the list writes it back verbatim instead of dropping it.
+    #[test]
+    fn entries_from_a_newer_build_are_kept_and_rewritten_verbatim() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-unknown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        let future = serde_json::json!({
+            "kind": "wasm",
+            "source": "/x/sample.wasm",
+            "enabled": true,
+            "grants": ["log"]
+        });
+        let list = vec![item(Kind::Java, "/x/a.jar", true)];
+        let mut entries: Vec<serde_json::Value> =
+            list.iter().map(serde_json::to_value).collect::<Result<_, _>>().unwrap();
+        entries.push(future.clone());
+        std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
+
+        let read = load_from(&file);
+        assert_eq!(read.known, list);
+        assert_eq!(read.unknown, vec![future.clone()], "kept verbatim");
+
+        // Saving after a change to a known entry keeps the unknown entry.
+        let mut changed = read.clone();
+        changed.known[0].enabled = false;
+        save_to(&file, &changed).unwrap();
+        let reread = load_from(&file);
+        assert!(!reread.known[0].enabled);
+        assert_eq!(reread.unknown, vec![future.clone()]);
+        let on_disk: Vec<serde_json::Value> =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(on_disk.last(), Some(&future), "verbatim on disk");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25: the same tolerance covers fields this build does not know, and
+    /// a batch run still refuses a list it can only partially understand.
+    #[test]
+    fn unknown_fields_keep_the_entry_aside_and_batches_refuse_a_subset() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-fields-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        let entries = vec![
+            serde_json::json!({"kind": "process", "source": "/x/a.py"}),
+            serde_json::json!({"kind": "process", "source": "/x/b.py", "future_field": 1}),
+        ];
+        std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
+        let read = load_from(&file);
+        assert_eq!(read.known.len(), 1, "the entry this build knows");
+        assert_eq!(read.unknown, vec![entries[1].clone()]);
+        assert!(
+            matches!(try_load_from(&file), Err(StoreError::Parse(_))),
+            "a batch must not quietly start with a subset"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1293,6 +1435,10 @@ mod tests {
                 auto_reload: true,
             },
         ];
+        let list = InstalledList {
+            known: list,
+            unknown: Vec::new(),
+        };
         save_to(&file, &list).unwrap();
         assert_eq!(load_from(&file), list);
         let text = std::fs::read_to_string(&file).unwrap();
