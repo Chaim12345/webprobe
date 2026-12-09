@@ -112,6 +112,13 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
         P::HtmlEncodeAll => (33, String::new(), String::new()),
         P::HtmlEncodeAllNumeric => (34, String::new(), String::new()),
         P::HtmlEncodeAllHex => (35, String::new(), String::new()),
+        P::Propername => (36, String::new(), String::new()),
+        P::ProperNameKeep => (37, String::new(), String::new()),
+        P::Hash(name) => (
+            38 + MORE_HASHES.iter().position(|h| h == name).unwrap_or(0),
+            String::new(),
+            String::new(),
+        ),
         P::HexEncode => (12, String::new(), String::new()),
         P::Constructed(platform) => (
             28 + intruder::Platform::ALL
@@ -137,7 +144,7 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
 
 /// The rule types of Burp's "Add payload processing rule" dialog that
 /// WebProbe runs, in its order.
-pub const RULE_KINDS: [&str; 36] = [
+pub const RULE_KINDS: [&str; 50] = [
     "Add prefix",
     "Add suffix",
     "Match/replace",
@@ -152,7 +159,7 @@ pub const RULE_KINDS: [&str; 36] = [
     "Encode: HTML-encode key characters",
     "Encode: ASCII hex",
     "Hash: MD5",
-    "Hash: SHA1",
+    "Hash: SHA-1",
     "Hash: SHA-256",
     "Skip if matches regex",
     "Make unique",
@@ -174,6 +181,37 @@ pub const RULE_KINDS: [&str; 36] = [
     "Encode: HTML-encode all characters",
     "Encode: HTML-encode all characters (numeric entities)",
     "Encode: HTML-encode all characters (hex entities)",
+    "Modify case: Propername",
+    "Modify case: ProperName",
+    "Hash: MD2",
+    "Hash: SHA-224",
+    "Hash: SHA-384",
+    "Hash: SHA-512",
+    "Hash: SHA-512/224",
+    "Hash: SHA-512/256",
+    "Hash: SHA3-224",
+    "Hash: SHA3-256",
+    "Hash: SHA3-384",
+    "Hash: SHA3-512",
+    "Hash: SHAKE128-256",
+    "Hash: SHAKE256-512",
+];
+
+/// The Hash rules after MD5, SHA-1 and SHA-256, in Burp's list order; their
+/// kinds start at 38.
+const MORE_HASHES: [&str; 12] = [
+    "MD2",
+    "SHA-224",
+    "SHA-384",
+    "SHA-512",
+    "SHA-512/224",
+    "SHA-512/256",
+    "SHA3-224",
+    "SHA3-256",
+    "SHA3-384",
+    "SHA3-512",
+    "SHAKE128-256",
+    "SHAKE256-512",
 ];
 
 /// The labels of the fields a rule type takes ("" for none).
@@ -255,6 +293,9 @@ pub fn draft_rule(d: &RuleDraft) -> Result<intruder::Processor, String> {
         33 => P::HtmlEncodeAll,
         34 => P::HtmlEncodeAllNumeric,
         35 => P::HtmlEncodeAllHex,
+        36 => P::Propername,
+        37 => P::ProperNameKeep,
+        k @ 38..50 => P::Hash(MORE_HASHES[k - 38].to_string()),
         12 => P::HexEncode,
         28..=31 => P::Constructed(intruder::Platform::ALL[d.kind - 28]),
         13 => P::Md5,

@@ -1097,8 +1097,10 @@ fn ecb_shuffles(base: &str, hex: bool, block_size: usize, extra: &[String]) -> V
     out
 }
 
-/// Burp's case-modification forms (documented: "To Propername" lowers the
-/// rest of the word, "To ProperName" keeps it).
+/// Burp's case-modification forms, in the order Burp's generator emits
+/// them (burp.Zcc6, 2026.7.1): unchanged, ProperName (first letter upper,
+/// rest kept), Propername (rest lower), upper, lower; a form already in the
+/// item's list is skipped. Only ASCII letters change, as in Burp.
 fn case_forms(
     item: &str,
     no_change: bool,
@@ -1107,14 +1109,6 @@ fn case_forms(
     propername: bool,
     proper_name: bool,
 ) -> Vec<String> {
-    let cap = |rest: String| {
-        let mut c = item.chars();
-        match c.next() {
-            Some(f) => f.to_uppercase().collect::<String>() + &rest,
-            None => String::new(),
-        }
-    };
-    let tail: String = item.chars().skip(1).collect();
     let mut out: Vec<String> = Vec::new();
     let mut push = |v: String| {
         if !out.contains(&v) {
@@ -1124,17 +1118,59 @@ fn case_forms(
     if no_change {
         push(item.to_string());
     }
-    if lower {
-        push(item.to_lowercase());
-    }
-    if upper {
-        push(item.to_uppercase());
+    if proper_name {
+        push(proper_name_form(item, false));
     }
     if propername {
-        push(cap(tail.to_lowercase()));
+        push(proper_name_form(item, true));
     }
-    if proper_name {
-        push(cap(tail.clone()));
+    if upper {
+        push(item.to_ascii_uppercase());
+    }
+    if lower {
+        push(item.to_ascii_lowercase());
+    }
+    out
+}
+
+/// Burp's brute forcer (burp.Zcc1 with the start state of burp.Zup6.ZE,
+/// 2026.7.1; checked on a live 2026.7.3): a counter per position where the
+/// FIRST character varies fastest, so "ba" over lengths 1-2 gives
+/// b, a, bb, ab, ba, aa. A minimum length of 0 starts with an empty payload.
+fn brute_force(charset: &str, min_len: usize, max_len: usize) -> Vec<String> {
+    let alphabet: Vec<char> = charset.chars().collect();
+    let n = alphabet.len() as isize;
+    if n == 0 || max_len == 0 || min_len > max_len {
+        return Vec::new();
+    }
+    // -1 marks an unused position; position 0 starts one step early.
+    let mut counter: Vec<isize> = (0..max_len)
+        .map(|i| match i {
+            0 if min_len == 0 => -2,
+            0 => -1,
+            i if i < min_len => 0,
+            _ => -1,
+        })
+        .collect();
+    let mut out = Vec::new();
+    while out.len() < MAX_PAYLOADS {
+        counter[0] += 1;
+        let mut i = 0;
+        while i + 1 < max_len && counter[i] >= n {
+            counter[i] = 0;
+            counter[i + 1] += 1;
+            i += 1;
+        }
+        if counter[max_len - 1] == n {
+            break;
+        }
+        out.push(
+            counter
+                .iter()
+                .take_while(|c| **c >= 0)
+                .map(|c| alphabet[*c as usize])
+                .collect(),
+        );
     }
     out
 }
@@ -1399,38 +1435,7 @@ impl PayloadSource {
                 charset,
                 min_len,
                 max_len,
-            } => {
-                let alphabet: Vec<char> = charset.chars().collect();
-                if alphabet.is_empty() || min_len > max_len {
-                    return Vec::new();
-                }
-                let mut out = Vec::new();
-                for len in *min_len..=*max_len {
-                    let mut index = vec![0usize; len];
-                    loop {
-                        if out.len() >= MAX_PAYLOADS {
-                            return out;
-                        }
-                        out.push(index.iter().map(|&i| alphabet[i]).collect());
-                        // Odometer: the last character varies fastest.
-                        let mut j = len;
-                        let mut carry = true;
-                        while j > 0 && carry {
-                            j -= 1;
-                            index[j] += 1;
-                            if index[j] < alphabet.len() {
-                                carry = false;
-                            } else {
-                                index[j] = 0;
-                            }
-                        }
-                        if carry {
-                            break;
-                        }
-                    }
-                }
-                out
-            }
+            } => brute_force(charset, *min_len, *max_len),
             PayloadSource::Dates {
                 from,
                 to,
@@ -2322,7 +2327,7 @@ pub fn constructed_string(platform: Platform, s: &str) -> String {
     if s.is_empty() {
         return String::new();
     }
-    let codes: Vec<u32> = latin1_bytes(s).into_iter().map(u32::from).collect();
+    let codes: Vec<u32> = burp_bytes(s).into_iter().map(u32::from).collect();
     let each = |f: &dyn Fn(u32) -> String, sep: &str| {
         codes.iter().map(|c| f(*c)).collect::<Vec<_>>().join(sep)
     };
@@ -2355,6 +2360,13 @@ pub enum Processor {
     Reverse,
     Lowercase,
     Uppercase,
+    /// Burp's "To Propername": first letter upper case, the rest lower.
+    Propername,
+    /// Burp's "To ProperName": first letter upper case, the rest unchanged.
+    ProperNameKeep,
+    /// Burp's Hash rule with any of its 15 JCA digests, named as Burp names
+    /// them ("MD2", "SHA-512/224", "SHAKE128-256", ...).
+    Hash(String),
     Base64Encode,
     Base64Decode,
     /// Percent-encode every byte, including unreserved characters.
@@ -2540,19 +2552,13 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
                 current = chars[end.saturating_sub(*length)..end].iter().collect();
             }
             Processor::UrlDecode => {
-                if let Ok(decoded) = decoder_ops::apply(Op::UrlDecode, &current) {
-                    current = decoded;
-                }
+                current = latin1_string(&burp_url_decode(&burp_bytes(&current)))
             }
             Processor::HtmlDecode => {
-                if let Ok(decoded) = decoder_ops::apply(Op::HtmlDecode, &current) {
-                    current = decoded;
-                }
+                current = latin1_string(&burp_html_decode(&burp_bytes(&current)))
             }
             Processor::HexDecode => {
-                if let Ok(decoded) = decoder_ops::apply(Op::AsciiHexDecode, &current) {
-                    current = decoded;
-                }
+                current = latin1_string(&burp_hex_decode(&burp_bytes(&current)))
             }
             Processor::AddPrefix(prefix) => current = format!("{prefix}{current}"),
             Processor::AddSuffix(suffix) => current = format!("{current}{suffix}"),
@@ -2565,14 +2571,18 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
             }
             Processor::Substring { start, end } => current = substring(&current, *start, *end),
             Processor::Reverse => current = current.chars().rev().collect(),
-            Processor::Lowercase => current = current.to_lowercase(),
-            Processor::Uppercase => current = current.to_uppercase(),
-            Processor::Base64Encode => current = util::b64_encode(&latin1_bytes(&current)),
-            Processor::Base64Decode => {
-                if let Ok(decoded) = decoder_ops::apply(Op::Base64Decode, &current) {
-                    current = decoded;
-                }
-            }
+            // Burp changes ASCII letters only (É stays É).
+            Processor::Lowercase => current = current.to_ascii_lowercase(),
+            Processor::Uppercase => current = current.to_ascii_uppercase(),
+            Processor::Propername => current = proper_name_form(&current, true),
+            Processor::ProperNameKeep => current = proper_name_form(&current, false),
+            Processor::Base64Encode => current = util::b64_encode(&burp_bytes(&current)),
+            Processor::Base64Decode => match burp_base64_decode(&burp_bytes(&current)) {
+                Some(decoded) => current = latin1_string(&decoded),
+                // Burp's rule pipeline is one try block: a rule that throws
+                // ends it, and the payload keeps the value it had so far.
+                None => break,
+            },
             Processor::UrlEncodeAll => current = url_encode_all(&current),
             Processor::UrlEncodeKey => current = util::url_encode_key(&current),
             Processor::HtmlEncode => current = util::html_encode(&current),
@@ -2582,11 +2592,19 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
                 current = html_encode_all(&current, HtmlAll::Decimal)
             }
             Processor::HtmlEncodeAllHex => current = html_encode_all(&current, HtmlAll::Hex),
-            Processor::HexEncode => current = util::hex_encode(&latin1_bytes(&current)),
+            Processor::HexEncode => current = util::hex_encode(&burp_bytes(&current)),
             Processor::Constructed(platform) => current = constructed_string(*platform, &current),
             Processor::Md5 => current = digest(Op::Md5, &current),
             Processor::Sha1 => current = digest(Op::Sha1, &current),
             Processor::Sha256 => current = digest(Op::Sha256, &current),
+            Processor::Hash(name) => {
+                if let Some(spec) = webprobe_support::hash_list::by_label(name)
+                    && let Ok(hex) =
+                        webprobe_support::hash_list::digest_hex(spec, &burp_bytes(&current))
+                {
+                    current = hex;
+                }
+            }
             Processor::SkipIfMatches { regex } => {
                 if regex::Regex::new(regex).is_ok_and(|re| re.is_match(&current)) {
                     return None;
@@ -2937,6 +2955,8 @@ impl Processor {
             Processor::Reverse => "Reverse".into(),
             Processor::Lowercase => "Modify case: lower".into(),
             Processor::Uppercase => "Modify case: upper".into(),
+            Processor::Propername => "Modify case: Propername".into(),
+            Processor::ProperNameKeep => "Modify case: ProperName".into(),
             Processor::Base64Encode => "Encode: Base64-encode".into(),
             Processor::Base64Decode => "Decode: Base64-decode".into(),
             Processor::UrlEncodeAll => "Encode: URL-encode all characters".into(),
@@ -2955,7 +2975,8 @@ impl Processor {
                 format!("Encode: Convert to {} constructed string", platform.label())
             }
             Processor::Md5 => "Hash: MD5".into(),
-            Processor::Sha1 => "Hash: SHA1".into(),
+            Processor::Sha1 => "Hash: SHA-1".into(),
+            Processor::Hash(name) => format!("Hash: {name}"),
             Processor::Sha256 => "Hash: SHA-256".into(),
             Processor::SkipIfMatches { regex } => format!("Skip if matches regex: {regex}"),
             Processor::MakeUnique { max } if *max == 0 => "Make unique".into(),
@@ -3160,17 +3181,223 @@ pub fn one_for_one_in(payload: &str, rules: &[Processor], base: &str) -> String 
 /// `日本` as E5 2C) (#907). A character outside the BMP is two code units
 /// in Java, so it gives two bytes.
 fn digest(op: Op, input: &str) -> String {
-    let bytes: Vec<u8> = input.encode_utf16().map(|u| u as u8).collect();
+    let bytes = burp_bytes(input);
     decoder_ops::hash_bytes_hex(op, bytes).unwrap_or_else(|| input.to_string())
 }
 
 fn url_encode_all(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 3);
-    for byte in latin1_bytes(input) {
+    for byte in burp_bytes(input) {
         // Lowercase hex, matching Burp's Intruder encode-all processor.
         out.push_str(&format!("%{byte:02x}"));
     }
     out
+}
+
+/// The bytes Burp's payload-processing rules see: the low byte of each UTF-16
+/// unit (Java's `(byte) char`), so `é` is E9 and `日` is E5 (#907).
+fn burp_bytes(s: &str) -> Vec<u8> {
+    s.encode_utf16().map(|u| u as u8).collect()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// Burp's Intruder URL-decode (read from Burp 2026.7.1 by reflection): `+`
+/// is a space, `%XX` and `%uXXXX` (lowercase `u`, low byte kept) decode,
+/// anything else after `%` is kept as written.
+fn burp_url_decode(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if b.get(i + 1) == Some(&b'u')
+                && b.len() >= i + 6
+                && b[i + 2..i + 6].iter().all(|c| hex_val(*c).is_some()) =>
+            {
+                out.push(hex_val(b[i + 4]).unwrap_or(0) << 4 | hex_val(b[i + 5]).unwrap_or(0));
+                i += 6;
+            }
+            b'%' if let (Some(h), Some(l)) = (
+                b.get(i + 1).copied().and_then(hex_val),
+                b.get(i + 2).copied().and_then(hex_val),
+            ) =>
+            {
+                out.push(h << 4 | l);
+                i += 3;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Burp's named entities: the HTML 4 Latin-1 set plus the five XML ones,
+/// matched case-insensitively with the lower-case name winning (`&Agrave;`
+/// decodes like `&agrave;`), and `&nbsp;` as a plain space (all observed
+/// in Burp 2026.7.1). Names above 0xFF (`&euro;`, `&hellip;`) are not known.
+fn burp_entity(name: &[u8]) -> Option<u8> {
+    const LATIN1: [&str; 96] = [
+        "nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf",
+        "laquo", "not", "shy", "reg", "macr", "deg", "plusmn", "sup2", "sup3", "acute", "micro",
+        "para", "middot", "cedil", "sup1", "ordm", "raquo", "frac14", "frac12", "frac34", "iquest",
+        "agrave", "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil", "egrave",
+        "eacute", "ecirc", "euml", "igrave", "iacute", "icirc", "iuml", "eth", "ntilde", "ograve",
+        "oacute", "ocirc", "otilde", "ouml", "times", "oslash", "ugrave", "uacute", "ucirc",
+        "uuml", "yacute", "thorn", "szlig", "agrave", "aacute", "acirc", "atilde", "auml", "aring",
+        "aelig", "ccedil", "egrave", "eacute", "ecirc", "euml", "igrave", "iacute", "icirc",
+        "iuml", "eth", "ntilde", "ograve", "oacute", "ocirc", "otilde", "ouml", "divide", "oslash",
+        "ugrave", "uacute", "ucirc", "uuml", "yacute", "thorn", "yuml",
+    ];
+    let name = std::str::from_utf8(name).ok()?.to_ascii_lowercase();
+    match name.as_str() {
+        "quot" => return Some(b'"'),
+        "amp" => return Some(b'&'),
+        "apos" => return Some(b'\''),
+        "lt" => return Some(b'<'),
+        "gt" => return Some(b'>'),
+        "nbsp" => return Some(b' '),
+        _ => {}
+    }
+    // Upper-case letters (0xC0..0xDE) share their lower-case name, and Burp's
+    // lookup resolves to the lower-case letter, which is the later entry.
+    LATIN1
+        .iter()
+        .rposition(|n| *n == name)
+        .map(|i| 0xA0 + i as u8)
+}
+
+/// Burp's Intruder HTML-decode: `&name;`, `&#N;` and `&#xN;` (an empty
+/// number is 0, the value is cut to its low byte); anything malformed is
+/// kept as written.
+fn burp_html_decode(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'&'
+            && let Some(len) = b[i + 1..].iter().position(|c| *c == b';')
+            && let Some(byte) = entity_byte(&b[i + 1..i + 1 + len])
+        {
+            out.push(byte);
+            i += len + 2;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+fn entity_byte(body: &[u8]) -> Option<u8> {
+    let Some(num) = body.strip_prefix(b"#") else {
+        return burp_entity(body);
+    };
+    let (digits, radix) = match num.first() {
+        Some(b'x' | b'X') => (&num[1..], 16),
+        _ => (num, 10),
+    };
+    let mut value: u64 = 0;
+    for d in digits {
+        value = value
+            .wrapping_mul(radix)
+            .wrapping_add(u64::from((*d as char).to_digit(radix as u32)?));
+    }
+    Some(value as u8)
+}
+
+/// Burp's Intruder Base64-decode: space, tab, CR and LF are skipped, then
+/// Java's strict decoder runs (padding optional, but if present it must be
+/// right). `None` where Burp's decoder throws.
+fn burp_base64_decode(b: &[u8]) -> Option<Vec<u8>> {
+    let s: Vec<u8> = b
+        .iter()
+        .copied()
+        .filter(|c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+        .collect();
+    if s.is_empty() {
+        return Some(Vec::new());
+    }
+    if s.len() < 2 {
+        return None;
+    }
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut n) = (0u32, 0);
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == b'=' {
+            let rest = &s[i..];
+            let ok = (n == 2 && rest == b"==") || (n == 3 && rest == b"=");
+            if !ok {
+                return None;
+            }
+            break;
+        }
+        acc = acc << 6 | val(s[i])?;
+        n += 1;
+        if n == 4 {
+            out.extend_from_slice(&[(acc >> 16) as u8, (acc >> 8) as u8, acc as u8]);
+            (acc, n) = (0, 0);
+        }
+        i += 1;
+    }
+    match n {
+        0 => {}
+        2 => out.push((acc >> 4) as u8),
+        3 => out.extend_from_slice(&[(acc >> 10) as u8, (acc >> 2) as u8]),
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// Burp's Intruder ASCII-hex decode: every pair of hex digits, read left to
+/// right, becomes its byte; everything else is kept (`61ZZ3` -> `aZZ3`).
+fn burp_hex_decode(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if let (Some(h), Some(l)) = (hex_val(b[i]), b.get(i + 1).copied().and_then(hex_val)) {
+            out.push(h << 4 | l);
+            i += 2;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Burp's two "Proper name" case rules: the first character upper case, the
+/// rest lower case (`lower_rest`) or unchanged. ASCII letters only.
+fn proper_name_form(s: &str, lower_rest: bool) -> String {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let rest: String = chars.collect();
+    let rest = if lower_rest {
+        rest.to_ascii_lowercase()
+    } else {
+        rest
+    };
+    format!("{}{rest}", first.to_ascii_uppercase())
 }
 
 /// Every byte as `%uXXXX`, lowercase hex, as Burp's Intruder writes it.
@@ -3193,7 +3420,7 @@ enum HtmlAll {
 /// / `&#x61;&#x3c;&#x26;&#xe9;`. One entity per byte of Burp's Latin-1 view.
 fn html_encode_all(input: &str, form: HtmlAll) -> String {
     let mut out = String::with_capacity(input.len() * 6);
-    for c in latin1_bytes(input).into_iter().map(char::from) {
+    for c in burp_bytes(input).into_iter().map(char::from) {
         let named = match c {
             '"' => Some("&quot;"),
             '&' => Some("&amp;"),
@@ -3718,9 +3945,11 @@ mod tests {
             propername: true,
             proper_name: true,
         };
+        // Burp's generator order (burp.Zcc6, 2026.7.1): unchanged, ProperName,
+        // Propername, upper, lower.
         assert_eq!(
             c.generate(),
-            vec!["peTer", "peter", "PETER", "Peter", "PeTer"]
+            vec!["peTer", "PeTer", "Peter", "PETER", "peter"]
         );
         assert_eq!(c.len(), 5);
         let f = PayloadSource::CharacterFrobber { base: "ab1".into() };
@@ -3734,7 +3963,14 @@ mod tests {
             min_len: 1,
             max_len: 2,
         };
-        assert_eq!(source.generate(), ["b", "a", "bb", "ba", "ab", "aa"]);
+        // Live Burp 2026.7.3 (and burp.Zcc1): the first character varies fastest.
+        assert_eq!(source.generate(), ["b", "a", "bb", "ab", "ba", "aa"]);
+        let zero = PayloadSource::BruteForcer {
+            charset: "ab".into(),
+            min_len: 0,
+            max_len: 1,
+        };
+        assert_eq!(zero.generate(), ["", "a", "b"]);
         assert_eq!(source.len(), 6);
         assert!(
             PayloadSource::BruteForcer {
@@ -3975,6 +4211,80 @@ mod tests {
             "&lt;a&amp;b&gt;"
         );
         assert_eq!(process("hi", &[Processor::HexEncode]).unwrap(), "6869");
+        // #1118: Decode, Modify case and Hash, as Burp's own functions return
+        // them (called by reflection, Burp 2026.7.1).
+        let one = |v: &str, p: Processor| process(v, &[p]);
+        assert_eq!(
+            one("%61%3c%26%e9+x", Processor::UrlDecode).unwrap(),
+            "a<&\u{e9} x"
+        );
+        assert_eq!(one("a%2Bb%zz%4", Processor::UrlDecode).unwrap(), "a+b%zz%4");
+        assert_eq!(
+            one("%%41%u0041%u20ac%U0041", Processor::UrlDecode).unwrap(),
+            "%AA\u{ac}%U0041"
+        );
+        assert_eq!(
+            one(
+                "&#97;&lt;&amp;&#xe9;&quot;&apos;&gt;&nbsp;&bogus;&#x;",
+                Processor::HtmlDecode
+            )
+            .unwrap(),
+            "a<&\u{e9}\"'> &bogus;\0"
+        );
+        assert_eq!(
+            one("&#65&#x42;&#0;&#300;&AMP;&lt", Processor::HtmlDecode).unwrap(),
+            "&#65B\0,&&lt"
+        );
+        assert_eq!(
+            one("&copy;&Agrave;&euro;&#99999999999;", Processor::HtmlDecode).unwrap(),
+            "\u{a9}\u{e0}&euro;\u{ff}"
+        );
+        assert_eq!(one("YTwm6Q", Processor::Base64Decode).unwrap(), "a<&\u{e9}");
+        assert_eq!(one("YW Jj\nZA==", Processor::Base64Decode).unwrap(), "abcd");
+        assert_eq!(
+            one("613c26e9", Processor::Base64Decode).unwrap(),
+            "\u{eb}]\u{dc}\u{db}\u{a7}\u{bd}"
+        );
+        // A Base64 decode that fails ends the pipeline with the value so far.
+        assert_eq!(
+            process(
+                "YW-_",
+                &[
+                    Processor::AddPrefix("p".into()),
+                    Processor::Base64Decode,
+                    Processor::AddSuffix("s".into())
+                ]
+            )
+            .unwrap(),
+            "pYW-_"
+        );
+        assert_eq!(one("YQ=", Processor::Base64Decode).unwrap(), "YQ=");
+        assert_eq!(one("613c26e9", Processor::HexDecode).unwrap(), "a<&\u{e9}");
+        assert_eq!(one("61ZZ3", Processor::HexDecode).unwrap(), "aZZ3");
+        assert_eq!(
+            one("\u{c9}COLE \u{e9}te", Processor::Lowercase).unwrap(),
+            "\u{c9}cole \u{e9}te"
+        );
+        assert_eq!(
+            one("x1 y2-Z3_q", Processor::Propername).unwrap(),
+            "X1 y2-z3_q"
+        );
+        assert_eq!(
+            one("hello World aBc", Processor::ProperNameKeep).unwrap(),
+            "Hello World aBc"
+        );
+        assert_eq!(
+            one("abc", Processor::Hash("MD2".into())).unwrap(),
+            "da853b0d3f88d99b30283a69e6ded6bb"
+        );
+        assert_eq!(
+            one("abc", Processor::Hash("SHAKE128-256".into())).unwrap(),
+            "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8"
+        );
+        assert_eq!(
+            one("abc", Processor::Hash("SHA-512/224".into())).unwrap(),
+            "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+        );
         // #1118: the Encode types captured from Burp 2026.7.3.
         // Burp encodes the Latin-1 bytes (é is 0xE9, not UTF-8's C3 A9).
         assert_eq!(
