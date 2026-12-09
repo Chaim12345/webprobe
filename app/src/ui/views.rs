@@ -1081,7 +1081,11 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         }
                         // #930: the header's Share, from the rail too.
                         if ui.button("Share collection").clicked() {
-                            app.org.coll = id;
+                            if app.org.coll != id {
+                                // The old collection's item is not shown any more.
+                                app.org.coll = id;
+                                app.org.sel = None;
+                            }
                             app.org.share_modal = Some(id);
                             ui.close();
                         }
@@ -1760,6 +1764,11 @@ mod logger_selection_tests {
     fn share_note_says_nothing_is_uploaded() {
         assert!(SHARE_COLLECTION_NOTE.contains("Copy this JSON"));
         assert!(SHARE_COLLECTION_NOTE.contains("nothing is uploaded"));
+        // No other claim about uploading, which could contradict it.
+        assert_eq!(SHARE_COLLECTION_NOTE.matches("upload").count(), 1);
+        // The dialog shows this constant, not a copy of the text.
+        let src = include_str!("views.rs");
+        assert!(src.contains("RichText::new(SHARE_COLLECTION_NOTE)"));
     }
 
     #[test]
