@@ -193,7 +193,9 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// Floor 12: a WebSocket Repeater tab's target and upgrade request
 /// (#1131). An older build drops them on save, and the tab then comes back
 /// as a blank HTTP tab.
-pub const PROJECT_VERSION_FLOOR: u32 = 12;
+/// Floor 13: Intruder tabs besides the one shown (#663). An older build
+/// drops them on save, and their requests, payloads and results are lost.
+pub const PROJECT_VERSION_FLOOR: u32 = 13;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -1442,6 +1444,13 @@ pub struct ProjectIntruder {
     /// "Update Host header to match target". None in older files (on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_host: Option<bool>,
+    /// #663: the tab's title; empty in older files (one tab, "1").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tab_name: String,
+    /// #663: the tab's target. Empty for the active tab of older files,
+    /// whose target is `ProjectEditors::intruder_target`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
 }
 
 impl Default for ProjectIntruder {
@@ -1460,6 +1469,8 @@ impl Default for ProjectIntruder {
             extension_processors: Vec::new(),
             processing_rules: Vec::new(),
             update_host: None,
+            tab_name: String::new(),
+            target: String::new(),
         }
     }
 }
@@ -2247,6 +2258,12 @@ pub struct ProjectData {
     pub organizer_collections: Vec<ProjectOrganizerCollection>,
     #[serde(default)]
     pub intruder: ProjectIntruder,
+    /// #663: the other Intruder tabs, in order (`intruder` is the one shown,
+    /// at `intruder_active`). Empty in older files and with one tab.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intruder_tabs: Vec<ProjectIntruder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intruder_active: Option<usize>,
     #[serde(default)]
     pub decoder: ProjectDecoder,
     #[serde(default)]
@@ -2342,6 +2359,8 @@ impl Default for ProjectData {
             organizer: Vec::new(),
             organizer_collections: Vec::new(),
             intruder: ProjectIntruder::default(),
+            intruder_tabs: Vec::new(),
+            intruder_active: None,
             decoder: ProjectDecoder::default(),
             target: Vec::new(),
             collaborator: ProjectCollaborator::default(),
@@ -3866,6 +3885,8 @@ mod tests {
     fn sample() -> ProjectData {
         ProjectData {
             out_of_scope_requests: None,
+            intruder_tabs: Vec::new(),
+            intruder_active: None,
             sequencer: ProjectSequencer::default(),
             extension_data: [(
                 "/opt/ext/demo.jar".to_string(),

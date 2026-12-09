@@ -603,6 +603,9 @@ pub enum ToolSend {
         request: String,
         target: String,
         https: bool,
+        /// Montoya `sendToIntruder(..., tabName)`: the new tab's title;
+        /// empty when none was given (#663).
+        tab_name: String,
     },
     /// The item's bytes, exactly as the extension sent them.
     Comparer(Vec<u8>),

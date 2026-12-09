@@ -48,7 +48,7 @@ pub struct IntruderExtra {
     /// An attack whose extension payloads are being made off the UI thread
     /// (generator / processor calls into the sidecar): its result, and the
     /// flag Stop sets so it never starts.
-    preparing: Option<Preparing>,
+    pub(crate) preparing: Option<Preparing>,
     /// The Payload processing "Add" row (#891).
     pub rule_draft: RuleDraft,
     /// The Payloads panel's counts after the processing rules, keyed by a
@@ -1659,6 +1659,8 @@ pub mod attack_config {
                 extension_processors: app.intr.ext_proc.clone(),
                 processing_rules: app.intr.rules.clone(),
                 update_host: Some(app.intr.update_host),
+                tab_name: String::new(),
+                target: String::new(),
             },
         }
     }

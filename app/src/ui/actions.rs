@@ -364,6 +364,7 @@ pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
         feedback::toast(feedback::Level::Warn, "The Repeater tab has no request");
         return;
     }
+    app.intr.tab_for_send(None);
     app.intr.req = req;
     app.intr.https = https;
     app.tab = Tab::Intruder;
@@ -400,6 +401,8 @@ pub fn send_history_to_intruder(app: &mut App) {
 }
 
 pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
+    // #663: a new tab unless the current one is still empty, as in Burp.
+    app.intr.tab_for_send(None);
     app.intr.req = request_for_tools(&e.req_raw);
     app.intr.https = e.https;
     app.tab = Tab::Intruder;

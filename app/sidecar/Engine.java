@@ -37,6 +37,12 @@ final class Engine {
 
     // ------------------------------------------------------------ JSON helpers
 
+    /** #663: the Intruder tab title, when sendToIntruder was given one. */
+    static String withTabName(String m, Object name) {
+        if (!(name instanceof String s) || s.isBlank()) return m;
+        return m.substring(0, m.length() - 1) + ",\"tab_name\":" + Wire.Json.esc(s) + "}";
+    }
+
     static String msg(HttpRequest q, HttpResponse r) {
         HttpService s = q.httpService();
         return "{\"request\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(q))) + ",\"host\":" + Wire.Json.esc(s == null ? "" : s.host())
@@ -625,14 +631,14 @@ final class Engine {
                 .on("sendToIntruder", a -> {
                     // (request[, tab name]) or (service, template[, tab name]).
                     if (a[0] instanceof HttpRequest q) {
-                        String m = msg(q, null);
+                        String m = withTabName(msg(q, null), a.length > 1 ? a[1] : null);
                         Wire.call("intruder.send", m);
                         return null;
                     }
                     HttpService svc = (HttpService) a[0];
                     burp.api.montoya.intruder.HttpRequestTemplate t = (burp.api.montoya.intruder.HttpRequestTemplate) a[1];
                     String m = msg((HttpRequest) Messages.request(marked(t), Messages.svcOf(svc), null, HttpRequest.class), null);
-                    Wire.call("intruder.send", m);
+                    Wire.call("intruder.send", withTabName(m, a.length > 2 ? a[2] : null));
                     return null;
                 })
                 .as(burp.api.montoya.intruder.Intruder.class);
