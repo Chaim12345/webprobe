@@ -1385,19 +1385,16 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 && webprobe_codec::codec::body_complete(&resp, &parts.method);
             let orig_req = original_request(&req, &req_out);
             if let Some(received) = received {
-                // An incomplete exchange keeps the wire bytes as received.
-                // When rules, hooks or interception changed what the client
-                // got, the row shows that and the received bytes are its
-                // original (#942 review).
-                let (shown, orig_resp) = if resp != upstream {
-                    (resp, Some(webprobe_support::body::Body::from(received)))
-                } else {
-                    (received, None)
-                };
+                // An incomplete exchange keeps the wire bytes as received:
+                // they are the evidence, whatever rules, hooks or
+                // interception changed on the way to the client
+                // (pipeline_matrix: response_edits_do_not_rewrite_incomplete_response_evidence).
+                // The received bytes are already the server's message, so
+                // there is no separate response original.
                 record_entry(
                     shared,
                     &req_out,
-                    Some(webprobe_support::body::Body::from(shown)),
+                    Some(webprobe_support::body::Body::from(received)),
                     incomplete_note,
                     default_port,
                     use_tls,
@@ -1407,7 +1404,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                     true,
                     Originals {
                         req: orig_req,
-                        resp: orig_resp,
+                        resp: None,
                     },
                 );
             } else {

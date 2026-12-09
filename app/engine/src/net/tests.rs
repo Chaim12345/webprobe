@@ -5308,10 +5308,10 @@ fn match_and_replace_keeps_the_original_messages_in_history() {
     );
 }
 
-/// #942 review: an incomplete response that a rule changed shows what the
-/// client got, with the bytes as received as its original.
+/// #942: an incomplete response that a rule changed keeps the bytes as
+/// received as the row's response (the evidence), with no separate original.
 #[test]
-fn an_incomplete_changed_response_keeps_the_received_bytes_as_its_original() {
+fn an_incomplete_changed_response_keeps_the_received_bytes_as_the_evidence() {
     use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
     let shared = Shared::in_memory();
     let mut rule = MrRule::new(MrScope::ResponseBody);
@@ -5352,7 +5352,7 @@ fn an_incomplete_changed_response_keeps_the_received_bytes_as_its_original() {
     let e = shared.history.last().unwrap();
     let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
     assert!(e.note.is_some(), "recorded as incomplete");
-    assert!(text(e.resp_raw.as_ref().unwrap()).ends_with("rule-body"));
-    assert!(text(e.orig_resp.as_ref().expect("received bytes kept")).ends_with("server-body"));
+    assert!(text(e.resp_raw.as_ref().unwrap()).ends_with("server-body"));
+    assert!(e.orig_resp.is_none());
     assert!(e.orig_req.is_none());
 }
