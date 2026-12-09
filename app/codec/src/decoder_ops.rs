@@ -218,10 +218,22 @@ fn url_encode(input: &str) -> String {
     url_encode_bytes(input.as_bytes())
 }
 
+/// Decoder > Encode as > URL: every byte as a lowercase `%xx` escape,
+/// letters and digits included, as Burp's Decoder does (#894, captured in
+/// Burp Suite Professional 2026.7.3: ` !"#` gives `%20%21%22%23`).
 fn url_encode_bytes(input: &[u8]) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
+    let mut out = String::with_capacity(input.len() * 3);
     for &b in input {
-        // RFC 3986 unreserved: the only bytes left as-is.
+        out.push_str(&format!("%{b:02x}"));
+    }
+    out
+}
+
+/// The shortest URL encoding (RFC 3986 unreserved bytes kept): Smart decode
+/// uses it to tell an encoded value from text that only contains a `%`.
+fn url_encode_minimal(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for b in input.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
         } else {
@@ -898,8 +910,13 @@ fn smart_decode(input: &str) -> Result<String, String> {
         return Err("nothing to decode".into());
     }
 
+    // Burp decodes both the shortest form (`a%20b`) and the fully
+    // encoded one (`%61%20%62`).
     let url = url_decode(input);
-    if url != input && url_encode(&url) == input {
+    if url != input
+        && (url_encode_minimal(&url).eq_ignore_ascii_case(input)
+            || url_encode(&url).eq_ignore_ascii_case(input))
+    {
         return Ok(url);
     }
 
@@ -959,7 +976,7 @@ mod tests {
         );
         assert_eq!(
             super::apply_bytes(super::Op::UrlEncode, &[0xa0]).unwrap(),
-            b"%A0"
+            b"%a0"
         );
         assert_eq!(
             super::apply_bytes(super::Op::AsciiHexDecode, b"a0").unwrap(),
@@ -1034,12 +1051,26 @@ mod tests {
 
     #[test]
     fn url_encode_and_decode() {
-        assert_eq!(apply(Op::UrlEncode, "a b&c=d").unwrap(), "a%20b%26c%3Dd");
-        assert_eq!(apply(Op::UrlEncode, "AZaz09-_.~").unwrap(), "AZaz09-_.~");
+        assert_eq!(apply(Op::UrlEncode, "a b").unwrap(), "%61%20%62");
+        assert_eq!(apply(Op::UrlEncode, "AZ~").unwrap(), "%41%5a%7e");
         assert_eq!(apply(Op::UrlDecode, "a%20b%26c%3Dd").unwrap(), "a b&c=d");
         assert_eq!(apply(Op::UrlDecode, "a+b").unwrap(), "a b");
         assert_eq!(apply(Op::UrlDecode, "%e2%82%ac").unwrap(), "\u{20ac}");
         assert_eq!(apply(Op::UrlDecode, "%zz").unwrap(), "%zz"); // malformed escape kept
+    }
+
+    /// Burp Suite Professional 2026.7.3, Decoder, 2026-12-09 (#894): the
+    /// ASCII part of the capture. Burp's text editor stores `é` as one byte
+    /// (`%e9`); WebProbe's text is UTF-8, so that byte differs by text model,
+    /// not by encoder.
+    #[test]
+    fn url_encode_matches_burps_decoder() {
+        assert_eq!(
+            apply(Op::UrlEncode, " !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~").unwrap(),
+            "%20%21%22%23%24%25%26%27%28%29%2a%2b%2c%2d%2e%2f%30%39%3a%3b%3c%3d%3e%3f%40%41%5a%5b%5c%5d%5e%5f%60%61%7a%7b%7c%7d%7e"
+        );
+        assert_eq!(apply(Op::SmartDecode, "a%20b%26c%3Dd").unwrap(), "a b&c=d");
+        assert_eq!(apply(Op::SmartDecode, "%61%20%62").unwrap(), "a b");
     }
 
     #[test]
@@ -1224,11 +1255,11 @@ mod tests {
     fn pipeline_applies_ops_in_order() {
         assert_eq!(
             pipeline("Hello", &[Op::Base64Encode, Op::UrlEncode]).unwrap(),
-            "SGVsbG8%3D"
+            "%53%47%56%73%62%47%38%3d"
         );
         assert_eq!(
             pipeline("Hello", &[Op::UrlEncode, Op::Base64Encode]).unwrap(),
-            "SGVsbG8="
+            "JTQ4JTY1JTZjJTZjJTZm"
         );
         assert_eq!(pipeline("Hello", &[]).unwrap(), "Hello");
         assert_eq!(
