@@ -807,6 +807,14 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// Close the dialog from a page inside it (a link that leads elsewhere in the
+/// app) the way its own Close button does, so the edits made before are
+/// written as well (#941).
+pub(crate) fn close(app: &mut App) {
+    app.shell.settings_open = false;
+    checkpoint_settings(app);
+}
+
 /// Settings edits belong to the project, and the minute autosave only watches
 /// traffic counts: a project whose only change is a setting (a client
 /// certificate, a scope rule) would otherwise wait for the next request or for

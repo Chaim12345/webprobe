@@ -395,6 +395,19 @@ fn settings_signature(app: &App) -> u64 {
         webprobe_core::scan_config::http_options(&app.shared)
     )
     .hash(&mut h);
+    // #941: WebSocket match and replace rules and their scope flag are
+    // edited on Proxy > Match and replace, outside the Settings dialog, so
+    // nothing else checkpoints them.
+    format!("{:?}", app.shared.ws.rules.lock().rules()).hash(&mut h);
+    // The HTTP rules and their scope flag sit on the same tab (#939).
+    format!("{:?}", app.shared.mr_request.lock().rules()).hash(&mut h);
+    format!("{:?}", app.shared.mr_response.lock().rules()).hash(&mut h);
+    webprobe_core::net::mr_in_scope_only(&app.shared).hash(&mut h);
+    app.shared
+        .ws
+        .rules_in_scope_only
+        .load(std::sync::atomic::Ordering::SeqCst)
+        .hash(&mut h);
     h.finish()
 }
 

@@ -157,7 +157,19 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.add_space(10.0);
-    crate::proxy_settings::ws_match_replace(app, ui);
+    // #941: the WebSocket rules live on Proxy > Match and replace, as in Burp.
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("WebSocket match and replace rules are on the Match and replace tab.")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        if ui.link("Open it").clicked() {
+            app.tab = super::Tab::Proxy;
+            app.proxy_sub = 3;
+            crate::settings_dialog::close(app);
+        }
+    });
     ui.add_space(10.0);
     crate::proxy_settings::http2_setting(app, ui);
     crate::proxy_settings::streaming_responses(app, ui);
@@ -231,18 +243,29 @@ pub(crate) fn proxy_match_replace(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     ui.label(RichText::new("Use these settings to automatically replace parts of HTTP requests and responses passing through the Proxy.").size(12.5).color(theme::ink_faint()));
     ui.add_space(6.0);
-    // #939: Burp's checkbox above the HTTP rules; off by default.
-    let mut in_scope = crate::net::mr_in_scope_only(&app.shared);
-    if ui
-        .checkbox(&mut in_scope, "Only apply to in-scope items")
-        .on_hover_text("When on, the HTTP rules leave requests outside the target scope, and their responses, unchanged")
-        .changed()
-    {
-        crate::net::set_mr_in_scope_only(&app.shared, in_scope);
-    }
-    mr_table(ui, app, true);
-    ui.add_space(6.0);
-    mr_table(ui, app, false);
+    // #941: two HTTP tables and the WebSocket one no longer fit a window,
+    // so the tab scrolls and the lower rules stay reachable.
+    egui::ScrollArea::vertical()
+        .id_salt("proxy_match_replace")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // #939: Burp's checkbox above the HTTP rules; off by default.
+            let mut in_scope = crate::net::mr_in_scope_only(&app.shared);
+            if ui
+                .checkbox(&mut in_scope, "Only apply to in-scope items")
+                .on_hover_text("When on, the HTTP rules leave requests outside the target scope, and their responses, unchanged")
+                .changed()
+            {
+                crate::net::set_mr_in_scope_only(&app.shared, in_scope);
+            }
+            mr_table(ui, app, true);
+            ui.add_space(6.0);
+            mr_table(ui, app, false);
+            // The WebSocket rules table under the HTTP rules, with its own
+            // "Only apply to in-scope items", as Burp shows the tab.
+            ui.add_space(12.0);
+            crate::proxy_settings::ws_match_replace(app, ui);
+        });
 }
 
 pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
