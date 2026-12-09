@@ -2325,6 +2325,28 @@ pub enum Processor {
     MakeUnique {
         max: usize,
     },
+    /// Burp's Substring (#1118): `length` characters from `offset`
+    /// (0-indexed), both clamped to the payload. Rules saved before #1118
+    /// use [`Processor::Substring`]'s start and end offsets.
+    SubstringLen {
+        offset: usize,
+        length: usize,
+    },
+    /// Burp's Reverse substring: the end sits `offset` characters before
+    /// the end of the payload, and `length` counts back from it.
+    ReverseSubstring {
+        offset: usize,
+        length: usize,
+    },
+    /// Burp's Add raw payload: the payload as it was before any rule,
+    /// before or after the current value (to send it both raw and hashed).
+    AddRaw {
+        before: bool,
+    },
+    UrlDecode,
+    HtmlDecode,
+    /// ASCII hex to bytes, read as UTF-8 (lossy).
+    HexDecode,
 }
 
 /// Whether `pattern` can be saved as a match/replace or skip rule: Burp's rule
@@ -2428,6 +2450,31 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
     let mut current = payload.to_string();
     for rule in rules {
         match rule {
+            Processor::AddRaw { before: true } => current = format!("{payload}{current}"),
+            Processor::AddRaw { before: false } => current.push_str(payload),
+            Processor::SubstringLen { offset, length } => {
+                current = current.chars().skip(*offset).take(*length).collect();
+            }
+            Processor::ReverseSubstring { offset, length } => {
+                let chars: Vec<char> = current.chars().collect();
+                let end = chars.len().saturating_sub(*offset);
+                current = chars[end.saturating_sub(*length)..end].iter().collect();
+            }
+            Processor::UrlDecode => {
+                if let Ok(decoded) = decoder_ops::apply(Op::UrlDecode, &current) {
+                    current = decoded;
+                }
+            }
+            Processor::HtmlDecode => {
+                if let Ok(decoded) = decoder_ops::apply(Op::HtmlDecode, &current) {
+                    current = decoded;
+                }
+            }
+            Processor::HexDecode => {
+                if let Ok(decoded) = decoder_ops::apply(Op::AsciiHexDecode, &current) {
+                    current = decoded;
+                }
+            }
             Processor::AddPrefix(prefix) => current = format!("{prefix}{current}"),
             Processor::AddSuffix(suffix) => current = format!("{current}{suffix}"),
             Processor::MatchReplace { regex, replacement } => {
@@ -2481,6 +2528,8 @@ enum Step {
     Replace(regex::Regex, String),
     Skip(regex::Regex),
     Unique(usize),
+    /// Add raw payload: needs the payload as it was before any rule.
+    Raw(bool),
     /// A rule whose regex did not compile (lenient mode): no effect.
     Nothing,
 }
@@ -2502,6 +2551,7 @@ impl CompiledRules {
                     Step::Skip(regex::Regex::new(regex).map_err(|e| (i, e))?)
                 }
                 Processor::MakeUnique { max } => Step::Unique(*max),
+                Processor::AddRaw { before } => Step::Raw(*before),
                 other => Step::Map(other.clone()),
             });
         }
@@ -2524,12 +2574,15 @@ impl CompiledRules {
         )
     }
 
-    /// One payload through `steps` (no `Unique` among them); `None` when a
-    /// skip rule matched.
-    fn one(steps: &[Step], payload: &str) -> Option<String> {
-        let mut current = payload.to_string();
+    /// One payload through `steps` (no `Unique` among them), `current`
+    /// being what earlier steps made of `raw`; `None` when a skip rule
+    /// matched.
+    fn one(steps: &[Step], raw: &str, current: &str) -> Option<String> {
+        let mut current = current.to_string();
         for step in steps {
             match step {
+                Step::Raw(true) => current = format!("{raw}{current}"),
+                Step::Raw(false) => current.push_str(raw),
                 Step::Map(rule) => current = process(&current, std::slice::from_ref(rule))?,
                 Step::Replace(re, replacement) => {
                     if let Some(replaced) = java_replace_all(re, &current, replacement) {
@@ -2549,21 +2602,29 @@ impl CompiledRules {
 
     /// The whole set through the pipeline, Make unique at its place.
     pub fn run_set(&self, set: &[String]) -> Vec<String> {
-        let mut current: Vec<String> = set.to_vec();
+        // (raw, processed so far): Add raw payload needs the raw value.
+        let mut current: Vec<(String, String)> =
+            set.iter().map(|p| (p.clone(), p.clone())).collect();
         let mut start = 0;
         for (i, step) in self.0.iter().enumerate() {
             let Step::Unique(max) = step else { continue };
             let stage = &self.0[start..i];
-            current = current.iter().filter_map(|p| Self::one(stage, p)).collect();
+            current = current
+                .into_iter()
+                .filter_map(|(raw, p)| Self::one(stage, &raw, &p).map(|p| (raw, p)))
+                .collect();
             let mut seen = HashSet::new();
-            current.retain(|p| seen.insert(p.clone()));
+            current.retain(|(_, p)| seen.insert(p.clone()));
             if *max > 0 {
                 current.truncate(*max);
             }
             start = i + 1;
         }
         let stage = &self.0[start..];
-        current.iter().filter_map(|p| Self::one(stage, p)).collect()
+        current
+            .iter()
+            .filter_map(|(raw, p)| Self::one(stage, raw, p))
+            .collect()
     }
 
     /// One payload that has to stay one payload: skip rules and Make
@@ -2572,7 +2633,8 @@ impl CompiledRules {
         let mut current = payload.to_string();
         for step in &self.0 {
             if !matches!(step, Step::Skip(_)) {
-                current = Self::one(std::slice::from_ref(step), &current).unwrap_or(current);
+                current =
+                    Self::one(std::slice::from_ref(step), payload, &current).unwrap_or(current);
             }
         }
         current
@@ -2635,6 +2697,17 @@ impl Processor {
             Processor::SkipIfMatches { regex } => format!("Skip if matches regex: {regex}"),
             Processor::MakeUnique { max } if *max == 0 => "Make unique".into(),
             Processor::MakeUnique { max } => format!("Make unique (at most {max})"),
+            Processor::SubstringLen { offset, length } => {
+                format!("Substring: offset {offset}, length {length}")
+            }
+            Processor::ReverseSubstring { offset, length } => {
+                format!("Reverse substring: offset {offset}, length {length}")
+            }
+            Processor::AddRaw { before: true } => "Add raw payload: before".into(),
+            Processor::AddRaw { before: false } => "Add raw payload: after".into(),
+            Processor::UrlDecode => "Decode: URL-decode".into(),
+            Processor::HtmlDecode => "Decode: HTML-decode".into(),
+            Processor::HexDecode => "Decode: ASCII hex".into(),
         }
     }
 }
@@ -4693,6 +4766,55 @@ mod tests {
             }
             .validate(AttackType::Sniper, 0, &[])
             .is_err()
+        );
+    }
+
+    /// #1118: Burp's Substring and Reverse substring (offset and length),
+    /// Add raw payload, and the URL, HTML and ASCII-hex decoders.
+    #[test]
+    fn burp_processing_rules_of_1118() {
+        let p = |payload: &str, rules: &[Processor]| process(payload, rules).unwrap();
+        let sub = |offset, length| Processor::SubstringLen { offset, length };
+        let rev = |offset, length| Processor::ReverseSubstring { offset, length };
+        assert_eq!(p("abcdef", &[sub(1, 3)]), "bcd");
+        assert_eq!(p("abcdef", &[sub(4, 10)]), "ef", "clamped");
+        assert_eq!(p("abcdef", &[sub(9, 2)]), "");
+        assert_eq!(p("abcdef", &[rev(1, 3)]), "cde");
+        assert_eq!(p("abcdef", &[rev(0, 2)]), "ef");
+        assert_eq!(p("abcdef", &[rev(2, 10)]), "abcd", "clamped");
+        assert_eq!(p("abcdef", &[rev(9, 2)]), "");
+        assert_eq!(p("日本語", &[sub(1, 1)]), "本", "characters, not bytes");
+        let raw_after = [Processor::Md5, Processor::AddRaw { before: false }];
+        assert_eq!(p("a", &raw_after), "0cc175b9c0f1b6a831c399e269772661a");
+        assert_eq!(
+            p(
+                "a",
+                &[Processor::Uppercase, Processor::AddRaw { before: true }]
+            ),
+            "aA"
+        );
+        assert_eq!(p("a%20b%2B", &[Processor::UrlDecode]), "a b+");
+        assert_eq!(p("&lt;x&gt;&amp;", &[Processor::HtmlDecode]), "<x>&");
+        assert_eq!(p("616263", &[Processor::HexDecode]), "abc");
+        assert_eq!(p("zz", &[Processor::HexDecode]), "zz", "undecodable stays");
+        // The set pipeline keeps the raw value across Make unique.
+        let set = vec!["a".to_string(), "b".to_string()];
+        let rules = [
+            Processor::Uppercase,
+            Processor::MakeUnique { max: 0 },
+            Processor::AddRaw { before: false },
+        ];
+        assert_eq!(process_set(&set, &rules), vec!["Aa", "Bb"]);
+        assert_eq!(
+            CompiledRules::new(&rules).unwrap().run_one("c"),
+            "Cc",
+            "one payload too"
+        );
+        // Labels name the Burp rule.
+        assert_eq!(sub(1, 2).label(), "Substring: offset 1, length 2");
+        assert_eq!(
+            Processor::AddRaw { before: true }.label(),
+            "Add raw payload: before"
         );
     }
 }
