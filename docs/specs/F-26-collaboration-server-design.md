@@ -291,11 +291,20 @@ cleartext PEM (#571, still undecided). So:
 
 - The upload flow (desktop dialog and CLI alike) states plainly what is
   about to be shared and with whom, and needs an explicit confirmation;
-  there is no silent or one-click upload.
+  there is no silent or one-click upload. The confirmation says
+  explicitly that every member of the shared project, including
+  read-only `viewer`s, sees the raw history: request and response
+  bodies with any cookies, Authorization headers and tokens in them.
+  The consent flow is the only protection for that content; phase 1
+  has no field-level redaction of history bodies.
 - Client-cert private-key material is redacted on import: the server
   never stores PEM keys, and the shared project refers to the key by
   its keychain reference instead, as format 3 already does for the
-  file. Each member's own client resolves the reference locally.
+  file. Each member's own client resolves the reference locally. An
+  embedded PEM with no keychain reference (exactly the #571 cleartext
+  case) is dropped on import: the importer removes the key, keeps the
+  certificate entry without key material, and names every dropped key
+  in the import summary so the uploader can re-supply it locally.
 
 **Decision D5 — shared history is append-only in phase 1.** There are
 no item-delete or history-clear operations in a shared session: not in
@@ -454,9 +463,9 @@ resolutions:
   `app/rt/src/rt.rs`; the Mutex lives in `webprobe_support::sync`,
   re-exported by `webprobe_core::sync`) and a garbled flatten-rule
   sentence. Resolved in place.
-- **F7:** the named-reviewer gate — satisfied by this review pass
-  itself (reviewer named in the PR description, different model from
-  the author).
+- **F7:** the named-reviewer gate. This document records who authored
+  and who reviewed (top of file); whether the gate is satisfied is
+  checked by the gate owner at merge time, not asserted here.
 
 ## 11. Risks this design accepts or defers
 
@@ -471,7 +480,10 @@ resolutions:
 | Import uploads credential-bearing history (and PEM keys, #571) to a shared store | Mitigated: explicit consent flow + client-cert key redaction on import (§6, D4) |
 | Scope creep into live history streaming / shared scanner state | Rejected for phase 1: annotations + audit log only (§1, §9) |
 
-## 12. Decisions on the open questions (CEO, 2026-12-10, on #1317)
+## 12. Decisions on the open questions (CEO, 2026-12-10)
+
+Source of truth: the CEO's decision comment on issue #1317 of
+2026-12-10; the five rulings below are that comment restated.
 
 1. **Phase-1 scope confirmed:** annotations + audit log only,
    online-only, no offline queue (§9).
