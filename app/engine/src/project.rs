@@ -172,7 +172,10 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// Floor 3: the scan configuration name on a saved scan task (#830). An
 /// older build drops it on save, and the Dashboard card then says it was
 /// not recorded.
-pub const PROJECT_VERSION_FLOOR: u32 = 3;
+/// Floor 4: Match and replace "Only apply to in-scope items" for the HTTP
+/// rules (#939). An older build drops it on save, and the rules then apply
+/// to out-of-scope traffic again.
+pub const PROJECT_VERSION_FLOOR: u32 = 4;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
