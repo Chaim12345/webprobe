@@ -114,15 +114,23 @@ final class Factory {
                     return want.equals(id) || want.startsWith(id + ".");
                 }).as(burp.api.montoya.collaborator.InteractionFilter.class);
             }
-            // AI value objects (PromptOptions, Message): accepted so an
-            // extension can build a prompt; ai().prompt() then refuses it.
-            case "promptOptions": {
-                Object[] self = new Object[1];
-                self[0] = Api.obj().on("withTemperature", x -> self[0]).text("PromptOptions").as(burp.api.montoya.ai.chat.PromptOptions.class);
-                return self[0];
+            // AI value objects (F-21): PromptOptions carries its temperature
+            // and Message its role and content as builder state, which
+            // Bridge.aiExecute reads back with Api.stateOf when it builds the
+            // host call. The interfaces expose no getters, so the state is the
+            // only way the values cross.
+            case "promptOptions": return promptOptions(null);
+            case "systemMessage": case "userMessage": case "assistantMessage": {
+                String role = switch (n) {
+                    case "systemMessage" -> "system";
+                    case "assistantMessage" -> "assistant";
+                    default -> "user";
+                };
+                return Api.obj()
+                        .state(new String[] { role, String.valueOf(a[0]) })
+                        .text(n + ": " + a[0])
+                        .as(burp.api.montoya.ai.chat.Message.class);
             }
-            case "systemMessage": case "userMessage": case "assistantMessage":
-                return Api.obj().text(n + ": " + a[0]).as(burp.api.montoya.ai.chat.Message.class);
             // AuditConfiguration.auditConfiguration(builtIn): accepted, not
             // applied (WebProbe audits with its own scan settings).
             case "auditConfiguration": {
@@ -222,6 +230,16 @@ final class Factory {
                 .on("annotations", x -> annotations)
                 .text(kind + "(" + iface.getSimpleName() + ")")
                 .as(iface);
+    }
+
+    /** PromptOptions.promptOptions(): the builder, with its temperature (or
+     *  none) as state for Bridge.aiExecute (F-21). */
+    private static Object promptOptions(Double temperature) {
+        return Api.obj()
+                .on("withTemperature", x -> promptOptions(((Number) x[0]).doubleValue()))
+                .state(temperature)
+                .text("PromptOptions")
+                .as(burp.api.montoya.ai.chat.PromptOptions.class);
     }
 
     /** The interface's verdict enum constant named `kind` (CONTINUE when
