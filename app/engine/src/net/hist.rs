@@ -348,6 +348,29 @@ pub fn record_entry_verbatim(
     e.id
 }
 
+/// An Organizer item in the form [`browser_item_response`] reads: its stored
+/// service, method, request and response.
+fn organizer_browser_entry(shared: &Shared, id: u64) -> Option<HistEntry> {
+    let organizer = shared.organizer.lock();
+    let item = organizer.get(id)?;
+    let (host, port, https) = item.http_service();
+    Some(HistEntry {
+        id,
+        method: item
+            .request
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        host,
+        port,
+        https,
+        req_raw: item.request.as_bytes().to_vec().into(),
+        resp_raw: (!item.response.is_empty()).then(|| item.response.as_bytes().to_vec().into()),
+        ..Default::default()
+    })
+}
+
 /// #942: what the client sent and what the server answered, when the
 /// proxy's rules, hooks or interception changed either before it went on
 /// (Burp's "Original request" / "Original response" beside
@@ -360,7 +383,8 @@ pub struct Originals {
 
 /// `/show/<id>`: the stored response verbatim. `/repeat/<id>`: make the
 /// browser issue the stored request (a redirect for GET, an auto-submitting
-/// form otherwise).
+/// form otherwise). `<id>` is a Proxy history id, or `organizer/<id>` for
+/// an Organizer item (#933).
 pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
     let p = path.split('?').next().unwrap_or(path);
     let (kind, id) = if let Some(n) = p.strip_prefix("/show/") {
@@ -369,8 +393,10 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         let n = p.strip_prefix("/repeat/")?;
         ("repeat", n)
     };
-    let id: u64 = id.trim_end_matches('/').parse().ok()?;
-    let e = shared.history.get(id)?;
+    let e = match id.strip_prefix("organizer/") {
+        Some(id) => organizer_browser_entry(shared, id.trim_end_matches('/').parse().ok()?)?,
+        None => shared.history.get(id.trim_end_matches('/').parse().ok()?)?,
+    };
     if kind == "show" {
         let resp = e.resp_raw.clone()?;
         return Some(
