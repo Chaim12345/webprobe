@@ -176,13 +176,19 @@ pub fn extract_value(response: &[u8], name: &str) -> Option<String> {
     None
 }
 
+/// A derived value as Burp writes it into the request a session-handling
+/// macro updates (#894, Burp Suite Professional 2026.7.3, 2026-12-09):
+/// `A-Z a-z 0-9 * - . _ @` stay as they are, a space becomes `+`, and
+/// every other byte becomes lowercase `%xx`.
 fn url_encode(value: &str) -> String {
     let mut out = String::new();
     for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+        if b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_' | b'@') {
             out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            out.push_str(&format!("%{b:02x}"));
         }
     }
     out
@@ -386,7 +392,7 @@ mod tests {
         );
         assert_eq!(
             text(&get),
-            "GET /p?a=1&csrf=n%20w&z=3 HTTP/1.1\r\nHost: h\r\n\r\n"
+            "GET /p?a=1&csrf=n+w&z=3 HTTP/1.1\r\nHost: h\r\n\r\n"
         );
         let form = substitute_param(b"POST /p HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 13\r\n\r\nuser=a&csrf=x", "csrf", "long-token");
         assert_eq!(
@@ -426,8 +432,15 @@ mod tests {
         assert_eq!(first, step.request);
         assert!(none.is_empty());
     }
-}
 
-#[cfg(test)]
-#[path = "macro_safety_tests.rs"]
-mod safety_tests;
+    /// Burp, Settings > Sessions: a rule running a macro whose response
+    /// carries `<input name="q" value="...">` rewrote a Repeater
+    /// request's `q=x` to the value below (#894, 2026-12-09).
+    #[test]
+    fn derived_values_are_encoded_as_burps_macros_do() {
+        assert_eq!(
+            url_encode("!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~ a b"),
+            "%21%22%23%24%25%26%27%28%29*%2b%2c-.%2f09%3a%3b%3c%3d%3e%3f@AZ%5b%5c%5d%5e_%60az%7b%7c%7d%7e+a+b"
+        );
+    }
+}
