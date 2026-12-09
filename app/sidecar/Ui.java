@@ -775,7 +775,14 @@ final class Ui {
             JTextArea area = new JTextArea();
             area.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
             area.setEditable(!readOnly);
-            JComponent ui = new JScrollPane(area);
+            JScrollPane scroll = new JScrollPane(area);
+            // Burp's names (observed in 2026.7.3: every editor's uiComponent()
+            // holds a JScrollPane "messageEditor" around a JTextArea
+            // "syntaxTextArea"). Extensions look the text area up by name:
+            // InQL's initialize() fails without it (#606).
+            area.setName("syntaxTextArea");
+            scroll.setName("messageEditor");
+            JComponent ui = scroll;
             String[] original = { "" };
             Messages.Svc[] svc = { new Messages.Svc("", 80, false) };
             Api.Obj o = Api.obj()

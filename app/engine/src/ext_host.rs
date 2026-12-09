@@ -4958,6 +4958,7 @@ mod tests {
             "[out] url=a+b%26c html=&lt;x&gt; hex=ff",
             "[out] json=2 {\"a\":2}",
             "[out] headless window=HeadlessException",
+            "[out] editor area=syntaxTextArea in messageEditor,syntaxTextArea in messageEditor,syntaxTextArea in messageEditor",
         ] {
             assert!(
                 log.iter().any(|l| l == want),
