@@ -455,15 +455,13 @@ fn scope_rule_dialog(ctx: &egui::Context, shared: &net::Shared, st: &mut ScopeTa
             });
         });
     match done {
-        Some(true) => {
-            if !replace_rule(shared, &edit) {
-                crate::feedback::toast(
-                    crate::feedback::Level::Warn,
-                    "The rule changed while it was open; the edit was not saved",
-                );
-            }
+        Some(true) if !replace_rule(shared, &edit) => {
+            crate::feedback::toast(
+                crate::feedback::Level::Warn,
+                "The rule changed while it was open; the edit was not saved",
+            );
         }
-        Some(false) => {}
+        Some(_) => {}
         None if open => st.editing = Some(edit),
         None => {}
     }
