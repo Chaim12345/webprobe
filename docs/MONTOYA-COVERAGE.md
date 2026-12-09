@@ -79,15 +79,23 @@ options export (2).
 
 ## R-20 keyword analysis slice (2026-11-22)
 
-`http().createResponseKeywordsAnalyzer` tracks case-insensitive (Locale.ROOT
-folding), non-overlapping keyword counts across the complete response (headers
-and body), matching real Burp 2026.11.2 as measured in
-docs/parity/2026-11-22-real-burp. Before the first response, both result sets
-are empty. The first response seeds invariant keywords, including keywords
-with zero occurrences. Once a count changes, that keyword remains variant.
-Result sets are immutable snapshots and analyzers do not retain response
-bodies. Empty keywords are accepted, as in Burp; an empty keyword counts
-length + 1 positions, so it tracks response length changes.
+`http().createResponseKeywordsAnalyzer` and `HttpResponse.keywordCounts(...)`
+count keywords as Burp does (burp.Ziwz over burp.Zpbf): each keyword's chars
+cut to their low byte, searched across the complete response (headers and
+body) with ASCII case ignored, each search resuming after the last match, so
+matches do not overlap. Since M5 step 4 (#635, 2026-12-09) the counting runs
+in Rust (`webprobe_variations::keyword_counts`) over the `response.keywords`
+host call; `keywordCounts` was not implemented before. Case folding beyond
+ASCII was not measured against Burp and is not done. The analyzer follows
+Burp's (burp.Zb5q), matching real Burp 2026.11.2 as measured in
+docs/parity/2026-11-22-real-burp: before the first response both result sets
+are empty; the first response seeds every keyword invariant, including
+keywords with zero occurrences; once a count changes, that keyword remains
+variant. A null keyword list, keyword or response throws
+IllegalArgumentException, as in Burp. Result sets are immutable snapshots and
+analyzers do not retain response bodies. Empty keywords are accepted, as in
+Burp; an empty keyword counts length + 1 positions, so it tracks response
+length changes.
 
 `http().createResponseVariationsAnalyzer` returns an analyzer over every
 Montoya `AttributeType` (the factory previously threw

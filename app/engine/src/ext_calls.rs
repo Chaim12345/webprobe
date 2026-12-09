@@ -1075,6 +1075,27 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "proxy.intercept-state" => Ok(shared.intercept.on.load(Ordering::SeqCst).into()),
+        // M5 (#635): Montoya keyword counts as Burp counts them
+        // (webprobe_variations::keyword_counts), one list of counts per
+        // response in `responses` (base64), in `keywords` order.
+        "response.keywords" => {
+            let keywords: Vec<String> = args["keywords"]
+                .as_array()
+                .map(|a| a.iter().map(|k| k.as_str().unwrap_or_default().to_string()).collect())
+                .unwrap_or_default();
+            Ok(Value::Array(
+                args["responses"]
+                    .as_array()
+                    .map(|v| v.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|r| {
+                        let raw = util::b64_decode(r.as_str().unwrap_or_default()).unwrap_or_default();
+                        json!(webprobe_variations::keyword_counts(&raw, &keywords))
+                    })
+                    .collect(),
+            ))
+        }
         // M5 (#635): Montoya response attributes from Burp's attribute
         // engine (webprobe_variations, burp.Zx33), one object per response
         // in `responses` (base64), keyed by AttributeType name.
