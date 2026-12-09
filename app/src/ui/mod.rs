@@ -533,13 +533,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             crate::widgets::tab_drag::drop_line(ui, rect, from, to);
                         }
                     }
-                    if ui.input(|i| i.pointer.any_released()) {
-                        app.shell.tab_order.drag_from = None;
-                        if let Some((_, to)) = landed
-                            && app.shell.tab_order.move_tab(from, to)
-                        {
-                            app.shell.tab_order.save(&tab_names());
-                        }
+                    // A drop on the "»" button can land the tab on its own
+                    // slot index, so compare indices here, not in release().
+                    let ended = ui.input(|i| i.pointer.any_released());
+                    let _ = crate::widgets::tab_drag::release(
+                        ui,
+                        &mut app.shell.tab_order.drag_from,
+                        None,
+                    );
+                    if ended
+                        && let Some((_, to)) = landed
+                        && app.shell.tab_order.move_tab(from, to)
+                    {
+                        app.shell.tab_order.save(&tab_names());
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

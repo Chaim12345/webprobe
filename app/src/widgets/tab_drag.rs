@@ -45,6 +45,39 @@ pub(crate) fn drop_hline(ui: &egui::Ui, rect: egui::Rect, from: usize, to: usize
     );
 }
 
+/// The move a release makes: dropping a tab on itself, or on nothing, moves
+/// nothing.
+pub(crate) fn resolve(from: usize, to: Option<usize>) -> Option<(usize, usize)> {
+    to.filter(|t| *t != from).map(|t| (from, t))
+}
+
+/// One frame of a drag across a plain strip of tabs (no overflow menu): the
+/// tab under the pointer, other than the dragged one, gets the drop line.
+/// Returns that target.
+pub(crate) fn strip_target(ui: &egui::Ui, rects: &[egui::Rect], from: usize) -> Option<usize> {
+    let target = tab_under(rects, drag_pointer(ui)).filter(|t| *t != from);
+    if let Some(t) = target {
+        drop_line(ui, rects[t], from, t);
+    }
+    target
+}
+
+/// On the frame the pointer is released, end the drag (`drag_from` cleared)
+/// and return the move to apply, if any. Shared by the top tool tabs and the
+/// Repeater tabs (#517 DraggableTabBar).
+pub(crate) fn release(
+    ui: &egui::Ui,
+    drag_from: &mut Option<usize>,
+    to: Option<usize>,
+) -> Option<(usize, usize)> {
+    let from = (*drag_from)?;
+    if !ui.input(|i| i.pointer.any_released()) {
+        return None;
+    }
+    *drag_from = None;
+    resolve(from, to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +94,12 @@ mod tests {
         assert_eq!(tab_under(&rects, Some(egui::pos2(10.0, 12.0))), Some(0));
         assert_eq!(tab_under(&rects, Some(egui::pos2(100.0, 300.0))), None);
         assert_eq!(tab_under(&rects, None), None);
+    }
+
+    #[test]
+    fn a_drop_on_itself_or_nowhere_moves_nothing() {
+        assert_eq!(resolve(2, Some(2)), None);
+        assert_eq!(resolve(2, None), None);
+        assert_eq!(resolve(2, Some(0)), Some((2, 0)));
     }
 }

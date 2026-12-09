@@ -2319,14 +2319,11 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
     // Drag-and-drop reorder: drop on another tab (its own rect, not the
     // editor under it), as the top tool tabs do.
     if let Some(from) = app.rops.drag_from {
-        let pointer = crate::widgets::tab_drag::drag_pointer(ui);
-        let target = crate::widgets::tab_drag::tab_under(&rects, pointer);
-        if let Some(t) = target.filter(|t| *t != from) {
-            crate::widgets::tab_drag::drop_line(ui, rects[t], from, t);
-        }
-        if ui.input(|i| i.pointer.any_released()) {
-            app.rops.drag_from = None;
-            if let Some(t) = target.filter(|t| *t != from) {
+        let target = crate::widgets::tab_drag::strip_target(ui, &rects, from);
+        if let Some((from, t)) =
+            crate::widgets::tab_drag::release(ui, &mut app.rops.drag_from, target)
+        {
+            {
                 let mut reps = app.shared.repeaters.lock();
                 let sel_id = reps.get(app.repeater.sel).map(|r| r.id);
                 move_tab(&mut reps, from, t);
