@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Unit checks for the BApp registry check's parsing and drift comparison."""
 import base64
+import hashlib
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -122,6 +124,43 @@ class CompareTests(unittest.TestCase):
         )
         self.assertEqual(verdict, "regression")
         self.assertIn("differently", detail)
+
+
+class BundleCacheTests(unittest.TestCase):
+    PAYLOAD = b"pinned bundle fixture"
+    DIGEST = __import__("hashlib").sha256(PAYLOAD).hexdigest()
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.src = Path(self.folder) / "store.bin"
+        self.src.write_bytes(self.PAYLOAD)
+        self.url = "file://" + str(self.src)
+        self.dest = str(Path(self.folder) / "cache" / "x-1.bin")
+
+    def test_good_cache_hit_skips_the_download(self):
+        os.makedirs(os.path.dirname(self.dest))
+        with open(self.dest, "wb") as f:
+            f.write(self.PAYLOAD)
+        # A URL that fails if it is fetched proves the cache was trusted.
+        self.assertFalse(module.ensure_bundle("file:///nonexistent", self.DIGEST, self.dest))
+
+    def test_bad_cache_hit_is_refetched_once(self):
+        os.makedirs(os.path.dirname(self.dest))
+        with open(self.dest, "wb") as f:
+            f.write(b"partial")
+        self.assertTrue(module.ensure_bundle(self.url, self.DIGEST, self.dest))
+        with open(self.dest, "rb") as f:
+            self.assertEqual(f.read(), self.PAYLOAD)
+        self.assertEqual(module.sha256_of(self.dest), self.DIGEST)
+
+    def test_miss_downloads(self):
+        self.assertTrue(module.ensure_bundle(self.url, self.DIGEST, self.dest))
+        self.assertEqual(module.sha256_of(self.dest), self.DIGEST)
+
+    def test_changed_upstream_leaves_the_new_bytes_for_the_caller_to_flag(self):
+        self.src.write_bytes(b"new build")
+        self.assertTrue(module.ensure_bundle(self.url, self.DIGEST, self.dest))
+        self.assertNotEqual(module.sha256_of(self.dest), self.DIGEST)
 
 
 class StoreListTests(unittest.TestCase):

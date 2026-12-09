@@ -107,12 +107,26 @@ jobs:
           java-version: '21'
       - name: Restore and verify pinned Montoya test API
         uses: ./.github/actions/montoya-api
-      - name: Fetch and verify the pinned legacy Extender API (#659)
-        run: >-
-          bash .github/actions/montoya-api/fetch.sh
-          https://repo1.maven.org/maven2/net/portswigger/burp/extender/burp-extender-api/2.3/burp-extender-api-2.3.jar
-          0b9b16048e1a3d10bb8f36219bb7dfa637dad2d54e116199d3506b4174518e54
-          "$RUNNER_TEMP/burp-extender-api.jar"
+      - name: Restore and verify the pinned legacy Extender API (#659)
+        uses: ./.github/actions/montoya-api
+        with:
+          url: https://repo1.maven.org/maven2/net/portswigger/burp/extender/burp-extender-api/2.3/burp-extender-api-2.3.jar
+          sha256: 0b9b16048e1a3d10bb8f36219bb7dfa637dad2d54e116199d3506b4174518e54
+          name: burp-extender-api
+          dest: ${{ runner.temp }}/burp-extender-api.jar
+      - name: Resolve the pinned bundle hash
+        id: pin
+        run: |
+          SHA=$(jq -r '.bapps[] | select(.key == "${{ matrix.bapp }}") | .sha256' qa/bapps/registry.json)
+          [ -n "$SHA" ] || { echo "no registry pin for ${{ matrix.bapp }}"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      - name: Restore the pinned BApp bundle
+        # Keyed by the pinned sha256; the check verifies the hash after every
+        # restore and re-downloads once on a mismatch before calling drift.
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/bapp-bundles
+          key: bapp-bundle-${{ matrix.bapp }}-${{ steps.pin.outputs.sha }}
       - name: Install bubblewrap
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Download the test binary
@@ -133,6 +147,7 @@ jobs:
             --java "$JAVA_HOME/bin/java" \
             --montoya-jar "$RUNNER_TEMP/montoya-api.jar" \
             --legacy-jar "$RUNNER_TEMP/burp-extender-api.jar" \
+            --bundle-dir "${{ runner.temp }}/bapp-bundles" \
             --report "/tmp/report-$BAPP_KEY.md"
           echo "exit=$?" >> "$GITHUB_OUTPUT"
           cat "/tmp/report-$BAPP_KEY.md" >> "$GITHUB_STEP_SUMMARY"
