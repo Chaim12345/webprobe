@@ -1595,15 +1595,38 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             let req = e.as_ref().map(|e| util::origin_form(&e.req_raw));
                             let resp = e.as_ref().and_then(|e| e.resp_raw.clone());
                             let h = ui.available_height().max(full_h * 0.5);
+                            // #956: Burp's Inspector sits beside Request and
+                            // Response; the dock on the right collapses it.
+                            let insp_w = if app.target.site_insp_open { 260.0 } else { 0.0 };
                             egui_extras::StripBuilder::new(ui)
                                 .size(egui_extras::Size::remainder())
                                 .size(egui_extras::Size::remainder())
+                                .size(egui_extras::Size::exact(insp_w))
+                                .size(egui_extras::Size::exact(26.0))
                                 .horizontal(|mut s2| {
                                     s2.cell(|ui| crate::msgpane::message_pane(ui, "site_req", "Request", req.as_deref(), &mut app.target.site_req_pane, false, h));
                                     s2.cell(|ui| {
                                         let r = ui.max_rect();
                                         ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
                                         crate::msgpane::message_pane(ui, "site_resp", "Response", resp.as_deref(), &mut app.target.site_resp_pane, true, h)
+                                    });
+                                    s2.cell(|ui| {
+                                        if !app.target.site_insp_open {
+                                            return;
+                                        }
+                                        let r = ui.max_rect();
+                                        ui.painter().rect_filled(r, 0.0, theme::chrome());
+                                        ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
+                                        crate::msgpane::inspector(ui, "site_insp", req.as_deref(), resp.as_deref(), &mut app.target.site_insp);
+                                    });
+                                    s2.cell(|ui| {
+                                        let r = ui.max_rect();
+                                        ui.painter().rect_filled(r, 0.0, theme::chrome());
+                                        ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
+                                        let active = if app.target.site_insp_open { 0 } else { 1 };
+                                        if crate::msgpane::side_dock_of(ui, &["Inspector"], active).is_some() {
+                                            app.target.site_insp_open = !app.target.site_insp_open;
+                                        }
                                     });
                                 });
                         });
@@ -1875,5 +1898,40 @@ mod dashboard_missing_task_tests {
         assert!(card_row_matches(0, &TaskRows::NotATask, &plain));
         assert!(card_row_matches(1, &TaskRows::NotATask, &audited));
         assert!(!card_row_matches(2, &TaskRows::NotATask, &plain));
+    }
+}
+
+#[cfg(test)]
+mod site_inspector_tests {
+    /// #956 acceptance: a site map row like the second evidence row from
+    /// qa/target-evidence-r1 shows Burp's section counts in the Inspector
+    /// (Request attributes 2, query 1, body 1, headers 6, response headers 3).
+    #[test]
+    fn site_map_inspector_counts_match_burps_evidence_row() {
+        let req = b"POST /search?q=1 HTTP/1.1\r\nHost: lab.test\r\nUser-Agent: t\r\nAccept: */*\r\nAccept-Language: en\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 5\r\n\r\nterm=";
+        let resp = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nServer: lab\r\n\r\nok";
+        let counts: Vec<(&str, usize)> = webprobe_core::inspector::sections(req, Some(resp))
+            .into_iter()
+            .map(|(s, rows)| (s.label(), rows.len()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert_eq!(
+            counts,
+            vec![
+                ("Request attributes", 2),
+                ("Request query parameters", 1),
+                ("Request body parameters", 1),
+                ("Request headers", 6),
+                ("Response headers", 3),
+            ]
+        );
+    }
+
+    /// The site map draws the Inspector beside its Request and Response panes.
+    #[test]
+    fn site_map_panes_include_the_inspector() {
+        let src = include_str!("target.rs");
+        assert!(src.contains(r#"crate::msgpane::inspector(ui, "site_insp""#));
+        assert!(src.contains(r#"side_dock_of(ui, &["Inspector"]"#));
     }
 }
