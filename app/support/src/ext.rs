@@ -527,7 +527,8 @@ pub enum ToolSend {
     },
     /// The item's bytes, exactly as the extension sent them.
     Comparer(Vec<u8>),
-    Decoder(String),
+    /// The item's bytes, exactly as the extension sent them (#958).
+    Decoder(Vec<u8>),
 }
 
 /// The kind of an installed extension.

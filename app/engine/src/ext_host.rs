@@ -5068,7 +5068,7 @@ mod tests {
                 },
                 ToolSend::Comparer(b"left".to_vec()),
                 ToolSend::Comparer(b"right".to_vec()),
-                ToolSend::Decoder("to decode".into()),
+                ToolSend::Decoder(b"to decode".to_vec()),
             ]
         );
         // Intruder: the generator's payloads, through the processor (which

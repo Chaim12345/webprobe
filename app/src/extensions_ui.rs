@@ -255,6 +255,34 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
 /// Extensions > Installed: the extension table (Add / Remove / Up / Down,
 /// enable checkbox) and Details / Output / Errors / the extension's own tab
 /// for the selection. User-added extensions are remembered (ext_store).
+/// #1003: whether an extension's name matches the Installed table's
+/// Search (any case; everything when the search is empty).
+pub(crate) fn name_matches(name: &str, search: &str) -> bool {
+    let needle = search.trim().to_lowercase();
+    needle.is_empty() || name.to_lowercase().contains(&needle)
+}
+
+/// #1003: switch "Reload extension automatically when file changes" for the
+/// loaded extension at `index` (the watcher starts when one asks for it).
+/// False when it has no file (a built-in extension) and nothing changed.
+pub(crate) fn set_auto_reload(
+    shared: &std::sync::Arc<webprobe_core::net::Shared>,
+    index: usize,
+    on: bool,
+) -> bool {
+    let changed = webprobe_core::ext_host::with_host(shared, |h| {
+        h.extensions
+            .get_mut(index)
+            .and_then(|e| e.source.as_mut())
+            .map(|s| s.auto_reload = on)
+            .is_some()
+    });
+    if changed && on {
+        webprobe_core::ext_store::watch_for_changes(shared);
+    }
+    changed
+}
+
 fn extensions_installed(app: &mut App, ui: &mut Ui) {
     use std::sync::atomic::Ordering as O;
     use webprobe_core::ext_store;
@@ -327,6 +355,16 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         });
     }
     ui.add_space(6.0);
+    // #1003: Burp's Search above the Installed table (it matches names).
+    ui.horizontal(|ui| {
+        ui.add_space(8.0 + 90.0 + 8.0);
+        ui.label("Search:");
+        ui.add(
+            egui::TextEdit::singleline(&mut app.ext.search)
+                .desired_width(260.0)
+                .hint_text("Extension name"),
+        );
+    });
     let mut action: Option<&str> = None;
     ui.horizontal_top(|ui| {
         ui.add_space(8.0);
@@ -347,40 +385,49 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
             crate::table::Column::new("Loaded", 60.0),
             crate::table::Column::new("Type", 70.0),
             crate::table::Column::new("Name", 360.0),
-            crate::table::Column::new("Hooks", 360.0),
+            crate::table::Column::new("Hooks", 300.0),
+            crate::table::Column::new("Auto-reload", 90.0),
         ];
-        let rows: Vec<(usize, bool, String, String, String)> =
-            webprobe_core::ext_host::with_host(&app.shared, |h| {
-                h.extensions
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| {
-                        let hooks = e.hooks.hooks_registered().to_string();
-                        let ty = match &e.source {
-                            Some(src) => src.kind.label(),
-                            None if hooks.contains("sidecar") => "Java",
-                            None if hooks.contains("process") => "Process",
-                            None => "Rust",
-                        };
-                        let name = if e.hooks.healthy() {
-                            e.hooks.extension_name().to_string()
-                        } else {
-                            format!("{} (stopped)", e.hooks.extension_name())
-                        };
-                        (i, e.enabled, ty.to_string(), name, hooks)
-                    })
-                    .collect()
-            });
+        type Row = (usize, bool, String, String, String, Option<bool>);
+        let rows: Vec<Row> = webprobe_core::ext_host::with_host(&app.shared, |h| {
+            h.extensions
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    let hooks = e.hooks.hooks_registered().to_string();
+                    let ty = match &e.source {
+                        Some(src) => src.kind.label(),
+                        None if hooks.contains("sidecar") => "Java",
+                        None if hooks.contains("process") => "Process",
+                        None => "Rust",
+                    };
+                    let name = if e.hooks.healthy() {
+                        e.hooks.extension_name().to_string()
+                    } else {
+                        format!("{} (stopped)", e.hooks.extension_name())
+                    };
+                    let auto = e.source.as_ref().map(|s| s.auto_reload);
+                    (i, e.enabled, ty.to_string(), name, hooks, auto)
+                })
+                .collect()
+        });
+        let search = app.ext.search.clone();
+        let rows: Vec<Row> = rows
+            .into_iter()
+            .filter(|r| name_matches(&r.3, &search))
+            .collect();
         let mut st = app.ext.table.clone();
         let mut rows = rows;
         crate::table::sort_rows(&mut rows, &st, |r, col| match col {
             0 => r.1.to_string(),
             1 => r.2.clone(),
             2 => r.3.clone(),
-            _ => r.4.clone(),
+            3 => r.4.clone(),
+            _ => format!("{:?}", r.5),
         });
         let mut pick = None;
         let mut toggle = None;
+        let mut auto_toggle = None;
         let sel = app.ext.sel;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width() - 16.0, 160.0),
@@ -394,7 +441,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     &mut st,
                     19.0,
                     130.0,
-                    &mut |(i, en, ty, name, hooks), ui| {
+                    &mut |(i, en, ty, name, hooks, auto), ui| {
                         let rr = egui::Rect::from_min_size(
                             ui.cursor().min,
                             egui::vec2(ui.available_width(), 19.0),
@@ -420,11 +467,25 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                                 crate::table::cell_w(
                                     ui,
                                     &cols[3],
-                                    360.0,
+                                    300.0,
                                     hooks.clone(),
                                     None,
                                     19.0,
                                 );
+                                ui.add_space(crate::table::DIVIDER);
+                                // #1003: "Reload extension automatically when
+                                // file changes" (#1002); built-in extensions
+                                // have no file to watch.
+                                let mut on = auto.unwrap_or(false);
+                                if ui
+                                    .add_enabled(auto.is_some(), egui::Checkbox::new(&mut on, ""))
+                                    .on_hover_text(
+                                        "Reload extension automatically when file changes",
+                                    )
+                                    .changed()
+                                {
+                                    auto_toggle = Some((*i, on));
+                                }
                             })
                             .response
                             .interact(egui::Sense::click());
@@ -438,6 +499,11 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         app.ext.table = st;
         if pick.is_some() {
             app.ext.sel = pick;
+        }
+        if let Some((i, on)) = auto_toggle
+            && set_auto_reload(&app.shared, i, on)
+        {
+            save(app);
         }
         if let Some(i) = toggle {
             {
@@ -1364,5 +1430,68 @@ mod add_dialog_tests {
         );
         drop((hooks, typed));
         assert_eq!(r.lines(), (vec![], vec![]), "unloaded: nothing to follow");
+    }
+}
+
+#[cfg(test)]
+mod installed_table_tests {
+    use webprobe_core::ext_host::{LoadedExtension, ProxyHooks};
+    use webprobe_core::ext_store::{Installed, Kind};
+
+    struct Named(String);
+    impl ProxyHooks for Named {
+        fn extension_name(&self) -> &str {
+            &self.0
+        }
+    }
+
+    /// #1003 acceptance: with five extensions, typing part of a name leaves
+    /// one row; Auto-reload switched in the table is in the saved list, so
+    /// it survives a restart.
+    #[test]
+    fn search_narrows_the_table_and_auto_reload_is_saved() {
+        let names = [
+            "Logger++",
+            "Autorize",
+            "JWT Editor",
+            "Param Miner",
+            "Turbo Intruder",
+        ];
+        let shared = webprobe_core::net::Shared::in_memory();
+        webprobe_core::ext_host::with_host(&shared, |h| {
+            for (i, n) in names.iter().enumerate() {
+                let mut e = LoadedExtension::new(Named(n.to_string()));
+                e.source = Some(Installed {
+                    kind: Kind::Process,
+                    source: format!("python3 ext{i}.py"),
+                    ..Default::default()
+                });
+                h.extensions.push(e);
+            }
+        });
+        let left: Vec<_> = names
+            .iter()
+            .filter(|n| super::name_matches(n, "miner"))
+            .collect();
+        assert_eq!(left, [&"Param Miner"]);
+        assert_eq!(
+            names.iter().filter(|n| super::name_matches(n, "")).count(),
+            5
+        );
+
+        assert!(super::set_auto_reload(&shared, 3, true));
+        let file = std::env::temp_dir().join(format!("wp-ext-list-{}.json", std::process::id()));
+        webprobe_core::ext_store::save_to(&file, &webprobe_core::ext_store::current(&shared))
+            .unwrap();
+        let restored = webprobe_core::ext_store::load_from(&file);
+        assert!(restored[3].auto_reload, "kept across a restart");
+        assert!(!restored[2].auto_reload);
+        let _ = std::fs::remove_file(&file);
+        // A built-in extension has no file to watch.
+        webprobe_core::ext_host::with_host(&shared, |h| {
+            h.extensions
+                .push(LoadedExtension::new(Named("built-in".into())))
+        });
+        assert!(!super::set_auto_reload(&shared, 5, true));
     }
 }

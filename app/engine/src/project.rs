@@ -184,6 +184,8 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// save, and the Organizer's Tool column then goes blank.
 /// Floor 8: a Repeater tab's "Override SNI" name (#972). An older build
 /// drops it on save, and the tab then sends the target host as SNI.
+/// Floor 9: Decoder stages saved as exact bytes (#958). An older build drops
+/// them on save, and a stage holding a lone non-UTF-8 byte comes back lossy.
 /// Floor 10: a queued scan task's excluded URL prefixes (#1027). An older
 /// build drops them on save, and the resumed scan then requests them.
 pub const PROJECT_VERSION_FLOOR: u32 = 10;
@@ -949,6 +951,27 @@ fn remember_saved_request_body(request: &str, body_b64: Option<&str>) {
     webprobe_support::util::remember_binary_body(&raw);
 }
 
+impl ProjectDecoder {
+    /// Text for the file, and the exact bytes (base64) when the text cannot
+    /// hold them (#958).
+    pub fn encode(bytes: &[u8]) -> (String, Option<String>) {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => (text.to_string(), None),
+            Err(_) => (
+                String::from_utf8_lossy(bytes).into_owned(),
+                Some(webprobe_support::util::b64_encode(bytes)),
+            ),
+        }
+    }
+
+    /// The bytes saved as `text` and `b64` (#958): the exact bytes when
+    /// they were saved, else the text (older files).
+    pub fn decode(text: &str, b64: Option<&str>) -> Vec<u8> {
+        b64.and_then(|b| webprobe_support::util::b64_decode(b).ok())
+            .unwrap_or_else(|| text.as_bytes().to_vec())
+    }
+}
+
 impl ProjectRepeater {
     /// `request_body_b64` for a tab's editor text: the captured body bytes
     /// when the text is their lossy view, else `None`.
@@ -1359,6 +1382,11 @@ pub struct ProjectDecoderStep {
     /// Whether the step's stage showed hex. False in older files.
     #[serde(default)]
     pub hex: bool,
+    /// The stage's exact bytes (base64) when they are not UTF-8 text, so a
+    /// lone byte such as 0xa0 survives a save (#958); `output` is then a
+    /// lossy view. Absent in older files and for text stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_b64: Option<String>,
 }
 
 /// Decoder pane state: current input, latest output and the step history.
@@ -1368,6 +1396,12 @@ pub struct ProjectDecoder {
     pub input: String,
     #[serde(default)]
     pub output: String,
+    /// `input` / `output` as exact bytes (base64) when they are not UTF-8
+    /// text (#958). Absent in older files and for text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_b64: Option<String>,
     #[serde(default)]
     pub steps: Vec<ProjectDecoderStep>,
 }
@@ -3968,7 +4002,10 @@ mod tests {
                     input: "aGVsbG8=".into(),
                     output: "hello".into(),
                     hex: false,
+                    output_b64: None,
                 }],
+                input_b64: None,
+                output_b64: None,
             },
             target: vec![ProjectTargetItem {
                 host: "example.com".into(),
