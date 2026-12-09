@@ -755,7 +755,9 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
         }
         pick
     };
-    ui.horizontal(|ui| {
+    // #506 QA: the five controls are wider than the Settings dialog;
+    // they wrap instead of pushing Add off the right edge.
+    ui.horizontal_wrapped(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut host)
                 .hint_text("host or *.example.com")
