@@ -130,8 +130,6 @@ pub struct App {
     /// traffic, which keeps the periodic repaint at the busy cadence so the
     /// tail of a coalesced wake burst shows without waiting for the idle tick.
     pub last_messages: usize,
-    /// Selected WebSocket history row.
-    pub ws_sel: Option<u64>,
     pub tab: ui::Tab,
     pub proxy_sub: usize,
     /// Whether the engine's wake-up calls point at this window yet.
@@ -141,31 +139,18 @@ pub struct App {
     pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
-    /// History context-menu dialogs: browser URL, CSRF PoC, extra history window.
-    pub browser_url: Option<(String, String)>,
-    pub csrf_poc: Option<String>,
-    /// The site map tree built from `site_cache`, and the key it was built for.
-    pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
-    pub event_log_open: bool,
-    pub event_log_table: table::TableState,
-    pub scope_only: bool,
     pub comparer_state: analysis::ComparerState,
     pub collab_state: collab_runtime::SharedCollaborator,
-    pub macro_name: String,
-    pub macro_request: String,
+    /// The session macro editor's name and request text.
+    pub macro_ed: sessions_ui::MacroEditor,
     /// Repeater/intercept/WebSockets state (E-02..E-06, P-06, B-09).
     pub rops: repeater_ops::State,
-    pub port_txt: String,
     /// Reporting, engagement tools, content discovery, crash recovery.
     pub eng: engagement::State,
     pub repeater: tool_state::RepeaterState,
-    /// Repeater tab groups (R-12): membership, colours and bar order,
-    /// persisted in the project file and sent through core's send_group.
-    pub rep_groups: Vec<webprobe_core::send_group::RepGroup>,
-    /// The create/edit group dialog, when open.
-    pub rep_group_dialog: Option<repeater_groups::GroupDialog>,
-    /// The group send in flight, if any.
-    pub rep_group_send: Option<repeater_groups::GroupSend>,
+    /// Repeater tab groups (R-12): membership and colours, the create/edit
+    /// dialog and the group send in flight.
+    pub rep_grp: repeater_groups::RepGroupState,
     pub comparer: tool_state::ComparerState,
     pub decoder: tool_state::DecoderState,
     pub sequencer: tool_state::SequencerState,
@@ -714,7 +699,6 @@ impl App {
             bambdas: bambda_ui::State::default(),
             shared,
             last_messages: 0,
-            ws_sel: None,
             tab: ui::Tab::Dashboard,
             proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
                 .ok()
@@ -729,27 +713,16 @@ impl App {
             mcp: mcp_hook::Mcp::for_app(),
             // Proxy history opens newest-first, like Burp's HTTP history.
             ai: ai::AiChat::default(),
-            browser_url: None,
-            csrf_poc: None,
             // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
             // start (scripted runs and screenshots, like WEBPROBE_TAB).
-            site_tree: Default::default(),
-            event_log_open: false,
-            event_log_table: table::TableState::default(),
             // Burp starts with no Intruder request (its "To get started" state).
-            scope_only: false,
             comparer_state: analysis::ComparerState::default(),
             collab_state,
-            macro_name: "Macro 1".to_string(),
-            // Empty: a prefilled example host would get real traffic from Test macro.
-            macro_request: String::new(),
+            macro_ed: Default::default(),
             rops: repeater_ops::State::default(),
-            port_txt,
             eng: engagement::State::default(),
             repeater: tool_state::RepeaterState::default(),
-            rep_groups: Vec::new(),
-            rep_group_dialog: None,
-            rep_group_send: None,
+            rep_grp: Default::default(),
             comparer: tool_state::ComparerState::default(),
             decoder: tool_state::DecoderState::default(),
             sequencer: tool_state::SequencerState::default(),
@@ -762,7 +735,10 @@ impl App {
             dash: DashView::default(),
             search: SearchView::default(),
             icpt: InterceptView::default(),
-            shell: ShellState::default(),
+            shell: ShellState {
+                port_txt,
+                ..ShellState::default()
+            },
             detail: DetailView::default(),
             proj: ProjectView::default(),
             diag: DiagState::default(),
@@ -1260,7 +1236,7 @@ fn main() {
     // Remembered on the project view (not a new `App` field) so every later
     // restore can put these back in front of the project's certificates.
     app.proj.config_client_certs = config_client_certs;
-    app.port_txt = port_txt;
+    app.shell.port_txt = port_txt;
     app.diag.screenshot = screenshot;
 
     // Reopen the project as Burp reopens its project file: history, issues,
@@ -1331,14 +1307,14 @@ fn main() {
         let gid = app.shared.rep.new_tab_id();
         let members = order[..2].to_vec();
         webprobe_core::send_group::create_group(
-            &mut app.rep_groups,
+            &mut app.rep_grp.groups,
             &mut order,
             gid,
             "login",
             5,
             &members,
         );
-        app.rep_group_dialog = Some(repeater_groups::GroupDialog {
+        app.rep_grp.dialog = Some(repeater_groups::GroupDialog {
             group: Some(gid),
             tab: members[0],
             name: "login".into(),

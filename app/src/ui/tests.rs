@@ -1535,12 +1535,14 @@ fn send_group_items_carry_the_bytes_of_a_binary_body() {
     };
     webprobe_core::util::remember_binary_body(&raw);
     app.repeater.capture_body(tab, &text);
-    app.rep_groups.push(webprobe_core::send_group::RepGroup {
-        id: 7,
-        name: "g".into(),
-        colour: 0,
-        tabs: vec![tab],
-    });
+    app.rep_grp
+        .groups
+        .push(webprobe_core::send_group::RepGroup {
+            id: 7,
+            name: "g".into(),
+            colour: 0,
+            tabs: vec![tab],
+        });
     let items = crate::repeater_groups::group_items(&app, 7);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].request, raw);
@@ -1933,19 +1935,21 @@ fn a_group_send_needs_every_tab_targeted() {
         reps[1].request = "GET / HTTP/1.1\r\nHost: b.test\r\n\r\n".into();
         (reps[0].id, reps[1].id)
     };
-    app.rep_groups.push(webprobe_core::send_group::RepGroup {
-        id: 9,
-        name: "g".into(),
-        colour: 0,
-        tabs: vec![a, b],
-    });
+    app.rep_grp
+        .groups
+        .push(webprobe_core::send_group::RepGroup {
+            id: 9,
+            name: "g".into(),
+            colour: 0,
+            tabs: vec![a, b],
+        });
     let err = crate::repeater_groups::group_sni(&app, 9).unwrap_err();
     assert!(err.contains("\"second\" has no target"), "{err}");
     // #972 review: the sender itself refuses, before editing anything.
     app.repeater.update_cl = true;
     let before = app.shared.repeaters.lock()[1].request.clone();
     crate::repeater_groups::send(&mut app, 9, webprobe_core::send_group::GroupMode::Separate);
-    assert!(app.rep_group_send.is_none(), "nothing started");
+    assert!(app.rep_grp.send.is_none(), "nothing started");
     assert_eq!(app.shared.repeaters.lock()[1].request, before);
     app.shared.repeaters.lock()[1].host = "b.test".into();
     assert_eq!(crate::repeater_groups::group_sni(&app, 9), Ok(None));
@@ -2290,7 +2294,7 @@ fn organizer_scan_and_browser_entries() {
     );
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser");
-    let (_, url) = app.browser_url.clone().expect("a browser URL");
+    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
     assert_eq!(url, format!("http://webprobe/repeat/organizer/{id}"));
     let path = url.trim_start_matches("http://webprobe");
     let page = net::browser_item_response(&app.shared, path).expect("the proxy answers it");
@@ -2301,7 +2305,7 @@ fn organizer_scan_and_browser_entries() {
     );
     super::views::organizer_item_action(&mut app, &ctx, id, "show_browser");
     assert_eq!(
-        app.browser_url.as_ref().map(|(_, u)| u.as_str()),
+        app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
         Some(format!("http://webprobe/show/organizer/{id}").as_str())
     );
     // The passive scan runs on the stored item without sending anything.

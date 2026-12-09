@@ -275,7 +275,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     // R-12: the Repeater groups, members as positions in the saved tab list.
     let locked_rep_groups = {
         let order: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
-        webprobe_core::send_group::to_project(&app.rep_groups, &order)
+        webprobe_core::send_group::to_project(&app.rep_grp.groups, &order)
     };
     // AR-05: live passive audits run on their own thread. Give the queued
     // ones a moment, so a save right after the last response holds its
@@ -572,8 +572,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             intruder_target: app.intr.target.clone(),
             comparer_items: app.comparer.items.clone(),
             comparer_raws: app.comparer.saved_raws(),
-            macro_name: app.macro_name.clone(),
-            macro_request: app.macro_request.clone(),
+            macro_name: app.macro_ed.name.clone(),
+            macro_request: app.macro_ed.request.clone(),
             sequencer_manual: app.sequencer.manual.clone(),
         },
         // Target rows are derived from history + crawl items. Collaborator
@@ -949,7 +949,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         app.repeater.sni = sni;
         // R-12: the project's groups over the tabs' fresh ids.
         let fresh: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
-        app.rep_groups =
+        app.rep_grp.groups =
             webprobe_core::send_group::from_project(&data.repeater_groups, &fresh, || {
                 app.shared.rep.new_tab_id()
             });
@@ -1323,10 +1323,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .set_items_with_raws(ed.comparer_items.clone(), &ed.comparer_raws);
     restore_comparer_view(app, &data.comparer_view);
     if !ed.macro_name.is_empty() {
-        app.macro_name = ed.macro_name.clone();
+        app.macro_ed.name = ed.macro_name.clone();
     }
     if !ed.macro_request.is_empty() {
-        app.macro_request = ed.macro_request.clone();
+        app.macro_ed.request = ed.macro_request.clone();
     }
     app.sequencer.manual = ed.sequencer_manual.clone();
     // Sequencer: the requests sent to it and the token location. The

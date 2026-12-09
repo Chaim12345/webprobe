@@ -4,6 +4,8 @@
 use crate::*;
 
 pub struct TargetView {
+    /// The site map tree built from `site_cache`, keyed by `site_tree_key`.
+    pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
     /// Site map filter, and the filtered contents with the inputs they were
     /// built from.
     pub site_filter: site_map::SiteFilter,
@@ -42,6 +44,7 @@ pub struct TargetView {
 impl Default for TargetView {
     fn default() -> Self {
         TargetView {
+            site_tree: Default::default(),
             site_filter: site_map::SiteFilter::default(),
             site_cache: Arc::new((Vec::new(), Vec::new(), Vec::new())),
             site_cache_key: String::new(),

@@ -1617,10 +1617,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                     .insert(&refs, false);
             }
         }
-        app.site_tree = std::sync::Arc::new(roots);
+        app.target.site_tree = std::sync::Arc::new(roots);
         app.target.site_tree_key = tree_key;
     }
-    let roots_arc = app.site_tree.clone();
+    let roots_arc = app.target.site_tree.clone();
     let roots = &*roots_arc;
 
     // Tree | contents divider: draggable, kept in the project layout.

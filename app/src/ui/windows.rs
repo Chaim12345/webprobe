@@ -37,7 +37,7 @@ pub(crate) fn memory_usage(app: &mut App) -> (f64, f64) {
 
 /// Burp's Event log: a window listing the application log, newest first.
 pub(crate) fn event_log_window(app: &mut App, ctx: &egui::Context) {
-    if !app.event_log_open {
+    if !app.shell.event_log_open {
         return;
     }
     let mut open = true;
@@ -54,7 +54,7 @@ pub(crate) fn event_log_window(app: &mut App, ctx: &egui::Context) {
                 table::Column::new("Message", 480.0),
             ];
             let rows: Vec<(usize, String)> = lines.into_iter().rev().enumerate().collect();
-            let mut st = app.event_log_table.clone();
+            let mut st = app.shell.event_log_table.clone();
             table::table_body(
                 ui,
                 "event_log",
@@ -91,10 +91,10 @@ pub(crate) fn event_log_window(app: &mut App, ctx: &egui::Context) {
                     );
                 },
             );
-            app.event_log_table = st;
+            app.shell.event_log_table = st;
         });
     if !open {
-        app.event_log_open = false;
+        app.shell.event_log_open = false;
     }
 }
 

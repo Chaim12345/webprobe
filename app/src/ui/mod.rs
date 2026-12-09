@@ -632,7 +632,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 };
                 ui.add_space(6.0);
                 if link(ui, "Event log") {
-                    app.event_log_open = !app.event_log_open;
+                    app.shell.event_log_open = !app.shell.event_log_open;
                 }
                 ui.add_space(14.0);
                 if link(ui, "All issues") {

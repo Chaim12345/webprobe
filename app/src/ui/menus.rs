@@ -300,7 +300,7 @@ pub fn help_menu(app: &mut App, ui: &mut Ui) {
             "Diagnostics: workers running: {}",
             webprobe_core::util::live_workers_summary()
         ));
-        app.event_log_open = true;
+        app.shell.event_log_open = true;
         ui.close();
     }
     if ui.button("Health check for WebProbe's browser").clicked() {
