@@ -327,62 +327,26 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         let has = head.is_some();
         // Burp's split buttons: the arrow picks the mode, the button runs it.
-        let fwd_label = if app.icpt.fwd_all {
-            "Forward all"
-        } else {
-            "Forward"
-        };
         if ui
-            .add_enabled(
-                has,
-                egui::Button::new(
-                    RichText::new(format!("{}  {fwd_label}", theme::icon::ARROW_RIGHT)).strong(),
-                )
-                .min_size(egui::vec2(140.0, 22.0)),
+            .add(
+                crate::widgets::SplitButton::new("Forward", "Forward all", &mut app.icpt.fwd_all)
+                    .icon(theme::icon::ARROW_RIGHT)
+                    .enabled(has),
             )
             .clicked()
         {
             forward = true;
         }
-        ui.menu_button(RichText::new("\u{25BE}").size(12.0), |ui| {
-            if ui.selectable_label(!app.icpt.fwd_all, "Forward").clicked() {
-                app.icpt.fwd_all = false;
-                ui.close();
-            }
-            if ui
-                .selectable_label(app.icpt.fwd_all, "Forward all")
-                .clicked()
-            {
-                app.icpt.fwd_all = true;
-                ui.close();
-            }
-        });
         ui.add_space(8.0);
-        let drop_label = if app.icpt.drop_all {
-            "Drop all"
-        } else {
-            "Drop"
-        };
         if ui
-            .add_enabled(
-                has,
-                egui::Button::new(RichText::new(drop_label).strong())
-                    .min_size(egui::vec2(140.0, 22.0)),
+            .add(
+                crate::widgets::SplitButton::new("Drop", "Drop all", &mut app.icpt.drop_all)
+                    .enabled(has),
             )
             .clicked()
         {
             drop = true;
         }
-        ui.menu_button(RichText::new("\u{25BE}").size(12.0), |ui| {
-            if ui.selectable_label(!app.icpt.drop_all, "Drop").clicked() {
-                app.icpt.drop_all = false;
-                ui.close();
-            }
-            if ui.selectable_label(app.icpt.drop_all, "Drop all").clicked() {
-                app.icpt.drop_all = true;
-                ui.close();
-            }
-        });
         let request_held = matches!(
             head.as_ref().map(|h| h.4),
             Some(net::InterceptKind::Request { .. })
