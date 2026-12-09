@@ -1585,6 +1585,7 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
     app.comparer_state.left = app.comparer.items.get(a).cloned().unwrap_or_default();
     app.comparer_state.right = app.comparer.items.get(b).cloned().unwrap_or_default();
     app.comparer_state.recompute();
+    app.comparer.diff_cursor = [None; 2];
     app.comparer.result = Some(crate::compare::compare(
         &app.comparer.bytes_of(a),
         &app.comparer.bytes_of(b),
