@@ -57,6 +57,29 @@ fn add_sequencer_sample(app: &mut App, sample: Vec<u8>) {
 }
 
 /// Cookie names set by a response (Sequencer's "Cookie:" token locations).
+/// The token location to show for a selected request (#1203): keep the
+/// current choice unless it is a cookie or form field the response does not
+/// have, then fall back to the first kind it does have, else Custom.
+fn default_location(loc: usize, cookies: &[String], fields: &[String]) -> usize {
+    match loc {
+        0 if cookies.is_empty() => {
+            if fields.is_empty() {
+                2
+            } else {
+                1
+            }
+        }
+        1 if fields.is_empty() => {
+            if cookies.is_empty() {
+                2
+            } else {
+                0
+            }
+        }
+        l => l.min(2),
+    }
+}
+
 fn set_cookie_names(resp: &[u8]) -> Vec<String> {
     let parts = crate::util::parse_http(resp);
     let mut v: Vec<String> = parts
@@ -342,89 +365,96 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
             if !fields.is_empty() && !fields.contains(&app.sequencer.field) {
                 app.sequencer.field = fields[0].clone();
             }
-            egui::Grid::new("seq_loc")
-                .num_columns(3)
-                .spacing([8.0, 6.0])
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        if ui.radio(app.sequencer.loc == 0, "Cookie:").clicked() {
-                            app.sequencer.loc = 0;
-                        }
-                    });
-                    egui::ComboBox::from_id_salt("seq_cookie")
-                        .width(340.0)
-                        .selected_text(if app.sequencer.loc == 0 {
-                            app.sequencer.selector.clone()
-                        } else {
-                            String::new()
-                        })
-                        .show_ui(ui, |ui| {
-                            for n in &cookies {
-                                if ui
-                                    .selectable_label(*n == app.sequencer.selector, n)
-                                    .clicked()
-                                {
-                                    app.sequencer.loc = 0;
-                                    app.sequencer.selector = n.clone();
-                                }
+            // Burp (#1203): with no request selected the three locations are
+            // disabled and none is chosen; once a request is selected, a
+            // location its response cannot supply is not left selected.
+            let has_req = app.sequencer.req_sel.is_some();
+            if has_req {
+                app.sequencer.loc = default_location(app.sequencer.loc, &cookies, &fields);
+            }
+            let current = has_req.then_some(app.sequencer.loc);
+            let shown = |n: usize| current == Some(n);
+            ui.add_enabled_ui(has_req, |ui| {
+                egui::Grid::new("seq_loc")
+                    .num_columns(3)
+                    .spacing([8.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(28.0);
+                            if ui.radio(shown(0), "Cookie:").clicked() {
+                                app.sequencer.loc = 0;
                             }
                         });
-                    ui.label("");
-                    ui.end_row();
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        if ui.radio(app.sequencer.loc == 1, "Form field:").clicked() {
-                            app.sequencer.loc = 1;
-                        }
-                    });
-                    egui::ComboBox::from_id_salt("seq_field")
-                        .width(340.0)
-                        .selected_text(if app.sequencer.loc == 1 {
-                            app.sequencer.field.clone()
-                        } else {
-                            String::new()
-                        })
-                        .show_ui(ui, |ui| {
-                            for n in &fields {
-                                if ui.selectable_label(*n == app.sequencer.field, n).clicked() {
-                                    app.sequencer.loc = 1;
-                                    app.sequencer.field = n.clone();
+                        egui::ComboBox::from_id_salt("seq_cookie")
+                            .width(340.0)
+                            .selected_text(if shown(0) {
+                                app.sequencer.selector.clone()
+                            } else {
+                                String::new()
+                            })
+                            .show_ui(ui, |ui| {
+                                for n in &cookies {
+                                    if ui
+                                        .selectable_label(*n == app.sequencer.selector, n)
+                                        .clicked()
+                                    {
+                                        app.sequencer.loc = 0;
+                                        app.sequencer.selector = n.clone();
+                                    }
                                 }
+                            });
+                        ui.label("");
+                        ui.end_row();
+                        ui.horizontal(|ui| {
+                            ui.add_space(28.0);
+                            if ui.radio(shown(1), "Form field:").clicked() {
+                                app.sequencer.loc = 1;
                             }
                         });
-                    ui.label("");
-                    ui.end_row();
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
+                        egui::ComboBox::from_id_salt("seq_field")
+                            .width(340.0)
+                            .selected_text(if shown(1) {
+                                app.sequencer.field.clone()
+                            } else {
+                                String::new()
+                            })
+                            .show_ui(ui, |ui| {
+                                for n in &fields {
+                                    if ui.selectable_label(*n == app.sequencer.field, n).clicked() {
+                                        app.sequencer.loc = 1;
+                                        app.sequencer.field = n.clone();
+                                    }
+                                }
+                            });
+                        ui.label("");
+                        ui.end_row();
+                        ui.horizontal(|ui| {
+                            ui.add_space(28.0);
+                            if ui.radio(shown(2), "Custom location:").clicked() {
+                                app.sequencer.loc = 2;
+                            }
+                        });
                         if ui
-                            .radio(app.sequencer.loc == 2, "Custom location:")
+                            .add(
+                                egui::TextEdit::singleline(&mut app.sequencer.custom)
+                                    .desired_width(340.0),
+                            )
+                            .changed()
+                        {
+                            app.sequencer.loc = 2;
+                        }
+                        if ui
+                            .button(RichText::new("Configure").strong())
+                            .on_hover_text(
+                                "The first capture group of this regular expression is the token",
+                            )
                             .clicked()
                         {
                             app.sequencer.loc = 2;
                         }
+                        ui.end_row();
                     });
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut app.sequencer.custom)
-                                .hint_text("regex with one capture group")
-                                .desired_width(340.0),
-                        )
-                        .changed()
-                    {
-                        app.sequencer.loc = 2;
-                    }
-                    if ui
-                        .button(RichText::new("Configure").strong())
-                        .on_hover_text(
-                            "The first capture group of this regular expression is the token",
-                        )
-                        .clicked()
-                    {
-                        app.sequencer.loc = 2;
-                    }
-                    ui.end_row();
-                });
+            });
             if live_running {
                 // Burp's capture results show requests/tokens/errors
                 // live; keep repainting while the capture runs so the
@@ -789,5 +819,28 @@ mod seq_tests {
             super::extract_token(r, 2, r#"[0-9]+"#),
             Some(b"16".to_vec())
         );
+    }
+}
+
+#[cfg(test)]
+mod location_tests {
+    use super::default_location;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_missing_cookie_falls_back_to_a_field_then_custom() {
+        assert_eq!(default_location(0, &[], &names(&["csrf"])), 1);
+        assert_eq!(default_location(0, &[], &[]), 2);
+        assert_eq!(default_location(1, &names(&["sid"]), &[]), 0);
+    }
+
+    #[test]
+    fn a_choice_the_response_supports_is_kept() {
+        assert_eq!(default_location(0, &names(&["sid"]), &[]), 0);
+        assert_eq!(default_location(1, &[], &names(&["csrf"])), 1);
+        assert_eq!(default_location(2, &names(&["sid"]), &names(&["csrf"])), 2);
     }
 }

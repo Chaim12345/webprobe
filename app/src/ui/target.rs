@@ -1018,7 +1018,15 @@ fn live_crawl_view(app: &mut App, ui: &mut Ui) {
 /// Dashboard > Summary: "Most serious vulnerabilities found" plus the Task
 /// configuration / progress / log cards.
 pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::scan::ScanIssue]) {
-    let card = |ui: &mut Ui, title: &str, glyph: &str, add: &mut dyn FnMut(&mut Ui)| {
+    // A card header may carry Burp's right-hand link ("View all", "View
+    // configuration", #1207); the call returns whether it was clicked.
+    let card = |ui: &mut Ui,
+                title: &str,
+                glyph: &str,
+                link: Option<&str>,
+                add: &mut dyn FnMut(&mut Ui)|
+     -> bool {
+        let mut clicked = false;
         egui::Frame::NONE
             .fill(theme::chrome())
             .corner_radius(4.0)
@@ -1029,17 +1037,25 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(glyph).size(14.0).color(theme::ink_dim()));
                     ui.label(RichText::new(title).strong().size(13.0).color(theme::ink()));
+                    if let Some(link) = link {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            clicked = ui
+                                .link(RichText::new(link).size(12.5).underline())
+                                .clicked();
+                        });
+                    }
                 });
                 ui.add_space(6.0);
                 add(ui);
             });
+        clicked
     };
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::relative(0.5))
         .size(egui_extras::Size::remainder())
         .horizontal(|mut strip| {
             strip.cell(|ui| {
-                card(ui, "Most serious vulnerabilities found (live)", theme::icon::WARNING, &mut |ui| {
+                let view_all = card(ui, "Most serious vulnerabilities found (live)", theme::icon::WARNING, Some("View all"), &mut |ui| {
                     let mut v: Vec<&crate::scan::ScanIssue> = issues.iter().filter(|i| !i.false_positive).collect();
                     let rank = |s: &str| match s { "high" => 0, "medium" => 1, "low" => 2, _ => 3 };
                     v.sort_by_key(|i| (rank(&i.sev), std::cmp::Reverse(i.ts)));
@@ -1071,6 +1087,10 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                         }
                     });
                 });
+                if view_all {
+                    // Burp's "View all" opens the task's Issues sub-tab (#1207).
+                    app.dash.sub = 2;
+                }
             });
             strip.cell(|ui| {
                 let selected = {
@@ -1091,7 +1111,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                     selected.as_ref(),
                     selected.as_ref().and_then(|t| t.config_name.as_deref()),
                 );
-                card(ui, "Task configuration", theme::icon::GEAR, &mut |ui| {
+                let view_cfg = card(ui, "Task configuration", theme::icon::GEAR, Some("View configuration"), &mut |ui| {
                     egui::Grid::new("dash_cfg").num_columns(2).spacing([40.0, 8.0]).show(ui, |ui| {
                         for (k, v) in [
                             ("Task type:", cfg.task_type),
@@ -1175,7 +1195,14 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                     } else {
                         (audited, audited, 0, 0, msgs + done, net_errors.to_string())
                     };
-                card(ui, "Task progress", theme::icon::CLOCK, &mut |ui| {
+                if view_cfg {
+                    // Burp's "View configuration" shows the configuration the
+                    // task runs with (#1207): the configuration library, where
+                    // a recorded library configuration is listed by name.
+                    app.shell.settings_help = crate::ui::SettingsPane::ConfigurationLibrary;
+                    app.shell.settings_open = true;
+                }
+                card(ui, "Task progress", theme::icon::CLOCK, None, &mut |ui| {
                     egui::Grid::new("dash_prog").num_columns(4).spacing([30.0, 8.0]).show(ui, |ui| {
                         let row = |ui: &mut Ui, a: &str, av: String, b: &str, bv: String| {
                             ui.label(RichText::new(a).strong().size(12.5).color(theme::ink()));
@@ -1190,7 +1217,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                         row(ui, "Audit items completed:", prog_completed.to_string(), "", String::new());
                     });
                 });
-                card(ui, "Task log", theme::icon::CLOCK, &mut |ui| {
+                card(ui, "Task log", theme::icon::CLOCK, None, &mut |ui| {
                     let events: Vec<String> =
                         app.shared.events.lock().iter().rev().take(8).cloned().collect();
                     for ev in events {

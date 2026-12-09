@@ -708,7 +708,9 @@ impl App {
                 .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .map(|v| v.min(4))
-                .unwrap_or(1),
+                // Burp opens Proxy on Intercept (#1204); a project that saved
+                // another sub-tab restores it in project_io.
+                .unwrap_or(0),
             // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
             // highlight can be inspected without a pointer.
             waker_installed: false,
