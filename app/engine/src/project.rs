@@ -2786,6 +2786,9 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
                 .collect(),
         ))
     };
+    // #939: the scope-only flag first, so the new rules never run under the
+    // previous project's setting.
+    crate::net::set_mr_in_scope_only(shared, data.proxy.match_replace_disable_out_of_scope);
     *shared.mr_request.lock() = rules_of(&data.match_request, "request");
     *shared.mr_response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
@@ -2868,7 +2871,6 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         data.proxy.ws_match_replace_disable_out_of_scope,
         Ordering::SeqCst,
     );
-    crate::net::set_mr_in_scope_only(shared, data.proxy.match_replace_disable_out_of_scope);
     shared
         .ws
         .strip_extensions
