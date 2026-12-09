@@ -125,6 +125,10 @@ pub use tls_client::*;
 
 mod out_of_scope;
 mod sni;
+// F-22: the agent's one-shot transport port (CTO-D04), only with the
+// engine's `agent` feature; the default build compiles none of it.
+#[cfg(feature = "agent")]
+pub mod oneshot;
 pub use out_of_scope::{
     OutOfScopeRequests, OutOfScopeScope, out_of_scope_drop, out_of_scope_requests,
     set_out_of_scope_requests,

@@ -15,6 +15,8 @@ default = []
 test-ca = ["webprobe-support/test-ca", "webprobe-engine/test-ca"]
 # #690: forwards the engine's OS-keychain store (see engine/Cargo.toml).
 keychain = ["webprobe-engine/keychain"]
+# F-22: forwards the engine's agent support (see engine/Cargo.toml).
+agent = ["webprobe-engine/agent"]
 
 [dependencies]
 # S-04: resolving a <script src> against its page.
