@@ -289,41 +289,11 @@ fn take_paste(ui: &mut Ui, edit_id: egui::Id, text: &mut String, crlf: bool) -> 
 
 /// Burp's tab strip: plain labels, the selected one underlined in orange[1].
 pub fn underline_tabs(ui: &mut Ui, labels: &[&str], current: usize, size: f32) -> Option<usize> {
-    let mut picked = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (i, label) in labels.iter().enumerate() {
-            let sel = i == current;
-            let galley = ui.painter().layout_no_wrap(
-                label.to_string(),
-                FontId::proportional(size),
-                if sel { theme::ink() } else { theme::ink_dim() },
-            );
-            let w = galley.size().x + 30.0;
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(w, size + 16.0), egui::Sense::click());
-            // Painted by hand, so name it for accessibility / UI automation.
-            resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, sel, *label)
-            });
-            if resp.hovered() && !sel {
-                ui.painter().rect_filled(rect, 0.0, theme::zebra());
-            }
-            let pos = egui::pos2(rect.left() + 15.0, rect.center().y - galley.size().y / 2.0);
-            ui.painter().galley(pos, galley, theme::ink());
-            if sel {
-                let y = rect.bottom() - 1.5;
-                ui.painter().line_segment(
-                    [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                    egui::Stroke::new(3.0, c(theme::ORANGE_1)),
-                );
-            }
-            if resp.clicked() {
-                picked = Some(i);
-            }
-        }
-    });
-    picked
+    // #517: the strip is the UnderlineTabs widget; this keeps the callers'
+    // "Some(index) on any tab click" contract.
+    let mut sel = current;
+    let resp = ui.add(crate::widgets::UnderlineTabs::new(labels, &mut sel).size(size));
+    resp.clicked().then_some(sel)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

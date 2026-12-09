@@ -10,7 +10,7 @@
 use eframe::egui::{self, RichText, Ui};
 
 use crate::net::{self, HistEntry};
-use crate::theme::{self, c};
+use crate::theme;
 
 #[derive(Clone)]
 pub struct HistoryFilter {
@@ -728,29 +728,7 @@ impl CompiledHistoryFilter<'_> {
 
 /// An iOS-style switch, Burp's "Filter on" control.
 pub fn toggle(on: &mut bool) -> impl egui::Widget + '_ {
-    move |ui: &mut Ui| {
-        let size = egui::vec2(24.0, 13.0);
-        let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
-        if resp.clicked() {
-            *on = !*on;
-            resp.mark_changed();
-        }
-        let state = *on;
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::accesskit::Role::Switch, true, state, "Toggle")
-        });
-        let t = ui.ctx().animate_bool(resp.id, *on);
-        let bg = if *on {
-            c(0x26649D)
-        } else {
-            theme::line_strong()
-        };
-        ui.painter().rect_filled(rect, rect.height() / 2.0, bg);
-        let x = egui::lerp((rect.left() + 6.5)..=(rect.right() - 6.5), t);
-        ui.painter()
-            .circle_filled(egui::pos2(x, rect.center().y), 4.5, egui::Color32::WHITE);
-        resp
-    }
+    crate::widgets::ToggleSwitch::new(on)
 }
 
 #[cfg(test)]
