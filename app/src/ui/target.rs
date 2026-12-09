@@ -312,22 +312,12 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         continue;
                     }
                     let sel = app.dash.task == id;
-                    // The card's click area goes in before its contents, so
-                    // the menu and pause buttons stay on top of it (egui hit-
-                    // tests the last widget first). Its size is last frame's.
-                    let rect_key = egui::Id::unique(("dash-card-rect", id));
-                    let card_click = ui.data(|d| d.get_temp::<egui::Rect>(rect_key)).map(|r| {
-                        ui.interact(r, egui::Id::unique(("dash-card", id)), egui::Sense::click())
-                    });
-                    let frame = egui::Frame::NONE
-                        .fill(if sel { c(0xEBF1F6) } else { theme::surface() })
-                        .stroke(egui::Stroke::new(1.0, theme::line()))
-                        .corner_radius(4.0)
-                        .inner_margin(egui::Margin::symmetric(14, 10))
-                        .outer_margin(egui::Margin::symmetric(8, 4));
-                    let resp = frame
+                    // The card's click area sits under the menu and pause
+                    // buttons (crate::widgets::TaskCard).
+                    let card = crate::widgets::TaskCard::new(("dash-card", id), &title)
+                        .selected(sel)
+                        .width(rail_w - 46.0)
                         .show(ui, |ui| {
-                            ui.set_width(rail_w - 46.0);
                             ui.horizontal(|ui| {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -558,18 +548,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                     );
                                 });
                             }
-                        })
-                        .response;
-                    if sel {
-                        let rr = resp.rect;
-                        ui.painter().vline(
-                            rr.right() - 2.0,
-                            rr.y_range(),
-                            egui::Stroke::new(4.0, c(0x26649D)),
-                        );
-                    }
-                    ui.data_mut(|d| d.insert_temp(rect_key, resp.rect));
-                    if card_click.is_some_and(|r| r.clicked()) {
+                        });
+                    if card.clicked() {
                         app.dash.task = id;
                     }
                 }

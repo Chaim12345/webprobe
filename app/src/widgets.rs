@@ -4,10 +4,12 @@
 
 mod severity_badge;
 mod split_button;
+mod task_card;
 mod toggle_switch;
 mod underline_tabs;
 pub(crate) use severity_badge::{Severity, SeverityBadge};
 pub(crate) use split_button::SplitButton;
+pub(crate) use task_card::TaskCard;
 pub(crate) use toggle_switch::ToggleSwitch;
 pub(crate) use underline_tabs::UnderlineTabs;
 

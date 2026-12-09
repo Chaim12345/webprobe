@@ -76,23 +76,20 @@ fn subtitle(kind: LiveKind) -> &'static str {
 pub fn cards(app: &mut App, ui: &mut Ui, width: f32) {
     let tasks = net::live_tasks(&app.shared);
     for t in tasks.list() {
-        egui::Frame::NONE
-            .fill(theme::surface())
-            .stroke(egui::Stroke::new(1.0, theme::line()))
-            .corner_radius(4.0)
-            .inner_margin(egui::Margin::symmetric(14, 10))
-            .outer_margin(egui::Margin::symmetric(8, 4))
+        let title = format!("Live task {}: {}", t.id, t.title());
+        crate::widgets::TaskCard::new(("live-task-card", t.id), &title)
+            .width(width)
             .show(ui, |ui| {
-                ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("Live task {}: {}", t.id, t.title()))
+                            RichText::new(&title)
                                 .strong()
                                 .size(13.0)
                                 .color(theme::ink()),
                         )
-                        .truncate(),
+                        .truncate()
+                        .selectable(false),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
@@ -119,10 +116,13 @@ pub fn cards(app: &mut App, ui: &mut Ui, width: f32) {
                         }
                     });
                 });
-                ui.label(
-                    RichText::new(if t.paused { "Paused" } else { subtitle(t.kind) })
-                        .size(12.0)
-                        .color(theme::ink_dim()),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if t.paused { "Paused" } else { subtitle(t.kind) })
+                            .size(12.0)
+                            .color(theme::ink_dim()),
+                    )
+                    .selectable(false),
                 );
             });
     }
