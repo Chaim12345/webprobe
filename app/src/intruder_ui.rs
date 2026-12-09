@@ -77,7 +77,19 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
         P::AddPrefix(t) => (0, t.clone(), String::new()),
         P::AddSuffix(t) => (1, t.clone(), String::new()),
         P::MatchReplace { regex, replacement } => (2, regex.clone(), replacement.clone()),
-        P::Substring { start, end } => (3, start.to_string(), end.to_string()),
+        // A rule saved before #1118 (start and end offsets) loads as Burp's
+        // offset and length when it can; otherwise as its start only.
+        P::Substring { start, end } => match (usize::try_from(*start), usize::try_from(*end)) {
+            (Ok(s), Ok(e)) if e >= s => (3, s.to_string(), (e - s).to_string()),
+            _ => (3, start.max(&0).to_string(), String::new()),
+        },
+        P::SubstringLen { offset, length } => (3, offset.to_string(), length.to_string()),
+        P::ReverseSubstring { offset, length } => (18, offset.to_string(), length.to_string()),
+        P::AddRaw { before: true } => (19, String::new(), String::new()),
+        P::AddRaw { before: false } => (20, String::new(), String::new()),
+        P::UrlDecode => (21, String::new(), String::new()),
+        P::HtmlDecode => (22, String::new(), String::new()),
+        P::HexDecode => (23, String::new(), String::new()),
         P::Reverse => (4, String::new(), String::new()),
         P::Lowercase => (5, String::new(), String::new()),
         P::Uppercase => (6, String::new(), String::new()),
@@ -103,7 +115,7 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
 
 /// The rule types of Burp's "Add payload processing rule" dialog that
 /// WebProbe runs, in its order.
-pub const RULE_KINDS: [&str; 18] = [
+pub const RULE_KINDS: [&str; 24] = [
     "Add prefix",
     "Add suffix",
     "Match/replace",
@@ -122,6 +134,12 @@ pub const RULE_KINDS: [&str; 18] = [
     "Hash: SHA-256",
     "Skip if matches regex",
     "Make unique",
+    "Reverse substring",
+    "Add raw payload: before",
+    "Add raw payload: after",
+    "Decode: URL-decode",
+    "Decode: HTML-decode",
+    "Decode: ASCII hex",
 ];
 
 /// The labels of the fields a rule type takes ("" for none).
@@ -129,7 +147,7 @@ fn rule_fields(kind: usize) -> (&'static str, &'static str) {
     match kind {
         0 | 1 => ("Text", ""),
         2 => ("Match regex", "Replace with"),
-        3 => ("From (offset)", "To (offset, exclusive)"),
+        3 | 18 => ("Offset", "Length"),
         16 => ("Regex", ""),
         17 => ("At most (0: no limit)", ""),
         _ => ("", ""),
@@ -150,6 +168,11 @@ pub fn draft_rule(d: &RuleDraft) -> Result<intruder::Processor, String> {
             .parse::<i64>()
             .map_err(|_| format!("{what} must be a whole number"))
     };
+    let count = |t: &str, what: &str| {
+        t.trim()
+            .parse::<usize>()
+            .map_err(|_| format!("{what} must be 0 or more"))
+    };
     Ok(match d.kind {
         0 => P::AddPrefix(d.a.clone()),
         1 => P::AddSuffix(d.a.clone()),
@@ -157,10 +180,19 @@ pub fn draft_rule(d: &RuleDraft) -> Result<intruder::Processor, String> {
             regex: regex(&d.a)?,
             replacement: d.b.clone(),
         },
-        3 => P::Substring {
-            start: number(&d.a, "From")?,
-            end: number(&d.b, "To")?,
+        3 => P::SubstringLen {
+            offset: count(&d.a, "Offset")?,
+            length: count(&d.b, "Length")?,
         },
+        18 => P::ReverseSubstring {
+            offset: count(&d.a, "Offset")?,
+            length: count(&d.b, "Length")?,
+        },
+        19 => P::AddRaw { before: true },
+        20 => P::AddRaw { before: false },
+        21 => P::UrlDecode,
+        22 => P::HtmlDecode,
+        23 => P::HexDecode,
         4 => P::Reverse,
         5 => P::Lowercase,
         6 => P::Uppercase,
@@ -1951,9 +1983,16 @@ mod processing_rule_tests {
         );
         assert!(draft_rule(&draft(16, "[", "")).is_err());
         assert!(draft_rule(&draft(3, "one", "2")).is_err());
+        assert!(
+            draft_rule(&draft(3, "1", "-1")).is_err(),
+            "a length is not negative"
+        );
         assert_eq!(
-            draft_rule(&draft(3, "1", "-1")).unwrap(),
-            intruder::Processor::Substring { start: 1, end: -1 }
+            draft_rule(&draft(3, "1", "2")).unwrap(),
+            intruder::Processor::SubstringLen {
+                offset: 1,
+                length: 2
+            }
         );
         assert_eq!(
             draft_rule(&draft(17, "", "")).unwrap(),
@@ -1966,7 +2005,7 @@ mod processing_rule_tests {
         // Every listed type makes a rule from sensible input.
         for (kind, name) in RULE_KINDS.iter().enumerate() {
             let (a, b) = match kind {
-                3 => ("0", "1"),
+                3 | 18 => ("0", "1"),
                 17 => ("2", ""),
                 _ => ("x", "y"),
             };
@@ -1980,7 +2019,7 @@ mod processing_rule_tests {
     fn edit_loads_every_rule_type_back_into_the_row() {
         for (kind, name) in RULE_KINDS.iter().enumerate() {
             let (a, b) = match kind {
-                3 => ("2", "-1"),
+                3 | 18 => ("2", "3"),
                 17 => ("5", ""),
                 _ => ("a+", "z"),
             };
