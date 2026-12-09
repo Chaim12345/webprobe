@@ -25,7 +25,7 @@ pub(crate) struct SearchFields<'a> {
 }
 
 pub(crate) struct SearchBar<'a> {
-    id: egui::Id,
+    id: egui::IdSalt,
     fields: SearchFields<'a>,
     highlights: usize,
     editor_focused: bool,
@@ -33,12 +33,12 @@ pub(crate) struct SearchBar<'a> {
 
 impl<'a> SearchBar<'a> {
     pub(crate) fn new(
-        id_salt: impl std::hash::Hash,
+        id_salt: impl egui::AsIdSalt,
         fields: SearchFields<'a>,
         highlights: usize,
     ) -> Self {
         Self {
-            id: egui::Id::new(id_salt),
+            id: egui::IdSalt::new(id_salt),
             fields,
             highlights,
             editor_focused: false,

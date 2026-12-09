@@ -12,14 +12,14 @@ const ROW_BYTES: usize = 16;
 const ROW_HEIGHT: f32 = 20.0;
 
 pub(crate) struct HexGrid<'a> {
-    id: egui::Id,
+    id: egui::IdSalt,
     bytes: &'a [u8],
 }
 
 impl<'a> HexGrid<'a> {
-    pub(crate) fn new(id_salt: impl std::hash::Hash, bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(id_salt: impl egui::AsIdSalt, bytes: &'a [u8]) -> Self {
         Self {
-            id: egui::Id::new(id_salt),
+            id: egui::IdSalt::new(id_salt),
             bytes,
         }
     }
@@ -92,7 +92,9 @@ impl<'a> HexGrid<'a> {
             });
         ui.data_mut(|d| match editing {
             Some(e) => d.insert_temp(buf_id, e),
-            None => d.remove::<(usize, String)>(buf_id),
+            None => {
+                d.remove::<(usize, String)>(buf_id);
+            }
         });
         commits
             .into_iter()
@@ -185,7 +187,7 @@ mod tests {
                 egui::CentralPanel::default().show(ui, |ui| {
                     if n == 1 {
                         // Focus the second byte's cell, as a click would.
-                        let base = ui.make_persistent_id(egui::Id::new("grid"));
+                        let base = ui.make_persistent_id(egui::IdSalt::new("grid"));
                         ui.memory_mut(|m| m.request_focus(cell_id(base, 1)));
                     }
                     edits.extend(HexGrid::new("grid", &bytes).show(ui));
