@@ -27,6 +27,8 @@ pub type StartActiveScan = fn(Arc<Shared>, HistEntry, &[(String, String, String)
 
 pub struct ScanOps {
     pub crawl_and_audit: fn(&Arc<Shared>, &[String], bool),
+    /// New scan > Crawl (#1153).
+    pub crawl_only: fn(&Arc<Shared>, &[String]),
     pub start_active_scan: StartActiveScan,
     pub pooled_oob: fn(&Shared, &[u8]) -> OobSlots,
     /// Open the stored-input batch for one task (dropped as the task ends).
@@ -217,7 +219,7 @@ pub fn enqueue_with(
     let total = match &kind {
         TaskKind::Audit(e) => Some(e.len()),
         TaskKind::Single { .. } => Some(1),
-        TaskKind::CrawlAudit { .. } => None,
+        TaskKind::CrawlAudit { .. } | TaskKind::Crawl { .. } => None,
     };
     shared.tasks.lock().push(ScanTask {
         config_name: None,
@@ -488,6 +490,13 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
         TaskKind::CrawlAudit { urls, audit_only } => {
             if let Some(ops) = scan_ops() {
                 (ops.crawl_and_audit)(shared, &urls, audit_only);
+            }
+            wait_idle(shared);
+            Vec::new()
+        }
+        TaskKind::Crawl { urls } => {
+            if let Some(ops) = scan_ops() {
+                (ops.crawl_only)(shared, &urls);
             }
             wait_idle(shared);
             Vec::new()

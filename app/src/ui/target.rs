@@ -827,6 +827,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Scan type").size(12.5).color(theme::ink()));
                     ui.radio_value(&mut app.dash.new_scan_type, 0, "Crawl and audit");
+                    ui.radio_value(&mut app.dash.new_scan_type, 2, "Crawl");
                     ui.radio_value(&mut app.dash.new_scan_type, 1, "Audit selected items");
                 });
                 ui.add_space(4.0);
@@ -839,7 +840,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_exclude).desired_rows(2).desired_width(520.0))
                     .on_hover_text("One per line. The crawl never requests a URL that starts with one of these; a prefix starting with / matches the path on any host.");
                 ui.add_space(6.0);
-                ui.label(RichText::new("Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Audit selected items audits only the URLs listed.").size(12.0).color(theme::ink_hint()));
+                ui.label(RichText::new("Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Crawl does the same crawl and fills the site map without auditing anything. Audit selected items audits only the URLs listed.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(8.0);
                 crate::scan_library_ui::launch_picker(app, ui);
                 ui.add_space(8.0);
@@ -1182,7 +1183,10 @@ fn task_rows(tasks: &[crate::tasks::ScanTask], card: usize) -> TaskRows {
         Some(crate::tasks::TaskKind::Single { entry, .. }) => {
             TaskRows::Ids([entry.id].into_iter().collect())
         }
-        Some(crate::tasks::TaskKind::CrawlAudit { urls, .. }) => TaskRows::Urls(urls.clone()),
+        Some(
+            crate::tasks::TaskKind::CrawlAudit { urls, .. }
+            | crate::tasks::TaskKind::Crawl { urls },
+        ) => TaskRows::Urls(urls.clone()),
     }
 }
 
@@ -1278,21 +1282,24 @@ pub(crate) fn start_url_scan(
     settings: webprobe_core::tasks::TaskScanSettings,
 ) {
     let audit_only = app.dash.new_scan_type == 1;
+    let crawl_only = app.dash.new_scan_type == 2;
     let name = format!(
         "{} of {}",
         if audit_only {
             "Audit"
+        } else if crawl_only {
+            "Crawl"
         } else {
             "Crawl and audit"
         },
         urls.first().cloned().unwrap_or_default()
     );
-    let id = crate::tasks::enqueue_with(
-        &app.shared,
-        name,
-        crate::tasks::TaskKind::CrawlAudit { urls, audit_only },
-        settings,
-    );
+    let kind = if crawl_only {
+        crate::tasks::TaskKind::Crawl { urls }
+    } else {
+        crate::tasks::TaskKind::CrawlAudit { urls, audit_only }
+    };
+    let id = crate::tasks::enqueue_with(&app.shared, name, kind, settings);
     let label = if config.is_empty() {
         "Current scan settings".to_string()
     } else {

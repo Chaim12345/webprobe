@@ -29,6 +29,9 @@ pub enum TaskKind {
     },
     /// Fetch the URLs, crawl from them unless `audit_only`, audit what is found.
     CrawlAudit { urls: Vec<String>, audit_only: bool },
+    /// New scan > Crawl (#1153): crawl from the URLs and fill the site map;
+    /// nothing is audited.
+    Crawl { urls: Vec<String> },
 }
 
 /// Lifecycle state of a queued task.

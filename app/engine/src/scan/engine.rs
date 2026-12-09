@@ -1130,12 +1130,29 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
     crawl_and_audit_collecting(shared, start_urls, audit_only, 0);
 }
 
+/// New scan > Crawl (#1153): crawl from each URL as Crawl and audit does and
+/// add what it finds to the site map; nothing is audited, passively or
+/// actively.
+pub fn crawl_only(shared: &Arc<Shared>, start_urls: &[String]) {
+    crawl_run(shared, start_urls, false, true, 0);
+}
+
 /// `collect_gen` is the REST API collection this crawl may write, or 0 when
 /// the crawl is not an API task.
 pub fn crawl_and_audit_collecting(
     shared: &Arc<Shared>,
     start_urls: &[String],
     audit_only: bool,
+    collect_gen: u64,
+) {
+    crawl_run(shared, start_urls, audit_only, false, collect_gen);
+}
+
+fn crawl_run(
+    shared: &Arc<Shared>,
+    start_urls: &[String],
+    audit_only: bool,
+    crawl_only: bool,
     collect_gen: u64,
 ) {
     // Started outside the task queue (the REST API, headless): a stop left
@@ -1276,6 +1293,19 @@ pub fn crawl_and_audit_collecting(
             }
         }
         let items = first_seen_items(&mut audited, items);
+        if crawl_only {
+            shared.event(
+                Level::Info,
+                "crawl.finished",
+                "Crawl finished",
+                &[Field::Count("items", items.len() as u64)],
+            );
+            shared.add_crawl_items(items);
+            if shared.scan.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            continue;
+        }
         if !audit_items(shared, items, collect_gen) {
             return;
         }
@@ -1283,7 +1313,11 @@ pub fn crawl_and_audit_collecting(
     shared.event(
         Level::Info,
         "scan.crawl.finished",
-        "Crawl and audit finished",
+        if crawl_only {
+            "Crawl finished"
+        } else {
+            "Crawl and audit finished"
+        },
         &[],
     );
 }

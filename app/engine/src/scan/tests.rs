@@ -5505,3 +5505,79 @@ fn an_audit_records_its_phases_and_insertion_points() {
         );
     }
 }
+
+/// #1153 acceptance: New scan > Crawl adds the pages it finds to the site
+/// map, and no audit request reaches the origin.
+#[test]
+fn a_crawl_only_scan_fills_the_site_map_and_audits_nothing() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { break };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = [0u8; 8192];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let target = head
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            log.lock().push(target.clone());
+            let body = if target == "/" {
+                "<html><body><a href=\"/a?id=1\">a</a> <a href=\"/b\">b</a></body></html>"
+            } else {
+                "<html><body>page</body></html>"
+            };
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let shared = Arc::new(net::Shared::in_memory());
+    // A static crawl: no browser is started.
+    crate::scan_config::shared_config(&shared)
+        .lock()
+        .crawl
+        .engine = "none".into();
+    crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+    assert!(
+        shared
+            .scan
+            .wait_idle(Some(std::time::Duration::from_secs(60)))
+    );
+    let mapped: Vec<String> = shared
+        .crawl
+        .items
+        .snapshot()
+        .iter()
+        .map(|e| e.path.clone())
+        .collect();
+    for path in ["/", "/a?id=1", "/b"] {
+        assert!(
+            mapped.iter().any(|p| p == path),
+            "{path} not in the site map: {mapped:?}"
+        );
+    }
+    let requests = seen.lock().clone();
+    let crawl = [
+        "/",
+        "/a?id=1",
+        "/b",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/favicon.ico",
+    ];
+    assert!(
+        requests.iter().all(|r| crawl.contains(&r.as_str())),
+        "an audit request reached the origin: {requests:?}"
+    );
+}

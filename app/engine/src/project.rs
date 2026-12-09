@@ -1734,6 +1734,9 @@ pub struct ProjectScanTask {
     pub urls: Vec<String>,
     #[serde(default)]
     pub audit_only: bool,
+    /// New scan > Crawl (#1153): crawl only, no audit. False in older files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crawl_only: bool,
     #[serde(default)]
     pub paused: bool,
     /// The scanner settings the task runs with (#875 review). Absent in
@@ -1778,6 +1781,7 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        crawl_only: false,
                     },
                     crate::tasks::TaskKind::Single { entry, .. } => ProjectScanTask {
                         name: t.name.clone(),
@@ -1787,12 +1791,24 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        crawl_only: false,
                     },
                     crate::tasks::TaskKind::CrawlAudit { urls, audit_only } => ProjectScanTask {
                         name: t.name.clone(),
                         entries: Vec::new(),
                         urls: urls.clone(),
                         audit_only: *audit_only,
+                        crawl_only: false,
+                        paused,
+                        settings: None,
+                        config_name: t.config_name.clone(),
+                    },
+                    crate::tasks::TaskKind::Crawl { urls } => ProjectScanTask {
+                        name: t.name.clone(),
+                        entries: Vec::new(),
+                        urls: urls.clone(),
+                        audit_only: false,
+                        crawl_only: true,
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
@@ -1809,6 +1825,10 @@ impl ProjectScanTask {
                 crate::tasks::TaskKind::Audit(
                     s.entries.iter().map(ProjectHistory::to_entry).collect(),
                 )
+            } else if s.crawl_only {
+                crate::tasks::TaskKind::Crawl {
+                    urls: s.urls.clone(),
+                }
             } else {
                 crate::tasks::TaskKind::CrawlAudit {
                     urls: s.urls.clone(),
@@ -4246,6 +4266,7 @@ mod tests {
                     paused: true,
                     settings: None,
                     config_name: Some("Audit checks - critical issues only".into()),
+                    crawl_only: false,
                 }],
             },
             layout: ProjectLayout {

@@ -93,6 +93,7 @@ pub fn register_task_ops() {
         crawl_and_audit: |shared, urls, audit_only| {
             crate::scan::crawl_and_audit(shared, urls, audit_only)
         },
+        crawl_only: |shared, urls| crate::scan::crawl_only(shared, urls),
         start_active_scan: |shared, entry, oob, smtp| {
             crate::scan::start_active_scan(shared, entry, oob, smtp)
         },
