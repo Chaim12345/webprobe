@@ -8,9 +8,19 @@
 // "extremely poor", 24 "very poor", 32 "poor", 40 "reasonable", 60 "good",
 // 80 "very good", otherwise "excellent").
 //
-// Implemented here are the four FIPS 140-2 style tests (monobit, poker, runs,
-// long runs) as p-values. Burp additionally runs spectral, correlation and
-// compression tests, which are not implemented.
+// Each bit position goes through seven tests, each giving a p-value: the
+// four FIPS 140-2 style tests (monobit, poker, runs, long runs) and, as Burp
+// also runs, a spectral, a correlation and a compression test. The last
+// three are written from published statistics, not from Burp's code:
+// - spectral: the discrete Fourier transform test of NIST SP 800-22 (2.6),
+//   on the longest power-of-two prefix of the sequence;
+// - correlation: each position against every other one, agreements counted
+//   as in the NIST autocorrelation statistic, the smallest p-value corrected
+//   for the number of comparisons (Sidak);
+// - compression: the sequence packed into bytes and deflated (zlib, level
+//   9, as Burp's compression test uses); a random sequence of n bits can be
+//   shortened by k bits with probability at most 2^-k, so k saved bits give
+//   a p-value of at most 2^-k.
 
 use serde::Serialize;
 
@@ -33,6 +43,11 @@ pub struct BitResult {
     pub poker: Option<f64>,
     pub runs: f64,
     pub long_runs: f64,
+    /// `None` below 64 samples.
+    pub spectral: Option<f64>,
+    /// `None` when this is the only variable position.
+    pub correlation: Option<f64>,
+    pub compression: f64,
     /// The smallest of the test p-values: the position passes a level when
     /// this is at or above it.
     pub combined: f64,
@@ -163,6 +178,119 @@ pub fn long_runs(bits: &[bool]) -> f64 {
     1.0 - (-(bits.len() as f64) / 2f64.powi(longest as i32)).exp()
 }
 
+/// Discrete Fourier transform (spectral) test, NIST SP 800-22 section 2.6:
+/// too many or too few frequency peaks above the 95% threshold reveal a
+/// periodic pattern. Run on the longest power-of-two prefix; `None` below
+/// 64 bits.
+pub fn spectral(bits: &[bool]) -> Option<f64> {
+    if bits.len() < 64 {
+        return None;
+    }
+    let n = 1usize << (usize::BITS - 1 - bits.len().leading_zeros());
+    let mut re: Vec<f64> = bits[..n]
+        .iter()
+        .map(|b| if *b { 1.0 } else { -1.0 })
+        .collect();
+    let mut im = vec![0.0f64; n];
+    fft(&mut re, &mut im);
+    let nf = n as f64;
+    let threshold = ((1.0f64 / 0.05).ln() * nf).sqrt();
+    let below = (0..n / 2)
+        .filter(|&k| (re[k] * re[k] + im[k] * im[k]).sqrt() < threshold)
+        .count() as f64;
+    let expected = 0.95 * nf / 2.0;
+    let d = (below - expected) / (nf * 0.95 * 0.05 / 4.0).sqrt();
+    Some(erfc(d.abs() / std::f64::consts::SQRT_2))
+}
+
+/// In-place radix-2 FFT; `re.len()` must be a power of two.
+fn fft(re: &mut [f64], im: &mut [f64]) {
+    let n = re.len();
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        let angle = -2.0 * std::f64::consts::PI / len as f64;
+        for start in (0..n).step_by(len) {
+            for k in 0..len / 2 {
+                let (s, c) = (angle * k as f64).sin_cos();
+                let (a, b) = (start + k, start + k + len / 2);
+                let tr = re[b] * c - im[b] * s;
+                let ti = re[b] * s + im[b] * c;
+                re[b] = re[a] - tr;
+                im[b] = im[a] - ti;
+                re[a] += tr;
+                im[a] += ti;
+            }
+        }
+        len <<= 1;
+    }
+}
+
+/// Agreement between two equally long bit sequences: the two-sided p-value
+/// of the count of equal bits under independence (normal approximation, as
+/// the NIST autocorrelation statistic).
+pub fn pair_correlation(a: &[bool], b: &[bool]) -> f64 {
+    let n = a.len().min(b.len()) as f64;
+    let agree = a.iter().zip(b).filter(|(x, y)| x == y).count() as f64;
+    let z = (2.0 * agree - n) / n.sqrt();
+    erfc(z.abs() / std::f64::consts::SQRT_2)
+}
+
+/// Correlation test of each position against every other one: the smallest
+/// pairwise p-value, corrected for the number of comparisons (Sidak), so a
+/// random token fails as often as any single test does. `None` for a
+/// position with no other to compare.
+pub fn correlation(columns: &[Vec<bool>]) -> Vec<Option<f64>> {
+    let k = columns.len();
+    let mut worst = vec![1.0f64; k];
+    for i in 0..k {
+        for j in i + 1..k {
+            let p = pair_correlation(&columns[i], &columns[j]);
+            worst[i] = worst[i].min(p);
+            worst[j] = worst[j].min(p);
+        }
+    }
+    worst
+        .into_iter()
+        .map(|p| (k > 1).then(|| 1.0 - (1.0 - p).powi(k as i32 - 1)))
+        .collect()
+}
+
+/// Compression test: the sequence packed eight bits to a byte and deflated
+/// with zlib at level 9. Burp's ratio is (length - deflated) / length; for a
+/// p-value, a random sequence can be shortened by k bits with probability at
+/// most 2^-k, so k bits saved give at most 2^-k (1.0 when nothing is saved).
+pub fn compression(bits: &[bool]) -> f64 {
+    use std::io::Write;
+    let packed: Vec<u8> = bits
+        .chunks(8)
+        .map(|c| c.iter().fold(0u8, |acc, b| acc << 1 | u8::from(*b)))
+        .collect();
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(9));
+    let deflated = z
+        .write_all(&packed)
+        .and_then(|()| z.finish())
+        .map_or(packed.len(), |v| v.len());
+    let saved_bits = 8 * packed.len().saturating_sub(deflated);
+    if saved_bits == 0 {
+        1.0
+    } else {
+        2f64.powi(-(saved_bits.min(1074) as i32))
+    }
+}
+
 /// The bit-level report for these token samples, or `None` with fewer than
 /// [`MIN_SAMPLES`] of them or when the shortest token is empty.
 pub fn analyze(samples: &[Vec<u8>]) -> Option<BitReport> {
@@ -172,12 +300,14 @@ pub fn analyze(samples: &[Vec<u8>]) -> Option<BitReport> {
     let columns = bit_columns(samples);
     // No variable positions is a valid result: the observed tokens are
     // constant and have zero effective bits, not insufficient samples.
+    let corr = correlation(&columns);
     let bits: Vec<BitResult> = columns
         .iter()
         .enumerate()
         .map(|(position, col)| {
             let (m, p, r, l) = (monobit(col), poker(col), runs(col), long_runs(col));
-            let combined = [Some(m), p, Some(r), Some(l)]
+            let (sp, co, cz) = (spectral(col), corr[position], compression(col));
+            let combined = [Some(m), p, Some(r), Some(l), sp, co, Some(cz)]
                 .into_iter()
                 .flatten()
                 .fold(1.0f64, f64::min);
@@ -187,6 +317,9 @@ pub fn analyze(samples: &[Vec<u8>]) -> Option<BitReport> {
                 poker: p,
                 runs: r,
                 long_runs: l,
+                spectral: sp,
+                correlation: co,
+                compression: cz,
                 combined,
             }
         })
@@ -207,19 +340,29 @@ pub fn analyze(samples: &[Vec<u8>]) -> Option<BitReport> {
 /// Summary of the implemented tests, not a claim of cryptographic security.
 pub fn summary(report: &BitReport) -> String {
     format!(
-        "The overall quality of randomness within the sample is estimated to be: {}. At a significance level of 1%, the amount of effective entropy is estimated to be: {} bits. This is a test-pass estimate from monobit, poker (320+ samples), runs and approximate long-run tests. Spectral, correlation and compression tests are not implemented; passing does not prove unpredictability. Only the common token prefix is analyzed.",
+        "The overall quality of randomness within the sample is estimated to be: {}. At a significance level of 1%, the amount of effective entropy is estimated to be: {} bits. This is a test-pass estimate from monobit, poker (320+ samples), runs, approximate long-run, spectral, correlation and compression tests; passing does not prove unpredictability. Only the common token prefix is analyzed.",
         report.rating, report.effective_entropy[3]
     )
 }
 
 /// The per-bit results as CSV (one row per bit position).
 pub fn report_csv(report: &BitReport) -> String {
-    let mut out = String::from("Bit,Monobit,Poker,Runs,Long runs,Combined\r\n");
+    let mut out = String::from(
+        "Bit,Monobit,Poker,Runs,Long runs,Spectral,Correlation,Compression,Combined\r\n",
+    );
+    let opt = |v: Option<f64>| v.map(|p| format!("{p:.6}")).unwrap_or_default();
     for b in &report.bits {
-        let poker = b.poker.map(|p| format!("{p:.6}")).unwrap_or_default();
         out.push_str(&format!(
-            "{},{:.6},{},{:.6},{:.6},{:.6}\r\n",
-            b.position, b.monobit, poker, b.runs, b.long_runs, b.combined
+            "{},{:.6},{},{:.6},{:.6},{},{},{:.6},{:.6}\r\n",
+            b.position,
+            b.monobit,
+            opt(b.poker),
+            b.runs,
+            b.long_runs,
+            opt(b.spectral),
+            opt(b.correlation),
+            b.compression,
+            b.combined
         ));
     }
     out
@@ -431,7 +574,9 @@ mod tests {
             .collect();
         let r = analyze(&tokens).unwrap();
         let csv = report_csv(&r);
-        assert!(csv.starts_with("Bit,Monobit,Poker,Runs,Long runs,Combined\r\n"));
+        assert!(csv.starts_with(
+            "Bit,Monobit,Poker,Runs,Long runs,Spectral,Correlation,Compression,Combined\r\n"
+        ));
         assert_eq!(csv.lines().count(), 1 + 16);
         let json: serde_json::Value = serde_json::from_str(&report_json(&r)).unwrap();
         assert_eq!(json["samples"], 400);
@@ -439,5 +584,45 @@ mod tests {
         assert_eq!(json["rating"], r.rating);
         let text = tokens_text(&[b"abc".to_vec(), b"de".to_vec()]);
         assert_eq!(text, b"abc\nde\n");
+    }
+
+    #[test]
+    fn new_tests_pass_random_bits_and_reject_their_patterns() {
+        let toks = random_tokens(4096, 2, 7);
+        let cols = bit_columns(&toks);
+        let col = &cols[0];
+        assert!(spectral(col).unwrap() > 0.001, "{:?}", spectral(col));
+        assert_eq!(compression(col), 1.0);
+        let periodic: Vec<bool> = (0..4096).map(|i| i % 8 < 4).collect();
+        assert!(spectral(&periodic).unwrap() < 1e-6);
+        assert!(compression(&periodic) < 1e-9);
+        assert_eq!(spectral(&[true; 40]), None);
+        // Two copies of one random column correlate completely.
+        let corr = correlation(&[col.clone(), col.clone(), cols[1].clone()]);
+        assert!(corr[0].unwrap() < 1e-9 && corr[1].unwrap() < 1e-9);
+        assert!(corr[2].unwrap() > 0.001, "{corr:?}");
+        assert_eq!(correlation(std::slice::from_ref(col)), vec![None]);
+    }
+
+    #[test]
+    fn a_bit_copied_into_another_position_loses_both() {
+        let mut toks = random_tokens(2000, 4, 11);
+        for t in &mut toks {
+            t[3] = t[0];
+        }
+        let r = analyze(&toks).unwrap();
+        let failing: Vec<usize> = r
+            .bits
+            .iter()
+            .filter(|b| b.combined < 0.01)
+            .map(|b| b.position)
+            .collect();
+        assert!(
+            failing.len() >= 8,
+            "copied positions should fail correlation: {failing:?}"
+        );
+        assert!(report_csv(&r).starts_with(
+            "Bit,Monobit,Poker,Runs,Long runs,Spectral,Correlation,Compression,Combined"
+        ));
     }
 }
