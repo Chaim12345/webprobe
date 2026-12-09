@@ -325,6 +325,23 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
     read_inflated(flate2::read::DeflateDecoder::new(data))
 }
 
+/// Brotli as Burp's Montoya `CompressionUtils.decompress(.., BROTLI)`
+/// answers it (net.portswigger.Zp7): a stream that ends early gives what was
+/// decoded so far, any other error gives the input back unchanged. Output
+/// stops at [`MAX_BODY`].
+pub fn brotli_decompress_lenient(data: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    match brotli::Decompressor::new(data, 4096)
+        .take(MAX_BODY as u64)
+        .read_to_end(&mut out)
+    {
+        Ok(_) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => out,
+        Err(_) => data.to_vec(),
+    }
+}
+
 fn brotli_decode(data: &[u8]) -> Option<Vec<u8>> {
     read_inflated(brotli::Decompressor::new(data, 4096))
 }
