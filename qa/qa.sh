@@ -81,7 +81,15 @@ cmd_up() {
   [ -x "$BIN" ] || { echo "build first: (cd $ROOT/app && cargo build --features mcp)" >&2; exit 1; }
   # Test ports, never the defaults: 8080/8081 belong to working tools on this
   # machine. Later assignments win, so an explicit VAR=val argument overrides.
-  env WEBPROBE_PORT="${QA_PORT:-6566}" WEBPROBE_COLLAB_PORT="${QA_COLLAB_PORT:-6567}" \
+  # Its own data directory, never the user's: without this the app opens the
+  # default project in ~/.local/share/webprobe and autosaves the QA traffic
+  # into it, and adds the QA project to the user's recent list (config dir).
+  # QA_DATA_DIR keeps a run's project across restarts on purpose.
+  mkdir -p "${QA_DATA_DIR:-/tmp/webprobe-qa-data}"
+  mkdir -p "${QA_DATA_DIR:-/tmp/webprobe-qa-data}/config"
+  env WEBPROBE_DATA_DIR="${QA_DATA_DIR:-/tmp/webprobe-qa-data}" \
+      WEBPROBE_CONFIG_DIR="${QA_DATA_DIR:-/tmp/webprobe-qa-data}/config" \
+      WEBPROBE_PORT="${QA_PORT:-6566}" WEBPROBE_COLLAB_PORT="${QA_COLLAB_PORT:-6567}" \
       "$@" setsid nohup "$BIN" >"$LOG" 2>&1 </dev/null &
   echo $! >"$PIDFILE"
   local w="" start=$SECONDS

@@ -23,7 +23,11 @@ fn after_switch(app: &mut App, path: &str, what: &str) {
     app.hist.cache_key.clear();
     app.target.site_cache_key.clear();
     app.hist.sel = None;
-    project_files::note_used(path);
+    // The unit tests switch to throwaway projects in the temp folder; those
+    // must not reach the user's recent list (~/.config/webprobe).
+    if !cfg!(test) {
+        project_files::note_used(path);
+    }
     // The session now belongs to a project that loaded.
     app.proj.load_failed = false;
     app.proj.status = what.to_string();
