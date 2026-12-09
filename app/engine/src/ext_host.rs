@@ -465,7 +465,7 @@ impl JavaSidecar {
         if opts.headless {
             cmd.arg("-Djava.awt.headless=true");
         }
-        let cp = std::env::join_paths([api_jar.as_path(), classes.as_path()])
+        let cp = sidecar_class_path(&api_jar, &classes, &opts.library_jars)
             .map_err(|e| SidecarError::ClassPath(e.to_string()))?;
         #[cfg(test)]
         if ext_jar.contains("wp-stage-StandIn") {
@@ -1620,6 +1620,21 @@ impl ProxyHooks for JavaSidecar {
     }
 }
 
+/// The sidecar JVM's class path: the Montoya API jar, the bridge classes,
+/// then the jars of the Java library folder (#1009), which an extension's
+/// own class loader reaches through its parent.
+pub fn sidecar_class_path(
+    api_jar: &std::path::Path,
+    classes: &std::path::Path,
+    library_jars: &[std::path::PathBuf],
+) -> Result<std::ffi::OsString, std::env::JoinPathsError> {
+    std::env::join_paths(
+        [api_jar, classes]
+            .into_iter()
+            .chain(library_jars.iter().map(std::path::PathBuf::as_path)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2060,6 +2075,150 @@ mod tests {
         Some(dir)
     }
 
+    #[test]
+    fn the_library_jars_follow_the_montoya_classes() {
+        let libs = [
+            std::path::PathBuf::from("/l/a.jar"),
+            std::path::PathBuf::from("/l/b.jar"),
+        ];
+        let cp = sidecar_class_path(
+            std::path::Path::new("/api.jar"),
+            std::path::Path::new("/cls"),
+            &libs,
+        )
+        .unwrap();
+        let parts: Vec<_> = std::env::split_paths(&cp).collect();
+        assert_eq!(
+            parts,
+            ["/api.jar", "/cls", "/l/a.jar", "/l/b.jar"].map(std::path::PathBuf::from)
+        );
+    }
+
+    /// #1009: an extension that needs a class from a jar in the Java library
+    /// folder loads with the folder's jars on the class path, and fails
+    /// without them.
+    #[test]
+    fn a_library_folder_jar_is_on_the_extension_class_path() {
+        let (Ok(java), Ok(api)) = (
+            webprobe_support::paths::java(),
+            webprobe_support::paths::montoya_jar(),
+        ) else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required stage test cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let tool = |name: &str| {
+            [
+                java.with_file_name(name),
+                std::fs::canonicalize(&java)
+                    .unwrap_or_default()
+                    .with_file_name(name),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+        };
+        let (Some(javac), Some(jar)) = (tool("javac"), tool("jar")) else {
+            eprintln!("skipping: no javac or jar next to java");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!(
+            "wp-libfolder-{}-{}",
+            std::process::id(),
+            webprobe_support::util::now_secs()
+        ));
+        let (lib_src, lib_out, lib_dir, ext_dir) = (
+            root.join("libsrc"),
+            root.join("libout"),
+            root.join("lib"),
+            root.join("ext"),
+        );
+        for d in [
+            &lib_src,
+            &lib_out,
+            &lib_dir,
+            &ext_dir.join("META-INF/services"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(
+            lib_src.join("WpLibGreeting.java"),
+            "public class WpLibGreeting { public static String text() { return \"hello from the library folder\"; } }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("LibraryUserExtension.java"),
+            "import burp.api.montoya.*; public class LibraryUserExtension implements BurpExtension { \
+             public void initialize(MontoyaApi api) { api.extension().setName(\"Library User\"); \
+             api.logging().logToOutput(WpLibGreeting.text()); } }",
+        )
+        .unwrap();
+        std::fs::write(
+            ext_dir.join("META-INF/services/burp.api.montoya.BurpExtension"),
+            "LibraryUserExtension\n",
+        )
+        .unwrap();
+        let run = |cmd: &mut Command| cmd.status().is_ok_and(|s| s.success());
+        assert!(run(Command::new(&javac)
+            .arg("-nowarn")
+            .arg("-d")
+            .arg(&lib_out)
+            .arg(lib_src.join("WpLibGreeting.java"))));
+        let lib_jar = lib_dir.join("wplib.jar");
+        assert!(run(Command::new(&jar)
+            .arg("cf")
+            .arg(&lib_jar)
+            .arg("-C")
+            .arg(&lib_out)
+            .arg(".")));
+        let cp = std::env::join_paths([api.as_path(), lib_jar.as_path()]).unwrap();
+        assert!(run(Command::new(&javac)
+            .arg("-nowarn")
+            .arg("-cp")
+            .arg(cp)
+            .arg("-d")
+            .arg(&ext_dir)
+            .arg(root.join("LibraryUserExtension.java"))));
+
+        let settings = webprobe_support::ext::ExtSettings {
+            java_library_dir: lib_dir.display().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(settings.library_jars(), [lib_jar.clone()]);
+        let with_library = SidecarOptions {
+            headless: true,
+            library_jars: settings.library_jars(),
+            ..Default::default()
+        };
+        let sc = JavaSidecar::spawn_opts(ext_dir.to_str().unwrap(), None, with_library)
+            .expect("loads with the library folder on the class path");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|l| l == "[out] hello from the library folder"),
+            "{log:#?}"
+        );
+
+        let without = SidecarOptions {
+            headless: true,
+            ..Default::default()
+        };
+        let failed = match JavaSidecar::spawn_opts(ext_dir.to_str().unwrap(), None, without) {
+            Err(_) => true,
+            Ok(sc) => {
+                sc.unload();
+                !sc.errors()
+                    .iter()
+                    .any(|l| l == "[out] hello from the library folder")
+            }
+        };
+        assert!(failed, "without the library jar the class is missing");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Jar-free: the shim finds a stand-in entry interface (neutral shape, no
     /// Burp API) and runs it before `initialize`, once, on one instance.
     #[test]
@@ -2213,6 +2372,7 @@ mod tests {
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-dropped")),
             tap: None,
+            library_jars: Vec::new(),
         };
         let sc = JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts)
             .expect("legacy scan extension loads");
@@ -2276,6 +2436,7 @@ mod tests {
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan")),
             tap: None,
+            library_jars: Vec::new(),
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -2493,6 +2654,7 @@ mod tests {
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan-body")),
             tap: None,
+            library_jars: Vec::new(),
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -2821,6 +2983,7 @@ mod tests {
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-tab")),
             tap: None,
+            library_jars: Vec::new(),
         };
         let sc =
             JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts).expect("extension loads");
@@ -3892,6 +4055,7 @@ mod tests {
                 data: None,
                 prefs_dir: Some(std::env::temp_dir().join("wp-prefs-bapp-survey")),
                 tap: None,
+                library_jars: Vec::new(),
             };
             let sc = match JavaSidecar::spawn_opts(
                 jar,
@@ -4267,6 +4431,7 @@ mod tests {
             data,
             prefs_dir: Some(prefs.to_path_buf()),
             tap: None,
+            library_jars: Vec::new(),
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("stage 3 loads");
         Some((sc, dir))
@@ -4302,6 +4467,7 @@ mod tests {
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-dereg")),
             tap: None,
+            library_jars: Vec::new(),
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -4369,6 +4535,7 @@ mod tests {
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-shared")),
             tap: None,
+            library_jars: Vec::new(),
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -4604,6 +4771,7 @@ mod tests {
             data: back.extension_data.get(&source.source).cloned(),
             prefs_dir: Some(prefs.clone()),
             tap: None,
+            library_jars: Vec::new(),
         };
         let again = JavaSidecar::spawn_opts(&source.source, None, opts).unwrap();
         let second = eventually(|| again.extension_data().filter(|d| d["Integer"]["runs"] == 2));
@@ -4860,6 +5028,7 @@ mod tests {
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage4")),
             tap: None,
+            library_jars: Vec::new(),
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -5482,6 +5651,7 @@ mod tests {
             data: None,
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage5")),
             tap: None,
+            library_jars: Vec::new(),
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("lanes loads");
         eventually(|| sc.ui().filter(|u| u.active_checks == 1));

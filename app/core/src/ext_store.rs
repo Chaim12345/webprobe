@@ -13,6 +13,9 @@ use crate::ext_host::LoadedExtension;
 use crate::net::Shared;
 use webprobe_support::ext::ProxyHooks as _;
 
+pub use webprobe_support::ext::{
+    ExtSettings, ext_settings_file, load_ext_settings, save_ext_settings,
+};
 pub use webprobe_support::ext::{Installed, Kind, OutputRouting, OutputTo, Stream};
 
 /// Per-call deadline for process extensions.
@@ -593,8 +596,27 @@ pub fn current(shared: &Shared) -> Vec<Installed> {
 
 /// Load every remembered extension, one after another, in order.
 pub fn load_all(shared: &Arc<Shared>) {
-    let list = load();
+    load_all_with(shared, load(), &webprobe_support::ext::load_ext_settings());
+}
+
+/// [`load_all`] for a given list and settings. With "Automatically reload
+/// extensions on startup" off (#1009), every extension is listed as not
+/// loaded and none is started.
+pub fn load_all_with(
+    shared: &Arc<Shared>,
+    list: Vec<Installed>,
+    settings: &webprobe_support::ext::ExtSettings,
+) {
     if list.is_empty() {
+        return;
+    }
+    if !settings.reload_on_startup {
+        shared.log(&format!(
+            "{} installed extension(s) not loaded: \"Automatically reload extensions on startup\" is off",
+            list.len()
+        ));
+        crate::ext_host::with_host(shared, |h| h.not_loaded.extend(list));
+        shared.wake();
         return;
     }
     let shared = Arc::clone(shared);
@@ -908,6 +930,32 @@ pub fn runtime_of(item: &Installed) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// #1009: with "Automatically reload extensions on startup" off, the
+    /// installed extensions are listed as not loaded and none is started.
+    #[test]
+    fn startup_reload_off_lists_without_loading() {
+        let shared = Arc::new(Shared::in_memory());
+        let item = Installed {
+            kind: Kind::Process,
+            source: "/nonexistent/wp-ext-should-not-start".into(),
+            enabled: true,
+            ..serde_json::from_value(serde_json::json!({"kind": "process", "source": ""})).unwrap()
+        };
+        let off = ExtSettings {
+            reload_on_startup: false,
+            ..Default::default()
+        };
+        load_all_with(&shared, vec![item.clone()], &off);
+        let (loaded, not_loaded) =
+            crate::ext_host::with_host(&shared, |h| (h.extensions.len(), h.not_loaded.clone()));
+        assert_eq!(loaded, 0);
+        assert_eq!(not_loaded, [item]);
+        assert!(
+            ExtSettings::default().reload_on_startup,
+            "Burp's default is on"
+        );
+    }
+
     use super::*;
 
     fn jar_request(jars: &[&str]) -> HeadlessExtensions {

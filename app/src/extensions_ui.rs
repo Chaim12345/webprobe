@@ -58,8 +58,55 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
                     .size(12.5)
                     .color(theme::ink_dim()),
             );
+            ui.add_space(8.0);
+            extension_settings(ui);
         }
     }
+}
+
+/// #1009: Burp's Java extension settings, saved per user. Changes apply to
+/// the next start (startup reload) and the next extension load (library
+/// folder).
+fn extension_settings(ui: &mut Ui) {
+    let id = egui::Id::unique("ext_settings");
+    let before: webprobe_core::ext_store::ExtSettings = ui
+        .data_mut(|d| d.get_temp(id))
+        .unwrap_or_else(webprobe_core::ext_store::load_ext_settings);
+    let mut s = before.clone();
+    ui.checkbox(
+        &mut s.reload_on_startup,
+        "Automatically reload extensions on startup",
+    )
+    .on_hover_text("Off: the installed extensions are listed at start but not loaded.");
+    ui.checkbox(
+        &mut s.hide_reload_dialog,
+        "Hide the load dialog when an extension loads successfully",
+    );
+    ui.add_space(6.0);
+    ui.label(RichText::new("Java environment").strong().size(13.0));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Folder for loading library JAR files (optional)").size(12.5));
+        ui.add(egui::TextEdit::singleline(&mut s.java_library_dir).desired_width(320.0));
+    });
+    let jars = s.library_jars().len();
+    if !s.java_library_dir.trim().is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "{jars} jar(s) in the folder go on every Java extension's class path."
+            ))
+            .size(12.0)
+            .color(theme::ink_dim()),
+        );
+    }
+    if s != before
+        && let Err(e) = webprobe_core::ext_store::save_ext_settings(&s)
+    {
+        crate::feedback::toast(
+            crate::feedback::Level::Error,
+            format!("Could not save the extension settings: {e}"),
+        );
+    }
+    ui.data_mut(|d| d.insert_temp(id, s));
 }
 
 /// The public Montoya API javadoc (#1006).
@@ -860,6 +907,22 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
     let mut close = false;
     let loading = app.ext.loading.load(std::sync::atomic::Ordering::SeqCst);
     let result = app.ext.add_result.lock().ok().and_then(|r| r.clone());
+    // #1009: "Hide the load dialog" closes it once the extension loaded.
+    if result.as_ref().is_some_and(|r| r.loaded)
+        && webprobe_core::ext_store::load_ext_settings().hide_reload_dialog
+    {
+        if let Some(r) = &result {
+            crate::feedback::toast(
+                crate::feedback::Level::Success,
+                format!("Extension loaded: {}", r.name),
+            );
+        }
+        app.ext.add_open = false;
+        if let Ok(mut r) = app.ext.add_result.lock() {
+            *r = None;
+        }
+        return;
+    }
     egui::Window::new("Load extension")
         .default_pos(crate::theme::window_pos(ctx))
         .open(&mut open)
