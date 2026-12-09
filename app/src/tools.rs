@@ -52,68 +52,97 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// The rule table of "Use advanced scope control": Enabled, include or
-/// exclude, Protocol, Host / IP range, Port and File (Burp's columns).
+/// #953: the rules a scope list adds: one URL per line (blank lines and
+/// lines starting with `#` skipped), each the rule for that host and port
+/// and everything under its path. Returns the rules and the number of lines
+/// that were not URLs.
+pub(crate) fn scope_rules_from_text(
+    text: &str,
+    include: bool,
+) -> (Vec<net::AdvancedScopeRule>, usize) {
+    let mut out = Vec::new();
+    let mut bad = 0;
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match net::AdvancedScopeRule::from_url(line, include) {
+            Some(rule) => out.push(rule),
+            None => bad += 1,
+        }
+    }
+    (out, bad)
+}
+
+/// Add the rules of a scope list (Paste URL, Load) that are not there yet,
+/// and say what happened.
+fn add_scope_list(rules: &mut Vec<net::AdvancedScopeRule>, text: &str, include: bool, from: &str) {
+    use crate::feedback::{Level, toast};
+    let (found, bad) = scope_rules_from_text(text, include);
+    let mut added = 0;
+    for rule in found {
+        if !rules.contains(&rule) {
+            rules.push(rule);
+            added += 1;
+        }
+    }
+    let side = if include { "include" } else { "exclude" };
+    match (added, bad) {
+        (0, 0) => toast(Level::Warn, format!("No URL in the {from}")),
+        (n, 0) => toast(
+            Level::Success,
+            format!("Added {n} {side} rule(s) from the {from}"),
+        ),
+        (n, b) => toast(
+            Level::Warn,
+            format!(
+                "Added {n} {side} rule(s) from the {from}; {b} line(s) were not http:// or https:// URLs"
+            ),
+        ),
+    }
+}
+
+/// What the scope tables are doing across frames: the row picked in each
+/// table, the rule open in Edit, a Paste URL waiting for the clipboard and
+/// the Load window.
+#[derive(Clone, Default)]
+struct ScopeTablesUi {
+    picked: [Option<usize>; 2],
+    editing: Option<(usize, net::AdvancedScopeRule)>,
+    paste_into: Option<bool>,
+    load_into: Option<bool>,
+    load_path: String,
+}
+
+/// The rule tables of "Use advanced scope control": Burp's "Include in
+/// scope" and "Exclude from scope", each with Enabled, Protocol, Host / IP
+/// range, Port and File, and Add / Edit / Remove / Paste URL / Load (#953).
 fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
     let saved = app.shared.scope.lock().advanced_rules().to_vec();
     let mut rules = saved.clone();
-    let mut remove = None;
-    let field = |ui: &mut Ui, text: &mut String, width: f32, hint: &str| {
-        ui.add(
-            egui::TextEdit::singleline(text)
-                .desired_width(width)
-                .hint_text(hint)
-                .font(egui::TextStyle::Monospace),
-        );
-    };
-    egui::Grid::new("scope_adv_grid")
-        .striped(true)
-        .num_columns(7)
-        .show(ui, |ui| {
-            for head in [
-                "Enabled",
-                "",
-                "Protocol",
-                "Host / IP range",
-                "Port",
-                "File",
-                "",
-            ] {
-                ui.label(RichText::new(head).size(12.0).color(theme::ink_faint()));
-            }
-            ui.end_row();
-            for (i, rule) in rules.iter_mut().enumerate() {
-                ui.checkbox(&mut rule.enabled, "");
-                let mode = if rule.include { "include" } else { "exclude" };
-                if ui
-                    .selectable_label(
-                        false,
-                        RichText::new(mode).size(12.0).color(theme::ink_faint()),
-                    )
-                    .clicked()
-                {
-                    rule.include = !rule.include;
-                }
-                egui::ComboBox::from_id_salt(("scope_adv_protocol", i))
-                    .selected_text(rule.protocol.label())
-                    .width(70.0)
-                    .show_ui(ui, |ui| {
-                        for p in net::ScopeProtocol::ALL {
-                            ui.selectable_value(&mut rule.protocol, p, p.label());
-                        }
-                    });
-                field(ui, &mut rule.host, 170.0, "regex or 10.0.0.0/24");
-                field(ui, &mut rule.port, 60.0, "regex");
-                field(ui, &mut rule.file, 150.0, "regex");
-                if ui.button("x").clicked() {
-                    remove = Some(i);
-                }
-                ui.end_row();
-            }
+    let state_id = egui::Id::unique("scope_adv_tables");
+    let mut st: ScopeTablesUi = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    // Paste URL asked the window for the clipboard last frame; it arrives
+    // as a paste event.
+    if let Some(include) = st.paste_into {
+        let pasted = ui.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(t) => Some(t.clone()),
+                _ => None,
+            })
         });
-    if let Some(i) = remove {
-        rules.remove(i);
+        if let Some(text) = pasted {
+            st.paste_into = None;
+            add_scope_list(&mut rules, &text, include, "clipboard");
+        }
     }
+    for include in [true, false] {
+        scope_table(ui, &mut rules, &mut st, include);
+        ui.add_space(8.0);
+    }
+    scope_rule_dialog(ui.ctx(), &mut rules, &mut st);
+    scope_load_window(ui.ctx(), &mut rules, &mut st);
+    ui.data_mut(|d| d.insert_temp(state_id, st));
     // An invalid expression never matches: say so, or the rule silently
     // selects nothing.
     for (i, rule) in rules.iter().enumerate().filter(|(_, r)| r.enabled) {
@@ -126,8 +155,13 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
                 ui.colored_label(
                     c(theme::ORANGE),
                     format!(
-                        "Rule {}: invalid {name} expression, {} ({e})",
-                        i + 1,
+                        "{} rule {}: invalid {name} expression, {} ({e})",
+                        if rule.include { "Include" } else { "Exclude" },
+                        rules[..i]
+                            .iter()
+                            .filter(|r| r.include == rule.include)
+                            .count()
+                            + 1,
                         if rule.include {
                             "never matches"
                         } else {
@@ -138,40 +172,6 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
             }
         }
     }
-    // Burp's "Paste URL": the rule for exactly that host and port and
-    // everything under that path.
-    let url_id = ui.scope_id().with("scope_adv_url");
-    let mut url: String = ui.data_mut(|d| d.get_temp(url_id).unwrap_or_default());
-    ui.horizontal(|ui| {
-        if ui.button("+ scope rule").clicked() {
-            rules.push(net::AdvancedScopeRule {
-                enabled: true,
-                include: true,
-                ..Default::default()
-            });
-        }
-        field(ui, &mut url, 260.0, "https://host/path");
-        for (label, include) in [("Include URL", true), ("Exclude URL", false)] {
-            if ui
-                .add_enabled(!url.trim().is_empty(), egui::Button::new(label))
-                .clicked()
-            {
-                match net::AdvancedScopeRule::from_url(&url, include) {
-                    Some(rule) => {
-                        if !rules.contains(&rule) {
-                            rules.push(rule);
-                        }
-                        url.clear();
-                    }
-                    None => crate::feedback::toast(
-                        crate::feedback::Level::Warn,
-                        "Not a URL: give http:// or https:// and a host".to_string(),
-                    ),
-                }
-            }
-        }
-    });
-    ui.data_mut(|d| d.insert_temp(url_id, url));
     // Recompile only on an actual edit: this runs every frame.
     if rules != saved {
         // The edit was made on `saved`. A rule added meanwhile (an
@@ -189,6 +189,247 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
         ui,
         "Every filled part of a rule must match; an empty part matches anything. Host, port and file are regular expressions searched without regard to case; a host may also be an IPv4 range (10.0.0.5, 10.0.0-3.1, 10.0.0.0/24), which selects IP-address hosts only. File is the path with its query string. With no enabled include rule nothing is in scope, as in Burp. A matching exclude rule always wins.",
     );
+}
+
+/// One of the two scope tables: the rules with this `include`, edited in
+/// place, and the table's buttons.
+fn scope_table(
+    ui: &mut Ui,
+    rules: &mut Vec<net::AdvancedScopeRule>,
+    st: &mut ScopeTablesUi,
+    include: bool,
+) {
+    let side = usize::from(!include);
+    let rows: Vec<usize> = (0..rules.len())
+        .filter(|&i| rules[i].include == include)
+        .collect();
+    if st.picked[side].is_some_and(|p| !rows.contains(&p)) {
+        st.picked[side] = None;
+    }
+    ui.label(
+        RichText::new(if include {
+            "Include in scope"
+        } else {
+            "Exclude from scope"
+        })
+        .strong()
+        .size(13.0),
+    );
+    let mut remove = None;
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(90.0);
+            if ui.button("Add").clicked() {
+                rules.push(net::AdvancedScopeRule {
+                    enabled: true,
+                    include,
+                    ..Default::default()
+                });
+                st.picked[side] = Some(rules.len() - 1);
+            }
+            let picked = st.picked[side];
+            if ui
+                .add_enabled(picked.is_some(), egui::Button::new("Edit"))
+                .clicked()
+                && let Some(i) = picked
+            {
+                st.editing = Some((i, rules[i].clone()));
+            }
+            if ui
+                .add_enabled(picked.is_some(), egui::Button::new("Remove"))
+                .clicked()
+            {
+                remove = picked;
+            }
+            if ui
+                .button("Paste URL")
+                .on_hover_text("Add a rule for each URL on the clipboard")
+                .clicked()
+            {
+                st.paste_into = Some(include);
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            if ui
+                .button("Load ...")
+                .on_hover_text("Add a rule for each URL in a file, one per line")
+                .clicked()
+            {
+                st.load_into = Some(include);
+            }
+        });
+        let field = |ui: &mut Ui, text: &mut String, width: f32, hint: &str| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .desired_width(width)
+                    .hint_text(hint)
+                    .font(egui::TextStyle::Monospace),
+            );
+        };
+        egui::Grid::new(("scope_adv_grid", include))
+            .striped(true)
+            .num_columns(6)
+            .show(ui, |ui| {
+                for head in ["", "Enabled", "Protocol", "Host / IP range", "Port", "File"] {
+                    ui.label(RichText::new(head).size(12.0).color(theme::ink_faint()));
+                }
+                ui.end_row();
+                for &i in &rows {
+                    if ui.radio(st.picked[side] == Some(i), "").clicked() {
+                        st.picked[side] = Some(i);
+                    }
+                    let rule = &mut rules[i];
+                    ui.checkbox(&mut rule.enabled, "");
+                    egui::ComboBox::from_id_salt(("scope_adv_protocol", i))
+                        .selected_text(rule.protocol.label())
+                        .width(70.0)
+                        .show_ui(ui, |ui| {
+                            for p in net::ScopeProtocol::ALL {
+                                ui.selectable_value(&mut rule.protocol, p, p.label());
+                            }
+                        });
+                    field(ui, &mut rule.host, 170.0, "regex or 10.0.0.0/24");
+                    field(ui, &mut rule.port, 60.0, "regex");
+                    field(ui, &mut rule.file, 150.0, "regex");
+                    ui.end_row();
+                }
+                if rows.is_empty() {
+                    ui.label("");
+                    ui.label(
+                        RichText::new("No rules")
+                            .size(12.0)
+                            .color(theme::ink_faint()),
+                    );
+                    ui.end_row();
+                }
+            });
+    });
+    if let Some(i) = remove {
+        rules.remove(i);
+        st.picked = [None, None];
+        st.editing = None;
+    }
+}
+
+/// Edit: the picked rule in a window; OK writes it back.
+fn scope_rule_dialog(
+    ctx: &egui::Context,
+    rules: &mut [net::AdvancedScopeRule],
+    st: &mut ScopeTablesUi,
+) {
+    let Some((i, mut rule)) = st.editing.take() else {
+        return;
+    };
+    let mut open = true;
+    let mut done = None;
+    egui::Window::new(if rule.include {
+        "Edit include rule"
+    } else {
+        "Edit exclude rule"
+    })
+    .id(egui::Id::unique("scope_adv_edit"))
+    .collapsible(false)
+    .resizable(false)
+    .open(&mut open)
+    .show(ctx, |ui| {
+        egui::Grid::new("scope_adv_edit_grid")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Enabled");
+                ui.checkbox(&mut rule.enabled, "");
+                ui.end_row();
+                ui.label("Protocol");
+                egui::ComboBox::from_id_salt("scope_adv_edit_protocol")
+                    .selected_text(rule.protocol.label())
+                    .show_ui(ui, |ui| {
+                        for p in net::ScopeProtocol::ALL {
+                            ui.selectable_value(&mut rule.protocol, p, p.label());
+                        }
+                    });
+                ui.end_row();
+                for (label, text) in [
+                    ("Host or IP range", &mut rule.host),
+                    ("Port", &mut rule.port),
+                    ("File", &mut rule.file),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::TextEdit::singleline(text).desired_width(260.0));
+                    ui.end_row();
+                }
+            });
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                done = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                done = Some(false);
+            }
+        });
+    });
+    match done {
+        Some(true) => {
+            if let Some(slot) = rules.get_mut(i) {
+                *slot = rule;
+            }
+        }
+        Some(false) => {}
+        None if open => st.editing = Some((i, rule)),
+        None => {}
+    }
+}
+
+/// Load: a file of URLs, one per line, into the table it was opened from.
+fn scope_load_window(
+    ctx: &egui::Context,
+    rules: &mut Vec<net::AdvancedScopeRule>,
+    st: &mut ScopeTablesUi,
+) {
+    let Some(include) = st.load_into else {
+        return;
+    };
+    let mut open = true;
+    let mut close = false;
+    egui::Window::new(if include {
+        "Load include URLs"
+    } else {
+        "Load exclude URLs"
+    })
+    .id(egui::Id::unique("scope_adv_load"))
+    .collapsible(false)
+    .resizable(false)
+    .open(&mut open)
+    .show(ctx, |ui| {
+        ui.label("A text file with one URL per line; lines starting with # are skipped.");
+        ui.add(
+            egui::TextEdit::singleline(&mut st.load_path)
+                .desired_width(360.0)
+                .hint_text("/path/to/scope.txt")
+                .font(egui::TextStyle::Monospace),
+        );
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!st.load_path.trim().is_empty(), egui::Button::new("Load"))
+                .clicked()
+            {
+                match std::fs::read_to_string(st.load_path.trim()) {
+                    Ok(text) => {
+                        add_scope_list(rules, &text, include, "file");
+                        close = true;
+                    }
+                    Err(e) => crate::feedback::toast(
+                        crate::feedback::Level::Error,
+                        format!("Could not read {}: {e}", st.load_path.trim()),
+                    ),
+                }
+            }
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+        });
+    });
+    if close || !open {
+        st.load_into = None;
+    }
 }
 
 fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
@@ -2942,5 +3183,36 @@ mod save_restore_tests {
             "request evidence preserved"
         );
         assert_eq!(response, "200 OK", "response evidence preserved");
+    }
+}
+
+#[cfg(test)]
+mod scope_table_tests {
+    use crate::net;
+
+    /// #953 acceptance: Load of a 3-line file adds 3 include rules (a
+    /// comment, a blank line and a non-URL are not rules), and a matching
+    /// exclude rule still wins.
+    #[test]
+    fn a_scope_list_adds_one_rule_per_url_and_exclude_wins() {
+        let text = "https://app.test/api\n# engagement scope\n\nhttp://10.0.0.5:8080/\nhttps://cdn.test\nnot a url\n";
+        let (rules, bad) = super::scope_rules_from_text(text, true);
+        assert_eq!((rules.len(), bad), (3, 1));
+        assert!(rules.iter().all(|r| r.include && r.enabled));
+
+        let mut list = Vec::new();
+        super::add_scope_list(&mut list, text, true, "file");
+        super::add_scope_list(&mut list, text, true, "file");
+        assert_eq!(list.len(), 3, "a URL already there is not added twice");
+
+        let (ex, _) = super::scope_rules_from_text("https://app.test/api/admin", false);
+        list.extend(ex);
+        let scope = net::ScopeRules::with_advanced(Vec::new(), list, true);
+        assert!(scope.in_scope("https://app.test/api/users"));
+        assert!(
+            !scope.in_scope("https://app.test/api/admin/x"),
+            "exclude wins"
+        );
+        assert!(!scope.in_scope("https://other.test/"));
     }
 }
