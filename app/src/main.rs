@@ -781,6 +781,8 @@ fn startup_chooser_allowed(autosave: bool, project_file: Option<&str>) -> bool {
 }
 
 fn main() {
+    // #1191: Script-mode match and replace rules run through the sidecar.
+    webprobe_core::mr_script::install();
     // Environment mutation precedes diagnostics, signal setup and worker/window libraries.
     gl_env::apply();
     webprobe_core::diagnostics::init_stderr();
@@ -1126,6 +1128,7 @@ fn main() {
                 comment: String::new(),
                 is_regex: false,
                 scope: rules::MrScope::RequestHeader,
+                script: None,
             });
             *shared.mr_request.lock() =
                 std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(list));

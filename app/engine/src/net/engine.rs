@@ -1214,7 +1214,15 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     let mr_on = mr_applies(shared, &host, port, use_tls, &req_session);
     let req_rules = shared.mr_request.lock().clone();
     let mut req_out = if mr_on {
-        req_rules.apply(&req_session)
+        req_rules.apply_in(
+            &req_session,
+            &webprobe_analysis::rules::MessageContext {
+                host: &host,
+                port,
+                secure: use_tls,
+                request: None,
+            },
+        )
     } else {
         req_session.clone()
     };
@@ -1349,7 +1357,15 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             // when rules, hooks or interception change what the client gets.
             let upstream = resp;
             let mut resp = if mr_on {
-                resp_rules.apply(&upstream)
+                resp_rules.apply_in(
+                    &upstream,
+                    &webprobe_analysis::rules::MessageContext {
+                        host: &host,
+                        port,
+                        secure: use_tls,
+                        request: Some(&req_out),
+                    },
+                )
             } else {
                 upstream.clone()
             };
