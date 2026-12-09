@@ -238,6 +238,12 @@ pub fn record_entry_verbatim(
         resp_raw: resp,
         note,
         highlight: None,
+        // F-26 (#1317): stable item identity at capture when the
+        // team-server feature is built in (design D1); `None` otherwise.
+        #[cfg(feature = "f26")]
+        item_uuid: Some(webprobe_support::ids::new_item_uuid()),
+        #[cfg(not(feature = "f26"))]
+        item_uuid: None,
         audited: false,
         params: false,
         edited,

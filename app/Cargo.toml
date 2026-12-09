@@ -61,6 +61,9 @@ keychain = ["webprobe-core/keychain"]
 # F-22: the agentic task support (part of #1314). Off by default for the
 # desktop and the headless binary; no new dependencies.
 agent = ["webprobe-core/agent"]
+# F-26 (#1317): team-server item identity at capture and annotation
+# (docs/specs/F-26-collaboration-server-design.md). Off by default.
+f26 = ["webprobe-core/f26"]
 
 [dev-dependencies]
 # Unit tests in this crate build webprobe-core without cfg(test); this feature

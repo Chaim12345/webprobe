@@ -48,6 +48,10 @@ pub struct HistEntry {
     /// How many response attributes changed vs. the previous exchange of the
     /// same request location ("Diff count" column, burp.Zxwu.java:56).
     pub diffs: usize,
+    /// F-26 (#1317): stable identity for the team-server design (decision
+    /// D1). `None` until one is assigned at capture or first annotation;
+    /// persisted in the project file. Never an ordering signal.
+    pub item_uuid: Option<String>,
 }
 
 impl HistEntry {

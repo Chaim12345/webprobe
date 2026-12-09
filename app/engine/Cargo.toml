@@ -20,6 +20,8 @@ keychain = ["dep:keyring"]
 # F-22: the agentic task support, starting with the one-shot transport port
 # (CTO-D04). Off by default; no new dependencies.
 agent = []
+# F-26 (#1317): team-server item identity at capture.
+f26 = ["webprobe-support/f26"]
 
 [dependencies]
 webprobe-bcheck = { path = "../bcheck" }
