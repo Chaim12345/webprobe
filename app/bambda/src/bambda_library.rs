@@ -231,6 +231,21 @@ impl Store {
         regular_if_exists(&destination)?;
         atomic_write(&destination, yaml.as_bytes(), overwrite)
     }
+    /// When the script's library file was last written (Burp's "Date last
+    /// modified"); None when it is not saved or cannot be read (#1008).
+    pub fn modified(&self, script: &Script) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.dir.join(format!("{}.bambda", script.id)))
+            .and_then(|m| m.modified())
+            .ok()
+    }
+    /// Burp's Import: read a .bambda file and save it into the library as
+    /// it is (never run). A script whose id is already saved is refused
+    /// with [`Error::Conflict`]; nothing is replaced (#1008).
+    pub fn import(&self, path: &std::path::Path) -> Result<Script, Error> {
+        let script = Script::load(path)?;
+        self.save(&script, false)?;
+        Ok(script)
+    }
     pub fn delete(&self, script: &Script) -> Result<(), Error> {
         script.validate()?;
         let path = self.dir.join(format!("{}.bambda", script.id));
@@ -384,5 +399,40 @@ fn regular_if_exists(path: &std::path::Path) -> Result<bool, Error> {
         )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    /// #1008 acceptance: two saved scripts are two rows; Import of a
+    /// .bambda file adds a row; importing it again replaces nothing.
+    #[test]
+    fn import_adds_a_saved_script_and_never_replaces() {
+        let root = std::env::temp_dir().join(format!("wp-bambda-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = super::Store::new(root.join("lib"));
+        for name in ["first", "second"] {
+            let script = super::Script::new(
+                name.into(),
+                super::Function::ViewFilter,
+                "return true;".into(),
+            );
+            store.save(&script, false).unwrap();
+        }
+        assert_eq!(store.load().unwrap().scripts.len(), 2);
+        let outside = super::Script::new(
+            "third".into(),
+            super::Function::CustomColumn,
+            "return \"\";".into(),
+        );
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("third.bambda");
+        outside.export(&file).unwrap();
+        let imported = store.import(&file).unwrap();
+        assert_eq!(imported.id, outside.id);
+        assert_eq!(store.load().unwrap().scripts.len(), 3);
+        assert!(store.modified(&imported).is_some());
+        assert!(matches!(store.import(&file), Err(super::Error::Conflict)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
