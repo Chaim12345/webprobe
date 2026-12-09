@@ -176,6 +176,31 @@ fn autosave_resumes_after_a_successful_restore() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #941: WebSocket match and replace rules and their scope flag are edited
+/// on Proxy > Match and replace, outside the Settings dialog; the minute
+/// autosave has to see them.
+#[test]
+fn websocket_rules_change_the_autosave_signature() {
+    let app = App::new(net::Shared::in_memory());
+    let fresh = autosave_signature(&app);
+    app.shared
+        .ws
+        .rules_in_scope_only
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let scoped = autosave_signature(&app);
+    assert_ne!(scoped, fresh, "scope flag");
+    *app.shared.ws.rules.lock() =
+        webprobe_core::ws_rules::CompiledWsRules::new(vec![webprobe_core::ws_rules::WsRule {
+            enabled: true,
+            rule_type: "client_to_server".into(),
+            string_match: "a".into(),
+            string_replace: "b".into(),
+            is_simple_match: true,
+            comment: String::new(),
+        }]);
+    assert_ne!(autosave_signature(&app), scoped, "rules");
+}
+
 /// #704 item 7, #705 item 5: a settings change with no new traffic is a
 /// change the minute autosave sees (scope, streaming responses, HTTP
 /// options), and the same settings give the same signature.

@@ -165,8 +165,9 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
                 .color(theme::ink_dim()),
         );
         if ui.link("Open it").clicked() {
+            app.tab = super::Tab::Proxy;
             app.proxy_sub = 3;
-            app.shell.settings_open = false;
+            crate::settings_dialog::close(app);
         }
     });
     ui.add_space(10.0);
@@ -263,13 +264,20 @@ pub(crate) fn proxy_match_replace(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     ui.label(RichText::new("Use these settings to automatically replace parts of HTTP requests and responses passing through the Proxy.").size(12.5).color(theme::ink_faint()));
     ui.add_space(6.0);
-    mr_table(ui, app, true);
-    ui.add_space(6.0);
-    mr_table(ui, app, false);
-    // #941: the WebSocket rules table under the HTTP rules, with its own
-    // "Only apply to in-scope items", as Burp shows the tab.
-    ui.add_space(12.0);
-    crate::proxy_settings::ws_match_replace(app, ui);
+    // #941: two HTTP tables and the WebSocket one no longer fit a window,
+    // so the tab scrolls and the lower rules stay reachable.
+    egui::ScrollArea::vertical()
+        .id_salt("proxy_match_replace")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            mr_table(ui, app, true);
+            ui.add_space(6.0);
+            mr_table(ui, app, false);
+            // The WebSocket rules table under the HTTP rules, with its own
+            // "Only apply to in-scope items", as Burp shows the tab.
+            ui.add_space(12.0);
+            crate::proxy_settings::ws_match_replace(app, ui);
+        });
 }
 
 pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
