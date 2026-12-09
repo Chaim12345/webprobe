@@ -129,14 +129,123 @@ fn push(spans: &mut Vec<Span>, text: &[u8], kind: Kind) {
     }
 }
 
+/// One aligned token: in both items, only the left, or only the right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Same(usize, usize),
+    Del(usize),
+    Ins(usize),
+}
+
+/// Largest LCS table (cells) [`burp_steps`] fills; bigger pairs use Myers.
+const LCS_CELL_LIMIT: usize = 2_000_000;
+
+/// Burp's byte alignment (#989), fitted to 33 Byte compare results captured
+/// from Burp Suite Professional 2026.7.3 and reproducing every one: the
+/// common prefix and suffix are equal, and the middle is walked from the
+/// front over an LCS table, taking a match whenever the tokens are equal and
+/// an insertion when skipping either side keeps the same LCS. It differs
+/// from Myers only in which of several equally long alignments it picks
+/// (`case=gamma&org=gamma` vs `case=delta&org=delta`: Burp 3, Myers 2).
+/// `None` when the middle is too large for the table.
+fn burp_steps(a: &[&[u8]], b: &[&[u8]]) -> Option<Vec<Step>> {
+    let mut pre = 0;
+    while pre < a.len() && pre < b.len() && a[pre] == b[pre] {
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf]
+    {
+        suf += 1;
+    }
+    let (ma, mb) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
+    let (n, m) = (ma.len(), mb.len());
+    let cells = (n + 1).checked_mul(m + 1)?;
+    if cells > LCS_CELL_LIMIT {
+        return None;
+    }
+    // l[i * w + j]: LCS of ma[i..] and mb[j..]. It is at most min(n, m),
+    // which the cell limit keeps far below u16::MAX.
+    let w = m + 1;
+    let mut l = vec![0u16; cells];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            l[i * w + j] = if ma[i] == mb[j] {
+                l[(i + 1) * w + j + 1] + 1
+            } else {
+                l[(i + 1) * w + j].max(l[i * w + j + 1])
+            };
+        }
+    }
+    let mut steps: Vec<Step> = (0..pre).map(|k| Step::Same(k, k)).collect();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if ma[i] == mb[j] {
+            steps.push(Step::Same(pre + i, pre + j));
+            i += 1;
+            j += 1;
+        } else if l[(i + 1) * w + j] > l[i * w + j + 1] {
+            steps.push(Step::Del(pre + i));
+            i += 1;
+        } else {
+            steps.push(Step::Ins(pre + j));
+            j += 1;
+        }
+    }
+    steps.extend((i..n).map(|k| Step::Del(pre + k)));
+    steps.extend((j..m).map(|k| Step::Ins(pre + k)));
+    steps.extend((0..suf).map(|k| Step::Same(a.len() - suf + k, b.len() - suf + k)));
+    Some(steps)
+}
+
 /// Compare two items.
 pub fn compare(left: &[u8], right: &[u8], unit: Unit) -> Comparison {
     use similar::DiffOp;
     let a = tokens(left, unit);
     let b = tokens(right, unit);
     let deadline = std::time::Instant::now() + DIFF_BUDGET;
-    let ops =
-        similar::capture_diff_slices_deadline(similar::Algorithm::Myers, &a, &b, Some(deadline));
+    let burp = if unit == Unit::Bytes {
+        burp_steps(&a, &b)
+    } else {
+        None
+    };
+    let steps = match burp {
+        Some(steps) => steps,
+        None => {
+            let ops = similar::capture_diff_slices_deadline(
+                similar::Algorithm::Myers,
+                &a,
+                &b,
+                Some(deadline),
+            );
+            let mut steps = Vec::new();
+            for op in ops {
+                match op {
+                    DiffOp::Equal {
+                        old_index,
+                        new_index,
+                        len,
+                    } => steps.extend((0..len).map(|k| Step::Same(old_index + k, new_index + k))),
+                    DiffOp::Delete {
+                        old_index, old_len, ..
+                    } => steps.extend((old_index..old_index + old_len).map(Step::Del)),
+                    DiffOp::Insert {
+                        new_index, new_len, ..
+                    } => steps.extend((new_index..new_index + new_len).map(Step::Ins)),
+                    DiffOp::Replace {
+                        old_index,
+                        old_len,
+                        new_index,
+                        new_len,
+                    } => {
+                        steps.extend((old_index..old_index + old_len).map(Step::Del));
+                        steps.extend((new_index..new_index + new_len).map(Step::Ins));
+                    }
+                }
+            }
+            steps
+        }
+    };
     let mut out = Comparison {
         capped: std::time::Instant::now() >= deadline,
         ..Default::default()
@@ -163,40 +272,15 @@ pub fn compare(left: &[u8], right: &[u8], unit: Unit) -> Comparison {
         dels.clear();
         ins.clear();
     };
-    for op in ops {
-        match op {
-            DiffOp::Equal {
-                old_index,
-                new_index,
-                len,
-            } => {
+    for step in steps {
+        match step {
+            Step::Same(i, j) => {
                 flush(&mut out, &mut dels, &mut ins);
-                push(
-                    &mut out.left,
-                    &a[old_index..old_index + len].concat(),
-                    Kind::Same,
-                );
-                push(
-                    &mut out.right,
-                    &b[new_index..new_index + len].concat(),
-                    Kind::Same,
-                );
+                push(&mut out.left, a[i], Kind::Same);
+                push(&mut out.right, b[j], Kind::Same);
             }
-            DiffOp::Delete {
-                old_index, old_len, ..
-            } => dels.extend(a[old_index..old_index + old_len].concat()),
-            DiffOp::Insert {
-                new_index, new_len, ..
-            } => ins.extend(b[new_index..new_index + new_len].concat()),
-            DiffOp::Replace {
-                old_index,
-                old_len,
-                new_index,
-                new_len,
-            } => {
-                dels.extend(a[old_index..old_index + old_len].concat());
-                ins.extend(b[new_index..new_index + new_len].concat());
-            }
+            Step::Del(i) => dels.extend_from_slice(a[i]),
+            Step::Ins(j) => ins.extend_from_slice(b[j]),
         }
     }
     flush(&mut out, &mut dels, &mut ins);
@@ -315,6 +399,86 @@ mod tests {
         assert!(t.contains("\n00000010  78"), "{t}");
     }
     use super::*;
+
+    /// #989: Byte compare counts differences as Burp Suite Professional
+    /// 2026.7.3 does. Each row is (item 1, item 2, Burp's "(N differences)")
+    /// read from Burp's Byte compare window title
+    /// (qa/burp-captures-2026-12-09/989-*).
+    #[test]
+    fn byte_compare_counts_match_burp() {
+        let burp: &[(&str, &str, usize)] = &[
+            ("abxc", "abc", 1),
+            ("hello world", "aaaa", 1),
+            ("hello there world", "abc", 1),
+            ("bbbb", "abcdef", 2),
+            ("abcdef", "ab", 1),
+            ("abc", "same", 2),
+            ("ba", "12345", 1),
+            ("same", "abcd", 2),
+            ("1x3y5", "abXYZd", 1),
+            ("abXYZd", "abcd", 1),
+            ("abc", "abd", 1),
+            ("abc", "abc", 0),
+            ("gamma", "abc", 2),
+            ("case=gamma&org=gamma", "abc", 2),
+            ("abcdef", "abc", 1),
+            ("hello world", "abc", 1),
+            ("aaaa", "abc", 1),
+            ("ab", "gamma", 2),
+            ("same", "case=gamma&org=gamma", 3),
+            ("12345", "abcdef", 1),
+            ("abcd", "abc", 1),
+            ("abc", "xbc", 1),
+            ("gamma", "delta", 1),
+            ("case=gamma&org=gamma", "case=delta&org=delta", 3),
+            ("abcdef", "abXYef", 1),
+            ("abc", "abxc", 1),
+            ("hello world", "hello there world", 1),
+            ("aaaa", "bbbb", 1),
+            ("abc", "abcdef", 1),
+            ("ab", "ba", 2),
+            ("same", "same", 0),
+            ("12345", "1x3y5", 2),
+            ("abcd", "abXYZd", 1),
+        ];
+        for (l, r, n) in burp {
+            let c = compare(l.as_bytes(), r.as_bytes(), Unit::Bytes);
+            assert_eq!(c.differences, *n, "{l:?} vs {r:?}");
+            let left: Vec<u8> = c.left.iter().flat_map(|s| s.raw.clone()).collect();
+            let right: Vec<u8> = c.right.iter().flat_map(|s| s.raw.clone()).collect();
+            assert_eq!(
+                (left.as_slice(), right.as_slice()),
+                (l.as_bytes(), r.as_bytes())
+            );
+        }
+        // Burp's highlighting of the issue's pair: g modified, a same, mma
+        // deleted on the left.
+        let c = compare(
+            b"case=gamma&org=gamma",
+            b"case=delta&org=delta",
+            Unit::Bytes,
+        );
+        let kinds: Vec<(&str, Kind)> = c.left.iter().map(|s| (s.text.as_str(), s.kind)).collect();
+        assert_eq!(
+            &kinds[..4],
+            &[
+                ("case=", Kind::Same),
+                ("g", Kind::Modified),
+                ("a", Kind::Same),
+                ("mma", Kind::Deleted)
+            ]
+        );
+    }
+
+    /// Past the table limit the byte compare still completes (Myers).
+    #[test]
+    fn a_large_byte_compare_falls_back_to_myers() {
+        let a = vec![b'a'; 3000];
+        let mut b = vec![b'b'; 3000];
+        b[1500] = b'a';
+        let c = compare(&a, &b, Unit::Bytes);
+        assert!(c.differences >= 1);
+    }
 
     fn kinds(spans: &[Span]) -> Vec<(String, Kind)> {
         spans.iter().map(|s| (s.text.clone(), s.kind)).collect()
