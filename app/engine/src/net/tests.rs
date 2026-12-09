@@ -698,7 +698,7 @@ fn proxy_decodes_chunked_gzip_response_for_history() {
 #[test]
 fn pool_retires_connection_close_responses() {
     let shared = Shared::new();
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -765,7 +765,7 @@ Host: x
 fn pool_retires_until_eof_and_leftover_bytes() {
     for with_leftover in [false, true] {
         let shared = Shared::new();
-        shared.conn.keep_alive.store(true, Ordering::SeqCst);
+        crate::scan_config::set_keep_alive(&shared, true);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let t = std::thread::spawn(move || {
@@ -841,7 +841,7 @@ Host: x
 #[test]
 fn head_204_304_and_interim_100_keep_the_connection_reusable() {
     let shared = Shared::new();
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -924,7 +924,7 @@ fn switching_protocols_reaches_the_sink() {
         }
     }
     let shared = Shared::new();
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -1068,7 +1068,7 @@ fn switching_protocols_streams_the_head_to_a_stream_sink() {
 #[test]
 fn switching_protocols_retires_the_connection() {
     let shared = Shared::new();
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -1136,7 +1136,7 @@ Host: x
 #[test]
 fn declined_h2c_upgrade_is_not_pooled() {
     let shared = Shared::new();
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     shared.conn.h2c_upgrade.store(true, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -1221,7 +1221,7 @@ ok"
 #[test]
 fn keep_alive_pool_reuses_upstream_socket() {
     let shared = Shared::new();
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let t = std::thread::spawn(move || {
@@ -1675,7 +1675,7 @@ fn pooled_h2_post_on_a_reused_connection_is_never_replayed() {
         );
     });
     Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let prime = send_tls_raw(
         &shared,
@@ -1817,7 +1817,7 @@ fn goaway_after_a_completed_effect_retires_the_pooled_connection() {
         std::thread::sleep(Duration::from_millis(300));
     });
     Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let ra = send_tls_raw(
         &shared,
@@ -1919,7 +1919,7 @@ fn peer_zero_concurrent_streams_forces_a_fresh_connection() {
         serve_h2_many(&mut tls, &["/b"]);
     });
     Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let ra = send_tls_raw(
         &shared,
@@ -1987,7 +1987,7 @@ fn keep_alive_off_pools_no_h2_connection() {
         serve_h2_many(&mut tls, &["/b"]);
     });
     Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let ra = send_tls_raw(
         &shared,
@@ -2001,7 +2001,7 @@ Host: localhost
     assert!(ra.resp.is_some(), "{:?}", ra.error);
     assert_eq!(shared.egress.h2_pool.lock().len(), 1, "pool not primed");
     // With keep-alive now off, /b must not take the pooled connection.
-    shared.conn.keep_alive.store(false, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, false);
     let rb = send_tls_raw(
         &shared,
         "localhost",
@@ -2056,7 +2056,7 @@ fn forced_http1_bypasses_the_pooled_h2_connection() {
         }
     });
     Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let send = |path: &str, want: Option<bool>| {
         let _scope = crate::net::http2_scope(crate::net::Http2Choice {
@@ -2116,7 +2116,7 @@ fn tls_policy_change_uses_a_fresh_h2_connection() {
         }
     });
     Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca.clone());
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let req = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
     let ra = send_tls_raw(&shared, "localhost", port, req("/a").as_bytes());
@@ -3834,7 +3834,7 @@ fn tls_alpn_h2_connections_are_reused_for_the_same_origin() {
         // The client may keep the pooled connection open; do not read on.
     });
     Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let r1 = send_tls_raw(
         &shared,
@@ -4773,7 +4773,7 @@ fn inherited_net_refused_h2_retry_retains_old_cancelled_context_after_reset() {
 #[test]
 fn a_direct_keep_alive_connection_is_not_reused_after_an_upstream_proxy_is_set() {
     let shared = Shared::in_memory();
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = origin.local_addr().unwrap().port();
     let (direct_hits, hits) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -4899,7 +4899,7 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
         },
     };
     // The project says no reuse; the sender asks for it.
-    shared.conn.keep_alive.store(false, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, false);
     {
         let _own = http2_scope(choice(true));
         send("/a");
@@ -4914,7 +4914,7 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
         "one connection for the two requests"
     );
     // The project says reuse; the sender refuses it.
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     {
         let _own = http2_scope(choice(false));
         send("/c");

@@ -1,4 +1,7 @@
-//! Upstream connection behaviour and counters: keep-alive, h2c upgrade, open and pooled connections.
+//! Upstream connection behaviour and counters: h2c upgrade, open and pooled connections.
+//! HTTP/1 keep-alive (`http.http1.enable_keep_alive`) is owned here, once:
+//! `scan_config::{keep_alive, set_keep_alive, http_options}` read and write
+//! this field, and the connection pool reads it directly (AR-03).
 //! Owned as one value of `Shared` (the pattern of `ProxyHistory` and
 //! `ScanRun`).
 
@@ -8,13 +11,13 @@ pub struct ConnState {
     /// Attempt an h2c upgrade on direct cleartext connections. Off by default:
     /// Burp never does it and Node servers drop the socket (WEBPROBE_H2C=1).
     pub h2c_upgrade: AtomicBool,
-    /// `http.http1.enable_keep_alive` (ProjectDefaults.json): off by default,
-    /// matching the original's outgoing suite requests.
-    pub keep_alive: AtomicBool,
     /// Client connections being handled right now (see `MAX_CONNECTIONS`).
     pub active: AtomicUsize,
     pub opened: AtomicUsize,
     pub pool_hits: AtomicUsize,
+    /// Burp's `http.http1.enable_keep_alive` (default off): a send with no
+    /// reuse choice of its own keeps its HTTP/1 connection open.
+    pub keep_alive: AtomicBool,
 }
 
 impl Default for ConnState {
@@ -25,10 +28,10 @@ impl Default for ConnState {
                     .map(|v| v == "1")
                     .unwrap_or(false),
             ),
-            keep_alive: AtomicBool::new(false),
             active: AtomicUsize::new(0),
             opened: AtomicUsize::new(0),
             pool_hits: AtomicUsize::new(0),
+            keep_alive: AtomicBool::new(false),
         }
     }
 }

@@ -119,7 +119,6 @@ pub fn tls_sni_lab(shared: &super::Shared) -> (u16, SniLog) {
 mod tests {
     use super::*;
     use crate::net::{Shared, send_tls_raw};
-    use std::sync::atomic::Ordering;
 
     /// D-12: a send under `sni_scope` puts the custom name in the
     /// ClientHello while connecting to the host, on a connection of its
@@ -127,7 +126,7 @@ mod tests {
     #[test]
     fn custom_sni_uses_its_own_unpooled_connection() {
         let shared = Shared::new();
-        shared.conn.keep_alive.store(true, Ordering::SeqCst);
+        crate::scan_config::set_keep_alive(&shared, true);
         let (port, log) = tls_sni_lab(&shared);
         let get = |path: &str, host: &str| format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
         let a = send_tls_raw(

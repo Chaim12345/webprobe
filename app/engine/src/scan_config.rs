@@ -194,7 +194,7 @@ pub fn run_extra_checks(shared: &crate::net::Shared) -> bool {
 
 /// Version of [`SettingsSnapshot`]'s shape. Bump when a field is added or
 /// repurposed; project files keep their own format version.
-pub const SETTINGS_SNAPSHOT_VERSION: u32 = 2;
+pub const SETTINGS_SNAPSHOT_VERSION: u32 = 3;
 
 /// AR-03 (F5), first slice: the settings a project save persists, captured
 /// as one value. `scan` is cloned under the `shared_config` lock and the
@@ -217,6 +217,19 @@ pub struct SettingsSnapshot {
     /// Extra proxy listeners (the primary listener is the live socket
     /// itself, restored from its own saved port).
     pub listeners: Vec<crate::net::ListenerSpec>,
+    /// HTTP/1 keep-alive (`http.http1.enable_keep_alive`), read from its
+    /// owner `net::ConnState` at capture (v3).
+    pub keep_alive: bool,
+}
+
+impl SettingsSnapshot {
+    /// The project HTTP options this snapshot holds.
+    pub fn http(&self) -> crate::burp_config::HttpOptions {
+        crate::burp_config::HttpOptions {
+            http2_enabled: self.scan.http2_enabled,
+            keep_alive: self.keep_alive,
+        }
+    }
 }
 
 /// Capture the current settings snapshot from `shared`.
@@ -231,6 +244,7 @@ pub fn settings_snapshot(shared: &crate::net::Shared) -> SettingsSnapshot {
         concurrency: shared.scan_cfg.concurrency(),
         live_audit_enabled: shared.scan_cfg.enabled.load(Ordering::SeqCst),
         listeners: crate::net::listener_specs_of(shared),
+        keep_alive: keep_alive(shared),
     }
 }
 
@@ -267,9 +281,11 @@ pub struct ScanConfig {
     /// "Issues reported" from the scan configuration library (R-11); None
     /// runs every check, as before the library existed.
     pub issues: Option<webprobe_support::scan_filter::IssueFilter>,
-    /// Burp's project HTTP options (`http.http2.enable_http2`), kept in
-    /// this slot so `net::Shared` does not grow a field (ADR 0002 rule 2).
-    pub http: crate::burp_config::HttpOptions,
+    /// Burp's project option `http.http2.enable_http2` (default on): with it
+    /// off the Hidden HTTP/2 check does not run. Kept in this slot so a
+    /// running task reads its own copy (#1120). HTTP/1 keep-alive is a
+    /// connection setting, owned by `net::ConnState` (AR-03).
+    pub http2_enabled: bool,
     /// BCheck definition sources loaded in the Extensions tab (R-14);
     /// parsed and validated when a scan starts. Every request a loaded
     /// check sends is scope-gated to the audited origin, but a check's
@@ -362,7 +378,7 @@ impl Default for ScanConfig {
             disabled_insertion: BTreeSet::new(),
             crawl: CrawlLimits::default(),
             issues: None,
-            http: crate::burp_config::HttpOptions::default(),
+            http2_enabled: true,
             bchecks: Vec::new(),
         }
     }
@@ -431,7 +447,7 @@ impl ScanConfig {
                     &serde_json::json!({"scanner": {"issues_reported": ir}}),
                 )
             }),
-            http: crate::burp_config::HttpOptions::default(),
+            http2_enabled: true,
             bchecks: s.bchecks.clone(),
         }
     }
@@ -540,9 +556,9 @@ mod tests {
     #[test]
     fn http2_is_on_until_the_project_turns_it_off() {
         let shared = crate::net::Shared::new();
-        let http2 = |shared: &crate::net::Shared| shared_config(shared).lock().http.http2_enabled;
+        let http2 = |shared: &crate::net::Shared| shared_config(shared).lock().http2_enabled;
         assert!(http2(&shared), "Burp's default is on");
-        shared_config(&shared).lock().http.http2_enabled = false;
+        shared_config(&shared).lock().http2_enabled = false;
         assert!(!http2(&shared));
     }
 
@@ -718,7 +734,7 @@ mod concurrency_setting_tests {
             snapshot.version,
             crate::scan_config::SETTINGS_SNAPSHOT_VERSION
         );
-        assert_eq!(snapshot.scan.http, http);
+        assert_eq!(snapshot.http(), http);
         assert_eq!(crate::scan_config::http_options(&shared), http);
         assert_eq!(snapshot.speed, 2);
         assert_eq!(snapshot.concurrency, 5);
@@ -752,22 +768,37 @@ mod concurrency_setting_tests {
     }
 }
 
-/// The HTTP options in force on `shared` (HTTP/2, HTTP/1 keep-alive).
-/// Both fields live in `ScanConfig::http` under the one `shared_config`
-/// lock (AR-03 single source; the `conn.keep_alive` atomic is only the
-/// runtime mirror `apply_http_options` keeps for the connection pool).
+/// The HTTP options in force on `shared`: HTTP/2 from `ScanConfig`, HTTP/1
+/// keep-alive from its one owner, `net::ConnState`, which the connection
+/// pool reads without depending on this module (AR-03).
 pub fn http_options(shared: &crate::net::Shared) -> crate::burp_config::HttpOptions {
-    shared_config(shared).lock().http.clone()
+    crate::burp_config::HttpOptions {
+        http2_enabled: shared_config(shared).lock().http2_enabled,
+        keep_alive: keep_alive(shared),
+    }
 }
 
-/// Put `http` in force on `shared`: both fields in `ScanConfig::http`,
-/// with the keep-alive atomic mirrored for the connection-reuse readers.
+/// Put `http` in force on `shared`.
 pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config::HttpOptions) {
-    shared_config(shared).lock().http = http.clone();
+    shared_config(shared).lock().http2_enabled = http.http2_enabled;
+    set_keep_alive(shared, http.keep_alive);
+}
+
+/// `http.http1.enable_keep_alive` in force on `shared`: whether a send
+/// with no reuse choice of its own keeps its HTTP/1 connection open.
+pub fn keep_alive(shared: &crate::net::Shared) -> bool {
     shared
         .conn
         .keep_alive
-        .store(http.keep_alive, std::sync::atomic::Ordering::SeqCst);
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Turn HTTP/1 keep-alive on or off, leaving the HTTP/2 switch alone.
+pub fn set_keep_alive(shared: &crate::net::Shared, on: bool) {
+    shared
+        .conn
+        .keep_alive
+        .store(on, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// #1007: the enabled checks of the user's BCheck library, kept apart from

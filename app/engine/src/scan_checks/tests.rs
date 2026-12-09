@@ -1033,7 +1033,7 @@ fn hidden_h2_scan_with_http2(
             cfg.disabled_checks.insert(id.into());
         }
     }
-    cfg.http.http2_enabled = http2_enabled;
+    cfg.http2_enabled = http2_enabled;
     *crate::scan_config::shared_config(&shared).lock() = cfg;
     let mut e = crate::net::HistEntry {
         method: "GET".into(),
@@ -1176,10 +1176,7 @@ fn hidden_http2_skips_plain_http() {
 fn forced_http2_send_is_not_pooled() {
     let (port, _log) = hidden_h2_lab(vec![], true);
     let shared = crate::net::Shared::new();
-    shared
-        .conn
-        .keep_alive
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::scan_config::set_keep_alive(&shared, true);
     let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let up = {
         let _forced = crate::net::http2_scope(crate::net::Http2Choice {

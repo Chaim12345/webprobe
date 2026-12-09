@@ -785,11 +785,9 @@ mod tests {
             .clear();
         let h2 = !crate::scan_config::shared_config(&shared)
             .lock()
-            .http
             .http2_enabled;
         crate::scan_config::shared_config(&shared)
             .lock()
-            .http
             .http2_enabled = h2;
         assert_eq!(queued_settings(&shared, a).unwrap().speed, 0);
         assert_eq!(queued_settings(&shared, b), Some(later));
@@ -803,7 +801,6 @@ mod tests {
         assert_eq!(
             crate::scan_config::shared_config(&shared)
                 .lock()
-                .http
                 .http2_enabled,
             h2,
             "not a scan setting"

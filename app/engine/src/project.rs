@@ -5952,7 +5952,7 @@ mod engine_restore_tests {
         assert!(crate::net::in_scope(&shared, "http://in.test/a"));
         assert!(!crate::net::in_scope(&shared, "http://out.test/a"));
         assert_eq!(shared.scan_cfg.concurrency.load(Ordering::SeqCst), 3);
-        assert!(!shared.conn.keep_alive.load(Ordering::SeqCst));
+        assert!(!crate::scan_config::keep_alive(&shared));
         let rules = shared.mr_request.lock().clone();
         assert_eq!(rules.len(), 1);
         // The rule edits the body, as saved, not the headers.
