@@ -202,7 +202,7 @@ pub fn transform_text(t: Transform, selected: &str) -> Option<String> {
     Some(match t {
         Transform::UrlDecode => util::url_decode(selected),
         Transform::UrlEncodeKey => {
-            crate::repeater_ops::encode_typed(selected).unwrap_or_else(|| selected.to_string())
+            crate::reqfmt::encode_typed(selected).unwrap_or_else(|| selected.to_string())
         }
         Transform::HtmlDecode => util::html_decode(selected),
         Transform::HtmlEncodeKey => {
@@ -276,7 +276,7 @@ fn take_paste(ui: &mut Ui, edit_id: egui::Id, text: &mut String, crlf: bool) -> 
     let mut ins = String::new();
     for p in &pastes {
         if crlf {
-            ins.push_str(&crate::repeater_ops::paste_line_breaks(text, p));
+            ins.push_str(&crate::reqfmt::paste_line_breaks(text, p));
         } else {
             ins.push_str(p);
         }
@@ -1279,7 +1279,7 @@ pub fn editable_pane_ex(
                             changed = true;
                             if let Some((encoded, cursor)) = before
                                 .as_deref()
-                                .and_then(|b| crate::repeater_ops::live_url_encode(b, text))
+                                .and_then(|b| crate::reqfmt::live_url_encode(b, text))
                             {
                                 *text = encoded;
                                 set_cursor(ui.ctx(), edit_id, cursor);
@@ -1484,7 +1484,7 @@ pub fn inspector_ex(
                 continue;
             }
             if section == Section::Attributes {
-                let h2 = crate::repeater_ops::is_http2(&String::from_utf8_lossy(&req[..req.len().min(512)]));
+                let h2 = crate::reqfmt::is_http2(&String::from_utf8_lossy(&req[..req.len().min(512)]));
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     ui.label(RichText::new("Protocol").size(12.5).color(theme::ink_dim()));
@@ -1549,7 +1549,7 @@ pub fn inspector_ex(
     });
     if let Some(http2) = switched {
         return Some(
-            crate::repeater_ops::with_protocol(&String::from_utf8_lossy(req), http2).into_bytes(),
+            crate::reqfmt::with_protocol(&String::from_utf8_lossy(req), http2).into_bytes(),
         );
     }
     let edit = applied?;
@@ -1662,6 +1662,19 @@ pub fn side_dock_of(ui: &mut Ui, labels: &[&str], active: usize) -> Option<usize
         }
     }
     picked
+}
+
+pub(crate) fn sub_tabs(ui: &mut Ui, labels: &[&str], current: usize) -> Option<usize> {
+    // Burp's sub-tab strip: plain labels, orange underline on the active one,
+    // a rule under the whole row.
+    let r = ui.horizontal(|ui| underline_tabs(ui, labels, current, 13.0));
+    let rect = r.response.rect;
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        rect.bottom(),
+        egui::Stroke::new(1.0, theme::line()),
+    );
+    r.inner
 }
 
 #[cfg(test)]

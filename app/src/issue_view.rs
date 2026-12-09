@@ -562,7 +562,7 @@ pub fn issue_detail(
         app.detail.issue_tab = 0;
     }
     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    if let Some(i) = crate::ui::sub_tabs_pub(ui, &refs, app.detail.issue_tab) {
+    if let Some(i) = crate::msgpane::sub_tabs(ui, &refs, app.detail.issue_tab) {
         app.detail.issue_tab = i;
     }
     let h = ui.available_height().max(120.0);

@@ -1,38 +1,5 @@
 {
-  "cycles": [
-    [
-      "report:report",
-      "report:sarif"
-    ],
-    [
-      "support:notice",
-      "support:sync"
-    ],
-    [
-      "webprobe:collaborator_ui",
-      "webprobe:discovery",
-      "webprobe:engagement",
-      "webprobe:extensions_ui",
-      "webprobe:intruder_ui",
-      "webprobe:issue_view",
-      "webprobe:manual_issue_ui",
-      "webprobe:menus",
-      "webprobe:msgpane",
-      "webprobe:project_io",
-      "webprobe:project_start",
-      "webprobe:recovery",
-      "webprobe:repeater_groups",
-      "webprobe:repeater_ops",
-      "webprobe:scan_library_ui",
-      "webprobe:sequencer_ui",
-      "webprobe:sessions_ui",
-      "webprobe:settings_dialog",
-      "webprobe:sitemap_compare_ui",
-      "webprobe:tool_state",
-      "webprobe:tools",
-      "webprobe:ui"
-    ]
-  ],
+  "cycles": [],
   "metrics": {
     "allow_attributes": 0,
     "app_fields": 42,

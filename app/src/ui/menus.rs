@@ -285,7 +285,7 @@ pub fn help_menu(app: &mut App, ui: &mut Ui) {
     }
     off(ui, "Using WebProbe");
     if ui.button("Keyboard shortcuts").clicked() {
-        app.shell.settings_help = crate::ui::SettingsPane::Hotkeys;
+        app.shell.settings_help = crate::nav::SettingsPane::Hotkeys;
         app.shell.settings_open = true;
         ui.close();
     }

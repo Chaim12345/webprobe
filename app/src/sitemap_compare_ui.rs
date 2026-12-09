@@ -180,13 +180,13 @@ impl CompareUi {
             Items::Branch => v
                 .into_iter()
                 .filter(|e| {
-                    crate::engagement::origin_of(e) == self.origin
+                    crate::site_index::origin_of(e) == self.origin
                         && smc::path_in_branch(&e.path, &self.branch)
                 })
                 .collect(),
             Items::InScope => v
                 .into_iter()
-                .filter(|e| webprobe_core::net::in_scope(shared, &crate::engagement::url_of(e)))
+                .filter(|e| webprobe_core::net::in_scope(shared, &crate::site_index::url_of(e)))
                 .collect(),
         }
     }
@@ -295,7 +295,7 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
     if !app.eng.compare.open {
         return;
     }
-    let current = crate::engagement::site_entries(app);
+    let current = crate::site_index::site_entries(app);
     let shared = app.shared.clone();
     let st = &mut app.eng.compare;
     // Pick up a finished job.
@@ -489,7 +489,7 @@ fn results(ui: &mut egui::Ui, st: &mut CompareUi) {
                             RichText::new((n + 1).to_string()).font(font.clone()),
                         );
                         for t in [
-                            crate::engagement::origin_of(e),
+                            crate::site_index::origin_of(e),
                             e.method.clone(),
                             e.path.clone(),
                             s1,

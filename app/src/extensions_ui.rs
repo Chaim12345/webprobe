@@ -10,7 +10,7 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
     // scan checks | Bambda library | Extensions settings. Installed shows the
     // system-impact bar, the extension table with Add / Remove / Up / Down,
     // and Details / Output / Errors for the selection.
-    if let Some(v) = crate::ui::sub_tabs_pub(
+    if let Some(v) = crate::msgpane::sub_tabs(
         ui,
         &[
             "Installed",

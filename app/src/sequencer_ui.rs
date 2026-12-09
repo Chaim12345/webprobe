@@ -147,7 +147,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
         .as_ref()
         .map(|f| !f.load(std::sync::atomic::Ordering::SeqCst))
         .unwrap_or(false);
-    if let Some(v) = crate::ui::sub_tabs_pub(
+    if let Some(v) = crate::msgpane::sub_tabs(
         ui,
         &["Live capture", "Manual load", "\u{E270} Sequencer settings"],
         app.sequencer.sub,
@@ -244,7 +244,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                                         19.0,
                                         &[
                                             (0, (i + 1).to_string(), None),
-                                            (1, crate::ui::history_host(e), None),
+                                            (1, crate::net::history_host(e), None),
                                             (2, format!("{} {}", e.method, e.path), None),
                                         ],
                                     );

@@ -1365,7 +1365,7 @@ fn scan_urls(mut args: Vec<String>) {
             report::KnowledgeBase::default()
         });
         let items = report::build_report_issues(&chosen, &known, &kb);
-        let text = report::render(&items, &options, webprobe_core::util::now_secs());
+        let text = webprobe_report::render(&items, &options, webprobe_core::util::now_secs());
         match std::fs::write(&path, text) {
             Ok(()) => eprintln!("report of {} issue(s) written to {path}", items.len()),
             Err(e) => {

@@ -198,10 +198,10 @@ fn close_group_tabs(app: &mut crate::App, group: u64) {
     let mut reps = app.shared.repeaters.lock();
     for id in ids {
         if let Some(pos) = reps.iter().position(|r| r.id == id) {
-            crate::repeater_ops::close_tabs(
+            close_tabs(
                 &mut reps,
                 pos,
-                crate::repeater_ops::CloseWhich::This,
+                CloseWhich::This,
                 &mut app.rops.closed,
                 || app.shared.rep.new_tab_id(),
             );
@@ -429,7 +429,7 @@ pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
                     &r.request,
                     app.rops.normalize_line_endings && r.ws.is_none(),
                 ),
-                http2: crate::repeater_ops::is_http2(&r.request),
+                http2: crate::reqfmt::is_http2(&r.request),
                 // #972: the tab's "Override SNI", given to the connection.
                 sni: app.repeater.sni.get(&r.id).cloned(),
                 websocket: r.ws.is_some(),
@@ -587,7 +587,7 @@ pub(crate) fn update_group_lengths(app: &mut crate::App, group: u64) {
     for r in reps.iter_mut() {
         if send_group::group_of(&app.rep_groups, r.id).is_some_and(|g| g.id == group) {
             app.repeater.sync_body(r.id, &r.request);
-            r.request = crate::ui::update_content_length(&r.request);
+            r.request = crate::reqfmt::update_content_length(&r.request);
         }
     }
 }
@@ -614,6 +614,134 @@ pub fn tick(app: &mut crate::App) {
         .is_some_and(|s| !s.running.load(Ordering::SeqCst))
     {
         app.rep_group_send = None;
+    }
+}
+
+/// Which tabs a close command removes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseWhich {
+    This,
+    Others,
+    Left,
+    Right,
+    /// Every tab ("Close all tabs" on the "+" menu, #973).
+    All,
+}
+
+/// Close tabs relative to `idx`; returns the new selection. The closed tabs
+/// go on the reopen stack. Repeater always keeps one tab: closing the last
+/// one leaves a fresh empty tab with `fresh_id`.
+pub fn close_tabs(
+    reps: &mut Vec<net::RepTab>,
+    idx: usize,
+    which: CloseWhich,
+    closed: &mut Vec<ClosedTab>,
+    fresh_id: impl FnOnce() -> u64,
+) -> usize {
+    if idx >= reps.len() {
+        return reps.len().saturating_sub(1);
+    }
+    let keep = |i: usize| match which {
+        CloseWhich::This => i != idx,
+        CloseWhich::Others => i == idx,
+        CloseWhich::Left => i >= idx,
+        CloseWhich::Right => i <= idx,
+        CloseWhich::All => false,
+    };
+    let selected_id = reps[idx].id;
+    let mut kept = Vec::with_capacity(reps.len());
+    for (i, t) in std::mem::take(reps).into_iter().enumerate() {
+        if keep(i) {
+            kept.push(t);
+        } else {
+            closed.push(ClosedTab::of(t));
+        }
+    }
+    // Burp's reopen list is short; keep the last 20.
+    if closed.len() > 20 {
+        let n = closed.len() - 20;
+        closed.drain(..n);
+    }
+    *reps = kept;
+    if reps.is_empty() {
+        reps.push(new_tab(fresh_id(), "", 80, false, String::new()));
+        return 0;
+    }
+    match reps.iter().position(|t| t.id == selected_id) {
+        Some(i) => i,
+        None => idx.saturating_sub(1).min(reps.len() - 1),
+    }
+}
+
+/// A fresh Repeater tab.
+pub fn new_tab(id: u64, host: &str, port: u16, https: bool, request: String) -> net::RepTab {
+    net::RepTab {
+        id,
+        name: id.to_string(),
+        host: host.to_string(),
+        port,
+        https,
+        request,
+        response: None,
+        result_line: String::new(),
+        history: Vec::new(),
+        response_sources: Vec::new(),
+        hist_pos: 0,
+        ws: None,
+    }
+}
+
+/// A closed tab, kept for "Reopen closed tab".
+pub struct ClosedTab {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub https: bool,
+    pub request: String,
+    pub response: Option<Vec<u8>>,
+    pub result_line: String,
+    pub history: Vec<net::RepHistoryEntry>,
+    pub response_sources: Vec<Option<net::RepResponseSource>>,
+    /// Its "Override SNI" (#972), restored with the tab.
+    pub sni: Option<String>,
+    /// A WebSocket tab's upgrade request (#1131): reopening makes a new,
+    /// disconnected session with it.
+    pub ws_handshake: Option<String>,
+}
+
+impl ClosedTab {
+    fn of(t: net::RepTab) -> Self {
+        Self {
+            name: t.name,
+            host: t.host,
+            port: t.port,
+            https: t.https,
+            request: t.request,
+            response: t.response,
+            result_line: t.result_line,
+            history: t.history,
+            response_sources: t.response_sources,
+            sni: None,
+            ws_handshake: None,
+        }
+    }
+
+    pub(crate) fn reopen(self, id: u64) -> net::RepTab {
+        let hist_pos = self.history.len().saturating_sub(1);
+        net::RepTab {
+            id,
+            name: self.name,
+            host: self.host,
+            port: self.port,
+            https: self.https,
+            request: self.request,
+            response: self.response,
+            result_line: self.result_line,
+            history: self.history,
+            response_sources: self.response_sources,
+            hist_pos,
+            ws: None,
+        }
     }
 }
 
@@ -697,13 +825,7 @@ mod tests {
             let mut reps = app.shared.repeaters.lock();
             reps.clear();
             for id in [10, 11, 12] {
-                reps.push(crate::repeater_ops::new_tab(
-                    id,
-                    "h.test",
-                    80,
-                    false,
-                    req.clone(),
-                ));
+                reps.push(new_tab(id, "h.test", 80, false, req.clone()));
             }
         }
         let mut order = vec![10, 11, 12];

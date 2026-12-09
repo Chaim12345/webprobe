@@ -1,28 +1,8 @@
 // Split from ui.rs (L5, issue #35). Item bodies unchanged; visibility
+pub use crate::nav::SettingsPane;
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
-
-/// Which page of the Settings window is showing (Burp: Settings is its own
-/// window, not a tab).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SettingsPane {
-    Appearance,
-    Hotkeys,
-    Proxy,
-    Sessions,
-    Intruder,
-    Repeater,
-    Sequencer,
-    Comparer,
-    Scope,
-    Collaborator,
-    Tasks,
-    Network,
-    Suite,
-    Extensions,
-    ConfigurationLibrary,
-}
 
 pub(crate) fn settings_window(app: &mut App, ctx: &egui::Context) {
     // Report, Find results, Discover content and crash-recovery windows

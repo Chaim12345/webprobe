@@ -104,7 +104,7 @@ fn explicit_saves_still_write_during_a_failed_load() {
     // Project > Save copy.
     std::fs::write(&broken, "not a project").unwrap();
     app.proj.load_failed = true;
-    crate::menus::save_project_copy(&mut app);
+    crate::ui::menus::save_project_copy(&mut app);
     clear_notices();
     let copy = dir.join("broken-copy.json");
     let copied = std::fs::read_to_string(&copy).unwrap();

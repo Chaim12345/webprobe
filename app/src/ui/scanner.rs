@@ -22,24 +22,6 @@ pub(crate) fn mr_table(ui: &mut Ui, app: &mut App, request_side: bool) {
     }
 }
 
-pub(crate) fn facts(ui: &mut Ui, rows: &[(&str, &str)]) {
-    egui::Grid::new("facts")
-        .num_columns(2)
-        .striped(true)
-        .show(ui, |ui| {
-            for (k, v) in rows {
-                ui.label(RichText::new(*k).size(12.5).color(theme::ink_faint()));
-                ui.label(
-                    RichText::new(*v)
-                        .monospace()
-                        .size(12.0)
-                        .color(theme::ink_dim()),
-                );
-                ui.end_row();
-            }
-        });
-}
-
 /// Burp's message area under the history table: Request over Response on the
 /// left, the Inspector (or Notes) panel and the vertical dock on the right.
 pub(crate) fn detail(app: &mut App, ui: &mut Ui) {

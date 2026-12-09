@@ -543,23 +543,6 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// Burp's "Update Content-Length" (the engine's `util::update_content_length`).
-///
-/// The length is that of the bytes that will be sent: a binary body shows
-/// in the editor as lossy text, which is longer than the body (AR-09).
-pub(crate) fn update_content_length(req: &str) -> String {
-    let wire = util::update_content_length(&util::restore_binary_body(req.as_bytes()));
-    let (Some(head), Some(body)) = (
-        wire.windows(4).position(|w| w == b"\r\n\r\n"),
-        req.find("\r\n\r\n"),
-    ) else {
-        return String::from_utf8_lossy(&wire).into_owned();
-    };
-    // The new head with the editor's own body text, so the remembered
-    // bytes of that text are still found when the request is sent.
-    format!("{}{}", String::from_utf8_lossy(&wire[..head]), &req[body..])
-}
-
 /// The toolbar's "Target: ..." for a tab: its target, or "Not specified".
 /// Never the Host header (#972).
 pub(crate) fn target_label(r: &net::RepTab) -> String {

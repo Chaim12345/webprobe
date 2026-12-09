@@ -56,7 +56,7 @@ struct AddDialog {
     enabled: bool,
 }
 
-/// Both dialogs; one field of [`crate::engagement::State`].
+/// Both dialogs; one field of the engagement state.
 #[derive(Clone, Debug, Default)]
 pub struct State {
     create: Option<CreateDialog>,
