@@ -48,6 +48,9 @@ jobs:
       - name: Test UAR mcp.py request fields
         working-directory: ${{ github.workspace }}
         run: python3 scripts/test-uar-mcp.py
+      - name: Test the per-crate coverage reporter (roadmap F-17)
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/test-coverage-per-crate.py
       - name: Classify changed paths (uncertainty runs full CI)
         id: scope
         working-directory: ${{ github.workspace }}
