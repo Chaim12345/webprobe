@@ -767,6 +767,110 @@ pub fn ws_intercept_from_options(
     Some(out)
 }
 
+/// Three proxy switches WebProbe models, in Burp's key names (#633 row 2;
+/// names and defaults from a Burp 2026 export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ProxySwitches {
+    /// `proxy.match_replace_disable_out_of_scope`
+    pub match_replace_in_scope_only: Option<bool>,
+    /// `proxy.ws_match_replace_disable_out_of_scope`
+    pub ws_match_replace_in_scope_only: Option<bool>,
+    /// `proxy.miscellaneous.strip_sec_websocket_extensions_headers_in_incoming_requests`
+    pub strip_ws_extensions: Option<bool>,
+}
+
+const STRIP_WS_EXTENSIONS: &str = "strip_sec_websocket_extensions_headers_in_incoming_requests";
+
+/// Write the [`ProxySwitches`] that are set into `options.proxy`.
+pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(p) = proxy.as_object_mut() else {
+        return;
+    };
+    if let Some(v) = switches.match_replace_in_scope_only {
+        p.insert("match_replace_disable_out_of_scope".into(), Value::Bool(v));
+    }
+    if let Some(v) = switches.ws_match_replace_in_scope_only {
+        p.insert(
+            "ws_match_replace_disable_out_of_scope".into(),
+            Value::Bool(v),
+        );
+    }
+    if let Some(v) = switches.strip_ws_extensions {
+        let misc = p
+            .entry("miscellaneous")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(m) = misc.as_object_mut() {
+            m.insert(STRIP_WS_EXTENSIONS.into(), Value::Bool(v));
+        }
+    }
+}
+
+fn read_switch(path: &str, value: &Value, slot: &mut Option<bool>, notes: &mut Vec<String>) {
+    match value {
+        Value::Bool(b) => *slot = Some(*b),
+        _ => notes.push(format!("proxy.{path} is not true or false; ignored")),
+    }
+}
+
+/// The [`ProxySwitches`] an options tree names (`proxy` at the top level or
+/// under `project_options`). Only keys present are set. A wrong type is
+/// reported and left alone; so is any other `proxy.miscellaneous` key,
+/// which WebProbe does not model.
+pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> ProxySwitches {
+    let mut out = ProxySwitches::default();
+    let Some(proxy) = json
+        .get("proxy")
+        .or_else(|| json.pointer("/project_options/proxy"))
+        .and_then(Value::as_object)
+    else {
+        return out;
+    };
+    if let Some(v) = proxy.get("match_replace_disable_out_of_scope") {
+        read_switch(
+            "match_replace_disable_out_of_scope",
+            v,
+            &mut out.match_replace_in_scope_only,
+            notes,
+        );
+    }
+    if let Some(v) = proxy.get("ws_match_replace_disable_out_of_scope") {
+        read_switch(
+            "ws_match_replace_disable_out_of_scope",
+            v,
+            &mut out.ws_match_replace_in_scope_only,
+            notes,
+        );
+    }
+    match proxy.get("miscellaneous") {
+        None => {}
+        Some(Value::Object(misc)) => {
+            for (key, value) in misc {
+                if key == STRIP_WS_EXTENSIONS {
+                    read_switch(
+                        &format!("miscellaneous.{key}"),
+                        value,
+                        &mut out.strip_ws_extensions,
+                        notes,
+                    );
+                } else {
+                    notes.push(format!(
+                        "unsupported setting `proxy.miscellaneous.{key}` ignored"
+                    ));
+                }
+            }
+        }
+        Some(_) => notes.push("proxy.miscellaneous is not an object; ignored".to_string()),
+    }
+    out
+}
+
 /// The out-of-scope request setting in an options file
 /// (`connections.out_of_scope_requests`, top level or under
 /// `project_options`), or None when the file has none. An unreadable

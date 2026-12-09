@@ -1270,6 +1270,14 @@ pub fn dispatch(
                 shared.ws.intercept_server.load(Ordering::SeqCst),
                 shared.ws.intercept_in_scope.load(Ordering::SeqCst),
             );
+            crate::burp_config::add_proxy_switches(
+                &mut all,
+                crate::burp_config::ProxySwitches {
+                    match_replace_in_scope_only: Some(crate::net::mr_in_scope_only(shared)),
+                    ws_match_replace_in_scope_only: Some(shared.ws.rules_in_scope_only.load(Ordering::SeqCst)),
+                    strip_ws_extensions: Some(shared.ws.strip_extensions.load(Ordering::SeqCst)),
+                },
+            );
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
@@ -1365,6 +1373,21 @@ pub fn dispatch(
                 }
                 None => String::new(),
             };
+            let switches = crate::burp_config::proxy_switches_from_options(&tree, &mut notes);
+            let mut switch_parts = Vec::new();
+            if let Some(v) = switches.match_replace_in_scope_only {
+                crate::net::set_mr_in_scope_only(shared, v);
+                switch_parts.push(format!("match and replace in-scope only {}", if v { "on" } else { "off" }));
+            }
+            if let Some(v) = switches.ws_match_replace_in_scope_only {
+                shared.ws.rules_in_scope_only.store(v, Ordering::SeqCst);
+                switch_parts.push(format!("WebSocket match and replace in-scope only {}", if v { "on" } else { "off" }));
+            }
+            if let Some(v) = switches.strip_ws_extensions {
+                shared.ws.strip_extensions.store(v, Ordering::SeqCst);
+                switch_parts.push(format!("strip Sec-WebSocket-Extensions {}", if v { "on" } else { "off" }));
+            }
+            let switch_line: String = switch_parts.iter().map(|p| format!(", {p}")).collect();
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
                 *shared.scope.lock() = scope;
                 shared.wake();
@@ -1376,7 +1399,7 @@ pub fn dispatch(
                 crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
-            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{oos_line}{ws_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
         // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
@@ -2389,6 +2412,56 @@ mod tests {
                 && log.contains("unsupported setting `proxy.intercept_web_sockets_messages.made_up` ignored")
                 && log.contains("out-of-scope requests: drop all on (suite scope)")
                 && log.contains("WebSocket intercept: client to server on, server to client off, in-scope only on"),
+            "{log}"
+        );
+    }
+
+    /// #633 row 2: the two "only apply to in-scope items" switches of match
+    /// and replace and the Sec-WebSocket-Extensions strip, in Burp's key
+    /// names and defaults (`qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+    #[test]
+    fn project_options_carry_the_proxy_switches() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let all = export(&shared);
+        assert_eq!(all["proxy"]["match_replace_disable_out_of_scope"], false);
+        assert_eq!(all["proxy"]["ws_match_replace_disable_out_of_scope"], false);
+        assert_eq!(
+            all["proxy"]["miscellaneous"]["strip_sec_websocket_extensions_headers_in_incoming_requests"],
+            true
+        );
+        let import = |text: &str| {
+            dispatch(
+                &shared,
+                "x",
+                "suite.import-project-options",
+                &json!({ "json": text }),
+            )
+        };
+        import(
+            r#"{"proxy":{"match_replace_disable_out_of_scope":true,"miscellaneous":{"strip_sec_websocket_extensions_headers_in_incoming_requests":false,"disable_web_interface":true}}}"#,
+        )
+        .unwrap();
+        assert!(crate::net::mr_in_scope_only(&shared));
+        assert!(
+            !shared.ws.rules_in_scope_only.load(Ordering::SeqCst),
+            "a key not named stays as it was"
+        );
+        assert!(!shared.ws.strip_extensions.load(Ordering::SeqCst));
+        let again = export(&shared);
+        assert_eq!(again["proxy"]["match_replace_disable_out_of_scope"], true);
+        import(r#"{"proxy":{"ws_match_replace_disable_out_of_scope":1}}"#).unwrap();
+        assert!(!shared.ws.rules_in_scope_only.load(Ordering::SeqCst));
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("unsupported setting `proxy.miscellaneous.disable_web_interface` ignored")
+                && log.contains("proxy.ws_match_replace_disable_out_of_scope is not true or false")
+                && log.contains(
+                    "match and replace in-scope only on, strip Sec-WebSocket-Extensions off"
+                ),
             "{log}"
         );
     }
