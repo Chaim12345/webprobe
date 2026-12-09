@@ -337,7 +337,8 @@ impl PayloadEncoding {
     }
 
     /// `payload` with every character of the set percent-encoded (each of
-    /// its UTF-8 bytes, upper-case hex), the rest unchanged.
+    /// its UTF-8 bytes, lowercase hex as Burp sends it, #894), the rest
+    /// unchanged.
     pub fn apply(&self, payload: &str) -> String {
         if !self.enabled {
             return payload.to_string();
@@ -347,7 +348,7 @@ impl PayloadEncoding {
             if self.chars.contains(ch) {
                 let mut buf = [0u8; 4];
                 for b in ch.encode_utf8(&mut buf).bytes() {
-                    out.push_str(&format!("%{b:02X}"));
+                    out.push_str(&format!("%{b:02x}"));
                 }
             } else {
                 out.push(ch);
@@ -1992,9 +1993,9 @@ mod tests {
     #[test]
     fn payload_encoding_follows_burps_default_set() {
         let enc = PayloadEncoding::default();
-        assert_eq!(enc.apply("a b&c=d/é"), "a%20b%26c%3Dd%2Fé");
+        assert_eq!(enc.apply("a b&c=d/é"), "a%20b%26c%3dd%2fé");
         assert_eq!(enc.apply("ok-_~"), "ok-_~");
-        assert_eq!(enc.apply("\"{}|^`#"), "%22%7B%7D%7C%5E%60%23");
+        assert_eq!(enc.apply("\"{}|^`#"), "%22%7b%7d%7c%5e%60%23");
         assert_eq!(
             PayloadEncoding {
                 enabled: false,
@@ -3232,5 +3233,18 @@ mod tests {
             )),
             "the event log says why and that nothing more was sent"
         );
+    }
+
+    /// Burp Suite Professional 2026.7.3, 2026-12-09 (#894): an attack with
+    /// no processing rule and the default payload encoding sent this to a
+    /// loopback listener for the payload below.
+    #[test]
+    fn default_payload_encoding_matches_burp() {
+        let enc = PayloadEncoding::default();
+        assert_eq!(
+            enc.apply("!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~"),
+            "!%22%23$%%26'()%2a%2b,-%2e%2f09%3a%3b%3c%3d%3e%3f@AZ[%5c]%5e_%60az%7b%7c%7d~"
+        );
+        assert_eq!(enc.apply("a b"), "a%20b");
     }
 }
