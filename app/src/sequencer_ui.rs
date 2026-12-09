@@ -478,10 +478,13 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                             ),
                         }
                     }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.sequencer.load_path)
-                            .hint_text("file")
-                            .desired_width(92.0),
+                    crate::file_chooser::path_field(
+                        ui,
+                        "sequencer_load",
+                        &mut app.sequencer.load_path,
+                        "file",
+                        92.0,
+                        crate::file_chooser::Mode::Open,
                     );
                     if ui
                         .add_sized(

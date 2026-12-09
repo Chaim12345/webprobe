@@ -1479,6 +1479,8 @@ fn send_to_organizer_hotkey_files_the_repeater_tab_or_the_history_selection() {
         assert_eq!(items.len(), 1);
         assert!(items[0].request.starts_with("GET /from-repeater "));
         assert!(items[0].response.starts_with("HTTP/1.1 204"));
+        // #931: the Tool column says where it came from.
+        assert_eq!(items[0].tool, "Repeater");
     }
     // Elsewhere, with nothing selected, nothing is filed.
     app.tab = Tab::Proxy;

@@ -180,9 +180,11 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// and History then has no Original view for the item.
 /// Floor 6: live tasks added with "New live task" (#1028). An older build
 /// drops them on save, and the Dashboard loses them.
-/// Floor 7: a Repeater tab's "Override SNI" name (#972). An older build
+/// Floor 7: the Organizer item's Tool (#931). An older build drops it on
+/// save, and the Organizer's Tool column then goes blank.
+/// Floor 8: a Repeater tab's "Override SNI" name (#972). An older build
 /// drops it on save, and the tab then sends the target host as SNI.
-pub const PROJECT_VERSION_FLOOR: u32 = 7;
+pub const PROJECT_VERSION_FLOOR: u32 = 8;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -1238,6 +1240,9 @@ pub struct ProjectOrganizerItem {
     pub service_port: u16,
     #[serde(default)]
     pub service_https: bool,
+    /// The tool the item was sent from (#931); absent in older files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool: String,
 }
 
 /// A named Organizer collection.
@@ -3928,6 +3933,7 @@ mod tests {
                 service_host: "example.com".into(),
                 service_port: 8443,
                 service_https: true,
+                tool: "Proxy".into(),
             }],
             organizer_collections: Vec::new(),
             intruder: ProjectIntruder {

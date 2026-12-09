@@ -461,7 +461,8 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                     .as_ref()
                     .map(|r| String::from_utf8_lossy(r).into_owned())
                     .unwrap_or_default();
-                app.shared.organizer.lock().add_with_service(
+                let mut org = app.shared.organizer.lock();
+                let id = org.add_with_service(
                     &format!("{} {}", e.method, e.path),
                     "",
                     &req_text,
@@ -471,6 +472,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                     e.port,
                     e.https,
                 );
+                org.set_tool(id, "Proxy");
             }
             feedback::toast(
                 feedback::Level::Success,
@@ -1139,7 +1141,7 @@ fn proxy_history_with_browser_launcher(
                 send_history_to_repeater(app);
                 app.tab = Tab::Repeater;
             }
-            "organizer" => send_entry_to_organizer(app, &e),
+            "organizer" => send_entry_to_organizer(app, &e, "Proxy"),
             "cmp_req" => {
                 {
                     let text = request_for_tools(&e.req_raw);

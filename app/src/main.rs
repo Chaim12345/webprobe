@@ -8,6 +8,7 @@ use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
 mod diag_state;
+mod file_chooser;
 mod live_task_ui;
 use diag_state::DiagState;
 mod project_view;

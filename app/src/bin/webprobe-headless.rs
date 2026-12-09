@@ -31,6 +31,12 @@
 //!         read from CERT. A .p12 or .pfx file needs its password, which may
 //!         be blank.
 //!
+//!         --scope-urls FILE, --scope-exclude-urls FILE (proxy and scan,
+//!         repeatable): add a rule to Target > Scope's "Include in scope" or
+//!         "Exclude from scope" table for each URL in FILE, one per line
+//!         (blank lines and # comments skipped), as the Scope tab's Load
+//!         does (#953). Advanced scope control is then on for the run.
+//!
 //!         --export-ca DIR (proxy and scan): write the CA certificate as
 //!         webprobe-ca.pem and webprobe-ca.der into DIR before the run, as
 //!         Discover and Proxy settings do (#1038).
@@ -83,7 +89,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -494,6 +500,68 @@ fn take_client_certs(args: &mut Vec<String>) -> Vec<net::ClientCertRule> {
     rules
 }
 
+/// `--scope-urls FILE` and `--scope-exclude-urls FILE` (#953), each
+/// repeatable: the URL lists for the Scope tab's two tables.
+#[derive(Default)]
+struct ScopeLists {
+    include: Vec<String>,
+    exclude: Vec<String>,
+}
+
+fn take_scope_lists(args: &mut Vec<String>) -> ScopeLists {
+    let mut lists = ScopeLists::default();
+    while let Some(path) = take_opt(args, "--scope-urls") {
+        lists.include.push(path);
+    }
+    while let Some(path) = take_opt(args, "--scope-exclude-urls") {
+        lists.exclude.push(path);
+    }
+    lists
+}
+
+/// Add each list's rules to the scope, as the Scope tab's Load does, and
+/// turn advanced scope control on, since those tables are what decide.
+/// A file that cannot be read ends the run.
+fn apply_scope_lists(shared: &net::Shared, lists: &ScopeLists) {
+    let files = lists
+        .include
+        .iter()
+        .map(|p| (p, true))
+        .chain(lists.exclude.iter().map(|p| (p, false)));
+    let mut any = false;
+    for (path, include) in files {
+        any = true;
+        let option = if include {
+            "--scope-urls"
+        } else {
+            "--scope-exclude-urls"
+        };
+        let text = net::read_url_list(std::path::Path::new(path)).unwrap_or_else(|e| {
+            eprintln!("{option} {path}: {e}");
+            std::process::exit(1);
+        });
+        let out = shared.scope.lock().import_url_list(&text, include);
+        eprintln!(
+            "scope: {path}: added {} {} rule(s), {} already there, {} line(s) not URLs",
+            out.added,
+            if include { "include" } else { "exclude" },
+            out.present,
+            out.bad
+        );
+    }
+    if any {
+        let mut scope = shared.scope.lock();
+        if !scope.advanced_mode() {
+            *scope = net::ScopeRules::with_advanced(
+                scope.rules().to_vec(),
+                scope.advanced_rules().to_vec(),
+                true,
+            );
+            eprintln!("scope: advanced scope control is on for this run");
+        }
+    }
+}
+
 /// `--export-ca DIR` (#1038): write the CA certificate as PEM and DER into
 /// DIR, as Discover and Proxy settings do, and say where. A folder that
 /// cannot be written ends the run.
@@ -806,6 +874,7 @@ fn proxy(mut args: Vec<String>) {
     let static_js = take_static_js(&mut args);
     let client_certs = take_client_certs(&mut args);
     let export_ca_dir = take_opt(&mut args, "--export-ca");
+    let scope_lists = take_scope_lists(&mut args);
     let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
@@ -832,6 +901,7 @@ fn proxy(mut args: Vec<String>) {
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
     }
+    apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
     let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
         .map(|choice| start_collaborator(&shared, &choice));
@@ -1146,6 +1216,7 @@ fn scan_urls(mut args: Vec<String>) {
     let request_https = take_flag(&mut args, "--https");
     let client_certs = take_client_certs(&mut args);
     let export_ca_dir = take_opt(&mut args, "--export-ca");
+    let scope_lists = take_scope_lists(&mut args);
     let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
     if let Some(problem) = leftover_problem(&args, request_files.is_empty()) {
         usage_because(&problem);
@@ -1185,6 +1256,7 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
     }
+    apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
     static_js.apply(&shared);
     // The run's settings, scope and certificates are all in place: extensions

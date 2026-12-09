@@ -530,6 +530,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 service_host: o.service_host.clone(),
                 service_port: o.service_port,
                 service_https: o.service_https,
+                tool: o.tool.clone(),
             })
             .collect(),
         organizer_collections: org
@@ -1478,6 +1479,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             service_host: o.service_host.clone(),
             service_port: o.service_port,
             service_https: o.service_https,
+            tool: o.tool.clone(),
         })
         .collect();
     org.collections = data
@@ -1665,10 +1667,13 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut app.proj.path)
-                .desired_width(330.0)
-                .font(egui::TextStyle::Monospace),
+        crate::file_chooser::path_field(
+            ui,
+            "project_save_as",
+            &mut app.proj.path,
+            "/path/to/project.json",
+            360.0,
+            crate::file_chooser::Mode::Save,
         );
         if ui.button("Save project").clicked() {
             let _ = save_project(app, false);
