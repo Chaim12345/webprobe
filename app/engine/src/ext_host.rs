@@ -3508,6 +3508,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #649: a wss:// createWebSocket goes through the proxy too. The sidecar
+    /// trusts WebProbe's CA for that socket, the proxy intercepts the TLS, and
+    /// the echoed messages are in WebSockets history in both directions.
+    #[test]
+    fn montoya_create_websocket_wss_goes_through_the_proxy() {
+        let Some(dir) = stage_extension("CreateWssWebSocketExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        shared
+            .listen
+            .proxy_port
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !shared
+            .listen
+            .running
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "proxy did not start within 20 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("websocket extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("createWebSocket wss regression passed")),
+            "createWebSocket checks did not finish: {log:#?}"
+        );
+        let rows: Vec<(String, String, Vec<u8>)> = shared.ws.history.with_rows(|rows| {
+            rows.iter()
+                .filter(|r| r.direction != "handshake")
+                .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
+                .collect()
+        });
+        for want in [
+            ("client -> server", "text", b"wss-ping".to_vec()),
+            ("server -> client", "text", b"wss-ping".to_vec()),
+            ("client -> server", "binary", vec![1, 2, 3, 4]),
+            ("server -> client", "binary", vec![1, 2, 3, 4]),
+        ] {
+            assert!(
+                rows.iter()
+                    .any(|r| (r.0.as_str(), r.1.as_str(), r.2.clone()) == want),
+                "WebSockets history lacks {want:?}: {rows:#?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// #667: an HttpHandler that calls createWebSocket synchronously gets its
     /// socket (it connects directly) instead of waiting on itself through
     /// the proxy.

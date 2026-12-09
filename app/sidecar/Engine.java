@@ -183,12 +183,65 @@ final class Engine {
         }
     }
 
+    /** #649: the TLS context for a wss:// createWebSocket through WebProbe's
+     *  proxy. The proxy presents a certificate WebProbe's CA signed, so that
+     *  CA is trusted on this socket's client only; the JDK's own roots still
+     *  apply, for a host the proxy passes through without interception. The
+     *  host sends the CA certificate alone, never its key. Null when WebProbe
+     *  does not answer: the socket then connects directly, as before #649. */
+    static javax.net.ssl.SSLContext proxyTrust() {
+        try {
+            Object r = Wire.call("ws.proxy-ca", null);
+            String pem = r == null ? "" : String.valueOf(r);
+            if (!pem.contains("BEGIN CERTIFICATE")) throw new IllegalStateException("no CA certificate in the answer");
+            var ca = (java.security.cert.X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new java.io.ByteArrayInputStream(pem.getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+            var store = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+            store.load(null, null);
+            store.setCertificateEntry("webprobe-ca", ca);
+            var own = trustManager(store);
+            var system = trustManager(null);
+            javax.net.ssl.X509TrustManager both = new javax.net.ssl.X509TrustManager() {
+                @Override public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String auth) throws java.security.cert.CertificateException {
+                    system.checkClientTrusted(chain, auth);
+                }
+                @Override public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String auth) throws java.security.cert.CertificateException {
+                    try { own.checkServerTrusted(chain, auth); }
+                    catch (java.security.cert.CertificateException notOurs) { system.checkServerTrusted(chain, auth); }
+                }
+                @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                    var mine = own.getAcceptedIssuers();
+                    var theirs = system.getAcceptedIssuers();
+                    var all = java.util.Arrays.copyOf(mine, mine.length + theirs.length);
+                    System.arraycopy(theirs, 0, all, mine.length, theirs.length);
+                    return all;
+                }
+            };
+            var ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+            ctx.init(null, new javax.net.ssl.TrustManager[] { both }, null);
+            return ctx;
+        } catch (Throwable t) {
+            Logs.error("createWebSocket: could not load WebProbe's CA for a wss:// socket through the proxy (" + t + "); connecting directly");
+            return null;
+        }
+    }
+
+    private static javax.net.ssl.X509TrustManager trustManager(java.security.KeyStore store) throws Exception {
+        var f = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+        f.init(store);
+        for (var tm : f.getTrustManagers())
+            if (tm instanceof javax.net.ssl.X509TrustManager x) return x;
+        throw new IllegalStateException("no X509TrustManager");
+    }
+
     /** One handshake attempt, through the proxy listener on {@code proxyPort}
-     *  or directly when it is 0. */
+     *  or directly when it is 0; {@code tls} (wss:// through the proxy only)
+     *  trusts WebProbe's CA. */
     private static java.net.http.WebSocket connectWebSocket(java.net.URI uri, HttpRequest upgrade,
-            java.net.http.WebSocket.Listener listener, int proxyPort) throws Exception {
+            java.net.http.WebSocket.Listener listener, int proxyPort, javax.net.ssl.SSLContext tls) throws Exception {
         var client = java.net.http.HttpClient.newBuilder();
         if (proxyPort > 0) client.proxy(java.net.ProxySelector.of(new java.net.InetSocketAddress("127.0.0.1", proxyPort)));
+        if (proxyPort > 0 && tls != null) client.sslContext(tls);
         var builder = client.build().newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10));
         if (upgrade != null) {
             for (var h : upgrade.headers()) {
@@ -242,8 +295,8 @@ final class Engine {
 
     /** WebSockets.createWebSocket: a WebSocket the extension owns. The
      *  sidecar connects with the JDK client: through WebProbe's proxy
-     *  listener for ws:// while it runs, directly for wss:// and when the
-     *  proxy is stopped. With a request, its headers are sent
+     *  listener while it runs (wss:// trusting WebProbe's CA, #649), directly
+     *  when the proxy is stopped. With a request, its headers are sent
      *  except the ones the JDK client sets itself. */
     static Object createWebSocket(Object[] a) {
         var Status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.class;
@@ -303,14 +356,17 @@ final class Engine {
         // Through WebProbe's proxy listener when it runs, so the socket is
         // in WebSockets history and its messages reach handlers and the
         // intercept; WebProbe's upstream proxy settings apply there.
-        // wss:// stays direct: the JDK client does not trust WebProbe's CA, so a
-        // TLS handshake with the interception cert would fail.
+        // wss:// goes the same way (#649): the proxy intercepts the TLS, and
+        // the socket's client trusts WebProbe's CA (proxyTrust). Without the
+        // CA it connects directly, as it did before.
         // A handler that calls this synchronously would be called again by
         // the proxy for the handshake and wait on itself, so it connects directly.
-        boolean direct = svc.secure() || Bridge.inHandler();
+        boolean direct = Bridge.inHandler();
         int proxyPort = direct ? 0 : proxyPort();
+        javax.net.ssl.SSLContext tls = svc.secure() && proxyPort > 0 ? proxyTrust() : null;
+        if (svc.secure() && tls == null) proxyPort = 0;
         java.net.http.WebSocket opened;
-        try { opened = connectWebSocket(uri, upgrade, listener, proxyPort); }
+        try { opened = connectWebSocket(uri, upgrade, listener, proxyPort, tls); }
         catch (Exception e) {
             Throwable cause = causeOf(e);
             opened = null;
@@ -319,7 +375,7 @@ final class Engine {
             // same port when it rebound there), or directly when it is stopped.
             if (proxyPort > 0 && refusedByProxy(cause)) {
                 proxyPort = proxyPort();
-                try { opened = connectWebSocket(uri, upgrade, listener, proxyPort); }
+                try { opened = connectWebSocket(uri, upgrade, listener, proxyPort, tls); }
                 catch (Exception again) { cause = causeOf(again); }
             }
             if (opened == null) return wsCreation(failedStatus(cause, proxyPort), null);
