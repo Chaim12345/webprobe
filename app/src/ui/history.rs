@@ -369,6 +369,30 @@ pub(crate) fn history_selection_after_arrow(
     Some(rows[next].id)
 }
 
+/// #1333: the rows a multi-row "Record an issue" / "Add to issue" acts on,
+/// in table order, and each row's messages for the dialog: the request as
+/// the panes show it, and the response when the row has one.
+pub(crate) fn issue_dialog_entries(
+    rows: &[net::HistEntry],
+    ids: &[u64],
+) -> (Vec<net::HistEntry>, Vec<(Vec<u8>, Option<Vec<u8>>)>) {
+    let entries: Vec<net::HistEntry> = rows
+        .iter()
+        .filter(|r| ids.contains(&r.id))
+        .cloned()
+        .collect();
+    let messages: Vec<(Vec<u8>, Option<Vec<u8>>)> = entries
+        .iter()
+        .map(|e| {
+            (
+                util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes()),
+                e.resp_raw.as_ref().map(|b| b.to_vec()),
+            )
+        })
+        .collect();
+    (entries, messages)
+}
+
 /// A history menu command applied to several selected rows at once.
 pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
     let n = entries.len();
@@ -1079,25 +1103,12 @@ fn proxy_history_with_browser_launcher(
         // selected row's request becomes evidence, with its response when it
         // has one; the first row in table order prefills the dialog.
         if ids.len() > 1 && matches!(*cmd, "issue_create" | "issue_add") {
-            let entries: Vec<net::HistEntry> = rows
-                .iter()
-                .filter(|r| ids.contains(&r.id))
-                .cloned()
-                .collect();
             let pick = if *cmd == "issue_create" {
                 crate::manual_issue_ui::Pick::Create
             } else {
                 crate::manual_issue_ui::Pick::AddTo
             };
-            let messages: Vec<(Vec<u8>, Option<Vec<u8>>)> = entries
-                .iter()
-                .map(|e| {
-                    (
-                        util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes()),
-                        e.resp_raw.as_ref().map(|b| b.to_vec()),
-                    )
-                })
-                .collect();
+            let (entries, messages) = issue_dialog_entries(&rows, &ids);
             let refs: Vec<(&[u8], Option<&[u8]>)> = messages
                 .iter()
                 .map(|(q, s)| (q.as_slice(), s.as_deref()))

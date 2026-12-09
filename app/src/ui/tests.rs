@@ -2564,4 +2564,85 @@ mod manual_issue_ui_tests {
             "the filtered empty state: {texts:?}"
         );
     }
+
+    /// A search that hides the selected issue drops the selection, so Add
+    /// cannot attach to an issue the user cannot see.
+    #[test]
+    fn the_add_dialog_search_drops_a_hidden_selection() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let mut f = scan::ManualIssueForm::for_message("x.test", 443, true, &req("/a"));
+        f.name = "Alpha login".into();
+        let a = scan::mk_manual_issue(&f, &req("/a"), Some(resp.as_slice())).unwrap();
+        scan::add_issues(&app.shared, vec![a]);
+        let alpha = app
+            .shared
+            .issues
+            .lock()
+            .iter()
+            .find(|i| i.name == "Alpha login")
+            .map(|i| i.id)
+            .expect("the issue was added");
+        let owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![(req("/c"), Some(resp))];
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::AddTo,
+            "x.test",
+            443,
+            true,
+            &refs_of(&owned),
+        ));
+        // Select the issue, then filter it out of the table.
+        app.eng.manual_issue.set_add_selection(Some(alpha));
+        app.eng.manual_issue.set_add_filter("zzz");
+        let _ = render_dialog_texts(&mut app);
+        assert!(
+            app.eng.manual_issue.add_selection().is_none(),
+            "a hidden selection is dropped"
+        );
+    }
+
+    /// The history menu wiring maps every selected row to a dialog message,
+    /// response or not (#1338 review): 3 seeded rows, one without a
+    /// response, through the same entries step "issue_create" runs.
+    #[test]
+    fn the_multi_row_issue_create_maps_every_selected_row() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let mk = |id: u64, path: &str, resp: Option<&[u8]>| net::HistEntry {
+            id,
+            host: "x.test".into(),
+            port: 443,
+            https: true,
+            req_raw: req(path).into(),
+            resp_raw: resp.map(|r| r.to_vec().into()),
+            ..Default::default()
+        };
+        let rows = vec![
+            mk(1, "/a", Some(&resp)),
+            mk(2, "/b", None),
+            mk(3, "/c", Some(&resp)),
+        ];
+        let ids = vec![1, 2, 3];
+        let (entries, messages) = super::super::history::issue_dialog_entries(&rows, &ids);
+        assert_eq!(entries.len(), 3, "every selected row is picked up");
+        assert_eq!(messages.len(), 3);
+        assert!(messages[0].1.is_some() && messages[2].1.is_some());
+        assert!(
+            messages[1].1.is_none(),
+            "the row without a response maps to None"
+        );
+        // The dialog opens on those messages with the first row's prefill.
+        let refs = refs_of(&messages);
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::Create,
+            "x.test",
+            443,
+            true,
+            &refs,
+        ));
+        let d = app.eng.manual_issue.create.as_ref().expect("the dialog opens");
+        assert_eq!(d.messages.len(), 3, "every row is attached as evidence");
+        assert!(d.messages[1].response.is_none());
+        assert!(d.messages[0].response.is_some() && d.messages[2].response.is_some());
+    }
 }

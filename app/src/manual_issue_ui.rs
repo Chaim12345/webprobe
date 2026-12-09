@@ -173,6 +173,21 @@ impl State {
             d.filter = text.to_string();
         }
     }
+
+    /// Test hook: select an issue in the Add dialog.
+    #[cfg(test)]
+    pub(crate) fn set_add_selection(&mut self, id: Option<u64>) {
+        if let Some(d) = self.add.as_mut() {
+            d.selected = id;
+            d.enabled = id.is_some();
+        }
+    }
+
+    /// Test hook: the Add dialog's selected issue.
+    #[cfg(test)]
+    pub(crate) fn add_selection(&self) -> Option<u64> {
+        self.add.as_ref().and_then(|d| d.selected)
+    }
 }
 
 /// Open `pick` on a history-style message, with a toast when Burp would do
@@ -422,6 +437,14 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
         .cloned()
         .collect();
     let unfiltered = needle.is_empty();
+    // A selection the search box now hides is dropped, so "Add to issue"
+    // cannot attach to an issue the user cannot see.
+    if let Some(id) = d.selected
+        && !issues.iter().any(|i| i.id == id)
+    {
+        d.selected = None;
+        d.enabled = false;
+    }
     let mut open = true;
     let mut close = false;
     let mut add = false;
@@ -552,15 +575,20 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
                 .lock()
                 .iter_mut()
                 .find(|i| i.id == id)
-                .is_some_and(|i| {
-                    let mut any = false;
-                    for m in &d.messages {
-                        any |= scan::add_manual_evidence(i, &m.request, m.response.as_deref());
-                    }
-                    any
-                });
-            if added {
+                .map(|i| {
+                    d.messages
+                        .iter()
+                        .filter(|m| scan::add_manual_evidence(i, &m.request, m.response.as_deref()))
+                        .count()
+                })
+                .unwrap_or(0);
+            if added == d.messages.len() {
                 crate::feedback::toast(crate::feedback::Level::Success, "Added to the issue");
+            } else if added > 0 {
+                crate::feedback::toast(
+                    crate::feedback::Level::Success,
+                    format!("Added {added} of {} messages to the issue", d.messages.len()),
+                );
             }
         }
     } else if close || !open {
