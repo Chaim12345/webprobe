@@ -379,6 +379,18 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         );
         ui.close();
     }
+    // #1232: "Record an issue" on a site map item, for its latest message
+    // with a response (Burp's Target > Site map context menu).
+    let latest: Option<HistEntry> = in_branch(&site_entries(app), origin, branch)
+        .into_iter()
+        .rev()
+        .find(|e| e.resp_raw.is_some())
+        .cloned();
+    if let Some(e) = latest.filter(|_| !whole_host)
+        && let Some(pick) = crate::manual_issue_ui::record_menu(ui, true, true)
+    {
+        crate::manual_issue_ui::open_for_entry(app, pick, &e, &e.req_raw, e.resp_raw.as_deref());
+    }
     ui.separator();
     let scan = |ui: &mut egui::Ui, app: &mut crate::App, prefix: &str, active: bool| {
         let entries: Vec<HistEntry> = in_branch(&site_entries(app), origin, prefix)
