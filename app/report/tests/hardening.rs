@@ -151,3 +151,32 @@ fn the_sarif_report_carries_issue_text_as_plain_text_only() {
         .expect("message text");
     assert!(text.contains("<script>alert(1)</script>"), "{text}");
 }
+
+/// Roadmap F-24: a built-in issue type's CVSS vector and computed base
+/// score render in the issue header; a name the table does not know (an
+/// extension's or BCheck's) gets no row.
+#[test]
+fn the_html_report_carries_cvss_only_for_known_issue_types() {
+    let issues = build_report_issues(
+        &[
+            ScanIssue {
+                name: "SQL injection".into(),
+                sev: "high".into(),
+                ..Default::default()
+            },
+            ScanIssue {
+                name: "A check we wrote last week".into(),
+                sev: "high".into(),
+                ..Default::default()
+            },
+        ],
+        &[],
+        &KnowledgeBase::default(),
+    );
+    let out = html_report(&issues, &ReportOptions::default(), "now");
+    assert!(
+        out.contains("<b>9.8</b> (CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H)"),
+        "{out}"
+    );
+    assert_eq!(out.matches("CVSS:&nbsp;").count(), 1, "{out}");
+}
