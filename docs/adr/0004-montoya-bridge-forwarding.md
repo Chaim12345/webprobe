@@ -66,6 +66,8 @@ Extensions run in a sidecar JVM against the user-supplied Montoya API jar. WebPr
 
 **Step 4, keyword counts (2026-12-09):** `HttpResponse.keywordCounts` (newly implemented) and `createResponseKeywordsAnalyzer` count with Burp's search ported to Rust (`webprobe_variations::keyword_counts`, burp.Ziwz over burp.Zpbf) over one `response.keywords` call; the Java counting (Unicode `Locale.ROOT` folding) is deleted. Golden tests: the Rust unit test pins the measured Burp behaviour (case ignored, no overlap, empty keyword = length + 1), and `montoya_response_keyword_analysis` runs the analyzer and `keywordCounts` from a real JVM extension.
 
+**Step 5, ranking (2026-12-09):** `rankingUtils().rank` is Burp's ANOMALY algorithm, read from Burp's own classes (burp.Zbrx, Zs00, Zcr8, Zuy3, Z_f; the loops' obfuscator guards read a static set to 19 in Zb1o's initialiser, so every loop runs in full) and ported to `webprobe_variations::anomaly_ranks`, reached through one `response.rank` call. It replaces WebProbe's own 0..100 formula, which also sorted the list and ranked an item with no response 0 where Burp keeps the order and ranks it -1. Golden tests: the Rust unit test works the formula by hand, and `montoya_ranking_utils` compares the ranks a real JVM extension sees with the Rust function on the same bytes.
+
 **Consequences:** values stay Java copies (decision 2). A crash of the sidecar loses only deltas not yet written to the line; a crash of the host loses unsaved project changes, as for any other project data.
 
 ## Consequences

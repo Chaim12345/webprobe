@@ -1075,6 +1075,20 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "proxy.intercept-state" => Ok(shared.intercept.on.load(Ordering::SeqCst).into()),
+        // M5 (#635): Montoya rankingUtils ANOMALY ranks as Burp computes
+        // them (webprobe_variations::anomaly_ranks), one per entry of
+        // `responses` (base64, or null for an entry with no response).
+        "response.rank" => {
+            let raws: Vec<Option<Vec<u8>>> = args["responses"]
+                .as_array()
+                .map(|v| v.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|r| r.as_str().map(|s| util::b64_decode(s).unwrap_or_default()))
+                .collect();
+            let refs: Vec<Option<&[u8]>> = raws.iter().map(|r| r.as_deref()).collect();
+            Ok(json!(webprobe_variations::anomaly_ranks(&refs)))
+        }
         // M5 (#635): Montoya keyword counts as Burp counts them
         // (webprobe_variations::keyword_counts), one list of counts per
         // response in `responses` (base64), in `keywords` order.

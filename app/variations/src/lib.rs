@@ -313,6 +313,71 @@ pub fn montoya_attributes(resp: &[u8]) -> Vec<(&'static str, i32)> {
         .collect()
 }
 
+/// The ten attributes Burp's ANOMALY ranking compares (burp.Zbrx.Zq), in
+/// its order.
+pub const RANK_ATTRIBUTES: [Attr; 10] = [
+    Attr::StatusCode,
+    Attr::ContentLength,
+    Attr::BodyContent,
+    Attr::VisibleText,
+    Attr::WordCount,
+    Attr::VisibleWordCount,
+    Attr::LineCount,
+    Attr::TagNames,
+    Attr::HeadersNames,
+    Attr::ColonCount,
+];
+
+/// Montoya `rankingUtils().rank` with `RankingAlgorithm.ANOMALY`, ported
+/// from Burp (burp.Zbrx, burp.Zs00, burp.Zcr8, burp.Zuy3, burp.Z_f). One
+/// rank per entry, in the order given; an entry without a response is -1.
+///
+/// For each of the ten [`RANK_ATTRIBUTES`], every response's value is
+/// counted; each attribute's weight starts at 1.0 and is multiplied by 0.9
+/// each time a value is seen for the first time. Only attributes with more
+/// than one distinct value take part. A response's rank is
+/// round(10000 * sum(weight / number of responses with its value)): rare
+/// values score high, and an attribute where every value is new (no
+/// pattern) counts for little. Identical responses all rank 0.
+pub fn anomaly_ranks(responses: &[Option<&[u8]>]) -> Vec<i32> {
+    let values: Vec<Option<[i32; 10]>> = responses
+        .iter()
+        .map(|r| {
+            r.map(|raw| {
+                let fp = fingerprint(raw);
+                RANK_ATTRIBUTES.map(|a| fp.get(&a).copied().unwrap_or(0))
+            })
+        })
+        .collect();
+    let mut counts: [BTreeMap<i32, usize>; 10] = Default::default();
+    let mut weight = [1.0f64; 10];
+    for v in values.iter().flatten() {
+        for (i, value) in v.iter().enumerate() {
+            let n = counts[i].entry(*value).or_insert(0);
+            *n += 1;
+            if *n == 1 {
+                weight[i] *= 0.9;
+            }
+        }
+    }
+    values
+        .iter()
+        .map(|v| match v {
+            None => -1,
+            Some(v) => {
+                let mut sum = 0.0f64;
+                for (i, value) in v.iter().enumerate() {
+                    if counts[i].len() > 1 {
+                        sum += weight[i] / counts[i][value] as f64;
+                    }
+                }
+                // Java Math.round: floor(x + 0.5).
+                (sum * 10000.0 + 0.5).floor() as i32
+            }
+        })
+        .collect()
+}
+
 /// Montoya `HttpResponse.keywordCounts` as Burp counts (burp.Ziwz over
 /// burp.Zpbf): each keyword's low bytes (Java chars cut to 8 bits, burp
 /// net.portswigger.Zhs.Zq) searched in the whole response, ASCII case
@@ -911,6 +976,28 @@ mod tests {
         assert_eq!(status, 200);
         // No ETag header: recorded as 0.
         assert_eq!(got.iter().find(|(n, _)| *n == "ETAG_HEADER").unwrap().1, 0);
+    }
+
+    #[test]
+    fn anomaly_ranks_follow_burps_formula() {
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><title>Home</title><body>hello</body></html>".as_slice();
+        let odd = b"HTTP/1.1 500 Error\r\nContent-Type: application/json\r\nSet-Cookie: e=1\r\n\r\n{\"error\":\"boom\"}".as_slice();
+        // One response, or identical ones: nothing varies, rank 0.
+        assert_eq!(anomaly_ranks(&[Some(ok)]), vec![0]);
+        assert_eq!(anomaly_ranks(&[Some(ok), Some(ok)]), vec![0, 0]);
+        let r = anomaly_ranks(&[Some(ok), Some(ok), None, Some(odd), Some(ok)]);
+        assert_eq!(r[2], -1, "no response");
+        assert!(r[0] == r[1] && r[1] == r[4]);
+        // By hand: every varying attribute has two values (weight 0.81);
+        // the odd one is alone (0.81 / 1), the others share (0.81 / 3).
+        let fo = fingerprint(odd);
+        let fk = fingerprint(ok);
+        let varying = RANK_ATTRIBUTES
+            .iter()
+            .filter(|a| fo.get(a).copied().unwrap_or(0) != fk.get(a).copied().unwrap_or(0))
+            .count() as f64;
+        assert_eq!(r[3], (varying * 0.81 * 10000.0 + 0.5).floor() as i32);
+        assert_eq!(r[0], (varying * 0.27 * 10000.0 + 0.5).floor() as i32);
     }
 
     #[test]
