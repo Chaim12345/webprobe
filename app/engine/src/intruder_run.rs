@@ -240,8 +240,8 @@ pub struct AttackSettings {
 /// the dialog behind it, build 51467): with the filter applied, only the
 /// results that match it are kept in the attack's results. The others are
 /// still sent and counted; they are just not stored, which keeps long
-/// attacks small. Burp's annotation and response-type conditions are not
-/// modelled: a result has no annotation when it is captured.
+/// attacks small. Burp's annotation condition is not modelled: a result
+/// has no annotation when it is captured.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CaptureFilter {
@@ -260,6 +260,16 @@ pub struct CaptureFilter {
     pub negative: bool,
     /// "Discard items without responses".
     pub discard_without_response: bool,
+    /// "Capture by response type", Burp's MIME groups as in the history
+    /// filter: HTML, Script, XML, CSS, Other text, Images, Flash, Other binary.
+    pub mime_html: bool,
+    pub mime_script: bool,
+    pub mime_xml: bool,
+    pub mime_css: bool,
+    pub mime_other_text: bool,
+    pub mime_images: bool,
+    pub mime_flash: bool,
+    pub mime_other_binary: bool,
 }
 
 impl Default for CaptureFilter {
@@ -275,6 +285,14 @@ impl Default for CaptureFilter {
             case_sensitive: false,
             negative: false,
             discard_without_response: false,
+            mime_html: true,
+            mime_script: true,
+            mime_xml: true,
+            mime_css: true,
+            mime_other_text: true,
+            mime_images: true,
+            mime_flash: true,
+            mime_other_binary: true,
         }
     }
 }
@@ -338,6 +356,27 @@ impl CompiledCapture {
             _ => true,
         };
         if !class_kept {
+            return false;
+        }
+        let parts = webprobe_support::util::parse_http(response);
+        let content_type =
+            webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+        let family = webprobe_support::mime::burp_mime(
+            &content_type,
+            &response[parts.head_len.min(response.len())..],
+        );
+        let type_kept = match family {
+            "HTML" => f.mime_html,
+            "script" => f.mime_script,
+            "XML" => f.mime_xml,
+            "CSS" => f.mime_css,
+            "JSON" | "text" => f.mime_other_text,
+            "PNG" | "JPEG" | "GIF" | "ICO" | "image" => f.mime_images,
+            "flash" => f.mime_flash,
+            "app" => f.mime_other_binary,
+            _ => true,
+        };
+        if !type_kept {
             return false;
         }
         match &self.term {
@@ -3084,6 +3123,25 @@ mod tests {
             ..Default::default()
         };
         assert!(bad.pattern().is_err() && CompiledCapture::new(&bad).keeps(&missing));
+        // Response type: Burp's MIME groups.
+        let html = with(
+            "200",
+            Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html></html>"),
+        );
+        let json = with(
+            "200",
+            Some(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"),
+        );
+        let no_html = filter(CaptureFilter {
+            mime_html: false,
+            ..Default::default()
+        });
+        assert!(!no_html.keeps(&html) && no_html.keeps(&json));
+        let no_text = filter(CaptureFilter {
+            mime_other_text: false,
+            ..Default::default()
+        });
+        assert!(no_text.keeps(&html) && !no_text.keeps(&json));
         // Items without responses.
         let discard = filter(CaptureFilter {
             discard_without_response: true,

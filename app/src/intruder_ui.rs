@@ -1447,6 +1447,17 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
                 ui.checkbox(&mut cf.status_4xx, "4xx");
                 ui.checkbox(&mut cf.status_5xx, "5xx");
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Capture by response type:");
+                ui.checkbox(&mut cf.mime_html, "HTML");
+                ui.checkbox(&mut cf.mime_script, "Script");
+                ui.checkbox(&mut cf.mime_xml, "XML");
+                ui.checkbox(&mut cf.mime_css, "CSS");
+                ui.checkbox(&mut cf.mime_other_text, "Other text");
+                ui.checkbox(&mut cf.mime_images, "Images");
+                ui.checkbox(&mut cf.mime_flash, "Flash");
+                ui.checkbox(&mut cf.mime_other_binary, "Other binary");
+            });
             ui.horizontal(|ui| {
                 ui.label("Capture by search term:");
                 ui.add(
@@ -1477,10 +1488,22 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
                     };
                 }
                 if ui.button("Hide all").clicked() {
-                    cf.status_2xx = false;
-                    cf.status_3xx = false;
-                    cf.status_4xx = false;
-                    cf.status_5xx = false;
+                    for on in [
+                        &mut cf.status_2xx,
+                        &mut cf.status_3xx,
+                        &mut cf.status_4xx,
+                        &mut cf.status_5xx,
+                        &mut cf.mime_html,
+                        &mut cf.mime_script,
+                        &mut cf.mime_xml,
+                        &mut cf.mime_css,
+                        &mut cf.mime_other_text,
+                        &mut cf.mime_images,
+                        &mut cf.mime_flash,
+                        &mut cf.mime_other_binary,
+                    ] {
+                        *on = false;
+                    }
                 }
             });
         });
