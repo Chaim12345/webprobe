@@ -1,0 +1,1192 @@
+req[0] => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=null | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[0].svc => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[0].bytes => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=null | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[1] => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=null | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+req[1].svc => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+req[1].bytes => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=null | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+req[2] => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=null | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+req[2].svc => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+req[2].bytes => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=null | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+req[3] => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=null | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+req[3].svc => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+req[3].bytes => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=null | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+req[4] => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=null | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+req[4].svc => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+req[4].bytes => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=null | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+req[5] => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=null | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+req[5].svc => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+req[5].bytes => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=null | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+req[6] => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+req[6].svc => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/" || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+req[6].bytes => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+req[7] => method="GET" path="/lf?a=1" query="a=1" noQuery="/lf" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=40 service=null | URL "a"="1" @8..9/10..11 | BODY "body"="" @40..44/44..44 || raw="GET /lf?a=1 HTTP/1.1\u000aHost: h.test\u000aX: y\u000a\u000abody"
+req[7].svc => method="GET" path="/lf?a=1" query="a=1" noQuery="/lf" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=40 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/lf?a=1" | URL "a"="1" @8..9/10..11 | BODY "body"="" @40..44/44..44 || raw="GET /lf?a=1 HTTP/1.1\u000aHost: h.test\u000aX: y\u000a\u000abody"
+req[7].bytes => method="GET" path="/lf?a=1" query="a=1" noQuery="/lf" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=40 service=null | URL "a"="1" @8..9/10..11 | BODY "body"="" @40..44/44..44 || raw="GET /lf?a=1 HTTP/1.1\u000aHost: h.test\u000aX: y\u000a\u000abody"
+req[8] => method="GET" path="/abs/p.js?y=1" query="y=1" noQuery="/abs/p.js" ext="js" ct=NONE ver="HTTP/1.1" bodyOffset=71 service=null | URL "y"="1" @36..37/38..39 || raw="GET http://other.test:8080/abs/p.js?y=1#frag HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[8].svc => method="GET" path="/abs/p.js?y=1" query="y=1" noQuery="/abs/p.js" ext="js" ct=NONE ver="HTTP/1.1" bodyOffset=71 service=h.test:8443 tls "https://h.test:8443" url="http://other.test:8080/abs/p.js?y=1" | URL "y"="1" @36..37/38..39 || raw="GET http://other.test:8080/abs/p.js?y=1#frag HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[8].bytes => method="GET" path="/abs/p.js?y=1" query="y=1" noQuery="/abs/p.js" ext="js" ct=NONE ver="HTTP/1.1" bodyOffset=71 service=null | URL "y"="1" @36..37/38..39 || raw="GET http://other.test:8080/abs/p.js?y=1#frag HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[9] => method="OPTIONS" path="*" query="" noQuery="*" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=36 service=null || raw="OPTIONS * HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[9].svc => method="OPTIONS" path="*" query="" noQuery="*" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=36 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443*" || raw="OPTIONS * HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[9].bytes => method="OPTIONS" path="*" query="" noQuery="*" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=36 service=null || raw="OPTIONS * HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[10] => method="GET" path="/a.tar.gz" query="" noQuery="/a.tar.gz" ext="gz" ct=NONE ver="HTTP/1.1" bodyOffset=40 service=null || raw="GET /a.tar.gz HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[10].svc => method="GET" path="/a.tar.gz" query="" noQuery="/a.tar.gz" ext="gz" ct=NONE ver="HTTP/1.1" bodyOffset=40 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a.tar.gz" || raw="GET /a.tar.gz HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[10].bytes => method="GET" path="/a.tar.gz" query="" noQuery="/a.tar.gz" ext="gz" ct=NONE ver="HTTP/1.1" bodyOffset=40 service=null || raw="GET /a.tar.gz HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[11] => method="GET" path="/dir.d/file" query="" noQuery="/dir.d/file" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=42 service=null || raw="GET /dir.d/file HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[11].svc => method="GET" path="/dir.d/file" query="" noQuery="/dir.d/file" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=42 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/dir.d/file" || raw="GET /dir.d/file HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[11].bytes => method="GET" path="/dir.d/file" query="" noQuery="/dir.d/file" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=42 service=null || raw="GET /dir.d/file HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[12] => method="GET" path="/x." query="" noQuery="/x." ext="" ct=NONE ver="HTTP/1.1" bodyOffset=34 service=null || raw="GET /x. HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[12].svc => method="GET" path="/x." query="" noQuery="/x." ext="" ct=NONE ver="HTTP/1.1" bodyOffset=34 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/x." || raw="GET /x. HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[12].bytes => method="GET" path="/x." query="" noQuery="/x." ext="" ct=NONE ver="HTTP/1.1" bodyOffset=34 service=null || raw="GET /x. HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+req[13] => method="PUT" path="/j" query="" noQuery="/j" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=80 service=null | JSON "k"="v" @83..84/87..88 | JSON ""="3" @0..0/91..92 || raw="PUT /j HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json; charset=utf-8\u000d\u000a\u000d\u000a[{\u0022k\u0022:\u0022v\u0022},3]"
+req[13].svc => method="PUT" path="/j" query="" noQuery="/j" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/j" | JSON "k"="v" @83..84/87..88 | JSON ""="3" @0..0/91..92 || raw="PUT /j HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json; charset=utf-8\u000d\u000a\u000d\u000a[{\u0022k\u0022:\u0022v\u0022},3]"
+req[13].bytes => method="PUT" path="/j" query="" noQuery="/j" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=80 service=null | JSON "k"="v" @83..84/87..88 | JSON ""="3" @0..0/91..92 || raw="PUT /j HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json; charset=utf-8\u000d\u000a\u000d\u000a[{\u0022k\u0022:\u0022v\u0022},3]"
+req[14] => method="POST" path="/plain" query="" noQuery="/plain" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=64 service=null | BODY "a"="1" @64..65/66..67 | BODY "b"="2" @68..69/70..71 || raw="POST /plain HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000aa=1&b=2"
+req[14].svc => method="POST" path="/plain" query="" noQuery="/plain" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=64 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/plain" | BODY "a"="1" @64..65/66..67 | BODY "b"="2" @68..69/70..71 || raw="POST /plain HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000aa=1&b=2"
+req[14].bytes => method="POST" path="/plain" query="" noQuery="/plain" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=64 service=null | BODY "a"="1" @64..65/66..67 | BODY "b"="2" @68..69/70..71 || raw="POST /plain HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000aa=1&b=2"
+req[15] => method="POST" path="/nocl" query="" noQuery="/nocl" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=37 service=null | BODY "x"="1" @37..38/39..40 | BODY "y"="2" @41..42/43..44 || raw="POST /nocl HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000ax=1&y=2"
+req[15].svc => method="POST" path="/nocl" query="" noQuery="/nocl" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=37 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/nocl" | BODY "x"="1" @37..38/39..40 | BODY "y"="2" @41..42/43..44 || raw="POST /nocl HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000ax=1&y=2"
+req[15].bytes => method="POST" path="/nocl" query="" noQuery="/nocl" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=37 service=null | BODY "x"="1" @37..38/39..40 | BODY "y"="2" @41..42/43..44 || raw="POST /nocl HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000ax=1&y=2"
+req[16] => method="GET" path="/sp" query="" noQuery="/sp" ext="" ct=NONE ver="ace?q=a" bodyOffset=64 service=null | URL "q"="a" @12..13/14..15 || raw="GET /sp ace?q=a b HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aX-Dup: 1\u000d\u000ax-dup: 2\u000d\u000a\u000d\u000a"
+req[16].svc => method="GET" path="/sp" query="" noQuery="/sp" ext="" ct=NONE ver="ace?q=a" bodyOffset=64 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/sp" | URL "q"="a" @12..13/14..15 || raw="GET /sp ace?q=a b HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aX-Dup: 1\u000d\u000ax-dup: 2\u000d\u000a\u000d\u000a"
+req[16].bytes => method="GET" path="/sp" query="" noQuery="/sp" ext="" ct=NONE ver="ace?q=a" bodyOffset=64 service=null | URL "q"="a" @12..13/14..15 || raw="GET /sp ace?q=a b HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aX-Dup: 1\u000d\u000ax-dup: 2\u000d\u000a\u000d\u000a"
+get.addUrl => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20&n" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20&n" noQuery="/a/b.php" ext="php" ct=NONE ver="w=a" bodyOffset=94 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20&n" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 | URL "n"="" @55..56/56..56 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20&n w=a b&c=d\u00e9 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.addBody => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=149 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 | BODY "nb"="v v" @149..151/152..155 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 6\u000d\u000a\u000d\u000anb=v v"
+get.addCookie => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=97 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 | COOKIE "nc"="v" @87..89/90..91 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: nc=v;w\u000d\u000a\u000d\u000a"
+get.addJson => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.updX => method="GET" path="/a/b.php?x=9" query="x=9" noQuery="/a/b.php" ext="php" ct=NONE ver="9&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" bodyOffset=83 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=9" | URL "x"="9" @13..14/15..16 || raw="GET /a/b.php?x=9 9&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.updB => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.updMissing => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.updJson => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.updXml => throws UnsupportedOperationException
+get.updXmlAttr => throws UnsupportedOperationException
+get.updCookie => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.rmX => method="GET" path="/a/b.php?y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=77 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "y"="%41" @13..14/15..18 | URL "x"="2" @19..20/21..22 | URL "flag"="" @23..27/27..27 | URL "a%5B%5D"="3" @31..38/39..40 | URL "e"="%E9+%20" @41..42/43..50 || raw="GET /a/b.php?y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.rmB => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.rmCookie => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.withParam => method="GET" path="/a/b.php?x=1&y=new&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=new&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=new&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="new" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=new&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.withParamNew => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=149 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 | BODY "zz"="1" @149..151/152..153 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 4\u000d\u000a\u000d\u000azz=1"
+get.body => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=100 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 | BODY "new body"="" @100..108/108..108 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Length: 8\u000d\u000a\u000d\u000anew body"
+get.bodyEmpty => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.hdrAdd => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=91 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aX-New: 1\u000d\u000a\u000d\u000a"
+get.hdrAddDup => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aHost: dup\u000d\u000a\u000d\u000a"
+get.hdrUpd => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=78 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000ahost: upd\u000d\u000a\u000d\u000a"
+get.hdrUpdMissing => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.hdrWith => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aX-With: 1\u000d\u000a\u000d\u000a"
+get.hdrWithExisting => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=90 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aHOST: w\u000d\u000a\u000d\u000a"
+get.hdrRm => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=67 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000a\u000d\u000a"
+get.method => method="PUT" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="PUT /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.path => method="GET" path="/new/p.aspx?q=1" query="q=1" noQuery="/new/p.aspx" ext="aspx" ct=NONE ver="HTTP/1.1" bodyOffset=46 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/new/p.aspx?q=1" | URL "q"="1" @16..17/18..19 || raw="GET /new/p.aspx?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.toggle => method="POST" path="/a/b.php?=v" query="=v" noQuery="/a/b.php" ext="php" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=112 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?=v" | BODY "x"="1" @112..113/114..115 | BODY "y"="%41" @116..117/118..121 | BODY "x"="2" @122..123/124..125 | BODY "flag"="" @126..130/131..131 | BODY "a%5B%5D"="3" @132..139/140..141 | BODY "e"="%E9+%20" @142..143/144..151 || raw="POST /a/b.php?=v HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 39\u000d\u000a\u000d\u000ax=1&y=%41&x=2&flag=&a%5B%5D=3&e=%E9+%20"
+get.toggle2 => method="GET" path="/a/b.php?=v&x=1&y=%41&x=2&flag=&a%5B%5D=3&e=%E9+%20" query="=v&x=1&y=%41&x=2&flag=&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=82 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?=v&x=1&y=%41&x=2&flag=&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @16..17/18..19 | URL "y"="%41" @20..21/22..25 | URL "x"="2" @26..27/28..29 | URL "flag"="" @30..34/35..35 | URL "a%5B%5D"="3" @36..43/44..45 | URL "e"="%E9+%20" @46..47/48..55 || raw="GET /a/b.php?=v&x=1&y=%41&x=2&flag=&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.service => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=o.test:80 "http://o.test" url="http://o.test/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+get.defaults => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=683 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCache-Control: max-age=0\u000d\u000aSec-Ch-Ua: \u0022Google Chrome\u0022;v=\u0022150\u0022, \u0022Not=A?Brand\u0022;v=\u00228\u0022, \u0022Chromium\u0022;v=\u0022150\u0022\u000d\u000aSec-Ch-Ua-Mobile: ?0\u000d\u000aSec-Ch-Ua-Platform: \u0022Linux\u0022\u000d\u000aAccept-Language: en-US;q=0.9,en;q=0.8\u000d\u000aUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\u000d\u000aAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\u000d\u000aSec-Fetch-Site: none\u000d\u000aSec-Fetch-Mode: navigate\u000d\u000aSec-Fetch-User: ?1\u000d\u000aSec-Fetch-Dest: document\u000d\u000aAccept-Encoding: gzip, deflate, br\u000d\u000aConnection: close\u000d\u000a\u000d\u000a"
+get.param(x) => URL "x"="1" @13..14/15..16
+get.paramValue(b,BODY) => null
+get.hasParam(a,COOKIE) => false
+get.hasParams => true
+get.hasParams(JSON) => false
+get.params(XML) => 0
+get.hasHeader(HOST) => true
+get.hasHeader(host,H.TEST) => false
+get.header(host) => "Host": "h.test"
+get.headerValue(missing) => null
+get.contains(X,ci) => true
+get.contains(X,cs) => false
+post.addUrl => method="POST" path="/form?n" query="n" noQuery="/form" ext="" ct=URL_ENCODED ver="w=a" bodyOffset=119 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form?n" | URL "n"="" @11..12/12..12 | BODY "b"="3" @119..120/121..122 | BODY "c"="%20" @123..124/125..128 | BODY "d"="" @129..130/131..131 | BODY "e"="" @132..133/133..133 | BODY "f"="+x" @134..135/136..138 || raw="POST /form?n w=a b&c=d\u00e9 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.addBody => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 | BODY "nb"="v v" @126..128/129..132 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 26\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x&nb=v v"
+post.addCookie => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=122 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | COOKIE "nc"="v" @112..114/115..116 | BODY "b"="3" @122..123/124..125 | BODY "c"="%20" @126..127/128..131 | BODY "d"="" @132..133/134..134 | BODY "e"="" @135..136/136..136 | BODY "f"="+x" @137..138/139..141 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000aCookie: nc=v;w\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.addJson => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.updX => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.updB => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="Z" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=Z&c=%20&d=&e&f=+x"
+post.updMissing => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.updJson => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.updXml => throws UnsupportedOperationException
+post.updXmlAttr => throws UnsupportedOperationException
+post.updCookie => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.rmX => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.rmB => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "c"="%20" @106..107/108..111 | BODY "d"="" @112..113/114..114 | BODY "e"="" @115..116/116..116 | BODY "f"="+x" @117..118/119..121 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 15\u000d\u000a\u000d\u000ac=%20&d=&e&f=+x"
+post.rmCookie => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.withParam => method="POST" path="/form?y=new" query="y=new" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=112 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form?y=new" | URL "y"="new" @11..12/13..16 | BODY "b"="3" @112..113/114..115 | BODY "c"="%20" @116..117/118..121 | BODY "d"="" @122..123/124..124 | BODY "e"="" @125..126/126..126 | BODY "f"="+x" @127..128/129..131 || raw="POST /form?y=new HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.withParamNew => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 | BODY "zz"="1" @126..128/129..130 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 24\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x&zz=1"
+post.body => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "new body"="" @105..113/113..113 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 8\u000d\u000a\u000d\u000anew body"
+post.bodyEmpty => method="POST" path="/form" query="" noQuery="/form" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 0\u000d\u000a\u000d\u000a"
+post.hdrAdd => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=116 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @116..117/118..119 | BODY "c"="%20" @120..121/122..125 | BODY "d"="" @126..127/128..128 | BODY "e"="" @129..130/130..130 | BODY "f"="+x" @131..132/133..135 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000aX-New: 1\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.hdrAddDup => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=117 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @117..118/119..120 | BODY "c"="%20" @121..122/123..126 | BODY "d"="" @127..128/129..129 | BODY "e"="" @130..131/131..131 | BODY "f"="+x" @132..133/134..136 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000aHost: dup\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.hdrUpd => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=103 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @103..104/105..106 | BODY "c"="%20" @107..108/109..112 | BODY "d"="" @113..114/115..115 | BODY "e"="" @116..117/117..117 | BODY "f"="+x" @118..119/120..122 || raw="POST /form HTTP/1.1\u000d\u000ahost: upd\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.hdrUpdMissing => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.hdrWith => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=117 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @117..118/119..120 | BODY "c"="%20" @121..122/123..126 | BODY "d"="" @127..128/129..129 | BODY "e"="" @130..131/131..131 | BODY "f"="+x" @132..133/134..136 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000aX-With: 1\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.hdrWithExisting => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=115 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @115..116/117..118 | BODY "c"="%20" @119..120/121..124 | BODY "d"="" @125..126/127..127 | BODY "e"="" @128..129/129..129 | BODY "f"="+x" @130..131/132..134 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000aHOST: w\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.hdrRm => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @92..93/94..95 | BODY "c"="%20" @96..97/98..101 | BODY "d"="" @102..103/104..104 | BODY "e"="" @105..106/106..106 | BODY "f"="+x" @107..108/109..111 || raw="POST /form HTTP/1.1\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.method => method="PUT" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @105..106/107..108 | BODY "c"="%20" @109..110/111..114 | BODY "d"="" @115..116/117..117 | BODY "e"="" @118..119/119..119 | BODY "f"="+x" @120..121/122..124 || raw="PUT /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.path => method="POST" path="/new/p.aspx?q=1" query="q=1" noQuery="/new/p.aspx" ext="aspx" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=116 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/new/p.aspx?q=1" | URL "q"="1" @17..18/19..20 | BODY "b"="3" @116..117/118..119 | BODY "c"="%20" @120..121/122..125 | BODY "d"="" @126..127/128..128 | BODY "e"="" @129..130/130..130 | BODY "f"="+x" @131..132/133..135 || raw="POST /new/p.aspx?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.toggle => method="GET" path="/form?b=3&c=%20&d=&e=&f=+x" query="b=3&c=%20&d=&e=&f=+x" noQuery="/form" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=57 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form?b=3&c=%20&d=&e=&f=+x" | URL "b"="3" @10..11/12..13 | URL "c"="%20" @14..15/16..19 | URL "d"="" @20..21/22..22 | URL "e"="" @23..24/25..25 | URL "f"="+x" @26..27/28..30 || raw="GET /form?b=3&c=%20&d=&e=&f=+x HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+post.toggle2 => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/121..121 | BODY "f"="+x" @122..123/124..126 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 20\u000d\u000a\u000d\u000ab=3&c=%20&d=&e=&f=+x"
+post.service => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=106 service=o.test:80 "http://o.test" url="http://o.test/form" | BODY "b"="3" @106..107/108..109 | BODY "c"="%20" @110..111/112..115 | BODY "d"="" @116..117/118..118 | BODY "e"="" @119..120/120..120 | BODY "f"="+x" @121..122/123..125 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.defaults => method="POST" path="/form" query="" noQuery="/form" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=708 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/form" | BODY "b"="3" @708..709/710..711 | BODY "c"="%20" @712..713/714..717 | BODY "d"="" @718..719/720..720 | BODY "e"="" @721..722/722..722 | BODY "f"="+x" @723..724/725..727 || raw="POST /form HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 19\u000d\u000aCache-Control: max-age=0\u000d\u000aSec-Ch-Ua: \u0022Google Chrome\u0022;v=\u0022150\u0022, \u0022Not=A?Brand\u0022;v=\u00228\u0022, \u0022Chromium\u0022;v=\u0022150\u0022\u000d\u000aSec-Ch-Ua-Mobile: ?0\u000d\u000aSec-Ch-Ua-Platform: \u0022Linux\u0022\u000d\u000aAccept-Language: en-US;q=0.9,en;q=0.8\u000d\u000aUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\u000d\u000aAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\u000d\u000aSec-Fetch-Site: none\u000d\u000aSec-Fetch-Mode: navigate\u000d\u000aSec-Fetch-User: ?1\u000d\u000aSec-Fetch-Dest: document\u000d\u000aAccept-Encoding: gzip, deflate, br\u000d\u000aConnection: close\u000d\u000a\u000d\u000ab=3&c=%20&d=&e&f=+x"
+post.param(x) => null
+post.paramValue(b,BODY) => "3"
+post.hasParam(a,COOKIE) => false
+post.hasParams => true
+post.hasParams(JSON) => false
+post.params(XML) => 0
+post.hasHeader(HOST) => true
+post.hasHeader(host,H.TEST) => false
+post.header(host) => "Host": "h.test"
+post.headerValue(missing) => null
+post.contains(X,ci) => true
+post.contains(X,cs) => false
+json.addUrl => method="POST" path="/api?q=1&n" query="q=1&n" noQuery="/api" ext="" ct=JSON ver="w=a" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1&n" | URL "q"="1" @10..11/12..13 | URL "n"="" @14..15/15..15 | JSON "a"="1" @107..108/110..111 | JSON "b"="x" @113..114/117..118 | JSON "d"="1" @126..127/130..131 | JSON "d"="2" @126..127/132..133 | JSON "e"="f" @136..137/140..141 | JSON "g"="true" @147..148/150..154 | JSON "h"="null" @156..157/159..163 || raw="POST /api?q=1&n w=a b&c=d\u00e9 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.addBody => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.addCookie => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=108 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | COOKIE "nc"="v" @98..100/101..102 | JSON "a"="1" @110..111/113..114 | JSON "b"="x" @116..117/120..121 | JSON "d"="1" @129..130/133..134 | JSON "d"="2" @129..130/135..136 | JSON "e"="f" @139..140/143..144 | JSON "g"="true" @150..151/153..157 | JSON "h"="null" @159..160/162..166 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000aCookie: nc=v;w\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.addJson => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 | JSON "nj"="1" @152..154/157..158 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null,\u0022nj\u0022:\u00221\u0022}"
+json.updX => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.updB => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.updMissing => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.updJson => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="Z" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022Z\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.updXml => throws UnsupportedOperationException
+json.updXmlAttr => throws UnsupportedOperationException
+json.updCookie => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.rmX => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.rmB => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.rmCookie => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.withParam => method="POST" path="/api?q=1&y=new" query="q=1&y=new" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=98 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1&y=new" | URL "q"="1" @10..11/12..13 | URL "y"="new" @14..15/16..19 | JSON "a"="1" @100..101/103..104 | JSON "b"="x" @106..107/110..111 | JSON "d"="1" @119..120/123..124 | JSON "d"="2" @119..120/125..126 | JSON "e"="f" @129..130/133..134 | JSON "g"="true" @140..141/143..147 | JSON "h"="null" @149..150/152..156 || raw="POST /api?q=1&y=new HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.withParamNew => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 59\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.body => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=91 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 8\u000d\u000a\u000d\u000anew body"
+json.bodyEmpty => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=91 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 0\u000d\u000a\u000d\u000a"
+json.hdrAdd => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=102 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @104..105/107..108 | JSON "b"="x" @110..111/114..115 | JSON "d"="1" @123..124/127..128 | JSON "d"="2" @123..124/129..130 | JSON "e"="f" @133..134/137..138 | JSON "g"="true" @144..145/147..151 | JSON "h"="null" @153..154/156..160 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000aX-New: 1\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.hdrAddDup => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=103 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @105..106/108..109 | JSON "b"="x" @111..112/115..116 | JSON "d"="1" @124..125/128..129 | JSON "d"="2" @124..125/130..131 | JSON "e"="f" @134..135/138..139 | JSON "g"="true" @145..146/148..152 | JSON "h"="null" @154..155/157..161 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000aHost: dup\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.hdrUpd => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=89 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @91..92/94..95 | JSON "b"="x" @97..98/101..102 | JSON "d"="1" @110..111/114..115 | JSON "d"="2" @110..111/116..117 | JSON "e"="f" @120..121/124..125 | JSON "g"="true" @131..132/134..138 | JSON "h"="null" @140..141/143..147 || raw="POST /api?q=1 HTTP/1.1\u000d\u000ahost: upd\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.hdrUpdMissing => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.hdrWith => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=103 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @105..106/108..109 | JSON "b"="x" @111..112/115..116 | JSON "d"="1" @124..125/128..129 | JSON "d"="2" @124..125/130..131 | JSON "e"="f" @134..135/138..139 | JSON "g"="true" @145..146/148..152 | JSON "h"="null" @154..155/157..161 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000aX-With: 1\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.hdrWithExisting => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=101 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @103..104/106..107 | JSON "b"="x" @109..110/113..114 | JSON "d"="1" @122..123/126..127 | JSON "d"="2" @122..123/128..129 | JSON "e"="f" @132..133/136..137 | JSON "g"="true" @143..144/146..150 | JSON "h"="null" @152..153/155..159 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000aHOST: w\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.hdrRm => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=78 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @80..81/83..84 | JSON "b"="x" @86..87/90..91 | JSON "d"="1" @99..100/103..104 | JSON "d"="2" @99..100/105..106 | JSON "e"="f" @109..110/113..114 | JSON "g"="true" @120..121/123..127 | JSON "h"="null" @129..130/132..136 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.method => method="PUT" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=91 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @9..10/11..12 | JSON "a"="1" @93..94/96..97 | JSON "b"="x" @99..100/103..104 | JSON "d"="1" @112..113/116..117 | JSON "d"="2" @112..113/118..119 | JSON "e"="f" @122..123/126..127 | JSON "g"="true" @133..134/136..140 | JSON "h"="null" @142..143/145..149 || raw="PUT /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.path => method="POST" path="/new/p.aspx?q=1" query="q=1" noQuery="/new/p.aspx" ext="aspx" ct=JSON ver="HTTP/1.1" bodyOffset=99 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/new/p.aspx?q=1" | URL "q"="1" @17..18/19..20 | JSON "a"="1" @101..102/104..105 | JSON "b"="x" @107..108/111..112 | JSON "d"="1" @120..121/124..125 | JSON "d"="2" @120..121/126..127 | JSON "e"="f" @130..131/134..135 | JSON "g"="true" @141..142/144..148 | JSON "h"="null" @150..151/153..157 || raw="POST /new/p.aspx?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.toggle => method="GET" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=39 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @9..10/11..12 || raw="GET /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+json.toggle2 => method="POST" path="/api" query="" noQuery="/api" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=104 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api" | BODY "q"="1" @104..105/106..107 || raw="POST /api HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 3\u000d\u000a\u000d\u000aq=1"
+json.service => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=92 service=o.test:80 "http://o.test" url="http://o.test/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @94..95/97..98 | JSON "b"="x" @100..101/104..105 | JSON "d"="1" @113..114/117..118 | JSON "d"="2" @113..114/119..120 | JSON "e"="f" @123..124/127..128 | JSON "g"="true" @134..135/137..141 | JSON "h"="null" @143..144/146..150 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.defaults => method="POST" path="/api?q=1" query="q=1" noQuery="/api" ext="" ct=JSON ver="HTTP/1.1" bodyOffset=694 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/api?q=1" | URL "q"="1" @10..11/12..13 | JSON "a"="1" @696..697/699..700 | JSON "b"="x" @702..703/706..707 | JSON "d"="1" @715..716/719..720 | JSON "d"="2" @715..716/721..722 | JSON "e"="f" @725..726/729..730 | JSON "g"="true" @736..737/739..743 | JSON "h"="null" @745..746/748..752 || raw="POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000aCache-Control: max-age=0\u000d\u000aSec-Ch-Ua: \u0022Google Chrome\u0022;v=\u0022150\u0022, \u0022Not=A?Brand\u0022;v=\u00228\u0022, \u0022Chromium\u0022;v=\u0022150\u0022\u000d\u000aSec-Ch-Ua-Mobile: ?0\u000d\u000aSec-Ch-Ua-Platform: \u0022Linux\u0022\u000d\u000aAccept-Language: en-US;q=0.9,en;q=0.8\u000d\u000aUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\u000d\u000aAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\u000d\u000aSec-Fetch-Site: none\u000d\u000aSec-Fetch-Mode: navigate\u000d\u000aSec-Fetch-User: ?1\u000d\u000aSec-Fetch-Dest: document\u000d\u000aAccept-Encoding: gzip, deflate, br\u000d\u000aConnection: close\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}"
+json.param(x) => null
+json.paramValue(b,BODY) => null
+json.hasParam(a,COOKIE) => false
+json.hasParams => true
+json.hasParams(JSON) => true
+json.params(XML) => 0
+json.hasHeader(HOST) => true
+json.hasHeader(host,H.TEST) => false
+json.header(host) => "Host": "h.test"
+json.headerValue(missing) => null
+json.contains(X,ci) => true
+json.contains(X,cs) => false
+xml.addUrl => method="POST" path="/xml?n" query="n" noQuery="/xml" ext="" ct=XML ver="w=a" bodyOffset=93 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml?n" | URL "n"="" @10..11/11..11 | XML_ATTRIBUTE "a"="1" @99..100/102..103 | XML "b"="2" @-1..-1/108..109 | XML_ATTRIBUTE "x"="y" @119..120/122..123 | XML "d"="3" @-1..-1/125..126 | XML "f"="&lt;g&gt;" @-1..-1/141..150 || raw="POST /xml?n w=a b&c=d\u00e9 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.addBody => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.addCookie => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=96 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | COOKIE "nc"="v" @86..88/89..90 | XML_ATTRIBUTE "a"="1" @102..103/105..106 | XML "b"="2" @-1..-1/111..112 | XML_ATTRIBUTE "x"="y" @122..123/125..126 | XML "d"="3" @-1..-1/128..129 | XML "f"="&lt;g&gt;" @-1..-1/144..153 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000aCookie: nc=v;w\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.addJson => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.updX => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.updB => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.updMissing => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.updJson => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.updXml => throws UnsupportedOperationException
+xml.updXmlAttr => throws UnsupportedOperationException
+xml.updCookie => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.rmX => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.rmB => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.rmCookie => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.withParam => method="POST" path="/xml?y=new" query="y=new" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=86 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml?y=new" | URL "y"="new" @10..11/12..15 | XML_ATTRIBUTE "a"="1" @92..93/95..96 | XML "b"="2" @-1..-1/101..102 | XML_ATTRIBUTE "x"="y" @112..113/115..116 | XML "d"="3" @-1..-1/118..119 | XML "f"="&lt;g&gt;" @-1..-1/134..143 || raw="POST /xml?y=new HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.withParamNew => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 68\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.body => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=79 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML ""="new body" @-1..-1/79..87 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 8\u000d\u000a\u000d\u000anew body"
+xml.bodyEmpty => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=79 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 0\u000d\u000a\u000d\u000a"
+xml.hdrAdd => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=90 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @96..97/99..100 | XML "b"="2" @-1..-1/105..106 | XML_ATTRIBUTE "x"="y" @116..117/119..120 | XML "d"="3" @-1..-1/122..123 | XML "f"="&lt;g&gt;" @-1..-1/138..147 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000aX-New: 1\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.hdrAddDup => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=91 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @97..98/100..101 | XML "b"="2" @-1..-1/106..107 | XML_ATTRIBUTE "x"="y" @117..118/120..121 | XML "d"="3" @-1..-1/123..124 | XML "f"="&lt;g&gt;" @-1..-1/139..148 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000aHost: dup\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.hdrUpd => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=77 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @83..84/86..87 | XML "b"="2" @-1..-1/92..93 | XML_ATTRIBUTE "x"="y" @103..104/106..107 | XML "d"="3" @-1..-1/109..110 | XML "f"="&lt;g&gt;" @-1..-1/125..134 || raw="POST /xml HTTP/1.1\u000d\u000ahost: upd\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.hdrUpdMissing => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.hdrWith => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=91 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @97..98/100..101 | XML "b"="2" @-1..-1/106..107 | XML_ATTRIBUTE "x"="y" @117..118/120..121 | XML "d"="3" @-1..-1/123..124 | XML "f"="&lt;g&gt;" @-1..-1/139..148 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000aX-With: 1\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.hdrWithExisting => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=89 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @95..96/98..99 | XML "b"="2" @-1..-1/104..105 | XML_ATTRIBUTE "x"="y" @115..116/118..119 | XML "d"="3" @-1..-1/121..122 | XML "f"="&lt;g&gt;" @-1..-1/137..146 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000aHOST: w\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.hdrRm => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=66 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @72..73/75..76 | XML "b"="2" @-1..-1/81..82 | XML_ATTRIBUTE "x"="y" @92..93/95..96 | XML "d"="3" @-1..-1/98..99 | XML "f"="&lt;g&gt;" @-1..-1/114..123 || raw="POST /xml HTTP/1.1\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.method => method="PUT" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=79 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @85..86/88..89 | XML "b"="2" @-1..-1/94..95 | XML_ATTRIBUTE "x"="y" @105..106/108..109 | XML "d"="3" @-1..-1/111..112 | XML "f"="&lt;g&gt;" @-1..-1/127..136 || raw="PUT /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.path => method="POST" path="/new/p.aspx?q=1" query="q=1" noQuery="/new/p.aspx" ext="aspx" ct=XML ver="HTTP/1.1" bodyOffset=91 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/new/p.aspx?q=1" | URL "q"="1" @17..18/19..20 | XML_ATTRIBUTE "a"="1" @97..98/100..101 | XML "b"="2" @-1..-1/106..107 | XML_ATTRIBUTE "x"="y" @117..118/120..121 | XML "d"="3" @-1..-1/123..124 | XML "f"="&lt;g&gt;" @-1..-1/139..148 || raw="POST /new/p.aspx?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.toggle => method="GET" path="/xml" query="" noQuery="/xml" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=35 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" || raw="GET /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+xml.toggle2 => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=104 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 0\u000d\u000a\u000d\u000a"
+xml.service => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=80 service=o.test:80 "http://o.test" url="http://o.test/xml" | XML_ATTRIBUTE "a"="1" @86..87/89..90 | XML "b"="2" @-1..-1/95..96 | XML_ATTRIBUTE "x"="y" @106..107/109..110 | XML "d"="3" @-1..-1/112..113 | XML "f"="&lt;g&gt;" @-1..-1/128..137 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.defaults => method="POST" path="/xml" query="" noQuery="/xml" ext="" ct=XML ver="HTTP/1.1" bodyOffset=682 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/xml" | XML_ATTRIBUTE "a"="1" @688..689/691..692 | XML "b"="2" @-1..-1/697..698 | XML_ATTRIBUTE "x"="y" @708..709/711..712 | XML "d"="3" @-1..-1/714..715 | XML "f"="&lt;g&gt;" @-1..-1/730..739 || raw="POST /xml HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: text/xml\u000d\u000aContent-Length: 64\u000d\u000aCache-Control: max-age=0\u000d\u000aSec-Ch-Ua: \u0022Google Chrome\u0022;v=\u0022150\u0022, \u0022Not=A?Brand\u0022;v=\u00228\u0022, \u0022Chromium\u0022;v=\u0022150\u0022\u000d\u000aSec-Ch-Ua-Mobile: ?0\u000d\u000aSec-Ch-Ua-Platform: \u0022Linux\u0022\u000d\u000aAccept-Language: en-US;q=0.9,en;q=0.8\u000d\u000aUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\u000d\u000aAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\u000d\u000aSec-Fetch-Site: none\u000d\u000aSec-Fetch-Mode: navigate\u000d\u000aSec-Fetch-User: ?1\u000d\u000aSec-Fetch-Dest: document\u000d\u000aAccept-Encoding: gzip, deflate, br\u000d\u000aConnection: close\u000d\u000a\u000d\u000a<root a=\u00221\u0022><b>2</b><c><d x=\u0022y\u0022>3</d></c><e/><f>&lt;g&gt;</f></root>"
+xml.param(x) => XML_ATTRIBUTE "x"="y" @106..107/109..110
+xml.paramValue(b,BODY) => null
+xml.hasParam(a,COOKIE) => false
+xml.hasParams => true
+xml.hasParams(JSON) => false
+xml.params(XML) => 3
+xml.hasHeader(HOST) => true
+xml.hasHeader(host,H.TEST) => false
+xml.header(host) => "Host": "h.test"
+xml.headerValue(missing) => null
+xml.contains(X,ci) => true
+xml.contains(X,cs) => false
+multi.addUrl => method="POST" path="/up?n" query="n" noQuery="/up" ext="" ct=MULTIPART ver="w=a" bodyOffset=118 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up?n" | URL "n"="" @9..10/10..10 | BODY "t"="hello" @163..164/169..174 | MULTIPART_ATTRIBUTE "filename"="a.txt" @225..233/235..240 | BODY "f"="file" @221..222/271..275 || raw="POST /up?n w=a b&c=d\u00e9 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.addBody => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 | BODY "nb"="v v" @309..311/316..319 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 225\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022nb\u0022\u000d\u000a\u000d\u000av v\u000d\u000a--XyZ--\u000d\u000a"
+multi.addCookie => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=121 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | COOKIE "nc"="v" @111..113/114..115 | BODY "t"="hello" @166..167/172..177 | MULTIPART_ATTRIBUTE "filename"="a.txt" @228..236/238..243 | BODY "f"="file" @224..225/274..278 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000aCookie: nc=v;w\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.addJson => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.updX => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.updB => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.updMissing => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.updJson => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.updXml => throws UnsupportedOperationException
+multi.updXmlAttr => throws UnsupportedOperationException
+multi.updCookie => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.rmX => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.rmB => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.rmCookie => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.withParam => method="POST" path="/up?y=new" query="y=new" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=111 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up?y=new" | URL "y"="new" @9..10/11..14 | BODY "t"="hello" @156..157/162..167 | MULTIPART_ATTRIBUTE "filename"="a.txt" @218..226/228..233 | BODY "f"="file" @214..215/264..268 || raw="POST /up?y=new HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 168\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.withParamNew => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 | BODY "zz"="1" @309..311/316..317 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 223\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022zz\u0022\u000d\u000a\u000d\u000a1\u000d\u000a--XyZ--\u000d\u000a"
+multi.body => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=103 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 8\u000d\u000a\u000d\u000anew body"
+multi.bodyEmpty => method="POST" path="/up" query="" noQuery="/up" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=103 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 0\u000d\u000a\u000d\u000a"
+multi.hdrAdd => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=115 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @160..161/166..171 | MULTIPART_ATTRIBUTE "filename"="a.txt" @222..230/232..237 | BODY "f"="file" @218..219/268..272 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000aX-New: 1\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.hdrAddDup => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=116 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @161..162/167..172 | MULTIPART_ATTRIBUTE "filename"="a.txt" @223..231/233..238 | BODY "f"="file" @219..220/269..273 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000aHost: dup\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.hdrUpd => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=102 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @147..148/153..158 | MULTIPART_ATTRIBUTE "filename"="a.txt" @209..217/219..224 | BODY "f"="file" @205..206/255..259 || raw="POST /up HTTP/1.1\u000d\u000ahost: upd\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.hdrUpdMissing => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.hdrWith => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=116 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @161..162/167..172 | MULTIPART_ATTRIBUTE "filename"="a.txt" @223..231/233..238 | BODY "f"="file" @219..220/269..273 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000aX-With: 1\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.hdrWithExisting => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=114 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @159..160/165..170 | MULTIPART_ATTRIBUTE "filename"="a.txt" @221..229/231..236 | BODY "f"="file" @217..218/267..271 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000aHOST: w\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.hdrRm => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=91 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @136..137/142..147 | MULTIPART_ATTRIBUTE "filename"="a.txt" @198..206/208..213 | BODY "f"="file" @194..195/244..248 || raw="POST /up HTTP/1.1\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.method => method="PUT" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=104 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @149..150/155..160 | MULTIPART_ATTRIBUTE "filename"="a.txt" @211..219/221..226 | BODY "f"="file" @207..208/257..261 || raw="PUT /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.path => method="POST" path="/new/p.aspx?q=1" query="q=1" noQuery="/new/p.aspx" ext="aspx" ct=MULTIPART ver="HTTP/1.1" bodyOffset=117 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/new/p.aspx?q=1" | URL "q"="1" @17..18/19..20 | BODY "t"="hello" @162..163/168..173 | MULTIPART_ATTRIBUTE "filename"="a.txt" @224..232/234..239 | BODY "f"="file" @220..221/270..274 || raw="POST /new/p.aspx?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.toggle => method="GET" path="/up?t=hello&f=file" query="t=hello&f=file" noQuery="/up" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=49 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up?t=hello&f=file" | URL "t"="hello" @8..9/10..15 | URL "f"="file" @16..17/18..22 || raw="GET /up?t=hello&f=file HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
+multi.toggle2 => method="POST" path="/up" query="" noQuery="/up" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=104 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @104..105/106..111 | BODY "f"="file" @112..113/114..118 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 14\u000d\u000a\u000d\u000at=hello&f=file"
+multi.service => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=105 service=o.test:80 "http://o.test" url="http://o.test/up" | BODY "t"="hello" @150..151/156..161 | MULTIPART_ATTRIBUTE "filename"="a.txt" @212..220/222..227 | BODY "f"="file" @208..209/258..262 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.defaults => method="POST" path="/up" query="" noQuery="/up" ext="" ct=MULTIPART ver="HTTP/1.1" bodyOffset=707 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/up" | BODY "t"="hello" @752..753/758..763 | MULTIPART_ATTRIBUTE "filename"="a.txt" @814..822/824..829 | BODY "f"="file" @810..811/860..864 || raw="POST /up HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: multipart/form-data; boundary=XyZ\u000d\u000aContent-Length: 155\u000d\u000aCache-Control: max-age=0\u000d\u000aSec-Ch-Ua: \u0022Google Chrome\u0022;v=\u0022150\u0022, \u0022Not=A?Brand\u0022;v=\u00228\u0022, \u0022Chromium\u0022;v=\u0022150\u0022\u000d\u000aSec-Ch-Ua-Mobile: ?0\u000d\u000aSec-Ch-Ua-Platform: \u0022Linux\u0022\u000d\u000aAccept-Language: en-US;q=0.9,en;q=0.8\u000d\u000aUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\u000d\u000aAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\u000d\u000aSec-Fetch-Site: none\u000d\u000aSec-Fetch-Mode: navigate\u000d\u000aSec-Fetch-User: ?1\u000d\u000aSec-Fetch-Dest: document\u000d\u000aAccept-Encoding: gzip, deflate, br\u000d\u000aConnection: close\u000d\u000a\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022t\u0022\u000d\u000a\u000d\u000ahello\u000d\u000a--XyZ\u000d\u000aContent-Disposition: form-data; name=\u0022f\u0022; filename=\u0022a.txt\u0022\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000afile\u000d\u000a--XyZ--\u000d\u000a"
+multi.param(x) => null
+multi.paramValue(b,BODY) => null
+multi.hasParam(a,COOKIE) => false
+multi.hasParams => true
+multi.hasParams(JSON) => false
+multi.params(XML) => 0
+multi.hasHeader(HOST) => true
+multi.hasHeader(host,H.TEST) => false
+multi.header(host) => "Host": "h.test"
+multi.headerValue(missing) => null
+multi.contains(X,ci) => true
+multi.contains(X,cs) => false
+ck.addUrl => method="GET" path="/c?n" query="n" noQuery="/c" ext="" ct=NONE ver="w=a" bodyOffset=86 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c?n" | URL "n"="" @7..8/8..8 | COOKIE "a"="1" @52..53/54..55 | COOKIE "b"="" @57..58/59..59 | COOKIE "c; d"="x=y" @61..65/66..69 | COOKIE "e"="2" @79..80/81..82 || raw="GET /c?n w=a b&c=d\u00e9 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.addBody => method="GET" path="/c" query="" noQuery="/c" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=141 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 | BODY "nb"="v v" @141..143/144..147 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 6\u000d\u000a\u000d\u000anb=v v"
+ck.addCookie => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "nc"="v" @58..60/61..62 | COOKIE "e"="2" @74..75/76..77 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y; nc=v;w\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.addJson => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.updX => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.updB => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.updMissing => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.updJson => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.updXml => throws UnsupportedOperationException
+ck.updXmlAttr => throws UnsupportedOperationException
+ck.updCookie => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="Z" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=Z; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.rmX => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.rmB => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.rmCookie => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=69 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "c; d"="x=y" @44..48/49..52 | COOKIE "e"="2" @62..63/64..65 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.withParam => method="GET" path="/c?y=new" query="y=new" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=79 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c?y=new" | URL "y"="new" @7..8/9..12 | COOKIE "a"="1" @45..46/47..48 | COOKIE "b"="" @50..51/52..52 | COOKIE "c; d"="x=y" @54..58/59..62 | COOKIE "e"="2" @72..73/74..75 || raw="GET /c?y=new HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.withParamNew => method="GET" path="/c" query="" noQuery="/c" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=141 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 | BODY "zz"="1" @141..143/144..145 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 4\u000d\u000a\u000d\u000azz=1"
+ck.body => method="GET" path="/c" query="" noQuery="/c" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=92 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 | BODY "new body"="" @92..100/100..100 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000aContent-Length: 8\u000d\u000a\u000d\u000anew body"
+ck.bodyEmpty => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.hdrAdd => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=83 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000aX-New: 1\u000d\u000a\u000d\u000a"
+ck.hdrAddDup => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=84 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000aHost: dup\u000d\u000a\u000d\u000a"
+ck.hdrUpd => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=70 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @36..37/38..39 | COOKIE "b"="" @41..42/43..43 | COOKIE "c; d"="x=y" @45..49/50..53 | COOKIE "e"="2" @63..64/65..66 || raw="GET /c HTTP/1.1\u000d\u000ahost: upd\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.hdrUpdMissing => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.hdrWith => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=84 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000aX-With: 1\u000d\u000a\u000d\u000a"
+ck.hdrWithExisting => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=82 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000aHOST: w\u000d\u000a\u000d\u000a"
+ck.hdrRm => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=59 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @25..26/27..28 | COOKIE "b"="" @30..31/32..32 | COOKIE "c; d"="x=y" @34..38/39..42 | COOKIE "e"="2" @52..53/54..55 || raw="GET /c HTTP/1.1\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.method => method="PUT" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="PUT /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.path => method="GET" path="/new/p.aspx?q=1" query="q=1" noQuery="/new/p.aspx" ext="aspx" ct=NONE ver="HTTP/1.1" bodyOffset=86 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/new/p.aspx?q=1" | URL "q"="1" @16..17/18..19 | COOKIE "a"="1" @52..53/54..55 | COOKIE "b"="" @57..58/59..59 | COOKIE "c; d"="x=y" @61..65/66..69 | COOKIE "e"="2" @79..80/81..82 || raw="GET /new/p.aspx?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.toggle => method="POST" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=142 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @40..41/42..43 | COOKIE "b"="" @45..46/47..47 | COOKIE "c; d"="x=y" @49..53/54..57 | COOKIE "e"="2" @67..68/69..70 || raw="POST /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 0\u000d\u000a\u000d\u000a"
+ck.toggle2 => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.service => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=73 service=o.test:80 "http://o.test" url="http://o.test/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000a\u000d\u000a"
+ck.defaults => method="GET" path="/c" query="" noQuery="/c" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=675 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/c" | COOKIE "a"="1" @39..40/41..42 | COOKIE "b"="" @44..45/46..46 | COOKIE "c; d"="x=y" @48..52/53..56 | COOKIE "e"="2" @66..67/68..69 || raw="GET /c HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aCookie: a=1; b=; c; d=x=y\u000d\u000aCookie: e=2\u000d\u000aCache-Control: max-age=0\u000d\u000aSec-Ch-Ua: \u0022Google Chrome\u0022;v=\u0022150\u0022, \u0022Not=A?Brand\u0022;v=\u00228\u0022, \u0022Chromium\u0022;v=\u0022150\u0022\u000d\u000aSec-Ch-Ua-Mobile: ?0\u000d\u000aSec-Ch-Ua-Platform: \u0022Linux\u0022\u000d\u000aAccept-Language: en-US;q=0.9,en;q=0.8\u000d\u000aUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\u000d\u000aAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\u000d\u000aSec-Fetch-Site: none\u000d\u000aSec-Fetch-Mode: navigate\u000d\u000aSec-Fetch-User: ?1\u000d\u000aSec-Fetch-Dest: document\u000d\u000aAccept-Encoding: gzip, deflate, br\u000d\u000aConnection: close\u000d\u000a\u000d\u000a"
+ck.param(x) => null
+ck.paramValue(b,BODY) => null
+ck.hasParam(a,COOKIE) => true
+ck.hasParams => true
+ck.hasParams(JSON) => false
+ck.params(XML) => 0
+ck.hasHeader(HOST) => true
+ck.hasHeader(host,H.TEST) => false
+ck.header(host) => "Host": "h.test"
+ck.headerValue(missing) => null
+ck.contains(X,ci) => true
+ck.contains(X,cs) => false
+bare.addUrl => method="GET" path="/?n" query="n" noQuery="/" ext="" ct=NONE ver="w=a" bodyOffset=31 service=null | URL "n"="" @6..7/7..7 || raw="GET /?n w=a b&c=d\u00e9 HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.addBody => method="GET" path="/" query="" noQuery="/" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=86 service=null | BODY "nb"="v v" @86..88/89..92 || raw="GET / HTTP/1.1\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 6\u000d\u000a\u000d\u000anb=v v"
+bare.addCookie => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=34 service=null | COOKIE "nc"="v" @24..26/27..28 || raw="GET / HTTP/1.1\u000d\u000aCookie: nc=v;w\u000d\u000a\u000d\u000a"
+bare.addJson => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.updX => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.updB => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.updMissing => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.updJson => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.updXml => throws UnsupportedOperationException
+bare.updXmlAttr => throws UnsupportedOperationException
+bare.updCookie => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.rmX => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.rmB => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.rmCookie => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.withParam => method="GET" path="/?y=new" query="y=new" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=24 service=null | URL "y"="new" @6..7/8..11 || raw="GET /?y=new HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.withParamNew => method="GET" path="/" query="" noQuery="/" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=86 service=null | BODY "zz"="1" @86..88/89..90 || raw="GET / HTTP/1.1\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 4\u000d\u000a\u000d\u000azz=1"
+bare.body => method="GET" path="/" query="" noQuery="/" ext="" ct=URL_ENCODED ver="HTTP/1.1" bodyOffset=37 service=null | BODY "new body"="" @37..45/45..45 || raw="GET / HTTP/1.1\u000d\u000aContent-Length: 8\u000d\u000a\u000d\u000anew body"
+bare.bodyEmpty => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.hdrAdd => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=28 service=null || raw="GET / HTTP/1.1\u000d\u000aX-New: 1\u000d\u000a\u000d\u000a"
+bare.hdrAddDup => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=29 service=null || raw="GET / HTTP/1.1\u000d\u000aHost: dup\u000d\u000a\u000d\u000a"
+bare.hdrUpd => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.hdrUpdMissing => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.hdrWith => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=29 service=null || raw="GET / HTTP/1.1\u000d\u000aX-With: 1\u000d\u000a\u000d\u000a"
+bare.hdrWithExisting => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=27 service=null || raw="GET / HTTP/1.1\u000d\u000aHOST: w\u000d\u000a\u000d\u000a"
+bare.hdrRm => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.method => method="PUT" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="PUT / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.path => method="GET" path="/new/p.aspx?q=1" query="q=1" noQuery="/new/p.aspx" ext="aspx" ct=NONE ver="HTTP/1.1" bodyOffset=32 service=null | URL "q"="1" @16..17/18..19 || raw="GET /new/p.aspx?q=1 HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.toggle => method="POST" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=87 service=null || raw="POST / HTTP/1.1\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aContent-Length: 0\u000d\u000a\u000d\u000a"
+bare.toggle2 => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.service => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=o.test:80 "http://o.test" url="http://o.test/" || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+bare.defaults => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=620 service=null || raw="GET / HTTP/1.1\u000d\u000aCache-Control: max-age=0\u000d\u000aSec-Ch-Ua: \u0022Google Chrome\u0022;v=\u0022150\u0022, \u0022Not=A?Brand\u0022;v=\u00228\u0022, \u0022Chromium\u0022;v=\u0022150\u0022\u000d\u000aSec-Ch-Ua-Mobile: ?0\u000d\u000aSec-Ch-Ua-Platform: \u0022Linux\u0022\u000d\u000aAccept-Language: en-US;q=0.9,en;q=0.8\u000d\u000aUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\u000d\u000aAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\u000d\u000aSec-Fetch-Site: none\u000d\u000aSec-Fetch-Mode: navigate\u000d\u000aSec-Fetch-User: ?1\u000d\u000aSec-Fetch-Dest: document\u000d\u000aAccept-Encoding: gzip, deflate, br\u000d\u000aConnection: close\u000d\u000a\u000d\u000a"
+bare.param(x) => null
+bare.paramValue(b,BODY) => null
+bare.hasParam(a,COOKIE) => false
+bare.hasParams => false
+bare.hasParams(JSON) => false
+bare.params(XML) => 0
+bare.hasHeader(HOST) => false
+bare.hasHeader(host,H.TEST) => false
+bare.header(host) => null
+bare.headerValue(missing) => null
+bare.contains(X,ci) => false
+bare.contains(X,cs) => false
+fromUrl => throws NullPointerException
+fromUrlPlain => throws NullPointerException
+fromUrlPort => throws NullPointerException
+fromUrlBad => throws NullPointerException
+empty => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=18 service=null || raw="GET / HTTP/1.1\u000d\u000a\u000d\u000a"
+emptyDefaults => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/1.1" bodyOffset=620 service=null || raw="GET / HTTP/1.1\u000d\u000aCache-Control: max-age=0\u000d\u000aSec-Ch-Ua: \u0022Google Chrome\u0022;v=\u0022150\u0022, \u0022Not=A?Brand\u0022;v=\u00228\u0022, \u0022Chromium\u0022;v=\u0022150\u0022\u000d\u000aSec-Ch-Ua-Mobile: ?0\u000d\u000aSec-Ch-Ua-Platform: \u0022Linux\u0022\u000d\u000aAccept-Language: en-US;q=0.9,en;q=0.8\u000d\u000aUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\u000d\u000aAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\u000d\u000aSec-Fetch-Site: none\u000d\u000aSec-Fetch-Mode: navigate\u000d\u000aSec-Fetch-User: ?1\u000d\u000aSec-Fetch-Dest: document\u000d\u000aAccept-Encoding: gzip, deflate, br\u000d\u000aConnection: close\u000d\u000a\u000d\u000a"
+svc(h) => throws IllegalArgumentException
+svc(url) => "h.test:9 tls \u0022https://h.test:9\u0022"
+svc(h,tls) => "h.test:443 tls \u0022https://h.test\u0022"
+param.type => MULTIPART_ATTRIBUTE
+resp[0] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=234 mime=HTML stated=HTML inferred=HTML | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx"
+resp[0].2xx => true
+resp[0].cookie(t) => "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z
+resp[0].cookieValue(s) => "1"
+resp[0].hasCookie(u) => true
+resp[1] => status=404 reason="Not Found" ver="HTTP/1.1" bodyOffset=58 mime=JSON stated=JSON inferred=JSON || raw="HTTP/1.1 404 Not Found\u000d\u000aContent-Type: application/json\u000d\u000a\u000d\u000a{\u0022e\u0022:1}"
+resp[1].2xx => false
+resp[1].cookie(t) => null
+resp[1].cookieValue(s) => null
+resp[1].hasCookie(u) => false
+resp[2] => status=302 reason="" ver="HTTP/1.1" bodyOffset=31 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.1 302 \u000d\u000aLocation: /x\u000d\u000a\u000d\u000a"
+resp[2].2xx => false
+resp[2].cookie(t) => null
+resp[2].cookieValue(s) => null
+resp[2].hasCookie(u) => false
+resp[3] => status=500 reason="Internal Server Error" ver="HTTP/1.0" bodyOffset=38 mime=XML stated=NONE inferred=XML || raw="HTTP/1.0 500 Internal Server Error\u000d\u000a\u000d\u000a<?xml version=\u00221.0\u0022?><a/>"
+resp[3].2xx => false
+resp[3].cookie(t) => null
+resp[3].cookieValue(s) => null
+resp[3].hasCookie(u) => false
+resp[4] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=44 mime=IMAGE_PNG stated=IMAGE_PNG inferred=IMAGE_PNG || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: image/png\u000d\u000a\u000d\u000a\u0089PNG\u000d\u000a\u001a\u000a"
+resp[4].2xx => true
+resp[4].cookie(t) => null
+resp[4].cookieValue(s) => null
+resp[4].hasCookie(u) => false
+resp[5] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=19 mime=HTML stated=NONE inferred=HTML || raw="HTTP/1.1 200 OK\u000d\u000a\u000d\u000a<!DOCTYPE html><html><head><title>t</title></head></html>"
+resp[5].2xx => true
+resp[5].cookie(t) => null
+resp[5].cookieValue(s) => null
+resp[5].hasCookie(u) => false
+resp[6] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=19 mime=SCRIPT stated=NONE inferred=SCRIPT || raw="HTTP/1.1 200 OK\u000d\u000a\u000d\u000afunction f(){return 1;}"
+resp[6].2xx => true
+resp[6].cookie(t) => null
+resp[6].cookieValue(s) => null
+resp[6].hasCookie(u) => false
+resp[7] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=43 mime=CSS stated=CSS inferred=CSS || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: text/css\u000d\u000a\u000d\u000abody{color:red}"
+resp[7].2xx => true
+resp[7].cookie(t) => null
+resp[7].cookieValue(s) => null
+resp[7].hasCookie(u) => false
+resp[8] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=48 mime=IMAGE_SVG_XML stated=IMAGE_SVG_XML inferred=XML || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: image/svg+xml\u000d\u000a\u000d\u000a<svg xmlns=\u0022http://www.w3.org/2000/svg\u0022/>"
+resp[8].2xx => true
+resp[8].cookie(t) => null
+resp[8].cookieValue(s) => null
+resp[8].hasCookie(u) => false
+resp[9] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=19 mime=JSON stated=NONE inferred=JSON || raw="HTTP/1.1 200 OK\u000d\u000a\u000d\u000a{\u0022json\u0022:true}"
+resp[9].2xx => true
+resp[9].cookie(t) => null
+resp[9].cookieValue(s) => null
+resp[9].hasCookie(u) => false
+resp[10] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=45 mime=PLAIN_TEXT stated=PLAIN_TEXT inferred=PLAIN_TEXT || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: text/plain\u000d\u000a\u000d\u000aplain words"
+resp[10].2xx => true
+resp[10].cookie(t) => null
+resp[10].cookieValue(s) => null
+resp[10].hasCookie(u) => false
+resp[11] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=59 mime=APPLICATION_UNKNOWN stated=APPLICATION_UNKNOWN inferred=PLAIN_TEXT || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: application/octet-stream\u000d\u000a\u000d\u000aGIF89a...."
+resp[11].2xx => true
+resp[11].cookie(t) => null
+resp[11].cookieValue(s) => null
+resp[11].hasCookie(u) => false
+resp[12] => status=204 reason="No Content" ver="HTTP/1.1" bodyOffset=27 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.1 204 No Content\u000d\u000a\u000d\u000a"
+resp[12].2xx => true
+resp[12].cookie(t) => null
+resp[12].cookieValue(s) => null
+resp[12].hasCookie(u) => false
+resp[13] => status=200 reason=null ver="HTTP/2" bodyOffset=39 mime=HTML stated=HTML inferred=HTML || raw="HTTP/2 200\u000d\u000acontent-type: text/html\u000d\u000a\u000d\u000a<p>x</p>"
+resp[13].2xx => true
+resp[13].cookie(t) => null
+resp[13].cookieValue(s) => null
+resp[13].hasCookie(u) => false
+resp[14] => status=999 reason="Odd\u000aX: lf\u000a" ver="HTTP/1.1" bodyOffset=24 mime=PLAIN_TEXT stated=NONE inferred=PLAIN_TEXT || raw="HTTP/1.1 999 Odd\u000aX: lf\u000a\u000alf body"
+resp[14].2xx => false
+resp[14].cookie(t) => null
+resp[14].cookieValue(s) => null
+resp[14].hasCookie(u) => false
+base.status => status=404 reason="OK" ver="HTTP/1.1" bodyOffset=234 mime=HTML stated=HTML inferred=HTML | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.1 404 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx"
+base.reason => status=200 reason="Gone Away" ver="HTTP/1.1" bodyOffset=241 mime=HTML stated=HTML inferred=HTML | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.1 200 Gone Away\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx"
+base.version => status=200 reason="OK" ver="HTTP/1.0" bodyOffset=234 mime=HTML stated=HTML inferred=HTML | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.0 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx"
+base.body => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=233 mime=HTML stated=HTML inferred=PLAIN_TEXT | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 3\u000d\u000a\u000d\u000anew"
+base.bodyEmpty => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=233 mime=HTML stated=HTML inferred=NONE | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 0\u000d\u000a\u000d\u000a"
+base.hdrAdd => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=242 mime=HTML stated=HTML inferred=HTML | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000aX-A: 1\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx"
+base.hdrUpd => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=234 mime=HTML stated=HTML inferred=HTML | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx"
+base.hdrRm => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=234 mime=HTML stated=HTML inferred=HTML | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx"
+base.headers => 6
+noBody.status => status=404 reason="" ver="HTTP/1.1" bodyOffset=31 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.1 404 \u000d\u000aLocation: /x\u000d\u000a\u000d\u000a"
+noBody.reason => status=302 reason="Gone Away" ver="HTTP/1.1" bodyOffset=40 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.1 302 Gone Away\u000d\u000aLocation: /x\u000d\u000a\u000d\u000a"
+noBody.version => status=302 reason="" ver="HTTP/1.0" bodyOffset=31 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.0 302 \u000d\u000aLocation: /x\u000d\u000a\u000d\u000a"
+noBody.body => status=302 reason="" ver="HTTP/1.1" bodyOffset=50 mime=PLAIN_TEXT stated=NONE inferred=PLAIN_TEXT || raw="HTTP/1.1 302 \u000d\u000aLocation: /x\u000d\u000aContent-Length: 3\u000d\u000a\u000d\u000anew"
+noBody.bodyEmpty => status=302 reason="" ver="HTTP/1.1" bodyOffset=31 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.1 302 \u000d\u000aLocation: /x\u000d\u000a\u000d\u000a"
+noBody.hdrAdd => status=302 reason="" ver="HTTP/1.1" bodyOffset=39 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.1 302 \u000d\u000aLocation: /x\u000d\u000aX-A: 1\u000d\u000a\u000d\u000a"
+noBody.hdrUpd => status=302 reason="" ver="HTTP/1.1" bodyOffset=31 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.1 302 \u000d\u000aLocation: /x\u000d\u000a\u000d\u000a"
+noBody.hdrRm => status=302 reason="" ver="HTTP/1.1" bodyOffset=31 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.1 302 \u000d\u000aLocation: /x\u000d\u000a\u000d\u000a"
+noBody.headers => 1
+emptyResp.status => status=0 reason=null ver=null bodyOffset=11 mime=NONE stated=NONE inferred=NONE || raw=" 404 \u000d\u000anull"
+emptyResp.reason => status=0 reason=null ver=null bodyOffset=17 mime=NONE stated=NONE inferred=NONE || raw="  Gone Away\u000d\u000anull"
+emptyResp.version => status=0 reason=null ver="HTTP/1.0" bodyOffset=16 mime=NONE stated=NONE inferred=NONE || raw="HTTP/1.0  \u000d\u000anull"
+emptyResp.body => status=0 reason=null ver=null bodyOffset=3 mime=NONE stated=NONE inferred=NONE || raw="new"
+emptyResp.bodyEmpty => status=0 reason=null ver=null bodyOffset=0 mime=NONE stated=NONE inferred=NONE || raw=""
+emptyResp.hdrAdd => throws ArrayIndexOutOfBoundsException
+emptyResp.hdrUpd => status=0 reason=null ver=null bodyOffset=0 mime=NONE stated=NONE inferred=NONE || raw=""
+emptyResp.hdrRm => status=0 reason=null ver=null bodyOffset=0 mime=NONE stated=NONE inferred=NONE || raw=""
+emptyResp.headers => 0
+sniff[0] => HTML
+sniffPlain[0] => PLAIN_TEXT
+sniff[1] => HTML
+sniffPlain[1] => PLAIN_TEXT
+sniff[2] => HTML
+sniffPlain[2] => PLAIN_TEXT
+sniff[3] => HTML
+sniffPlain[3] => PLAIN_TEXT
+sniff[4] => XML
+sniffPlain[4] => PLAIN_TEXT
+sniff[5] => XML
+sniffPlain[5] => PLAIN_TEXT
+sniff[6] => XML
+sniffPlain[6] => PLAIN_TEXT
+sniff[7] => XML
+sniffPlain[7] => PLAIN_TEXT
+sniff[8] => XML
+sniffPlain[8] => PLAIN_TEXT
+sniff[9] => HTML
+sniffPlain[9] => PLAIN_TEXT
+sniff[10] => HTML
+sniffPlain[10] => PLAIN_TEXT
+sniff[11] => XML
+sniffPlain[11] => PLAIN_TEXT
+sniff[12] => XML
+sniffPlain[12] => PLAIN_TEXT
+sniff[13] => HTML
+sniffPlain[13] => PLAIN_TEXT
+sniff[14] => XML
+sniffPlain[14] => PLAIN_TEXT
+sniff[15] => HTML
+sniffPlain[15] => PLAIN_TEXT
+sniff[16] => HTML
+sniffPlain[16] => PLAIN_TEXT
+sniff[17] => SCRIPT
+sniffPlain[17] => PLAIN_TEXT
+sniff[18] => SCRIPT
+sniffPlain[18] => PLAIN_TEXT
+sniff[19] => JSON
+sniffPlain[19] => PLAIN_TEXT
+sniff[20] => JSON
+sniffPlain[20] => PLAIN_TEXT
+sniff[21] => JSON
+sniffPlain[21] => PLAIN_TEXT
+sniff[22] => JSON
+sniffPlain[22] => PLAIN_TEXT
+sniff[23] => JSON
+sniffPlain[23] => PLAIN_TEXT
+sniff[24] => JSON
+sniffPlain[24] => PLAIN_TEXT
+sniff[25] => JSON
+sniffPlain[25] => PLAIN_TEXT
+sniff[26] => JSON
+sniffPlain[26] => PLAIN_TEXT
+sniff[27] => JSON
+sniffPlain[27] => PLAIN_TEXT
+sniff[28] => JSON
+sniffPlain[28] => PLAIN_TEXT
+sniff[29] => JSON
+sniffPlain[29] => PLAIN_TEXT
+sniff[30] => SCRIPT
+sniffPlain[30] => PLAIN_TEXT
+sniff[31] => SCRIPT
+sniffPlain[31] => PLAIN_TEXT
+sniff[32] => SCRIPT
+sniffPlain[32] => PLAIN_TEXT
+sniff[33] => SCRIPT
+sniffPlain[33] => PLAIN_TEXT
+sniff[34] => SCRIPT
+sniffPlain[34] => PLAIN_TEXT
+sniff[35] => SCRIPT
+sniffPlain[35] => PLAIN_TEXT
+sniff[36] => SCRIPT
+sniffPlain[36] => PLAIN_TEXT
+sniff[37] => SCRIPT
+sniffPlain[37] => PLAIN_TEXT
+sniff[38] => CSS
+sniffPlain[38] => PLAIN_TEXT
+sniff[39] => CSS
+sniffPlain[39] => PLAIN_TEXT
+sniff[40] => RTF
+sniffPlain[40] => PLAIN_TEXT
+sniff[41] => PLAIN_TEXT
+sniffPlain[41] => PLAIN_TEXT
+sniff[42] => PLAIN_TEXT
+sniffPlain[42] => PLAIN_TEXT
+sniff[43] => UNRECOGNIZED
+sniffPlain[43] => PLAIN_TEXT
+sniff[44] => IMAGE_GIF
+sniffPlain[44] => PLAIN_TEXT
+sniff[45] => IMAGE_PNG
+sniffPlain[45] => PLAIN_TEXT
+sniff[46] => IMAGE_BMP
+sniffPlain[46] => PLAIN_TEXT
+sniff[47] => APPLICATION_FLASH
+sniffPlain[47] => PLAIN_TEXT
+sniff[48] => APPLICATION_FLASH
+sniffPlain[48] => PLAIN_TEXT
+sniff[49] => FONT_WOFF
+sniffPlain[49] => PLAIN_TEXT
+sniff[50] => FONT_WOFF2
+sniffPlain[50] => PLAIN_TEXT
+sniff[51] => IMAGE_JPEG
+sniffPlain[51] => PLAIN_TEXT
+sniff[52] => UNRECOGNIZED
+sniffPlain[52] => PLAIN_TEXT
+sniff[53] => UNRECOGNIZED
+sniffPlain[53] => PLAIN_TEXT
+sniff[54] => IMAGE_TIFF
+sniffPlain[54] => PLAIN_TEXT
+sniff[55] => IMAGE_TIFF
+sniffPlain[55] => PLAIN_TEXT
+sniff[56] => HTML
+sniffPlain[56] => PLAIN_TEXT
+sniff[57] => PLAIN_TEXT
+sniffPlain[57] => PLAIN_TEXT
+sniff[58] => UNRECOGNIZED
+sniffPlain[58] => PLAIN_TEXT
+sniff[59] => NONE
+sniffPlain[59] => PLAIN_TEXT
+sniff[60] => NONE
+sniffPlain[60] => PLAIN_TEXT
+sniff[61] => XML
+sniffPlain[61] => PLAIN_TEXT
+sniff[62] => HTML
+sniffPlain[62] => PLAIN_TEXT
+sniff[63] => HTML
+sniffPlain[63] => PLAIN_TEXT
+sniff[64] => HTML
+sniffPlain[64] => PLAIN_TEXT
+sniff[65] => HTML
+sniffPlain[65] => PLAIN_TEXT
+sniff[66] => HTML
+sniffPlain[66] => PLAIN_TEXT
+sniff[67] => PLAIN_TEXT
+sniffPlain[67] => PLAIN_TEXT
+sniff[68] => UNRECOGNIZED
+sniffPlain[68] => PLAIN_TEXT
+sniff[69] => PLAIN_TEXT
+sniffPlain[69] => PLAIN_TEXT
+sniff[70] => UNRECOGNIZED
+sniffPlain[70] => PLAIN_TEXT
+sniff[71] => HTML
+sniffPlain[71] => PLAIN_TEXT
+sniff[72] => XML
+sniffPlain[72] => PLAIN_TEXT
+sniff[73] => HTML
+sniffPlain[73] => PLAIN_TEXT
+sniff[74] => PLAIN_TEXT
+sniffPlain[74] => PLAIN_TEXT
+sniff[75] => PLAIN_TEXT
+sniffPlain[75] => PLAIN_TEXT
+sniff[76] => PLAIN_TEXT
+sniffPlain[76] => PLAIN_TEXT
+sniff[77] => PLAIN_TEXT
+sniffPlain[77] => PLAIN_TEXT
+sniff[78] => CSS
+sniffPlain[78] => PLAIN_TEXT
+sniff[79] => CSS
+sniffPlain[79] => PLAIN_TEXT
+sniff[80] => XML
+sniffPlain[80] => PLAIN_TEXT
+sniff[81] => XML
+sniffPlain[81] => PLAIN_TEXT
+sniff[82] => HTML
+sniffPlain[82] => PLAIN_TEXT
+sniff[83] => XML
+sniffPlain[83] => PLAIN_TEXT
+sniff[84] => JSON
+sniffPlain[84] => PLAIN_TEXT
+sniff[85] => JSON
+sniffPlain[85] => PLAIN_TEXT
+sniff[86] => JSON
+sniffPlain[86] => PLAIN_TEXT
+sniff[87] => JSON
+sniffPlain[87] => PLAIN_TEXT
+sniff[88] => JSON
+sniffPlain[88] => PLAIN_TEXT
+sniff[89] => PLAIN_TEXT
+sniffPlain[89] => PLAIN_TEXT
+sniff[90] => HTML
+sniffPlain[90] => PLAIN_TEXT
+sniff[91] => PLAIN_TEXT
+sniffPlain[91] => PLAIN_TEXT
+sniff[92] => PLAIN_TEXT
+sniffPlain[92] => PLAIN_TEXT
+sniff[93] => PLAIN_TEXT
+sniffPlain[93] => PLAIN_TEXT
+sniff[94] => PLAIN_TEXT
+sniffPlain[94] => PLAIN_TEXT
+sniff[95] => PLAIN_TEXT
+sniffPlain[95] => PLAIN_TEXT
+sniff[96] => PLAIN_TEXT
+sniffPlain[96] => PLAIN_TEXT
+sniff[97] => SCRIPT
+sniffPlain[97] => PLAIN_TEXT
+sniff[98] => UNRECOGNIZED
+sniffPlain[98] => PLAIN_TEXT
+sniff[99] => XML
+sniffPlain[99] => PLAIN_TEXT
+sniff[100] => PLAIN_TEXT
+sniffPlain[100] => PLAIN_TEXT
+sniff[101] => PLAIN_TEXT
+sniffPlain[101] => PLAIN_TEXT
+sniff[102] => SCRIPT
+sniffPlain[102] => PLAIN_TEXT
+sniff[103] => XML
+sniffPlain[103] => PLAIN_TEXT
+sniff[104] => PLAIN_TEXT
+sniffPlain[104] => PLAIN_TEXT
+sniff[105] => SCRIPT
+sniffPlain[105] => PLAIN_TEXT
+sniff[106] => PLAIN_TEXT
+sniffPlain[106] => PLAIN_TEXT
+sniff[107] => SCRIPT
+sniffPlain[107] => PLAIN_TEXT
+sniff[108] => PLAIN_TEXT
+sniffPlain[108] => PLAIN_TEXT
+sniff[109] => CSS
+sniffPlain[109] => PLAIN_TEXT
+sniff[110] => PLAIN_TEXT
+sniffPlain[110] => PLAIN_TEXT
+sniff[111] => XML
+sniffPlain[111] => PLAIN_TEXT
+sniff[112] => XML
+sniffPlain[112] => PLAIN_TEXT
+sniff[113] => UNRECOGNIZED
+sniffPlain[113] => PLAIN_TEXT
+sniff[114] => SCRIPT
+sniffPlain[114] => PLAIN_TEXT
+sniff[115] => PLAIN_TEXT
+sniffPlain[115] => PLAIN_TEXT
+sniff[116] => XML
+sniffPlain[116] => PLAIN_TEXT
+sniff[117] => PLAIN_TEXT
+sniffPlain[117] => PLAIN_TEXT
+sniff[118] => HTML
+sniffPlain[118] => PLAIN_TEXT
+sniff[119] => UNRECOGNIZED
+sniffPlain[119] => PLAIN_TEXT
+sniff[120] => HTML
+sniffPlain[120] => PLAIN_TEXT
+sniff[121] => UNRECOGNIZED
+sniffPlain[121] => PLAIN_TEXT
+sniff[122] => UNRECOGNIZED
+sniffPlain[122] => PLAIN_TEXT
+sniff[123] => PLAIN_TEXT
+sniffPlain[123] => PLAIN_TEXT
+sniff[124] => XML
+sniffPlain[124] => PLAIN_TEXT
+sniff[125] => XML
+sniffPlain[125] => PLAIN_TEXT
+sniff[126] => PLAIN_TEXT
+sniffPlain[126] => PLAIN_TEXT
+sniff[127] => UNRECOGNIZED
+sniffPlain[127] => PLAIN_TEXT
+sniff[128] => HTML
+sniffPlain[128] => PLAIN_TEXT
+sniff[129] => XML
+sniffPlain[129] => PLAIN_TEXT
+sniff[130] => PLAIN_TEXT
+sniffPlain[130] => PLAIN_TEXT
+sniff[131] => PLAIN_TEXT
+sniffPlain[131] => PLAIN_TEXT
+sniff[132] => XML
+sniffPlain[132] => PLAIN_TEXT
+sniff[133] => PLAIN_TEXT
+sniffPlain[133] => PLAIN_TEXT
+sniff[134] => UNRECOGNIZED
+sniffPlain[134] => PLAIN_TEXT
+sniff[135] => PLAIN_TEXT
+sniffPlain[135] => PLAIN_TEXT
+sniff[136] => SCRIPT
+sniffPlain[136] => PLAIN_TEXT
+sniff[137] => HTML
+sniffPlain[137] => PLAIN_TEXT
+sniff[138] => XML
+sniffPlain[138] => PLAIN_TEXT
+sniff[139] => UNRECOGNIZED
+sniffPlain[139] => PLAIN_TEXT
+sniff[140] => HTML
+sniffPlain[140] => PLAIN_TEXT
+sniff[141] => PLAIN_TEXT
+sniffPlain[141] => PLAIN_TEXT
+sniff[142] => PLAIN_TEXT
+sniffPlain[142] => PLAIN_TEXT
+sniff[143] => SCRIPT
+sniffPlain[143] => PLAIN_TEXT
+sniff[144] => CSS
+sniffPlain[144] => PLAIN_TEXT
+sniff[145] => SCRIPT
+sniffPlain[145] => PLAIN_TEXT
+sniff[146] => SCRIPT
+sniffPlain[146] => PLAIN_TEXT
+sniff[147] => PLAIN_TEXT
+sniffPlain[147] => PLAIN_TEXT
+sniff[148] => SCRIPT
+sniffPlain[148] => PLAIN_TEXT
+sniff[149] => UNRECOGNIZED
+sniffPlain[149] => PLAIN_TEXT
+sniff[150] => UNRECOGNIZED
+sniffPlain[150] => PLAIN_TEXT
+sniff[151] => HTML
+sniffPlain[151] => PLAIN_TEXT
+sniff[152] => HTML
+sniffPlain[152] => PLAIN_TEXT
+sniff[153] => SCRIPT
+sniffPlain[153] => PLAIN_TEXT
+sniff[154] => PLAIN_TEXT
+sniffPlain[154] => PLAIN_TEXT
+sniff[155] => PLAIN_TEXT
+sniffPlain[155] => PLAIN_TEXT
+sniff[156] => PLAIN_TEXT
+sniffPlain[156] => PLAIN_TEXT
+sniff[157] => CSS
+sniffPlain[157] => PLAIN_TEXT
+sniff[158] => SCRIPT
+sniffPlain[158] => PLAIN_TEXT
+sniff[159] => SCRIPT
+sniffPlain[159] => PLAIN_TEXT
+sniff[160] => SCRIPT
+sniffPlain[160] => PLAIN_TEXT
+sniff[161] => HTML
+sniffPlain[161] => PLAIN_TEXT
+sniff[162] => PLAIN_TEXT
+sniffPlain[162] => PLAIN_TEXT
+sniff[163] => PLAIN_TEXT
+sniffPlain[163] => PLAIN_TEXT
+sniff[164] => PLAIN_TEXT
+sniffPlain[164] => PLAIN_TEXT
+sniff[165] => PLAIN_TEXT
+sniffPlain[165] => PLAIN_TEXT
+sniff[166] => HTML
+sniffPlain[166] => PLAIN_TEXT
+sniff[167] => SCRIPT
+sniffPlain[167] => PLAIN_TEXT
+sniff[168] => NONE
+sniffPlain[168] => PLAIN_TEXT
+sniff[169] => SCRIPT
+sniffPlain[169] => PLAIN_TEXT
+sniff[170] => UNRECOGNIZED
+sniffPlain[170] => PLAIN_TEXT
+sniff[171] => SCRIPT
+sniffPlain[171] => PLAIN_TEXT
+sniff[172] => PLAIN_TEXT
+sniffPlain[172] => PLAIN_TEXT
+sniff[173] => PLAIN_TEXT
+sniffPlain[173] => PLAIN_TEXT
+sniff[174] => SCRIPT
+sniffPlain[174] => PLAIN_TEXT
+sniff[175] => SCRIPT
+sniffPlain[175] => PLAIN_TEXT
+sniff[176] => SCRIPT
+sniffPlain[176] => PLAIN_TEXT
+sniff[177] => XML
+sniffPlain[177] => PLAIN_TEXT
+sniff[178] => SCRIPT
+sniffPlain[178] => PLAIN_TEXT
+sniff[179] => HTML
+sniffPlain[179] => PLAIN_TEXT
+sniff[180] => UNRECOGNIZED
+sniffPlain[180] => PLAIN_TEXT
+sniff[181] => PLAIN_TEXT
+sniffPlain[181] => PLAIN_TEXT
+sniff[182] => PLAIN_TEXT
+sniffPlain[182] => PLAIN_TEXT
+sniff[183] => PLAIN_TEXT
+sniffPlain[183] => PLAIN_TEXT
+sniff[184] => HTML
+sniffPlain[184] => PLAIN_TEXT
+sniff[185] => SCRIPT
+sniffPlain[185] => PLAIN_TEXT
+sniff[186] => SCRIPT
+sniffPlain[186] => PLAIN_TEXT
+sniff[187] => PLAIN_TEXT
+sniffPlain[187] => PLAIN_TEXT
+sniff[188] => CSS
+sniffPlain[188] => PLAIN_TEXT
+sniff[189] => PLAIN_TEXT
+sniffPlain[189] => PLAIN_TEXT
+sniff[190] => SCRIPT
+sniffPlain[190] => PLAIN_TEXT
+sniff[191] => UNRECOGNIZED
+sniffPlain[191] => PLAIN_TEXT
+sniff[192] => PLAIN_TEXT
+sniffPlain[192] => PLAIN_TEXT
+sniff[193] => HTML
+sniffPlain[193] => PLAIN_TEXT
+sniff[194] => UNRECOGNIZED
+sniffPlain[194] => PLAIN_TEXT
+sniff[195] => XML
+sniffPlain[195] => PLAIN_TEXT
+sniff[196] => SCRIPT
+sniffPlain[196] => PLAIN_TEXT
+sniff[197] => PLAIN_TEXT
+sniffPlain[197] => PLAIN_TEXT
+sniff[198] => SCRIPT
+sniffPlain[198] => PLAIN_TEXT
+sniff[199] => SCRIPT
+sniffPlain[199] => PLAIN_TEXT
+sniff[200] => SCRIPT
+sniffPlain[200] => PLAIN_TEXT
+sniff[201] => UNRECOGNIZED
+sniffPlain[201] => PLAIN_TEXT
+sniff[202] => SCRIPT
+sniffPlain[202] => PLAIN_TEXT
+sniff[203] => UNRECOGNIZED
+sniffPlain[203] => PLAIN_TEXT
+sniff[204] => PLAIN_TEXT
+sniffPlain[204] => PLAIN_TEXT
+sniff[205] => PLAIN_TEXT
+sniffPlain[205] => PLAIN_TEXT
+sniff[206] => PLAIN_TEXT
+sniffPlain[206] => PLAIN_TEXT
+sniff[207] => HTML
+sniffPlain[207] => PLAIN_TEXT
+sniff[208] => SCRIPT
+sniffPlain[208] => PLAIN_TEXT
+sniff[209] => HTML
+sniffPlain[209] => PLAIN_TEXT
+sniff[210] => NONE
+sniffPlain[210] => PLAIN_TEXT
+sniff[211] => XML
+sniffPlain[211] => PLAIN_TEXT
+sniff[212] => PLAIN_TEXT
+sniffPlain[212] => PLAIN_TEXT
+sniff[213] => UNRECOGNIZED
+sniffPlain[213] => PLAIN_TEXT
+sniff[214] => SCRIPT
+sniffPlain[214] => PLAIN_TEXT
+sniff[215] => PLAIN_TEXT
+sniffPlain[215] => PLAIN_TEXT
+sniff[216] => CSS
+sniffPlain[216] => PLAIN_TEXT
+sniff[217] => PLAIN_TEXT
+sniffPlain[217] => PLAIN_TEXT
+sniff[218] => PLAIN_TEXT
+sniffPlain[218] => PLAIN_TEXT
+sniff[219] => XML
+sniffPlain[219] => PLAIN_TEXT
+sniff[220] => UNRECOGNIZED
+sniffPlain[220] => PLAIN_TEXT
+sniff[221] => SCRIPT
+sniffPlain[221] => PLAIN_TEXT
+sniff[222] => UNRECOGNIZED
+sniffPlain[222] => PLAIN_TEXT
+sniff[223] => PLAIN_TEXT
+sniffPlain[223] => PLAIN_TEXT
+sniff[224] => PLAIN_TEXT
+sniffPlain[224] => PLAIN_TEXT
+sniff[225] => PLAIN_TEXT
+sniffPlain[225] => PLAIN_TEXT
+sniff[226] => SCRIPT
+sniffPlain[226] => PLAIN_TEXT
+sniff[227] => XML
+sniffPlain[227] => PLAIN_TEXT
+sniff[228] => SCRIPT
+sniffPlain[228] => PLAIN_TEXT
+sniff[229] => PLAIN_TEXT
+sniffPlain[229] => PLAIN_TEXT
+sniff[230] => PLAIN_TEXT
+sniffPlain[230] => PLAIN_TEXT
+sniff[231] => XML
+sniffPlain[231] => PLAIN_TEXT
+sniff[232] => PLAIN_TEXT
+sniffPlain[232] => PLAIN_TEXT
+sniff[233] => XML
+sniffPlain[233] => PLAIN_TEXT
+sniff[234] => PLAIN_TEXT
+sniffPlain[234] => PLAIN_TEXT
+sniff[235] => UNRECOGNIZED
+sniffPlain[235] => PLAIN_TEXT
+sniff[236] => JSON
+sniffPlain[236] => PLAIN_TEXT
+sniff[237] => XML
+sniffPlain[237] => PLAIN_TEXT
+sniff[238] => XML
+sniffPlain[238] => PLAIN_TEXT
+sniff[239] => PLAIN_TEXT
+sniffPlain[239] => PLAIN_TEXT
+sniff[240] => SCRIPT
+sniffPlain[240] => PLAIN_TEXT
+sniff[241] => PLAIN_TEXT
+sniffPlain[241] => PLAIN_TEXT
+sniff[242] => UNRECOGNIZED
+sniffPlain[242] => PLAIN_TEXT
+sniff[243] => XML
+sniffPlain[243] => PLAIN_TEXT
+sniff[244] => HTML
+sniffPlain[244] => PLAIN_TEXT
+sniff[245] => PLAIN_TEXT
+sniffPlain[245] => PLAIN_TEXT
+sniff[246] => PLAIN_TEXT
+sniffPlain[246] => PLAIN_TEXT
+sniff[247] => PLAIN_TEXT
+sniffPlain[247] => PLAIN_TEXT
+sniff[248] => XML
+sniffPlain[248] => PLAIN_TEXT
+sniff[249] => XML
+sniffPlain[249] => PLAIN_TEXT
+sniff[250] => UNRECOGNIZED
+sniffPlain[250] => PLAIN_TEXT
+sniff[251] => PLAIN_TEXT
+sniffPlain[251] => PLAIN_TEXT
+sniff[252] => PLAIN_TEXT
+sniffPlain[252] => PLAIN_TEXT
+sniff[253] => PLAIN_TEXT
+sniffPlain[253] => PLAIN_TEXT
+sniff[254] => PLAIN_TEXT
+sniffPlain[254] => PLAIN_TEXT
+sniff[255] => CSS
+sniffPlain[255] => PLAIN_TEXT
+sniff[256] => UNRECOGNIZED
+sniffPlain[256] => PLAIN_TEXT
+sniff[257] => PLAIN_TEXT
+sniffPlain[257] => PLAIN_TEXT
+sniff[258] => CSS
+sniffPlain[258] => PLAIN_TEXT
+sniff[259] => PLAIN_TEXT
+sniffPlain[259] => PLAIN_TEXT
+sniff[260] => PLAIN_TEXT
+sniffPlain[260] => PLAIN_TEXT
+sniff[261] => PLAIN_TEXT
+sniffPlain[261] => PLAIN_TEXT
+sniff[262] => PLAIN_TEXT
+sniffPlain[262] => PLAIN_TEXT
+sniff[263] => SCRIPT
+sniffPlain[263] => PLAIN_TEXT
+sniff[264] => PLAIN_TEXT
+sniffPlain[264] => PLAIN_TEXT
+sniff[265] => UNRECOGNIZED
+sniffPlain[265] => PLAIN_TEXT
+sniff[266] => PLAIN_TEXT
+sniffPlain[266] => PLAIN_TEXT
+sniff[267] => PLAIN_TEXT
+sniffPlain[267] => PLAIN_TEXT
+sniff[268] => XML
+sniffPlain[268] => PLAIN_TEXT
+sniff[269] => PLAIN_TEXT
+sniffPlain[269] => PLAIN_TEXT
+sniff[270] => XML
+sniffPlain[270] => PLAIN_TEXT
+sniff[271] => UNRECOGNIZED
+sniffPlain[271] => PLAIN_TEXT
+sniff[272] => UNRECOGNIZED
+sniffPlain[272] => PLAIN_TEXT
+sniff[273] => UNRECOGNIZED
+sniffPlain[273] => PLAIN_TEXT
+sniff[274] => SCRIPT
+sniffPlain[274] => PLAIN_TEXT
+sniff[275] => UNRECOGNIZED
+sniffPlain[275] => PLAIN_TEXT
+sniff[276] => PLAIN_TEXT
+sniffPlain[276] => PLAIN_TEXT
+sniff[277] => SCRIPT
+sniffPlain[277] => PLAIN_TEXT
+sniff[278] => PLAIN_TEXT
+sniffPlain[278] => PLAIN_TEXT
+sniff[279] => SCRIPT
+sniffPlain[279] => PLAIN_TEXT
+sniff[280] => PLAIN_TEXT
+sniffPlain[280] => PLAIN_TEXT
+sniff[281] => SCRIPT
+sniffPlain[281] => PLAIN_TEXT
+sniff[282] => PLAIN_TEXT
+sniffPlain[282] => PLAIN_TEXT
+sniff[283] => SCRIPT
+sniffPlain[283] => PLAIN_TEXT
+sniff[284] => PLAIN_TEXT
+sniffPlain[284] => PLAIN_TEXT
+sniff[285] => XML
+sniffPlain[285] => PLAIN_TEXT
+sniff[286] => NONE
+sniffPlain[286] => PLAIN_TEXT
+sniff[287] => NONE
+sniffPlain[287] => PLAIN_TEXT
+sniff[288] => PLAIN_TEXT
+sniffPlain[288] => PLAIN_TEXT
+sniff[289] => UNRECOGNIZED
+sniffPlain[289] => PLAIN_TEXT
+sniff[290] => SCRIPT
+sniffPlain[290] => PLAIN_TEXT
+sniff[291] => PLAIN_TEXT
+sniffPlain[291] => PLAIN_TEXT
+sniff[292] => SCRIPT
+sniffPlain[292] => PLAIN_TEXT
+sniff[293] => PLAIN_TEXT
+sniffPlain[293] => PLAIN_TEXT
+sniff[294] => SCRIPT
+sniffPlain[294] => PLAIN_TEXT
+sniff[295] => PLAIN_TEXT
+sniffPlain[295] => PLAIN_TEXT
+sniff[296] => XML
+sniffPlain[296] => PLAIN_TEXT
+sniff[297] => PLAIN_TEXT
+sniffPlain[297] => PLAIN_TEXT
+sniff[298] => SCRIPT
+sniffPlain[298] => PLAIN_TEXT
+sniff[299] => PLAIN_TEXT
+sniffPlain[299] => PLAIN_TEXT
+sniff[300] => SCRIPT
+sniffPlain[300] => PLAIN_TEXT
+sniff[301] => PLAIN_TEXT
+sniffPlain[301] => PLAIN_TEXT
+sniff[302] => PLAIN_TEXT
+sniffPlain[302] => PLAIN_TEXT
+sniff[303] => PLAIN_TEXT
+sniffPlain[303] => PLAIN_TEXT
+sniff[304] => SCRIPT
+sniffPlain[304] => PLAIN_TEXT
+sniff[305] => PLAIN_TEXT
+sniffPlain[305] => PLAIN_TEXT
+sniff[306] => CSS
+sniffPlain[306] => PLAIN_TEXT
+sniff[307] => SCRIPT
+sniffPlain[307] => PLAIN_TEXT
+sniff[308] => SCRIPT
+sniffPlain[308] => PLAIN_TEXT
+sniff[309] => SCRIPT
+sniffPlain[309] => PLAIN_TEXT
+sniff[310] => CSS
+sniffPlain[310] => PLAIN_TEXT
+sniff[311] => PLAIN_TEXT
+sniffPlain[311] => PLAIN_TEXT
+sniff[312] => UNRECOGNIZED
+sniffPlain[312] => PLAIN_TEXT
+sniff[313] => PLAIN_TEXT
+sniffPlain[313] => PLAIN_TEXT
+sniff[314] => SCRIPT
+sniffPlain[314] => PLAIN_TEXT
+sniff[315] => PLAIN_TEXT
+sniffPlain[315] => PLAIN_TEXT
+sniff[316] => XML
+sniffPlain[316] => PLAIN_TEXT
+sniff[317] => SCRIPT
+sniffPlain[317] => PLAIN_TEXT
+sniff[318] => HTML
+sniffPlain[318] => PLAIN_TEXT
+sniff[319] => PLAIN_TEXT
+sniffPlain[319] => PLAIN_TEXT
+sniff[320] => PLAIN_TEXT
+sniffPlain[320] => PLAIN_TEXT
+sniff[321] => HTML
+sniffPlain[321] => PLAIN_TEXT
+sniff[322] => CSS
+sniffPlain[322] => PLAIN_TEXT
+sniff[323] => SCRIPT
+sniffPlain[323] => PLAIN_TEXT
+sniff[324] => UNRECOGNIZED
+sniffPlain[324] => PLAIN_TEXT
+sniff[325] => UNRECOGNIZED
+sniffPlain[325] => PLAIN_TEXT
+sniff[326] => XML
+sniffPlain[326] => PLAIN_TEXT
+sniff[327] => HTML
+sniffPlain[327] => PLAIN_TEXT
+sniff[328] => UNRECOGNIZED
+sniffPlain[328] => PLAIN_TEXT
+sniff[329] => UNRECOGNIZED
+sniffPlain[329] => PLAIN_TEXT
+sniff[330] => SCRIPT
+sniffPlain[330] => PLAIN_TEXT
+sniff[331] => HTML
+sniffPlain[331] => PLAIN_TEXT
+sniff[332] => SCRIPT
+sniffPlain[332] => PLAIN_TEXT
+sniff[333] => PLAIN_TEXT
+sniffPlain[333] => PLAIN_TEXT
+sniff[334] => PLAIN_TEXT
+sniffPlain[334] => PLAIN_TEXT
+sniff[335] => UNRECOGNIZED
+sniffPlain[335] => PLAIN_TEXT
+sniff[336] => PLAIN_TEXT
+sniffPlain[336] => PLAIN_TEXT
+sniff[337] => UNRECOGNIZED
+sniffPlain[337] => PLAIN_TEXT
+sniff[338] => SCRIPT
+sniffPlain[338] => PLAIN_TEXT
+sniff[339] => NONE
+sniffPlain[339] => PLAIN_TEXT
+sniff[340] => SCRIPT
+sniffPlain[340] => PLAIN_TEXT
+sniff[341] => SCRIPT
+sniffPlain[341] => PLAIN_TEXT
+sniff[342] => UNRECOGNIZED
+sniffPlain[342] => PLAIN_TEXT
+sniff[343] => SCRIPT
+sniffPlain[343] => PLAIN_TEXT
+sniff[344] => SCRIPT
+sniffPlain[344] => PLAIN_TEXT
+sniff[345] => SCRIPT
+sniffPlain[345] => PLAIN_TEXT
+sniff[346] => PLAIN_TEXT
+sniffPlain[346] => PLAIN_TEXT
+sniff[347] => UNRECOGNIZED
+sniffPlain[347] => PLAIN_TEXT
+sniff[348] => PLAIN_TEXT
+sniffPlain[348] => PLAIN_TEXT
+sniff[349] => JSON
+sniffPlain[349] => PLAIN_TEXT
+sniff[350] => HTML
+sniffPlain[350] => PLAIN_TEXT
+sniff[351] => JSON
+sniffPlain[351] => PLAIN_TEXT
+sniff[352] => XML
+sniffPlain[352] => PLAIN_TEXT
+sniff[353] => JSON
+sniffPlain[353] => PLAIN_TEXT
+sniff[354] => HTML
+sniffPlain[354] => PLAIN_TEXT
+sniff[355] => SCRIPT
+sniffPlain[355] => PLAIN_TEXT
+sniff[356] => HTML
+sniffPlain[356] => PLAIN_TEXT
+sniff[357] => SCRIPT
+sniffPlain[357] => PLAIN_TEXT
+sniff[358] => HTML
+sniffPlain[358] => PLAIN_TEXT
+sniff[359] => PLAIN_TEXT
+sniffPlain[359] => PLAIN_TEXT
+sniff[360] => SCRIPT
+sniffPlain[360] => PLAIN_TEXT
+sniff[361] => JSON
+sniffPlain[361] => PLAIN_TEXT
+sniff[362] => SCRIPT
+sniffPlain[362] => PLAIN_TEXT
+sniff[363] => JSON
+sniffPlain[363] => PLAIN_TEXT

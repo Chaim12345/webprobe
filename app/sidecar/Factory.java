@@ -53,7 +53,11 @@ final class Factory {
                 return Messages.bytes(a[0] instanceof String s ? Messages.lowBytes(s) : raw(a[0]));
             case "byteArrayOfLength": return Messages.bytes(new byte[((Number) a[0]).intValue()]);
             case "httpService":
-                if (a.length == 1) return Messages.service(Messages.svcFromUrl(String.valueOf(a[0])));
+                if (a.length == 1) {
+                    // Burp's httpService(String) takes a URL; a bare host is refused.
+                    if (!String.valueOf(a[0]).contains("://")) throw new IllegalArgumentException("Invalid URL: " + a[0]);
+                    return Messages.service(Messages.svcFromUrl(String.valueOf(a[0])));
+                }
                 if (a.length == 2) {
                     boolean secure = (Boolean) a[1];
                     return Messages.service(new Messages.Svc(String.valueOf(a[0]), secure ? 443 : 80, secure));
@@ -66,7 +70,7 @@ final class Factory {
             case "existingResourcePool": return Bridge.existingResourcePool(a[0]);
             case "sourcedRequest": return Bridge.sourcedRequest((HttpRequest) a[0], a.length > 1 ? a[1] : null);
             case "httpRequest":
-                if (a.length == 0) return Messages.request(new byte[0], new Messages.Svc("", 80, false), null, HttpRequest.class);
+                if (a.length == 0) return Messages.request("GET / HTTP/1.1\r\n\r\n".getBytes(Messages.L1), new Messages.Svc("", 80, false), null, HttpRequest.class);
                 if (a.length == 1) return Messages.request(raw(a[0]), new Messages.Svc("", 80, false), null, HttpRequest.class);
                 return Messages.request(raw(a[1]), Messages.svcOf((HttpService) a[0]), null, HttpRequest.class);
             case "httpRequestFromUrl": {
@@ -103,6 +107,9 @@ final class Factory {
                 if (a.length == 1) return Ui.selection((ByteArray) a[0], 0, ((ByteArray) a[0]).length());
                 if (a.length == 2) return Ui.selection(Messages.bytes(new byte[0]), ((Number) a[0]).intValue(), ((Number) a[1]).intValue());
                 return Ui.selection((ByteArray) a[0], ((Number) a[1]).intValue(), ((Number) a[2]).intValue());
+            case "urlParameter": return Messages.parameter(String.valueOf(a[0]), String.valueOf(a[1]), burp.api.montoya.http.message.params.HttpParameterType.URL);
+            case "bodyParameter": return Messages.parameter(String.valueOf(a[0]), String.valueOf(a[1]), burp.api.montoya.http.message.params.HttpParameterType.BODY);
+            case "cookieParameter": return Messages.parameter(String.valueOf(a[0]), String.valueOf(a[1]), burp.api.montoya.http.message.params.HttpParameterType.COOKIE);
             case "parameter":
                 return Messages.parameter(String.valueOf(a[0]), String.valueOf(a[1]), (burp.api.montoya.http.message.params.HttpParameterType) a[2]);
             case "auditIssue": return Engine.issueFromFactory(a);

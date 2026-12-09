@@ -344,59 +344,150 @@ final class Messages {
         Raw r = Raw.parse(raw);
         Api.Obj o = Api.obj();
         common(o, raw, r);
-        String[] fl = r.first.split(" ", 3);
-        String method = fl.length > 0 ? fl[0] : "";
-        String target = fl.length > 1 ? fl[1] : "/";
-        String path = target.contains("://") ? pathOf(target) : target;
+        BurpHttp.Line l = new BurpHttp.Line(raw);
+        String method = BurpHttp.text(raw, 0, l.methodEnd);
+        String target = BurpHttp.text(raw, l.targetStart, l.targetEnd);
+        String version = BurpHttp.text(raw, l.versionStart, l.versionEnd);
+        String path = BurpHttp.path(target);
         int q = path.indexOf('?');
-        o.on("httpService", a -> service(svc))
-         .on("url", a -> target.contains("://") ? target : svc.origin() + path)
+        String noQuery = q < 0 ? path : path.substring(0, q);
+        int bo = BurpHttp.bodyOffset(raw);
+        byte[] body = Arrays.copyOfRange(raw, bo, raw.length);
+        List<ParsedHttpParameter>[] cache = new List[1];
+        java.util.function.Supplier<List<ParsedHttpParameter>> all = () -> {
+            if (cache[0] == null) {
+                List<ParsedHttpParameter> ps = new ArrayList<>();
+                for (BurpHttp.P p : BurpHttp.params(raw)) ps.add(parsed(p));
+                cache[0] = java.util.Collections.unmodifiableList(ps);
+            }
+            return cache[0];
+        };
+        boolean noService = svc == null || svc.host().isEmpty();
+        o.on("httpService", a -> noService ? null : service(svc))
+         .on("url", a -> {
+             if (target.contains("://")) { int h = target.indexOf('#'); return h < 0 ? target : target.substring(0, h); }
+             return (noService ? "" : svc.origin()) + path;
+         })
          .on("method", a -> method)
          .on("path", a -> path)
          .on("query", a -> q < 0 ? "" : path.substring(q + 1))
-         .on("pathWithoutQuery", a -> q < 0 ? path : path.substring(0, q))
-         .on("fileExtension", a -> {
-             String p = q < 0 ? path : path.substring(0, q);
-             String last = p.substring(p.lastIndexOf('/') + 1);
-             int dot = last.lastIndexOf('.');
-             return dot < 0 ? "" : last.substring(dot + 1);
-         })
-         .on("contentType", a -> contentType(r))
-         .on("parameters", 0, a -> params(r, path, null))
-         .on("parameters", 1, a -> params(r, path, (HttpParameterType) a[0]))
-         .on("hasParameters", 0, a -> !params(r, path, null).isEmpty())
-         .on("hasParameters", 1, a -> !params(r, path, (HttpParameterType) a[0]).isEmpty())
-         .on("parameter", 1, a -> first(params(r, path, null), String.valueOf(a[0])))
-         .on("parameter", 2, a -> first(params(r, path, (HttpParameterType) a[1]), String.valueOf(a[0])))
-         .on("parameterValue", 1, a -> { ParsedHttpParameter p = first(params(r, path, null), String.valueOf(a[0])); return p == null ? null : p.value(); })
-         .on("parameterValue", 2, a -> { ParsedHttpParameter p = first(params(r, path, (HttpParameterType) a[1]), String.valueOf(a[0])); return p == null ? null : p.value(); })
-         .on("hasParameter", 2, a -> first(params(r, path, (HttpParameterType) a[1]), String.valueOf(a[0])) != null)
+         .on("pathWithoutQuery", a -> noQuery)
+         .on("fileExtension", a -> BurpHttp.fileExtension(noQuery))
+         .on("httpVersion", a -> version)
+         .on("bodyOffset", a -> bo)
+         .on("body", a -> bytes(body.clone()))
+         .on("bodyToString", a -> new String(body, L1))
+         .on("contentType", a -> Enum.valueOf(burp.api.montoya.http.message.ContentType.class,
+                 BurpHttp.montoyaContentType(BurpHttp.bodyKind(raw, BurpHttp.contentTypeLine(raw, BurpHttp.headers(raw)), bo))))
+         .on("parameters", 0, a -> all.get())
+         .on("parameters", 1, a -> only(all.get(), (HttpParameterType) a[0]))
+         .on("hasParameters", 0, a -> !all.get().isEmpty())
+         .on("hasParameters", 1, a -> !only(all.get(), (HttpParameterType) a[0]).isEmpty())
+         .on("parameter", 1, a -> first(all.get(), String.valueOf(a[0]), null))
+         .on("parameter", 2, a -> first(all.get(), String.valueOf(a[0]), (HttpParameterType) a[1]))
+         .on("parameterValue", 1, a -> { ParsedHttpParameter p = first(all.get(), String.valueOf(a[0]), null); return p == null ? null : p.value(); })
+         .on("parameterValue", 2, a -> { ParsedHttpParameter p = first(all.get(), String.valueOf(a[0]), (HttpParameterType) a[1]); return p == null ? null : p.value(); })
+         .on("hasParameter", 2, a -> first(all.get(), String.valueOf(a[0]), (HttpParameterType) a[1]) != null)
          .on("hasParameter", 1, a -> {
              burp.api.montoya.http.message.params.HttpParameter want = (burp.api.montoya.http.message.params.HttpParameter) a[0];
-             ParsedHttpParameter p = first(params(r, path, want.type()), want.name());
-             return p != null && p.value().equals(want.value());
+             for (ParsedHttpParameter p : all.get()) {
+                 if (p.type() == want.type() && p.name().equals(want.name()) && p.value().equals(want.value())) return true;
+             }
+             return false;
          })
          .on("copyToTempFile", a -> request(raw, svc, null, HttpRequest.class))
-         .on("withService", a -> request(raw, svcOf((HttpService) a[0]), null, HttpRequest.class))
-         .on("withPath", a -> withFirst(r, svc, method + " " + a[0] + " " + version(r)))
-         .on("withMethod", a -> withFirst(r, svc, a[0] + " " + target + " " + version(r)))
-         .on("withHeader", a -> editReq(r, svc, x -> { String[] h = headerArgs(a); x.set(h[0], h[1], true); }))
-         .on("withAddedHeader", a -> editReq(r, svc, x -> x.headers.add(headerArgs(a))))
-         .on("withDefaultHeaders", a -> editReq(r, svc, x -> { for (String[] h : DEFAULT_HEADERS) x.headers.add(new String[] { h[0], h[1] }); }))
-         .on("withAddedHeaders", a -> editReq(r, svc, x -> { for (Object h : many(a)) x.headers.add(headerArgs(new Object[] { h })); }))
-         .on("withUpdatedHeader", a -> editReq(r, svc, x -> { String[] h = headerArgs(a); x.set(h[0], h[1], false); }))
-         .on("withUpdatedHeaders", a -> editReq(r, svc, x -> { for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); x.set(p[0], p[1], false); } }))
-         .on("withRemovedHeader", a -> editReq(r, svc, x -> x.remove(a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0]))))
-         .on("withRemovedHeaders", a -> editReq(r, svc, x -> { for (Object h : many(a)) x.remove(h instanceof HttpHeader hh ? hh.name() : String.valueOf(h)); }))
-         .on("withBody", a -> editReq(r, svc, x -> x.setBody(bodyArg(a[0]))))
-         .on("withParameter", a -> editReq(r, svc, x -> editParams(x, many(a), 's')))
-         .on("withAddedParameters", a -> editReq(r, svc, x -> editParams(x, many(a), 'a')))
-         .on("withUpdatedParameters", a -> editReq(r, svc, x -> editParams(x, many(a), 'u')))
-         .on("withRemovedParameters", a -> editReq(r, svc, x -> editParams(x, many(a), 'r')))
+         .on("withService", a -> {
+             if (a[0] == null) throw new IllegalArgumentException("service cannot be null");
+             return request(raw, svcOf((HttpService) a[0]), null, HttpRequest.class);
+         })
+         .on("withPath", a -> {
+             if (a[0] == null) throw new IllegalArgumentException("Path cannot be null");
+             return request(BurpHttp.splice(raw, l.targetStart, l.targetEnd, String.valueOf(a[0])), svc, null, HttpRequest.class);
+         })
+         .on("withMethod", a -> {
+             if (a[0] == null) throw new IllegalArgumentException("Method cannot be null");
+             return request(BurpHttp.splice(raw, 0, l.methodEnd, String.valueOf(a[0])), svc, null, HttpRequest.class);
+         })
+         .on("withHeader", a -> {
+             String[] h = headerArgs(a);
+             boolean exact = false;
+             for (BurpHttp.H x : BurpHttp.headers(raw)) if (x.name.equals(h[0])) exact = true;
+             return request(exact ? BurpHttp.setHeader(raw, h[0], h[1], false) : BurpHttp.addHeader(raw, h[0], h[1]), svc, null, HttpRequest.class);
+         })
+         .on("withAddedHeader", a -> { String[] h = headerArgs(a); return request(BurpHttp.addHeader(raw, h[0], h[1]), svc, null, HttpRequest.class); })
+         .on("withAddedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.addHeader(out, p[0], p[1]); }
+             return request(out, svc, null, HttpRequest.class);
+         })
+         .on("withDefaultHeaders", a -> {
+             byte[] out = raw;
+             for (String[] h : DEFAULT_HEADERS) out = BurpHttp.addHeader(out, h[0], h[1]);
+             return request(out, svc, null, HttpRequest.class);
+         })
+         .on("withUpdatedHeader", a -> { String[] h = headerArgs(a); return request(BurpHttp.setHeader(raw, h[0], h[1], false), svc, null, HttpRequest.class); })
+         .on("withUpdatedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.setHeader(out, p[0], p[1], false); }
+             return request(out, svc, null, HttpRequest.class);
+         })
+         .on("withRemovedHeader", a -> request(BurpHttp.removeHeader(raw, a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0])), svc, null, HttpRequest.class))
+         .on("withRemovedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) out = BurpHttp.removeHeader(out, h instanceof HttpHeader hh ? hh.name() : String.valueOf(h));
+             return request(out, svc, null, HttpRequest.class);
+         })
+         .on("withBody", a -> request(BurpHttp.setBody(raw, bodyArg(a[0])), svc, null, HttpRequest.class))
+         .on("withParameter", a -> request(editParams(raw, many(a), 's'), svc, null, HttpRequest.class))
+         .on("withAddedParameters", a -> request(editParams(raw, many(a), 'a'), svc, null, HttpRequest.class))
+         .on("withUpdatedParameters", a -> request(editParams(raw, many(a), 'u'), svc, null, HttpRequest.class))
+         .on("withRemovedParameters", a -> request(editParams(raw, many(a), 'r'), svc, null, HttpRequest.class))
+         .on("withTransformationApplied", a -> request(BurpHttp.toggle(raw), svc, null, HttpRequest.class))
          .on("withMarkers", a -> request(raw, svc, null, HttpRequest.class))
          .text(new String(raw, L1));
         if (extra != null) o.impl.putAll(extra.impl);
         return Api.make(new Class<?>[] { iface }, o);
+    }
+
+    private static ParsedHttpParameter parsed(BurpHttp.P p) {
+        return Api.obj()
+                .on("type", a -> p.type)
+                .on("name", a -> p.name)
+                .on("value", a -> p.value)
+                .on("nameOffsets", a -> Ui.range(p.ns, p.ne))
+                .on("valueOffsets", a -> Ui.range(p.vs, p.ve))
+                .text(p.name + "=" + p.value)
+                .as(ParsedHttpParameter.class);
+    }
+
+    private static List<ParsedHttpParameter> only(List<ParsedHttpParameter> ps, HttpParameterType t) {
+        List<ParsedHttpParameter> out = new ArrayList<>();
+        for (ParsedHttpParameter p : ps) if (p.type() == t) out.add(p);
+        return out;
+    }
+
+    private static ParsedHttpParameter first(List<ParsedHttpParameter> ps, String name, HttpParameterType t) {
+        for (ParsedHttpParameter p : ps) if (p.name().equals(name) && (t == null || p.type() == t)) return p;
+        return null;
+    }
+
+    /** Add ('a'), update ('u'), set ('s': update, or add when absent) or
+     *  remove ('r') parameters one by one, then fix Content-Length. */
+    static byte[] editParams(byte[] raw, List<Object> params, char mode) {
+        byte[] out = raw;
+        for (Object x : params) {
+            burp.api.montoya.http.message.params.HttpParameter p = (burp.api.montoya.http.message.params.HttpParameter) x;
+            switch (mode) {
+                case 'a': out = BurpHttp.addParam(out, p.type(), p.name(), p.value()); break;
+                case 'u': out = BurpHttp.updateParam(out, p.type(), p.name(), p.value()); break;
+                case 'r': out = BurpHttp.removeParam(out, p.type(), p.name()); break;
+                default:
+                    out = BurpHttp.find(out, p.type(), p.name()) != null
+                            ? BurpHttp.updateParam(out, p.type(), p.name(), p.value())
+                            : BurpHttp.addParam(out, p.type(), p.name(), p.value());
+            }
+        }
+        return BurpHttp.fixContentLength(out);
     }
 
     private static String pathOf(String absolute) {
@@ -427,37 +518,6 @@ final class Messages {
         return request(c.build(), svc, null, HttpRequest.class);
     }
 
-    private static Object contentType(Raw r) {
-        String ct = r.value("Content-Type");
-        String name;
-        if (ct == null) name = "NONE";
-        else {
-            String l = ct.toLowerCase(Locale.ROOT);
-            name = l.contains("x-www-form-urlencoded") ? "URL_ENCODED" : l.contains("multipart") ? "MULTIPART"
-                    : l.contains("json") ? "JSON" : l.contains("xml") ? "XML" : l.contains("amf") ? "AMF" : "UNKNOWN";
-        }
-        return Enum.valueOf(burp.api.montoya.http.message.ContentType.class, name);
-    }
-
-    private static ParsedHttpParameter first(List<ParsedHttpParameter> ps, String name) {
-        for (ParsedHttpParameter p : ps) if (p.name().equals(name)) return p;
-        return null;
-    }
-
-    /** URL, form-body and cookie parameters (names and values as sent). */
-    static List<ParsedHttpParameter> params(Raw r, String path, HttpParameterType only) {
-        List<ParsedHttpParameter> out = new ArrayList<>();
-        int q = path.indexOf('?');
-        if (q >= 0) pairs(path.substring(q + 1), "&", HttpParameterType.URL, only, out);
-        String ct = r.value("Content-Type");
-        if (ct != null && ct.toLowerCase(Locale.ROOT).contains("x-www-form-urlencoded")) {
-            pairs(new String(r.body, L1), "&", HttpParameterType.BODY, only, out);
-        }
-        String cookie = r.value("Cookie");
-        if (cookie != null) pairs(cookie, ";", HttpParameterType.COOKIE, only, out);
-        return out;
-    }
-
     /** An HttpParameter value (HttpParameter.urlParameter(..) etc.). */
     static burp.api.montoya.http.message.params.HttpParameter parameter(String name, String value, HttpParameterType type) {
         return Api.obj()
@@ -468,130 +528,101 @@ final class Messages {
                 .as(burp.api.montoya.http.message.params.HttpParameter.class);
     }
 
-    /** Add, update or remove URL, body and cookie parameters (others are
-     *  not supported). `mode`: 'a' add, 'u' update, 's' set (update or
-     *  add), 'r' remove. */
-    static void editParams(Raw r, List<Object> params, char mode) {
-        String[] fl = r.first.split(" ", 3);
-        String target = fl.length > 1 ? fl[1] : "/";
-        int q = target.indexOf('?');
-        List<String[]> url = split(q < 0 ? "" : target.substring(q + 1), "&");
-        boolean form = r.value("Content-Type") != null && r.value("Content-Type").toLowerCase(Locale.ROOT).contains("x-www-form-urlencoded");
-        List<String[]> body = split(new String(r.body, L1), "&");
-        List<String[]> cookies = split(r.value("Cookie") == null ? "" : r.value("Cookie"), ";");
-        boolean bodyTouched = false, cookieTouched = false, urlTouched = false;
-        for (Object o : params) {
-            burp.api.montoya.http.message.params.HttpParameter p = (burp.api.montoya.http.message.params.HttpParameter) o;
-            List<String[]> list;
-            switch (p.type()) {
-                case URL: list = url; urlTouched = true; break;
-                case BODY: list = body; bodyTouched = true; break;
-                case COOKIE: list = cookies; cookieTouched = true; break;
-                default: throw Api.unsupported("HttpRequest", "withParameter(" + p.type() + ")");
-            }
-            boolean found = false;
-            for (java.util.Iterator<String[]> it = list.iterator(); it.hasNext();) {
-                String[] kv = it.next();
-                if (!kv[0].equals(p.name())) continue;
-                found = true;
-                if (mode == 'r') it.remove(); else if (mode != 'a') kv[1] = p.value();
-            }
-            if (mode == 'a' || (mode == 's' && !found)) list.add(new String[] { p.name(), p.value() });
-        }
-        if (urlTouched) {
-            String base = q < 0 ? target : target.substring(0, q);
-            String qs = join(url, "&");
-            r.first = fl[0] + " " + base + (qs.isEmpty() ? "" : "?" + qs) + (fl.length > 2 ? " " + fl[2] : "");
-        }
-        if (bodyTouched) {
-            if (!form) r.set("Content-Type", "application/x-www-form-urlencoded", true);
-            r.setBody(join(body, "&").getBytes(L1));
-        }
-        if (cookieTouched) {
-            if (cookies.isEmpty()) r.remove("Cookie"); else r.set("Cookie", join(cookies, "; "), true);
-        }
-    }
-
-    private static List<String[]> split(String s, String sep) {
-        List<String[]> out = new ArrayList<>();
-        for (String p : s.split(sep)) {
-            p = p.trim();
-            if (p.isEmpty()) continue;
-            int e = p.indexOf('=');
-            out.add(e < 0 ? new String[] { p, "" } : new String[] { p.substring(0, e), p.substring(e + 1) });
-        }
-        return out;
-    }
-
-    private static String join(List<String[]> kv, String sep) {
-        StringBuilder b = new StringBuilder();
-        for (String[] p : kv) b.append(b.length() > 0 ? sep : "").append(p[0]).append('=').append(p[1]);
-        return b.toString();
-    }
-
-    private static void pairs(String s, String sep, HttpParameterType type, HttpParameterType only, List<ParsedHttpParameter> out) {
-        if (only != null && only != type) return;
-        for (String p : s.split(sep)) {
-            p = p.trim();
-            if (p.isEmpty()) continue;
-            int e = p.indexOf('=');
-            String n = e < 0 ? p : p.substring(0, e), v = e < 0 ? "" : p.substring(e + 1);
-            out.add(Api.obj()
-                    .on("type", a -> type)
-                    .on("name", a -> n)
-                    .on("value", a -> v)
-                    .text(n + "=" + v)
-                    .as(ParsedHttpParameter.class));
-        }
-    }
-
     // ------------------------------------------------------------ responses
 
     static Object response(byte[] raw, Api.Obj extra, Class<?> iface) {
         Raw r = Raw.parse(raw);
         Api.Obj o = Api.obj();
         common(o, raw, r);
-        String[] fl = r.first.split(" ", 3);
-        short status = (short) (fl.length > 1 ? parseInt(fl[1], 200) : 200);
-        String reason = fl.length > 2 ? fl[2] : "";
-        o.on("statusCode", a -> status)
-         .on("reasonPhrase", a -> reason)
+        BurpHttp.Status st = new BurpHttp.Status(raw);
+        int bo = BurpHttp.bodyOffset(raw);
+        byte[] body = Arrays.copyOfRange(raw, bo, raw.length);
+        short stated = BurpHttp.statedMime(raw);
+        short[] inferred = { -1 };
+        java.util.function.Supplier<Short> inf = () -> {
+            if (inferred[0] < 0) inferred[0] = BurpHttp.inferredMime(raw, bo, stated);
+            return inferred[0];
+        };
+        List<burp.api.montoya.http.message.Cookie>[] jar = new List[1];
+        java.util.function.Supplier<List<burp.api.montoya.http.message.Cookie>> cookies = () -> {
+            if (jar[0] == null) {
+                List<burp.api.montoya.http.message.Cookie> cs = new ArrayList<>();
+                for (BurpHttp.SetCookie c : BurpHttp.setCookies(raw)) cs.add(cookie(c));
+                jar[0] = java.util.Collections.unmodifiableList(cs);
+            }
+            return jar[0];
+        };
+        java.util.function.Function<String, burp.api.montoya.http.message.Cookie> named = n -> {
+            for (burp.api.montoya.http.message.Cookie c : cookies.get()) if (c.name().equals(n)) return c;
+            return null;
+        };
+        o.on("statusCode", a -> st.code())
+         .on("reasonPhrase", a -> st.reason)
+         .on("httpVersion", a -> st.version)
+         .on("bodyOffset", a -> bo)
+         .on("body", a -> bytes(body.clone()))
+         .on("bodyToString", a -> new String(body, L1))
+         .on("cookies", a -> cookies.get())
+         .on("cookie", a -> named.apply(String.valueOf(a[0])))
+         .on("cookieValue", a -> { burp.api.montoya.http.message.Cookie c = named.apply(String.valueOf(a[0])); return c == null ? null : c.value(); })
          .on("hasCookie", a -> {
-             String name = a[0] instanceof burp.api.montoya.http.message.Cookie c ? c.name() : (String) a[0];
-             for (String[] header : r.headers) {
-                 if (!header[0].equalsIgnoreCase("Set-Cookie")) continue;
-                 try {
-                     for (java.net.HttpCookie cookie : java.net.HttpCookie.parse(header[1])) {
-                         if (cookie.getName().equals(name) && (!(a[0] instanceof burp.api.montoya.http.message.Cookie c)
-                                 || cookie.getValue().equals(c.value())
-                                 && java.util.Objects.equals(cookie.getDomain(), c.domain())
-                                 && java.util.Objects.equals(cookie.getPath(), c.path()))) return true;
-                     }
-                 } catch (IllegalArgumentException invalid) { /* Ignore malformed Set-Cookie, not other headers. */ }
+             if (a[0] instanceof burp.api.montoya.http.message.Cookie want) {
+                 for (burp.api.montoya.http.message.Cookie c : cookies.get()) {
+                     if (c.name().equals(want.name()) && c.value().equals(want.value())
+                             && java.util.Objects.equals(c.domain(), want.domain()) && java.util.Objects.equals(c.path(), want.path())) return true;
+                 }
+                 return false;
              }
-             return false;
+             return named.apply(String.valueOf(a[0])) != null;
          })
-         .on("isStatusCodeClass", a -> {
-             String n = ((Enum<?>) a[0]).name();
-             return n.contains("_" + (status / 100) + "XX");
-         })
+         .on("statedMimeType", a -> mime(stated))
+         .on("inferredMimeType", a -> mime(inf.get()))
+         .on("mimeType", a -> mime(stated != 0 ? stated : inf.get()))
+         .on("isStatusCodeClass", a -> ((burp.api.montoya.http.message.StatusCodeClass) a[0]).contains(st.code()))
          .on("copyToTempFile", a -> response(raw, null, HttpResponse.class))
-         .on("withStatusCode", a -> editResp(r, x -> x.first = version(r) + " " + ((Number) a[0]).intValue() + " " + reason))
-         .on("withReasonPhrase", a -> editResp(r, x -> x.first = version(r) + " " + status + " " + a[0]))
-         .on("withHttpVersion", a -> editResp(r, x -> x.first = a[0] + " " + status + " " + reason))
-         .on("withAddedHeader", a -> editResp(r, x -> x.headers.add(headerArgs(a))))
-         .on("withAddedHeaders", a -> editResp(r, x -> { for (Object h : many(a)) x.headers.add(headerArgs(new Object[] { h })); }))
-         .on("withUpdatedHeader", a -> editResp(r, x -> { String[] h = headerArgs(a); x.set(h[0], h[1], false); }))
-         .on("withUpdatedHeaders", a -> editResp(r, x -> { for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); x.set(p[0], p[1], false); } }))
-         .on("withRemovedHeader", a -> editResp(r, x -> x.remove(a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0]))))
-         .on("withRemovedHeaders", a -> editResp(r, x -> { for (Object h : many(a)) x.remove(h instanceof HttpHeader hh ? hh.name() : String.valueOf(h)); }))
-         .on("withBody", a -> editResp(r, x -> x.setBody(bodyArg(a[0]))))
+         .on("withStatusCode", a -> response(BurpHttp.statusLine(raw, st.version, String.valueOf(((Number) a[0]).intValue()), st.reason), null, HttpResponse.class))
+         .on("withReasonPhrase", a -> response(BurpHttp.statusLine(raw, st.version, st.status, String.valueOf(a[0])), null, HttpResponse.class))
+         .on("withHttpVersion", a -> response(BurpHttp.statusLine(raw, String.valueOf(a[0]), st.status, st.reason), null, HttpResponse.class))
+         .on("withAddedHeader", a -> { String[] h = headerArgs(a); return response(BurpHttp.addHeader(raw, h[0], h[1]), null, HttpResponse.class); })
+         .on("withAddedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.addHeader(out, p[0], p[1]); }
+             return response(out, null, HttpResponse.class);
+         })
+         .on("withUpdatedHeader", a -> { String[] h = headerArgs(a); return response(BurpHttp.setHeaderExact(raw, h[0], h[1]), null, HttpResponse.class); })
+         .on("withUpdatedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.setHeaderExact(out, p[0], p[1]); }
+             return response(out, null, HttpResponse.class);
+         })
+         .on("withRemovedHeader", a -> response(BurpHttp.removeHeaderExact(raw, a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0])), null, HttpResponse.class))
+         .on("withRemovedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) out = BurpHttp.removeHeaderExact(out, h instanceof HttpHeader hh ? hh.name() : String.valueOf(h));
+             return response(out, null, HttpResponse.class);
+         })
+         .on("withBody", a -> response(raw.length == 0 ? bodyArg(a[0]) : BurpHttp.setBody(raw, bodyArg(a[0])), null, HttpResponse.class))
          .on("withMarkers", a -> response(raw, null, HttpResponse.class))
          .onP("attributes", (self, proxy, a) -> VariationAnalysis.attributes((HttpResponse) proxy, a))
          .onP("keywordCounts", (self, proxy, a) -> KeywordAnalysis.keywordCounts((HttpResponse) proxy, a))
          .text(new String(raw, L1));
         if (extra != null) o.impl.putAll(extra.impl);
         return Api.make(new Class<?>[] { iface }, o);
+    }
+
+    private static burp.api.montoya.http.message.MimeType mime(short code) {
+        return Enum.valueOf(burp.api.montoya.http.message.MimeType.class, BurpHttp.mimeName(code));
+    }
+
+    private static burp.api.montoya.http.message.Cookie cookie(BurpHttp.SetCookie c) {
+        return Api.obj()
+                .on("name", a -> c.name)
+                .on("value", a -> c.value)
+                .on("domain", a -> null)
+                .on("path", a -> c.path)
+                .on("expiration", a -> java.util.Optional.ofNullable(c.expires))
+                .text(c.name + "=" + c.value)
+                .as(burp.api.montoya.http.message.Cookie.class);
     }
 
     private static int parseInt(String s, int dflt) {
