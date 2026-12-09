@@ -524,9 +524,7 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
                         } else {
                             "No manual issue matches the search."
                         };
-                        ui.label(
-                            RichText::new(empty).size(12.5).color(theme::ink_faint()),
-                        );
+                        ui.label(RichText::new(empty).size(12.5).color(theme::ink_faint()));
                     }
                 });
             ui.separator();
@@ -557,8 +555,7 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
                 .is_some_and(|i| {
                     let mut any = false;
                     for m in &d.messages {
-                        any |=
-                            scan::add_manual_evidence(i, &m.request, m.response.as_deref());
+                        any |= scan::add_manual_evidence(i, &m.request, m.response.as_deref());
                     }
                     any
                 });

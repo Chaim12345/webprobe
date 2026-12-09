@@ -2485,9 +2485,7 @@ mod manual_issue_ui_tests {
         format!("GET {path} HTTP/1.1\r\nHost: x.test\r\n\r\n").into_bytes()
     }
 
-    fn refs_of(
-        owned: &[(Vec<u8>, Option<Vec<u8>>)],
-    ) -> Vec<(&[u8], Option<&[u8]>)> {
+    fn refs_of(owned: &[(Vec<u8>, Option<Vec<u8>>)]) -> Vec<(&[u8], Option<&[u8]>)> {
         owned
             .iter()
             .map(|(q, s)| (q.as_slice(), s.as_deref()))
@@ -2513,9 +2511,7 @@ mod manual_issue_ui_tests {
         ));
         let texts = render_dialog_texts(&mut app);
         assert!(
-            texts
-                .iter()
-                .any(|t| t.contains("3 requests and responses")),
+            texts.iter().any(|t| t.contains("3 requests and responses")),
             "the attach count is shown: {texts:?}"
         );
         assert!(

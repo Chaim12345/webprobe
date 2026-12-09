@@ -253,11 +253,8 @@ fn a_multi_row_selection_creates_one_issue_with_every_row_as_evidence() {
     let req3 = b"GET /c HTTP/1.1\r\nHost: x.test\r\n\r\n";
     let mut f = ManualIssueForm::for_message("x.test", 443, true, req1);
     f.name = "Weak lockout".into();
-    let messages: [(&[u8], Option<&[u8]>); 3] = [
-        (req1, Some(resp1.as_slice())),
-        (req2, None),
-        (req3, None),
-    ];
+    let messages: [(&[u8], Option<&[u8]>); 3] =
+        [(req1, Some(resp1.as_slice())), (req2, None), (req3, None)];
     let i = mk_manual_issue_multi(&f, &messages).expect("valid form");
     assert!(is_manual_issue(&i));
     assert_eq!(i.evidence.len(), 3);
