@@ -3210,14 +3210,39 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("variation extension loads");
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("variation extension loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("variation analysis regression passed"))
+                .then_some(())
+        });
         sc.unload();
         let log = sc.errors();
-        assert!(
-            log.iter()
-                .any(|line| line.contains("variation analysis regression passed")),
-            "variation checks did not finish: {log:#?}"
+        // The variant set between the two pages is the engine's own diff.
+        let page = |status: &str, title: &str, text: &str| {
+            format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: text/html\r\nSet-Cookie: sid=1\r\n\r\n<html><head><title>{title}</title></head><body><h1>Hi</h1><a href=\"/x\">go</a><div id=\"main\" class=\"wrap wide\">{text}</div></body></html>"
+            )
+        };
+        let a = webprobe_variations::montoya_attributes(page("200", "Home", "text one").as_bytes());
+        let b = webprobe_variations::montoya_attributes(page("404", "Gone", "text two").as_bytes());
+        let want: std::collections::BTreeSet<&str> = a
+            .iter()
+            .zip(&b)
+            .filter(|(x, y)| x.1 != y.1)
+            .map(|(x, _)| x.0)
+            .collect();
+        let line = format!(
+            "variant=[{}]",
+            want.iter().copied().collect::<Vec<_>>().join(", ")
         );
+        assert!(log.iter().any(|l| l.contains(&line)), "{line}: {log:#?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3233,7 +3258,18 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("ranking extension loads");
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("ranking extension loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("ranking regression passed") || l.contains("Error"))
+                .then_some(())
+        });
         sc.unload();
         let log = sc.errors();
         assert!(
@@ -5121,6 +5157,48 @@ mod tests {
             std::fs::read_to_string(dir.join("My Ext.json")).unwrap(),
             "{}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// M5 (#635): `HttpResponse.attributes` and the variations analyzer answer
+    /// from Burp's attribute engine in Rust (webprobe_variations), not from a
+    /// Java approximation: the values an extension sees equal the engine's on
+    /// the same bytes, and the analyzer keeps Burp's rules (every attribute
+    /// invariant before a response; variant once it differs from the first).
+    #[test]
+    fn montoya_attributes_come_from_the_rust_engine() {
+        let Some(dir) = stage_extension("AttributesExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("attributes done"))
+                .then_some(())
+        });
+        sc.unload();
+        let log = sc.errors();
+        let a = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 63\r\n\r\n<html><head><title>One</title></head><body><h1>a b c</h1></body></html>";
+        let want = webprobe_variations::montoya_attributes(a);
+        for name in ["STATUS_CODE", "PAGE_TITLE", "WORD_COUNT", "TAG_NAMES"] {
+            let v = want.iter().find(|(n, _)| *n == name).unwrap().1;
+            let line = format!("attr {name}={v}");
+            assert!(log.iter().any(|l| l.contains(&line)), "{line}: {log:#?}");
+        }
+        for line in [
+            "before invariant=33 variant=0",
+            "same variant=0",
+            "status variant=true title variant=true total=33",
+        ] {
+            assert!(log.iter().any(|l| l.contains(line)), "{line}: {log:#?}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

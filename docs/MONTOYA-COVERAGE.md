@@ -61,10 +61,10 @@ works. Loading them unmodified is still to do.
 | BApp (store version) | `MontoyaApi` accessors used | Unsupported calls it references |
 |---|---|---|
 | Reshaper (28) | comparer decoder extension http intruder logging organizer persistence proxy repeater scope siteMap userInterface utilities websockets | WebSocket `sendTextMessage` / `sendBinaryMessage` (proxy and created sockets) |
-| Hackvertor (68) | ai burpSuite http intruder logging persistence repeater userInterface utilities websockets | `ai` (reports itself switched off); hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| Hackvertor (68) | ai burpSuite http intruder logging persistence repeater userInterface utilities websockets | `ai` (reports itself switched off); hotkey registration (fires in every Montoya hotkey context, see the userInterface row) |
 | InQL (27) | burpSuite extension http intruder logging persistence proxy repeater scanner userInterface | `burpSuite().exportProjectOptionsAsJson` |
-| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson` (HTTP/2 switch only), `websockets().createWebSocket`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
-| Turbo Intruder (69) | collaborator http organizer userInterface utilities | `utilities().rankingUtils` (now answered, with WebProbe's own ranking); hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson` (the settings paths listed in the burpSuite row; others are reported and skipped, #633), `websockets().createWebSocket`; hotkey registration (fires in every Montoya hotkey context, see the userInterface row) |
+| Turbo Intruder (69) | collaborator http organizer userInterface utilities | `utilities().rankingUtils` (now answered, with WebProbe's own ranking); hotkey registration (fires in every Montoya hotkey context, see the userInterface row) |
 | HTTP Request Smuggler (52) | burpSuite http organizer scanner scope siteMap userInterface utilities websockets | `websockets().createWebSocket` |
 | Stepper (10) | burpSuite extension http intruder logging persistence project repeater userInterface | none known (`project()` now answers) |
 | Backslash Powered Scanner (29) | http organizer scope userInterface utilities websockets | `websockets().createWebSocket` |
@@ -91,19 +91,17 @@ length + 1 positions, so it tracks response length changes.
 
 `http().createResponseVariationsAnalyzer` returns an analyzer over every
 Montoya `AttributeType` (the factory previously threw
-UnsupportedOperationException; real Burp 2026.11.2 returns an object). The
-first response seeds each attribute's extracted value; a later difference
-marks the attribute variant permanently. Header, status and body metrics are
-direct; HTML-derived attributes come from a small deterministic tag scan.
-INITIAL_CONTENT (256 chars) and LIMITED_BODY_CONTENT (4096 chars) prefixes
-are WebProbe's documented choices, not measured Burp constants. Body-derived
-analysis is limited to the first 1 MiB (1,048,576 bytes), decoded as ISO-8859-1.
-Changes beyond that prefix are ignored by body-derived attributes.
-CONTENT_LENGTH still compares the complete body byte length. HTML/comment
-extraction uses forward-only scans to avoid repeated suffix searches on
-hostile bodies. Regression cases include roughly one MiB of repeated comment
-openers, malformed quoted tags, and unterminated scripts, each required to
-finish within five seconds.
+UnsupportedOperationException; real Burp 2026.11.2 returns an object), and
+`HttpResponse.attributes(...)` returns the values. Since M5 step 3 (#635,
+2026-12-09) both read WebProbe's Rust port of Burp's attribute engine
+(`app/variations`, burp.Zx33, the same numbers Burp's scanner compares) over
+the `response.attributes` host call; the Java tag scan is gone. Montoya names
+map onto the engine as Burp's own table does (burp.Zb6a): `OUTBOUND_EDGE_COUNT`
+and `OUTBOUND_EDGE_TAG_NAMES` are the engine's potential-action attributes. An
+attribute the engine does not record for a response (no ETag, no cookies) is
+0. The analyzer follows Burp's (burp.Zm7a): every type invariant before the
+first response, and a type is variant once a later value differs from the
+first. `rankingUtils` asks for all of its responses in one host call.
 
 Purpose-built extensions exercise both analyzers through the public Montoya
 API, loaded by the real sidecar JVM with JDK 21 and the published Montoya

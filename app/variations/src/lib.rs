@@ -262,6 +262,57 @@ fn is_header_close(t: &Tok) -> bool {
     matches!(t, Tok::End(n) if HEADER_TAGS.contains(&n.as_str()))
 }
 
+/// Montoya's `AttributeType` names, in the API's order, with the attribute
+/// of Burp's engine each one reads (Burp maps one onto the other, burp.Zb6a,
+/// and its `ResponseVariationsAnalyzer` (burp.Zm7a) compares these integers).
+pub const MONTOYA_ATTRIBUTES: [(&str, Attr); 33] = [
+    ("STATUS_CODE", Attr::StatusCode),
+    ("ETAG_HEADER", Attr::EtagHeader),
+    ("LAST_MODIFIED_HEADER", Attr::LastModifiedHeader),
+    ("CONTENT_TYPE", Attr::ContentType),
+    ("CONTENT_LENGTH", Attr::ContentLength),
+    ("COOKIE_NAMES", Attr::CookieNames),
+    ("TAG_NAMES", Attr::TagNames),
+    ("TAG_IDS", Attr::TagIds),
+    ("DIV_IDS", Attr::DivIds),
+    ("BODY_CONTENT", Attr::BodyContent),
+    ("VISIBLE_TEXT", Attr::VisibleText),
+    ("WORD_COUNT", Attr::WordCount),
+    ("VISIBLE_WORD_COUNT", Attr::VisibleWordCount),
+    ("COMMENTS", Attr::Comments),
+    ("INITIAL_CONTENT", Attr::InitialContent),
+    ("CANONICAL_LINK", Attr::CanonicalLink),
+    ("PAGE_TITLE", Attr::PageTitle),
+    ("FIRST_HEADER_TAG", Attr::FirstHeaderTag),
+    ("HEADER_TAGS", Attr::HeaderTags),
+    ("ANCHOR_LABELS", Attr::AnchorLabels),
+    ("INPUT_SUBMIT_LABELS", Attr::InputSubmitLabels),
+    ("BUTTON_SUBMIT_LABELS", Attr::ButtonSubmitLabels),
+    ("CSS_CLASSES", Attr::CssClasses),
+    ("LINE_COUNT", Attr::LineCount),
+    ("LIMITED_BODY_CONTENT", Attr::LimitedBodyContent),
+    ("OUTBOUND_EDGE_COUNT", Attr::PotentialActionCount),
+    ("OUTBOUND_EDGE_TAG_NAMES", Attr::PotentialActionTagNames),
+    ("INPUT_IMAGE_LABELS", Attr::InputImageLabels),
+    ("CONTENT_LOCATION", Attr::ContentLocation),
+    ("LOCATION", Attr::Location),
+    ("NON_HIDDEN_FORM_INPUT_TYPES", Attr::NonHiddenFormInputTypes),
+    ("COLON_COUNT", Attr::ColonCount),
+    ("HEADER_NAMES", Attr::HeadersNames),
+];
+
+/// A response's attributes under Montoya's names, every type present: one
+/// the engine does not record for this response (no ETag header, no cookies)
+/// is 0 (WebProbe's choice; Burp's value for an absent attribute was not
+/// measured).
+pub fn montoya_attributes(resp: &[u8]) -> Vec<(&'static str, i32)> {
+    let fp = fingerprint(resp);
+    MONTOYA_ATTRIBUTES
+        .iter()
+        .map(|(name, attr)| (*name, fp.get(attr).copied().unwrap_or(0)))
+        .collect()
+}
+
 /// burp.Zx33: the response attributes Burp compares.
 pub fn fingerprint(resp: &[u8]) -> Fingerprint {
     let mut fp = Fingerprint::new();
@@ -806,6 +857,27 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn montoya_attributes_name_every_type_once_from_the_engine() {
+        let r = resp(
+            200,
+            "<html><head><title>Hi</title></head><body><h1>x</h1></body></html>",
+        );
+        let got = montoya_attributes(&r);
+        assert_eq!(got.len(), 33);
+        let names: std::collections::BTreeSet<&str> = got.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names.len(), 33, "no name twice");
+        let fp = fingerprint(&r);
+        for (name, attr) in MONTOYA_ATTRIBUTES {
+            let v = got.iter().find(|(n, _)| *n == name).unwrap().1;
+            assert_eq!(v, fp.get(&attr).copied().unwrap_or(0), "{name}");
+        }
+        let status = got.iter().find(|(n, _)| *n == "STATUS_CODE").unwrap().1;
+        assert_eq!(status, 200);
+        // No ETag header: recorded as 0.
+        assert_eq!(got.iter().find(|(n, _)| *n == "ETAG_HEADER").unwrap().1, 0);
     }
 
     #[test]

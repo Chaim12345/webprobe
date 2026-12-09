@@ -43,9 +43,13 @@ final class Ranking {
     static List<RankedHttpRequestResponse> rank(Collection<?> items) {
         List<HttpRequestResponse> list = new ArrayList<>();
         for (Object o : items) list.add((HttpRequestResponse) Objects.requireNonNull(o, "requestResponse"));
+        // One host call for every response (M5, #635).
+        List<burp.api.montoya.http.message.responses.HttpResponse> responses = new ArrayList<>();
+        for (HttpRequestResponse rr : list) if (rr.hasResponse()) responses.add(rr.response());
+        List<Map<AttributeType, Object>> got = responses.isEmpty() ? List.of() : VariationAnalysis.attributesOf(responses);
         List<Map<AttributeType, Object>> attributes = new ArrayList<>();
-        for (HttpRequestResponse rr : list)
-            attributes.add(rr.hasResponse() ? VariationAnalysis.attributesOf(rr.response()) : null);
+        int next = 0;
+        for (HttpRequestResponse rr : list) attributes.add(rr.hasResponse() ? got.get(next++) : null);
         int[] ranks = ranks(attributes);
         List<RankedHttpRequestResponse> out = new ArrayList<>();
         for (int i = 0; i < list.size(); i++) out.add(ranked(list.get(i), ranks[i]));

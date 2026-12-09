@@ -1075,6 +1075,26 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "proxy.intercept-state" => Ok(shared.intercept.on.load(Ordering::SeqCst).into()),
+        // M5 (#635): Montoya response attributes from Burp's attribute
+        // engine (webprobe_variations, burp.Zx33), one object per response
+        // in `responses` (base64), keyed by AttributeType name.
+        "response.attributes" => Ok(Value::Array(
+            args["responses"]
+                .as_array()
+                .map(|v| v.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|r| {
+                    let raw = util::b64_decode(r.as_str().unwrap_or_default()).unwrap_or_default();
+                    Value::Object(
+                        webprobe_variations::montoya_attributes(&raw)
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), json!(v)))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )),
         "scope.in" => Ok(crate::net::in_scope(shared, args["url"].as_str().unwrap_or_default()).into()),
         "scope.include" | "scope.exclude" => {
             // In advanced mode the URL becomes the advanced rule Burp makes
