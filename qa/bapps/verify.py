@@ -1170,19 +1170,12 @@ def open_extension_ui(jar):
     return None
 
 
-# Proxy > WebSockets history draws its first row lower than HTTP history:
-# y=217 there is the table header, so a right-click sorted the URL column
-# instead of opening the row's menu (2026-12-09 sweep).
-WS_HISTORY_ROW_Y = 242
-
-
-def open_history_extensions(row_y=217, ws=False, jar=None):
-    """rclick the first 200-status history row and open the Extensions
-    submenu. Returns False when no extension contributes items (the
-    signature of the missing legacy shim, M1). With `ws`, the row is a
-    WebSockets history row, whose menu is "Send to Repeater", an optional
-    "Open in extension editors", then "Extensions"."""
-    if jar is not None and not ws:
+def open_history_extensions(jar=None):
+    """rclick this run's history row and open the Extensions submenu, all by
+    accessible label (#706 item 13: no fixed coordinates). Returns False
+    when no extension contributes items (the signature of the missing
+    legacy shim, M1)."""
+    if jar is not None:
         # By label: the row of THIS run's plant. The project persists across
         # runs, so a fixed row position can hold a stale row whose port is
         # dead (observed 2026-12-09: Param Miner probed :41331 while the
@@ -1190,11 +1183,7 @@ def open_history_extensions(row_y=217, ws=False, jar=None):
         return open_row_extensions_mcp(TARGET, jar)
     sh("xdotool", "key", "Escape", timeout=10)
     time.sleep(0.3)
-    if ws:
-        sh("bash", QA_SH, "click", "300", str(row_y))  # select the row first
-        time.sleep(0.5)
-        sh("bash", QA_SH, "rclick", "300", str(row_y))
-    elif not (mcp_click(TARGET) and mcp_click(TARGET, button="rclick")):
+    if not (mcp_click(TARGET) and mcp_click(TARGET, button="rclick")):
         # By label: this run's row, never a stale one from an earlier run.
         return False
     time.sleep(1)
@@ -1202,10 +1191,7 @@ def open_history_extensions(row_y=217, ws=False, jar=None):
         shot("menu", "no-extensions")
         sh("xdotool", "key", "Escape", timeout=10)
         return False
-    at = HISTORY_MENU_EXTENSIONS_AT
-    if ws:
-        at = 2 + (1 if find_label("Open in extension editors", exact=True) else 0)
-    key("Down", at)
+    key("Down", HISTORY_MENU_EXTENSIONS_AT)
     key("Right")
     time.sleep(0.8)
     shot("menu", "extensions-open")
