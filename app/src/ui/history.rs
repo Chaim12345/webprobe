@@ -934,6 +934,17 @@ fn proxy_history_with_browser_launcher(
                 if menu_action(ui, "Open response in browser") {
                     pending_menu = Some((e.clone(), "show_browser"));
                 }
+                // #1232: Burp's "Record an issue" submenu, after "Open
+                // response in browser", for an item with a response.
+                match crate::manual_issue_ui::record_menu(ui, true, e.resp_raw.is_some()) {
+                    Some(crate::manual_issue_ui::Pick::Create) => {
+                        pending_menu = Some((e.clone(), "issue_create"))
+                    }
+                    Some(crate::manual_issue_ui::Pick::AddTo) => {
+                        pending_menu = Some((e.clone(), "issue_add"))
+                    }
+                    None => {}
+                }
                 if menu_action(ui, "Request in browser") {
                     pending_menu = Some((e.clone(), "req_browser"));
                 }
@@ -1151,6 +1162,21 @@ fn proxy_history_with_browser_launcher(
                     "Request in browser".into(),
                     format!("http://webprobe/repeat/{}", e.id),
                 ))
+            }
+            "issue_create" | "issue_add" => {
+                let pick = if cmd == "issue_create" {
+                    crate::manual_issue_ui::Pick::Create
+                } else {
+                    crate::manual_issue_ui::Pick::AddTo
+                };
+                let request = util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes());
+                crate::manual_issue_ui::open_for_entry(
+                    app,
+                    pick,
+                    &e,
+                    &request,
+                    e.resp_raw.as_deref(),
+                );
             }
             "hist_window" => app.hist.window_open = true,
             "docs" => app.tab = Tab::Discover,
