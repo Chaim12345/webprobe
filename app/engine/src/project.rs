@@ -190,7 +190,10 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// build drops them on save, and the resumed scan then requests them.
 /// Floor 11: "Drop all out-of-scope requests" (#831). An older build drops
 /// it on save, and out-of-scope requests are then sent again.
-pub const PROJECT_VERSION_FLOOR: u32 = 11;
+/// Floor 12: a WebSocket Repeater tab's target and upgrade request
+/// (#1131). An older build drops them on save, and the tab then comes back
+/// as a blank HTTP tab.
+pub const PROJECT_VERSION_FLOOR: u32 = 12;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -1000,6 +1003,19 @@ pub struct ProjectRepeater {
     /// and for tabs without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sni: Option<String>,
+    /// A WebSocket Repeater tab's target and upgrade request (#1131); it
+    /// comes back as a disconnected WebSocket tab. Absent for HTTP tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws: Option<ProjectWsTab>,
+}
+
+/// What a WebSocket Repeater tab needs to open its connection again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectWsTab {
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    pub handshake: String,
 }
 
 /// The saved body bytes when they are the lossy source of `request`'s
@@ -3975,6 +3991,7 @@ mod tests {
                     request_body_b64: None,
                 }],
                 sni: None,
+                ws: None,
             }],
             repeater_groups: Vec::new(),
             issues: vec![ProjectIssue {
@@ -4965,6 +4982,7 @@ mod tests {
             request_body_b64: ProjectRepeater::encode_request_body(&text),
             history: Vec::new(),
             sni: None,
+            ws: None,
         };
         assert!(tab.request_body_b64.is_some());
         let json = serde_json::to_string(&tab).unwrap();
@@ -5162,6 +5180,7 @@ mod tests {
             request_body_b64: None,
             history: Vec::new(),
             sni: None,
+            ws: None,
         };
         let back: ProjectRepeater =
             serde_json::from_str(&serde_json::to_string(&tab).unwrap()).unwrap();
@@ -5683,6 +5702,7 @@ mod engine_restore_tests {
                 request_body_b64: None,
                 history: Vec::new(),
                 sni: None,
+                ws: None,
             }],
             ..Default::default()
         };

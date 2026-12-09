@@ -386,6 +386,24 @@ pub fn send(
     Ok(())
 }
 
+/// #1131: close a session and drop it from the registry (its tab closed or
+/// the project changed), so no session or reader stays behind.
+pub fn forget(shared: &Shared, id: u64) {
+    let mut all = sessions(shared);
+    if let Some(i) = all.iter().position(|s| s.id == id) {
+        close(&all.remove(i));
+        shared.tool_state.insert(all);
+    }
+}
+
+/// [`forget`] every session.
+pub fn forget_all(shared: &Shared) {
+    for s in sessions(shared) {
+        close(&s);
+    }
+    shared.tool_state.insert(Vec::<Arc<WsSession>>::new());
+}
+
 /// Close the session's own connection (attached sessions just detach).
 pub fn close(s: &WsSession) {
     if let Some(stop) = s.stop.lock().take() {

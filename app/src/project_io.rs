@@ -318,6 +318,16 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 })
                 .collect(),
             sni: app.repeater.sni.get(&r.id).cloned(),
+            // #1131: a WebSocket tab's target and upgrade request.
+            ws: r
+                .ws
+                .and_then(|id| webprobe_core::ws_repeater::session_by_id(&app.shared, id))
+                .map(|s| project::ProjectWsTab {
+                    host: s.host.clone(),
+                    port: s.port,
+                    tls: s.tls,
+                    handshake: s.handshake.lock().clone(),
+                }),
         })
         .collect();
     // R-12: the Repeater groups, members as positions in the saved tab list.
@@ -789,9 +799,8 @@ fn stop_session_work(app: &mut App) {
     // tabs are about to go, are closed.
     app.shared.rep.cancel();
     crate::repeater_groups::cancel(app);
-    for session in webprobe_core::ws_repeater::sessions(&app.shared) {
-        webprobe_core::ws_repeater::close(&session);
-    }
+    // #1131: and dropped, so no session or reader outlives its tab.
+    webprobe_core::ws_repeater::forget_all(&app.shared);
     app.eng.compare.stop();
     // Scan tasks still open are dropped in favour of the project's, and a
     // scan in flight is told to stop and given a moment to: what it finds
@@ -984,7 +993,19 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                     .collect(),
                 hist_pos: r.history.len(),
                 response_sources: Vec::new(),
-                ws: None,
+                // #1131: a WebSocket tab comes back disconnected, ready to
+                // open its connection with the saved upgrade request.
+                ws: r.ws.as_ref().map(|w| {
+                    webprobe_core::ws_repeater::new_session(
+                        &app.shared,
+                        &w.host,
+                        w.port,
+                        w.tls,
+                        &w.handshake,
+                        None,
+                    )
+                    .id
+                }),
             })
             .collect();
         app.repeater.bodies = bodies;
