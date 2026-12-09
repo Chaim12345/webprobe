@@ -49,6 +49,36 @@ final class Persist {
         Runnable onChange = () -> {};
         /** The store this one is a child object of: changes bubble up. */
         Store parent;
+        /** Its key under the parent's "ChildObject" kind. */
+        String keyInParent;
+        /** Set on the root of extensionData() only (M5, #635, ADR 0004): each
+         *  set or delete anywhere under it goes to WebProbe as one delta frame
+         *  instead of the whole store, fire-and-forget. */
+        java.util.function.Consumer<String> deltaSink;
+
+        /** One change: a delta frame when this store hangs under a root that
+         *  has a sink, else the old whole-store notification. A child that was
+         *  replaced or never attached reaches no root, so it sends nothing. */
+        void notify(String op, String kind, String key, Object v) {
+            java.util.ArrayDeque<String> path = new java.util.ArrayDeque<>();
+            Store at = this;
+            while (at.parent != null) {
+                Map<String, Object> kids = at.parent.kinds.get("ChildObject");
+                if (kids == null || kids.get(at.keyInParent) != at) { at = null; break; }
+                path.addFirst(at.keyInParent);
+                at = at.parent;
+            }
+            if (at != null && at.deltaSink != null) {
+                StringBuilder b = new StringBuilder("{\"type\":\"persist.").append(op).append("\",\"path\":[");
+                int i = 0;
+                for (String p : path) b.append(i++ > 0 ? "," : "").append(Wire.Json.esc(p));
+                b.append("],\"kind\":").append(Wire.Json.esc(kind)).append(",\"key\":").append(Wire.Json.esc(key));
+                if (op.equals("put")) b.append(",\"value\":").append(value(v));
+                at.deltaSink.accept(b.append('}').toString());
+            } else {
+                changed();
+            }
+        }
 
         void changed() {
             onChange.run();
@@ -65,16 +95,16 @@ final class Persist {
         void put(String kind, String key, Object v) {
             if (v == null) { delete(kind, key); return; }
             synchronized (LOCK) {
-                if (v instanceof Store child) child.parent = this;
+                if (v instanceof Store child) { child.parent = this; child.keyInParent = key; }
                 kinds.computeIfAbsent(kind, k -> new LinkedHashMap<>()).put(key, v);
-                changed();
+                notify("put", kind, key, v);
             }
         }
 
         void delete(String kind, String key) {
             synchronized (LOCK) {
                 Map<String, Object> m = kinds.get(kind);
-                if (m != null && m.remove(key) != null) changed();
+                if (m != null && m.remove(key) != null) notify("delete", kind, key, null);
             }
         }
 
@@ -237,7 +267,7 @@ final class Persist {
             Map<String, Object> vals = new LinkedHashMap<>();
             for (Map.Entry<String, Object> e : ((Map<String, Object>) kind.getValue()).entrySet()) {
                 Object v = restore(kind.getKey(), e.getValue());
-                if (v instanceof Store child) child.parent = s;
+                if (v instanceof Store child) { child.parent = s; child.keyInParent = e.getKey(); }
                 vals.put(e.getKey(), v);
             }
             s.kinds.put(kind.getKey(), vals);

@@ -35,7 +35,9 @@
 //   <= {"type":"event","level":"info"|..,"message":..}             (raise*Event)
 //   -> {"type":"shutdown"}  (unloading handlers run, bridge exits 0)
 //   <= {"type":"ui","tabs":[..],"headless","visible","menus","requestEditors","responseEditors"}
-//   <= {"type":"persist","data":{..}}                 (extensionData() changed)
+//   <= {"type":"persist.put","path":[..],"kind":K,"key":k,"value":v}
+//   <= {"type":"persist.delete","path":[..],"kind":K,"key":k}  (extensionData() changed)
+//   <= {"type":"persist","data":{..}}                 (whole snapshot, after unload)
 //   -> {"type":"show"}                                (open / raise the window)
 //   -> {"type":"restore","data":{..}}                 (a project was loaded)
 //   -> {"type":"menu","id":N,"tool","invocation","messages":[{request,response,host,port,secure}],
@@ -123,7 +125,10 @@ public class MontoyaBridge {
             Logs.error("usage: java -cp montoya-api.jar MontoyaBridge.java [--startup] [--data FILE] [--prefs DIR] <ext.jar>");
             System.exit(2);
         }
-        Persist.ROOT.onChange = () -> Wire.send("{\"type\":\"persist\",\"data\":" + Persist.toJson(Persist.ROOT) + "}");
+        // M5 (#635, ADR 0004): each extensionData() change is one delta frame;
+        // a whole snapshot goes once more after the unloading handlers, which
+        // also carries in-place edits of a PersistedList.
+        Persist.ROOT.deltaSink = Wire::send;
         Bridge.jarPath = new File(jar).getAbsolutePath();
         ObjectFactoryLocator.FACTORY = Factory.create();
         List<BurpExtension> exts = discover(jar);
@@ -202,6 +207,7 @@ public class MontoyaBridge {
             if (!e.awaitTermination(Math.max(0, until - System.nanoTime()), TimeUnit.NANOSECONDS)) break;
         }
         Bridge.unloadHandlers();
+        Wire.send("{\"type\":\"persist\",\"data\":" + Persist.toJson(Persist.ROOT) + "}");
         Ui.dispose();
         Wire.out.flush();
         System.exit(0);
