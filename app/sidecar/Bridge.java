@@ -144,14 +144,15 @@ final class Bridge {
                 .on("bambda", a -> Api.obj()
                         .on("importBambda", x -> importBambda(String.valueOf(x[0])))
                         .as(burp.api.montoya.bambda.Bambda.class))
-                // WebProbe has no Burp AI: extensions see it switched off. An
-                // extension that calls prompt() anyway gets the PromptException
-                // its signature declares, not an UnsupportedOperationException.
+                // F-21: ai() bridges to the host's configured AI endpoint.
+                // isEnabled asks the host; execute sends one blocking prompt
+                // and the host's refusal text becomes the PromptException the
+                // signature declares (M4: unavailable keeps its exact text).
                 .on("ai", a -> Api.obj()
-                        .on("isEnabled", x -> false)
+                        .on("isEnabled", x -> aiEnabled())
                         .on("prompt", x -> Api.obj()
-                                .on("execute", y -> { throw new burp.api.montoya.ai.chat.PromptException("AI is not available in WebProbe"); })
-                                .text("WebProbe Prompt (AI unavailable)")
+                                .on("execute", y -> aiExecute(y))
+                                .text("WebProbe Prompt")
                                 .as(burp.api.montoya.ai.chat.Prompt.class))
                         .as(burp.api.montoya.ai.Ai.class))
                 .on("scanner", a -> { Api.Obj o = Api.obj(); Engine.scannerApi(o); return o.as(burp.api.montoya.scanner.Scanner.class); })
@@ -212,6 +213,64 @@ final class Bridge {
                 .on("importErrors", x -> java.util.List.copyOf(errors))
                 .text("BambdaImportResult " + status)
                 .as(burp.api.montoya.bambda.BambdaImportResult.class);
+    }
+
+    /** F-21: ai().isEnabled() - the host has a usable AI endpoint. An older
+     *  or absent host answers as switched off (the M4 posture). */
+    private static boolean aiEnabled() {
+        try {
+            return Boolean.TRUE.equals(Wire.call("ai.enabled", "{}"));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** F-21: one ai().prompt().execute(..) overload. The leading
+     *  PromptOptions, when present, carries its temperature; Strings are
+     *  user messages; Messages carry role and content as the builder state
+     *  Factory attached (the interfaces have no getters). The host's error
+     *  text is the PromptException's message, so the M4 unavailable text
+     *  survives verbatim. */
+    private static burp.api.montoya.ai.chat.PromptResponse aiExecute(Object[] y) {
+        // Reflection hands a varargs call over as one array parameter:
+        // execute(String...) arrives as [String[]], execute(PromptOptions,
+        // Message...) as [PromptOptions, Message[]]. Flatten first.
+        java.util.List<Object> flat = new java.util.ArrayList<>();
+        for (Object o : y) {
+            if (o instanceof Object[] arr) java.util.Collections.addAll(flat, arr); else flat.add(o);
+        }
+        Double temperature = null;
+        int i = 0;
+        if (!flat.isEmpty() && flat.get(0) instanceof burp.api.montoya.ai.chat.PromptOptions) {
+            if (Api.stateOf(flat.get(0)) instanceof Double d) temperature = d;
+            i = 1;
+        }
+        StringBuilder msgs = new StringBuilder("[");
+        for (boolean first = true; i < flat.size(); i++, first = false) {
+            String role = "user";
+            Object content = flat.get(i);
+            if (content instanceof burp.api.montoya.ai.chat.Message && Api.stateOf(content) instanceof String[] rc) {
+                role = rc[0];
+                content = rc[1];
+            }
+            if (!first) msgs.append(',');
+            msgs.append("{\"role\":").append(Wire.Json.esc(role))
+                    .append(",\"content\":").append(Wire.Json.esc(String.valueOf(content))).append('}');
+        }
+        String args = "{\"messages\":" + msgs.append(']')
+                + (temperature != null ? ",\"temperature\":" + temperature : "") + "}";
+        String reply;
+        try {
+            reply = String.valueOf(Wire.call("ai.prompt", args));
+        } catch (RuntimeException e) {
+            String msg = e.getMessage();
+            if (msg == null || msg.startsWith("WebProbe did not answer")) msg = "AI is not available in WebProbe";
+            throw new burp.api.montoya.ai.chat.PromptException(msg);
+        }
+        return Api.obj()
+                .on("content", x -> reply)
+                .text("WebProbe PromptResponse")
+                .as(burp.api.montoya.ai.chat.PromptResponse.class);
     }
 
     /** One field of WebProbe's `project.info` answer, or `fallback`. */
