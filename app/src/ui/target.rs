@@ -540,24 +540,14 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            for (k, col) in [
-                                                (3, 0xB0AFAF),
-                                                (2, 0x26649D),
-                                                (1, 0xFF6633),
-                                                (0, 0xD6213F),
-                                            ] {
-                                                egui::Frame::NONE
-                                                    .fill(c(col))
-                                                    .corner_radius(8.0)
-                                                    .inner_margin(egui::Margin::symmetric(9, 1))
-                                                    .show(ui, |ui| {
-                                                        ui.label(
-                                                            RichText::new(v[k].to_string())
-                                                                .size(11.5)
-                                                                .strong()
-                                                                .color(egui::Color32::WHITE),
-                                                        );
-                                                    });
+                                            // Right to left: Information first, so High reads first.
+                                            for sev in
+                                                crate::widgets::Severity::ALL.into_iter().rev()
+                                            {
+                                                ui.add(crate::widgets::SeverityBadge::new(
+                                                    sev,
+                                                    v[sev as usize],
+                                                ));
                                             }
                                             ui.label(
                                                 RichText::new("Issues:")
