@@ -1,0 +1,94 @@
+name: fuzz-nightly
+
+# Roadmap F-18: continuous fuzzing. Every night the crash-only fuzz bodies
+# (every parser, then the HTTP/2 server role) walk a fresh seed range for a
+# fixed wall clock budget; a crash files an issue with the seed and the
+# one-line reproduce command. Scheduled runs check out the parity branch
+# (schedules otherwise run the repository default branch); a dispatch can
+# point at any branch and any seed range.
+
+on:
+  schedule:
+    # 03:23 UTC nightly, staggered off the top of the hour.
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch to fuzz'
+        required: true
+        default: 'parity/2026-11-17'
+      seed_start:
+        description: 'First seed to walk (empty: derived from the date)'
+        required: false
+        default: ''
+      seed_count:
+        description: 'Maximum seeds to walk'
+        required: false
+        default: '100000'
+      budget_secs:
+        description: 'Wall clock budget for the sweep, seconds'
+        required: false
+        default: '900'
+
+permissions:
+  issues: write # file or update the crash report
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    # Hard stop well past the sweep budget: the sweep checks its own
+    # budget between seeds, this catches a hang instead.
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || 'parity/2026-11-17' }}
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          shared-key: fuzz
+          # The scheduled run saves the cache; dispatches restore it.
+          save-if: ${{ github.event_name == 'schedule' }}
+      - name: Choose tonight's seed range
+        run: |
+          START="${{ inputs.seed_start }}"
+          if [ -z "$START" ]; then START=$(( $(date +%s) / 86400 * 100000 )); fi
+          {
+            echo "WEBPROBE_FUZZ_SEED_START=$START"
+            echo "WEBPROBE_FUZZ_SEED_COUNT=${{ inputs.seed_count || '100000' }}"
+            echo "WEBPROBE_FUZZ_BUDGET_SECS=${{ inputs.budget_secs || '900' }}"
+          } >> "$GITHUB_ENV"
+          echo "seed range starts at $START"
+      - name: Run the time-boxed fuzz sweep
+        working-directory: app
+        run: |
+          set -o pipefail
+          cargo +1.100.0 test -p webprobe-core --lib nightly_fuzz_sweep -- --ignored --nocapture 2>&1 | tee "$GITHUB_WORKSPACE/fuzz.log"
+      - name: File an issue on a crash
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "The nightly time-boxed fuzz sweep (roadmap F-18) found a crash on \`${{ inputs.branch || 'parity/2026-11-17' }}\`."
+            echo ""
+            echo "- Seed range start: ${WEBPROBE_FUZZ_SEED_START}"
+            grep -o 'fuzz crash at seed [0-9]*' fuzz.log | head -1 | sed 's/^/- /' || true
+            echo "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo ""
+            echo "Reproduce the failing seed:"
+            echo '```sh'
+            grep -o 'WEBPROBE_FUZZ_SEED_START=[0-9]* WEBPROBE_FUZZ_SEED_COUNT=1 cargo test[^ ]* -p webprobe-core --lib nightly_fuzz_sweep -- --ignored' fuzz.log | head -1
+            echo '```'
+          } > issue-body.md
+          OPEN=$(gh issue list --state open --limit 50 --json number,title --jq '.[] | select(.title | startswith("[fuzz] nightly sweep crash")) | .number' | head -1)
+          if [ -n "$OPEN" ]; then
+            gh issue comment "$OPEN" --body-file issue-body.md
+            echo "added the crash to the open fuzz issue #$OPEN"
+          else
+            gh issue create --title "[fuzz] nightly sweep crash at seed range ${WEBPROBE_FUZZ_SEED_START}" --body-file issue-body.md
+          fi
