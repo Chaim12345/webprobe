@@ -2640,7 +2640,12 @@ mod manual_issue_ui_tests {
             true,
             &refs,
         ));
-        let d = app.eng.manual_issue.create.as_ref().expect("the dialog opens");
+        let d = app
+            .eng
+            .manual_issue
+            .create
+            .as_ref()
+            .expect("the dialog opens");
         assert_eq!(d.messages.len(), 3, "every row is attached as evidence");
         assert!(d.messages[1].response.is_none());
         assert!(d.messages[0].response.is_some() && d.messages[2].response.is_some());

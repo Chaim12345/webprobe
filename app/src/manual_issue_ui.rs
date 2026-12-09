@@ -587,7 +587,10 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
             } else if added > 0 {
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
-                    format!("Added {added} of {} messages to the issue", d.messages.len()),
+                    format!(
+                        "Added {added} of {} messages to the issue",
+                        d.messages.len()
+                    ),
                 );
             }
         }
