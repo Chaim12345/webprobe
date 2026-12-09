@@ -911,6 +911,19 @@ fn proxy(mut args: Vec<String>) {
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
     let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // Upstream and SOCKS proxies from --user-config-file, over the project's.
+    for f in &flags.user_config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
@@ -1285,6 +1298,19 @@ fn scan_urls(mut args: Vec<String>) {
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
     let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // Upstream and SOCKS proxies from --user-config-file, over the project's.
+    for f in &flags.user_config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.

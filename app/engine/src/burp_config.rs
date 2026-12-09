@@ -82,7 +82,13 @@ pub fn client_cert_files(json: &Value) -> Vec<ClientCertFile> {
                             hosts,
                             certificate_file,
                             private_key_file: get_str(e, "private_key_file").unwrap_or_default(),
-                            password: get_str(e, "password").unwrap_or_default(),
+                            password: {
+                                let raw = get_str(e, "password").unwrap_or_default();
+                                // A placeholder is not the password: it loads
+                                // as empty, and an archive that needs one then
+                                // fails to open, which the caller reports.
+                                config_password(&raw, "client certificate", &mut Vec::new())
+                            },
                         }
                     })
                 })
@@ -1502,6 +1508,221 @@ pub fn apply_user_options_from_extension(
     }
 }
 
+/// Burp writes these in place of a secret in an exported configuration
+/// (burp.Zm95): the user is asked for the password on load, or it is stored
+/// encrypted with a key WebProbe does not have.
+pub const PROMPT_FOR_PASSWORD: &str = "***[PROMPT_FOR_PASSWORD]***";
+pub const ENCRYPTED_PREFIX: &str = "***[ENCRYPTED]***";
+
+/// A password read from a Burp configuration: Burp's placeholders become an
+/// empty password and a note naming `what`, so the user re-enters it in
+/// Settings instead of WebProbe sending the placeholder as the password.
+pub fn config_password(raw: &str, what: &str, notes: &mut Vec<String>) -> String {
+    if raw == PROMPT_FOR_PASSWORD {
+        notes.push(format!(
+            "{what}: the file asks for the password to be entered; set it in Settings"
+        ));
+        String::new()
+    } else if raw.starts_with(ENCRYPTED_PREFIX) {
+        notes.push(format!("{what}: the password is encrypted with Burp's key and was not loaded; set it in Settings"));
+        String::new()
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Burp's upstream `auth_type` names (burp.Zrrw).
+const UPSTREAM_AUTH_TYPES: [&str; 5] = ["none", "basic", "NTLM_V2", "NTLM_V1", "digest"];
+
+fn upstream_server(rule: &webprobe_upstream::upstream::UpstreamRule) -> Value {
+    let c = &rule.config;
+    let direct = c.kind != webprobe_upstream::upstream::UpstreamKind::Http;
+    let auth = !direct && !c.username.is_empty();
+    json!({
+        "enabled": rule.enabled,
+        "destination_host": rule.destination,
+        "description": "",
+        "proxy_host": if direct { "" } else { c.host.as_str() },
+        "proxy_port": if direct { 0 } else { c.port.trim().parse::<u16>().unwrap_or(0) },
+        "auth_type": if auth { "basic" } else { "none" },
+        "username": if auth { c.username.as_str() } else { "" },
+        "password": if auth { c.password.as_str() } else { "" },
+        "domain": "",
+        "domain_hostname": ""
+    })
+}
+
+/// Burp's `user_options.connections` for WebProbe's upstream routing:
+/// per-destination rules become `upstream_proxy.servers` in order (a
+/// direct rule is a server with no proxy host, as in Burp), a global HTTP
+/// proxy is a last `*` server, and a global SOCKS5 proxy is `socks_proxy`
+/// (WebProbe resolves hostnames through the proxy, so `dns_over_socks` is
+/// true). Per-destination SOCKS rules have no Burp form and are counted in
+/// `notes`.
+pub fn export_connections(
+    rules: &[webprobe_upstream::upstream::UpstreamRule],
+    global: &webprobe_upstream::upstream::UpstreamConfig,
+    notes: &mut Vec<String>,
+) -> Value {
+    use webprobe_upstream::upstream::{UpstreamKind, UpstreamRule};
+    let mut servers: Vec<Value> = Vec::new();
+    for r in rules {
+        if r.config.kind == UpstreamKind::Socks5 {
+            notes.push(format!(
+                "upstream rule for {} uses SOCKS, which Burp only has as one global proxy; not saved",
+                r.destination
+            ));
+        } else {
+            servers.push(upstream_server(r));
+        }
+    }
+    if global.kind == UpstreamKind::Http {
+        servers.push(upstream_server(&UpstreamRule {
+            enabled: true,
+            destination: "*".to_string(),
+            config: global.clone(),
+        }));
+    }
+    let socks = global.kind == UpstreamKind::Socks5;
+    json!({
+        "socks_proxy": {
+            "dns_over_socks": socks,
+            "host": if socks { global.host.as_str() } else { "" },
+            "host_bypass_list": [],
+            "password": if socks { global.password.as_str() } else { "" },
+            "port": if socks { global.port.trim().parse::<u16>().unwrap_or(0) } else { 0 },
+            "use_proxy": socks,
+            "username": if socks { global.username.as_str() } else { "" }
+        },
+        "upstream_proxy": { "servers": servers }
+    })
+}
+
+/// Read Burp's `connections` (user or project options) into WebProbe's
+/// upstream rules and global setting. Servers keep Burp's order (the first
+/// enabled match wins in both). NTLM and digest authentication, a SOCKS
+/// bypass list and local DNS over SOCKS are not supported and are noted;
+/// absent sections leave the current setting.
+pub fn apply_connections(
+    connections: &Value,
+    rules: &mut Vec<webprobe_upstream::upstream::UpstreamRule>,
+    global: &mut webprobe_upstream::upstream::UpstreamConfig,
+    notes: &mut Vec<String>,
+) {
+    use webprobe_upstream::upstream::{UpstreamConfig, UpstreamKind, UpstreamRule};
+    let s = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let port = |v: &Value| {
+        v.get("port")
+            .or_else(|| v.get("proxy_port"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    if let Some(servers) = connections
+        .pointer("/upstream_proxy/servers")
+        .and_then(Value::as_array)
+    {
+        let mut out = Vec::new();
+        for sv in servers {
+            let host = s(sv, "proxy_host");
+            let dest = s(sv, "destination_host");
+            let auth = sv
+                .get("auth_type")
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            if !UPSTREAM_AUTH_TYPES.contains(&auth) {
+                notes.push(format!(
+                    "upstream server for {dest}: unknown auth_type {auth:?}; no authentication used"
+                ));
+            } else if auth != "none" && auth != "basic" {
+                notes.push(format!("upstream server for {dest}: {auth} authentication is not supported; basic is used"));
+            }
+            let with_auth = auth != "none";
+            let config = if host.trim().is_empty() {
+                UpstreamConfig::default()
+            } else {
+                UpstreamConfig {
+                    kind: UpstreamKind::Http,
+                    host,
+                    port: port(sv).to_string(),
+                    username: if with_auth {
+                        s(sv, "username")
+                    } else {
+                        String::new()
+                    },
+                    password: if with_auth {
+                        config_password(
+                            &s(sv, "password"),
+                            &format!("upstream server for {dest}"),
+                            notes,
+                        )
+                    } else {
+                        String::new()
+                    },
+                }
+            };
+            out.push(UpstreamRule {
+                enabled: sv.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                destination: dest,
+                config,
+            });
+        }
+        *rules = out;
+        // Burp has no separate global HTTP proxy: a `*` server is it.
+        if global.kind == UpstreamKind::Http {
+            *global = UpstreamConfig::default();
+        }
+    }
+    if let Some(sp) = connections.get("socks_proxy") {
+        if sp.get("use_proxy").and_then(Value::as_bool) == Some(true) {
+            *global = UpstreamConfig {
+                kind: UpstreamKind::Socks5,
+                host: s(sp, "host"),
+                port: port(sp).to_string(),
+                username: s(sp, "username"),
+                password: config_password(&s(sp, "password"), "SOCKS proxy", notes),
+            };
+            if sp.get("dns_over_socks").and_then(Value::as_bool) == Some(false) {
+                notes.push("socks_proxy.dns_over_socks false is not supported; hostnames are resolved by the proxy".to_string());
+            }
+            if sp
+                .get("host_bypass_list")
+                .and_then(Value::as_array)
+                .is_some_and(|l| !l.is_empty())
+            {
+                notes.push("socks_proxy.host_bypass_list is not supported; ignored".to_string());
+            }
+        } else if global.kind == UpstreamKind::Socks5 {
+            *global = UpstreamConfig::default();
+        }
+    }
+    if connections
+        .pointer("/platform_authentication/credentials")
+        .and_then(Value::as_array)
+        .is_some_and(|l| !l.is_empty())
+    {
+        notes.push("platform_authentication credentials are not supported; ignored".to_string());
+    }
+}
+
+/// [`apply_connections`] for a whole user options file, straight into
+/// `shared`'s upstream routing. Nothing changes when the file has no
+/// `user_options.connections`.
+pub fn apply_user_connections(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    let Some(conn) = json.pointer("/user_options/connections") else {
+        return;
+    };
+    let mut rules = shared.egress.rules.lock().clone();
+    let mut global = shared.egress.upstream.lock().clone();
+    apply_connections(conn, &mut rules, &mut global, notes);
+    *shared.egress.rules.lock() = rules;
+    *shared.egress.upstream.lock() = global;
+}
+
 /// Read a user options JSON into `api`; unknown sections are noted.
 pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<String>) {
     let Some(user_options) = json.get("user_options").and_then(Value::as_object) else {
@@ -1509,7 +1730,8 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
         return;
     };
     for section in user_options.keys() {
-        if section != "misc" {
+        // `connections` is read by [`apply_connections`].
+        if section != "misc" && section != "connections" {
             notes.push(format!(
                 "unsupported user_options section `{section}` ignored"
             ));
@@ -1561,6 +1783,105 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
         if api.keys.len() != keys.len() {
             notes.push("invalid API keys ignored (keys must be nonempty URL path segments)".into());
         }
+    }
+}
+
+#[cfg(test)]
+mod connections_tests {
+    use super::*;
+    use webprobe_upstream::upstream::{UpstreamConfig, UpstreamKind, UpstreamRule};
+
+    /// Not a real credential: a fixture value only.
+    const FIXTURE_PASSWORD: &str = "fixture-only";
+
+    fn http(host: &str, port: &str, user: &str) -> UpstreamConfig {
+        UpstreamConfig {
+            kind: UpstreamKind::Http,
+            host: host.into(),
+            port: port.into(),
+            username: user.into(),
+            password: if user.is_empty() {
+                String::new()
+            } else {
+                FIXTURE_PASSWORD.into()
+            },
+        }
+    }
+
+    #[test]
+    fn upstream_rules_and_socks_round_trip_in_burps_shape() {
+        let rules = vec![
+            UpstreamRule {
+                enabled: true,
+                destination: "*.internal".into(),
+                config: http("10.0.0.1", "3128", "alice"),
+            },
+            UpstreamRule {
+                enabled: false,
+                destination: "direct.example".into(),
+                config: UpstreamConfig::default(),
+            },
+        ];
+        let socks = UpstreamConfig {
+            kind: UpstreamKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: "1080".into(),
+            username: String::new(),
+            password: String::new(),
+        };
+        let mut notes = Vec::new();
+        let json = export_connections(&rules, &socks, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        let first = &json["upstream_proxy"]["servers"][0];
+        assert_eq!(first["proxy_port"], 3128);
+        assert_eq!(first["auth_type"], "basic");
+        assert_eq!(json["upstream_proxy"]["servers"][1]["proxy_host"], "");
+        assert_eq!(json["socks_proxy"]["use_proxy"], true);
+        assert_eq!(json["socks_proxy"]["dns_over_socks"], true);
+
+        let (mut r2, mut g2) = (Vec::new(), UpstreamConfig::default());
+        apply_connections(&json, &mut r2, &mut g2, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(export_connections(&r2, &g2, &mut notes), json);
+
+        // A global HTTP proxy is Burp's last `*` server.
+        let json = export_connections(&[], &http("proxy", "8888", ""), &mut notes);
+        let last = &json["upstream_proxy"]["servers"][0];
+        assert_eq!(
+            (
+                last["destination_host"].as_str(),
+                last["auth_type"].as_str()
+            ),
+            (Some("*"), Some("none"))
+        );
+        apply_connections(&json, &mut r2, &mut g2, &mut notes);
+        assert_eq!(r2.len(), 1);
+        assert_eq!(g2.kind, UpstreamKind::None);
+    }
+
+    #[test]
+    fn placeholders_and_unsupported_settings_are_reported() {
+        let json = serde_json::json!({
+            "upstream_proxy": {"servers": [
+                {"enabled": true, "destination_host": "*", "proxy_host": "p", "proxy_port": 8080,
+                 "auth_type": "NTLM_V2", "username": "u", "password": PROMPT_FOR_PASSWORD}
+            ]},
+            "socks_proxy": {"use_proxy": true, "host": "s", "port": 1080, "dns_over_socks": false,
+                            "username": "u", "password": format!("{ENCRYPTED_PREFIX}abc"),
+                            "host_bypass_list": ["x"]},
+            "platform_authentication": {"credentials": [{"destination_host": "h"}]}
+        });
+        let (mut rules, mut global, mut notes) =
+            (Vec::new(), UpstreamConfig::default(), Vec::new());
+        apply_connections(&json, &mut rules, &mut global, &mut notes);
+        assert_eq!(rules[0].config.password, "");
+        assert_eq!(global.password, "");
+        assert_eq!(global.kind, UpstreamKind::Socks5);
+        assert_eq!(notes.len(), 6, "{notes:?}");
+        assert_eq!(
+            config_password(FIXTURE_PASSWORD, "x", &mut notes),
+            FIXTURE_PASSWORD
+        );
     }
 }
 
