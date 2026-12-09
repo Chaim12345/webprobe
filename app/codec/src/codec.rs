@@ -330,15 +330,38 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
 /// decoded so far, any other error gives the input back unchanged. Output
 /// stops at [`MAX_BODY`].
 pub fn brotli_decompress_lenient(data: &[u8]) -> Vec<u8> {
-    use std::io::Read;
+    use brotli::{BrotliDecompressStream, BrotliResult, BrotliState};
+    let mut state = BrotliState::new(
+        brotli::enc::StandardAlloc::default(),
+        brotli::enc::StandardAlloc::default(),
+        brotli::enc::StandardAlloc::default(),
+    );
     let mut out = Vec::new();
-    match brotli::Decompressor::new(data, 4096)
-        .take(MAX_BODY as u64)
-        .read_to_end(&mut out)
-    {
-        Ok(_) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => out,
-        Err(_) => data.to_vec(),
+    let mut buf = vec![0u8; 64 * 1024];
+    let (mut avail_in, mut in_off, mut total) = (data.len(), 0usize, 0usize);
+    loop {
+        let (mut avail_out, mut out_off) = (buf.len(), 0usize);
+        let result = BrotliDecompressStream(
+            &mut avail_in,
+            &mut in_off,
+            data,
+            &mut avail_out,
+            &mut out_off,
+            &mut buf,
+            &mut total,
+            &mut state,
+        );
+        out.extend_from_slice(&buf[..out_off]);
+        if out.len() >= MAX_BODY {
+            out.truncate(MAX_BODY);
+            return out;
+        }
+        match result {
+            BrotliResult::NeedsMoreOutput => continue,
+            // The data ended inside the stream: Burp's EOFException case.
+            BrotliResult::ResultSuccess | BrotliResult::NeedsMoreInput => return out,
+            BrotliResult::ResultFailure => return data.to_vec(),
+        }
     }
 }
 
@@ -1308,6 +1331,27 @@ mod tests {
             e.write_all(raw).unwrap();
         }
         assert_eq!(decode_content(&enc, "deflate"), raw);
+    }
+
+    #[test]
+    fn brotli_lenient_follows_burp() {
+        let mut encoded = Vec::new();
+        {
+            let mut w = brotli::CompressorWriter::new(&mut encoded, 4096, 5, 22);
+            std::io::Write::write_all(&mut w, b"hello hello hello brotli").unwrap();
+        }
+        assert_eq!(
+            brotli_decompress_lenient(&encoded),
+            b"hello hello hello brotli"
+        );
+        // Garbage comes back unchanged, as Burp's Zp7.ZK returns its input.
+        assert_eq!(
+            brotli_decompress_lenient(b"not compressed"),
+            b"not compressed"
+        );
+        // A stream cut short gives what decoded before the end (Burp ignores the EOF).
+        let cut = brotli_decompress_lenient(&encoded[..encoded.len() - 3]);
+        assert!(b"hello hello hello brotli".starts_with(&cut), "{cut:?}");
     }
 
     #[test]

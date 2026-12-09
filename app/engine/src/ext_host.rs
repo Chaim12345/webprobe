@@ -5270,7 +5270,11 @@ mod tests {
         let want: Vec<&str> = golden.lines().collect();
         let diffs: Vec<String> = want
             .iter()
-            .zip(got.iter().map(String::as_str).chain(std::iter::repeat("<missing>")))
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
             .filter(|&(w, g)| *w != g)
             .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
             .collect();
