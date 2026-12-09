@@ -145,7 +145,6 @@ pub struct App {
     pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
     pub event_log_open: bool,
     pub event_log_table: table::TableState,
-    pub scope_only: bool,
     pub comparer_state: analysis::ComparerState,
     pub collab_state: collab_runtime::SharedCollaborator,
     /// The session macro editor's name and request text.
@@ -728,7 +727,6 @@ impl App {
             event_log_open: false,
             event_log_table: table::TableState::default(),
             // Burp starts with no Intruder request (its "To get started" state).
-            scope_only: false,
             comparer_state: analysis::ComparerState::default(),
             collab_state,
             macro_ed: Default::default(),
