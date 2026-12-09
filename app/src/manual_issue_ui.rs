@@ -36,7 +36,9 @@ struct Message {
 #[derive(Clone, Debug, Default)]
 struct CreateDialog {
     form: ManualIssueForm,
-    message: Message,
+    /// The messages it was opened on: one for a single row, one per row for
+    /// a multi-row selection (#1333).
+    messages: Vec<Message>,
     /// Burp validates on the first edit of the name, service or path
     /// (burp.Zr7j adds its document listener to those three, after setting
     /// the defaults): until then the button is disabled and no error shows.
@@ -48,7 +50,10 @@ struct CreateDialog {
 /// "Add to an issue" (burp.Zgwd).
 #[derive(Clone, Debug, Default)]
 struct AddDialog {
-    message: Message,
+    messages: Vec<Message>,
+    /// The search box over the manual-issues table (Burp's docs: "Use the
+    /// search box to find the manually created issue").
+    filter: String,
     /// The selected manual issue (burp.Zr7e.Zr takes the first selected row).
     selected: Option<u64>,
     /// Burp enables "Add to issue" on the first selection and never disables
@@ -111,30 +116,62 @@ impl State {
         request: &[u8],
         response: Option<&[u8]>,
     ) -> bool {
-        if scan::request_target(request).is_none() || host.is_empty() {
+        self.open_multi(pick, host, port, https, &[(request, response)])
+    }
+
+    /// `open` for a multi-row selection (#1333, Burp's docs: "One or more
+    /// rows in Proxy > HTTP history or Target > Site map"). The first
+    /// message's request prefills the dialog (docs: "Burp populates the HTTP
+    /// service and path from the first selected request"); every message is
+    /// attached as evidence. Returns false, and opens nothing, when the
+    /// selection is empty or the first request line has no target.
+    pub fn open_multi(
+        &mut self,
+        pick: Pick,
+        host: &str,
+        port: u16,
+        https: bool,
+        messages: &[(&[u8], Option<&[u8]>)],
+    ) -> bool {
+        let Some((first_request, _)) = messages.first() else {
+            return false;
+        };
+        if scan::request_target(first_request).is_none() || host.is_empty() {
             return false;
         }
-        let message = Message {
-            request: request.to_vec(),
-            response: response.map(<[u8]>::to_vec),
-        };
+        let form = ManualIssueForm::for_message(host, port, https, first_request);
+        let messages: Vec<Message> = messages
+            .iter()
+            .map(|(request, response)| Message {
+                request: request.to_vec(),
+                response: response.map(<[u8]>::to_vec),
+            })
+            .collect();
         match pick {
             Pick::Create => {
                 self.create = Some(CreateDialog {
-                    form: ManualIssueForm::for_message(host, port, https, request),
-                    message,
+                    form,
+                    messages,
                     edited: false,
                     focus_name: true,
                 })
             }
             Pick::AddTo => {
                 self.add = Some(AddDialog {
-                    message,
+                    messages,
                     ..Default::default()
                 })
             }
         }
         true
+    }
+
+    /// Test hook: the text typed into the Add dialog's search box.
+    #[cfg(test)]
+    pub(crate) fn set_add_filter(&mut self, text: &str) {
+        if let Some(d) = self.add.as_mut() {
+            d.filter = text.to_string();
+        }
     }
 }
 
@@ -153,6 +190,27 @@ pub fn open_for_entry(
         .eng
         .manual_issue
         .open(pick, &e.host, e.port, e.https, request, response)
+    {
+        crate::feedback::toast(
+            crate::feedback::Level::Warn,
+            "The request has no request line target",
+        );
+    }
+}
+
+/// Open `pick` on a multi-row history selection (#1333): `messages` are the
+/// selected rows in table order, `first` the row the dialog prefills from
+/// (the first selected row). Same toast as `open_for_entry`.
+pub fn open_for_entries(
+    app: &mut crate::App,
+    pick: Pick,
+    first: &crate::net::HistEntry,
+    messages: &[(&[u8], Option<&[u8]>)],
+) {
+    if !app
+        .eng
+        .manual_issue
+        .open_multi(pick, &first.host, first.port, first.https, messages)
     {
         crate::feedback::toast(
             crate::feedback::Level::Warn,
@@ -192,9 +250,21 @@ fn create_window(app: &mut crate::App, ctx: &egui::Context) {
         .min_height(400.0)
         .default_width(520.0)
         .show(ctx, |ui| {
+            // Docs: "If you selected multiple requests or responses, the
+            // dialog also shows how many it will attach."
+            let n_messages = d.messages.len();
             let f = &mut d.form;
             let mut changed = false;
             let full = ui.available_width();
+            if n_messages > 1 {
+                label(
+                    ui,
+                    &format!(
+                        "{n_messages} requests and responses will be attached to the issue as evidence."
+                    ),
+                );
+                ui.add_space(10.0);
+            }
             label(ui, "Name");
             let name = ui.add(
                 egui::TextEdit::singleline(&mut f.name)
@@ -295,15 +365,19 @@ fn create_window(app: &mut crate::App, ctx: &egui::Context) {
         });
     if create {
         let d = app.eng.manual_issue.create.take();
-        if let Some(d) = d
-            && let Some(issue) =
-                scan::mk_manual_issue(&d.form, &d.message.request, d.message.response.as_deref())
-        {
-            scan::add_issues(&app.shared, vec![issue]);
-            crate::feedback::toast(
-                crate::feedback::Level::Success,
-                format!("Issue created: {}", d.form.name),
-            );
+        if let Some(d) = d {
+            let messages: Vec<(&[u8], Option<&[u8]>)> = d
+                .messages
+                .iter()
+                .map(|m| (m.request.as_slice(), m.response.as_deref()))
+                .collect();
+            if let Some(issue) = scan::mk_manual_issue_multi(&d.form, &messages) {
+                scan::add_issues(&app.shared, vec![issue]);
+                crate::feedback::toast(
+                    crate::feedback::Level::Success,
+                    format!("Issue created: {}", d.form.name),
+                );
+            }
         }
     } else if close || !open {
         app.eng.manual_issue.create = None;
@@ -330,14 +404,24 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
     let Some(d) = app.eng.manual_issue.add.as_mut() else {
         return;
     };
+    let needle = d.filter.trim().to_lowercase();
+    // The search box matches Burp's visible columns (the exact match rule
+    // is unconfirmed; a case-insensitive substring over Name/Host/Path).
     let issues: Vec<scan::ScanIssue> = app
         .shared
         .issues
         .lock()
         .iter()
         .filter(|i| scan::is_manual_issue(i))
+        .filter(|i| {
+            needle.is_empty()
+                || i.name.to_lowercase().contains(&needle)
+                || i.host.to_lowercase().contains(&needle)
+                || i.path.to_lowercase().contains(&needle)
+        })
         .cloned()
         .collect();
+    let unfiltered = needle.is_empty();
     let mut open = true;
     let mut close = false;
     let mut add = false;
@@ -364,6 +448,18 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
                     RichText::new("All issues raised manually.")
                         .size(12.5)
                         .color(theme::ink_dim()),
+                );
+            });
+            ui.add_space(8.0);
+            // The search box (Burp's docs: "Use the search box to find the
+            // manually created issue").
+            ui.horizontal(|ui| {
+                label(ui, "Search");
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.filter)
+                        .id_salt("manualIssueAddFilter")
+                        .hint_text("Name, host or path")
+                        .desired_width(240.0),
                 );
             });
             ui.add_space(8.0);
@@ -423,10 +519,13 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
                     }
                     if issues.is_empty() {
                         ui.add_space(8.0);
+                        let empty = if unfiltered {
+                            "No issue has been raised manually yet."
+                        } else {
+                            "No manual issue matches the search."
+                        };
                         ui.label(
-                            RichText::new("No issue has been raised manually yet.")
-                                .size(12.5)
-                                .color(theme::ink_faint()),
+                            RichText::new(empty).size(12.5).color(theme::ink_faint()),
                         );
                     }
                 });
@@ -456,7 +555,12 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
                 .iter_mut()
                 .find(|i| i.id == id)
                 .is_some_and(|i| {
-                    scan::add_manual_evidence(i, &d.message.request, d.message.response.as_deref())
+                    let mut any = false;
+                    for m in &d.messages {
+                        any |=
+                            scan::add_manual_evidence(i, &m.request, m.response.as_deref());
+                    }
+                    any
                 });
             if added {
                 crate::feedback::toast(crate::feedback::Level::Success, "Added to the issue");

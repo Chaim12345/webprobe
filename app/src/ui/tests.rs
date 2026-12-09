@@ -2451,3 +2451,121 @@ fn the_audit_log_tab_lists_the_cards_issue_events() {
     );
     assert!(!has("Nothing logged yet."));
 }
+
+/// #1333 render smoke tests for the "Record an issue" dialogs.
+#[cfg(test)]
+mod manual_issue_ui_tests {
+    use crate::App;
+    use crate::net;
+    use crate::scan;
+    use eframe::egui;
+
+    fn render_dialog_texts(app: &mut App) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 768.0));
+        let mut texts: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| crate::manual_issue_ui::windows(app, ui.ctx()));
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push(t.galley.text().to_string());
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    fn req(path: &str) -> Vec<u8> {
+        format!("GET {path} HTTP/1.1\r\nHost: x.test\r\n\r\n").into_bytes()
+    }
+
+    fn refs_of(
+        owned: &[(Vec<u8>, Option<Vec<u8>>)],
+    ) -> Vec<(&[u8], Option<&[u8]>)> {
+        owned
+            .iter()
+            .map(|(q, s)| (q.as_slice(), s.as_deref()))
+            .collect()
+    }
+
+    /// A multi-row create tells how many messages it will attach.
+    #[test]
+    fn the_create_dialog_shows_the_attach_count_for_a_multi_row_selection() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![
+            (req("/a"), Some(resp.clone())),
+            (req("/b"), Some(resp.clone())),
+            (req("/c"), None),
+        ];
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::Create,
+            "x.test",
+            443,
+            true,
+            &refs_of(&owned),
+        ));
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("3 requests and responses")),
+            "the attach count is shown: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Create an issue"),
+            "the dialog is open: {texts:?}"
+        );
+    }
+
+    /// The Add dialog's search box filters the manual issues table.
+    #[test]
+    fn the_add_dialog_search_box_filters_the_manual_issues() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let mut f = scan::ManualIssueForm::for_message("x.test", 443, true, &req("/a"));
+        f.name = "Alpha login".into();
+        let a = scan::mk_manual_issue(&f, &req("/a"), Some(resp.as_slice())).unwrap();
+        f.name = "Beta logout".into();
+        let b = scan::mk_manual_issue(&f, &req("/b"), Some(resp.as_slice())).unwrap();
+        scan::add_issues(&app.shared, vec![a, b]);
+        let owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![(req("/c"), Some(resp))];
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::AddTo,
+            "x.test",
+            443,
+            true,
+            &refs_of(&owned),
+        ));
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts.iter().any(|t| t.contains("Alpha login")),
+            "both issues are listed unfiltered: {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t.contains("Beta logout")));
+        app.eng.manual_issue.set_add_filter("alpha");
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts.iter().any(|t| t.contains("Alpha login")),
+            "the match is still listed: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Beta logout")),
+            "the non-match is filtered out: {texts:?}"
+        );
+        app.eng.manual_issue.set_add_filter("zzz");
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("No manual issue matches the search.")),
+            "the filtered empty state: {texts:?}"
+        );
+    }
+}

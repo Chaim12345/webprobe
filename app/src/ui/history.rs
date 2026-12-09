@@ -1074,7 +1074,39 @@ fn proxy_history_with_browser_launcher(
     // a multi-row selection (Burp applies them to the whole selection).
     if let Some((e, cmd)) = &pending_menu {
         let ids = app.hist.multi.targets(&order, e.id);
-        if ids.len() > 1
+        // #1333: "Record an issue" applies to the whole multi-row selection
+        // (Burp's docs: "One or more rows in Proxy > HTTP history"). Every
+        // selected row's request becomes evidence, with its response when it
+        // has one; the first row in table order prefills the dialog.
+        if ids.len() > 1 && matches!(*cmd, "issue_create" | "issue_add") {
+            let entries: Vec<net::HistEntry> = rows
+                .iter()
+                .filter(|r| ids.contains(&r.id))
+                .cloned()
+                .collect();
+            let pick = if *cmd == "issue_create" {
+                crate::manual_issue_ui::Pick::Create
+            } else {
+                crate::manual_issue_ui::Pick::AddTo
+            };
+            let messages: Vec<(Vec<u8>, Option<Vec<u8>>)> = entries
+                .iter()
+                .map(|e| {
+                    (
+                        util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes()),
+                        e.resp_raw.clone(),
+                    )
+                })
+                .collect();
+            let refs: Vec<(&[u8], Option<&[u8]>)> = messages
+                .iter()
+                .map(|(q, s)| (q.as_slice(), s.as_deref()))
+                .collect();
+            if let Some(first) = entries.first() {
+                crate::manual_issue_ui::open_for_entries(app, pick, first, &refs);
+            }
+            pending_menu = None;
+        } else if ids.len() > 1
             && matches!(
                 *cmd,
                 "scope"
