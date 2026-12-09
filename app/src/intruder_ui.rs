@@ -1434,6 +1434,57 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
             ui.checkbox(&mut ap.case_sensitive, "Case-sensitive match");
         });
         ui.add_space(10.0);
+        // ---------------- Capture filter (burp.Zr3g) ----------------
+        heading(ui, "Capture filter");
+        note(ui, "Use this setting to keep only the results that match in the attack results. Every request is still sent; results that do not match are not stored.");
+        let cf = &mut x.settings.capture_filter;
+        ui.checkbox(&mut cf.enabled, "Apply capture filter");
+        ui.add_enabled_ui(cf.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Capture by status code:");
+                ui.checkbox(&mut cf.status_2xx, "2xx");
+                ui.checkbox(&mut cf.status_3xx, "3xx");
+                ui.checkbox(&mut cf.status_4xx, "4xx");
+                ui.checkbox(&mut cf.status_5xx, "5xx");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Capture by search term:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut cf.search)
+                        .desired_width(240.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut cf.regex, "Regex");
+                ui.checkbox(&mut cf.case_sensitive, "Case sensitive");
+                ui.checkbox(&mut cf.negative, "Negative search");
+            });
+            if let Err(e) = cf.pattern() {
+                ui.label(
+                    RichText::new(format!("Invalid regex: {e}"))
+                        .size(12.0)
+                        .color(theme::c(theme::BAD)),
+                )
+                .on_hover_text("An invalid term filters nothing; every result is kept.");
+            }
+            ui.checkbox(&mut cf.discard_without_response, "Discard items without responses");
+            ui.horizontal(|ui| {
+                if ui.button("Show all").clicked() {
+                    *cf = webprobe_core::intruder_run::CaptureFilter {
+                        enabled: true,
+                        ..Default::default()
+                    };
+                }
+                if ui.button("Hide all").clicked() {
+                    cf.status_2xx = false;
+                    cf.status_3xx = false;
+                    cf.status_4xx = false;
+                    cf.status_5xx = false;
+                }
+            });
+        });
+        ui.add_space(10.0);
         if ui.button("Show last attack results").clicked() {
             show_results = true;
         }

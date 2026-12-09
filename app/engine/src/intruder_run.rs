@@ -233,6 +233,118 @@ pub struct AttackSettings {
     pub grep_payloads: GrepPayloads,
     pub encoding: PayloadEncoding,
     pub auto_pause: AutoPause,
+    pub capture_filter: CaptureFilter,
+}
+
+/// Burp's Intruder capture filter (its "Apply capture filter" toggle and
+/// the dialog behind it, build 51467): with the filter applied, only the
+/// results that match it are kept in the attack's results. The others are
+/// still sent and counted; they are just not stored, which keeps long
+/// attacks small. Burp's annotation and response-type conditions are not
+/// modelled: a result has no annotation when it is captured.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CaptureFilter {
+    /// "Apply capture filter".
+    pub enabled: bool,
+    /// "Capture by status code": 2xx, 3xx, 4xx, 5xx.
+    pub status_2xx: bool,
+    pub status_3xx: bool,
+    pub status_4xx: bool,
+    pub status_5xx: bool,
+    /// "Capture by search term", over the request and the response.
+    pub search: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    /// "Negative search": keep the results that do not contain the term.
+    pub negative: bool,
+    /// "Discard items without responses".
+    pub discard_without_response: bool,
+}
+
+impl Default for CaptureFilter {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            status_2xx: true,
+            status_3xx: true,
+            status_4xx: true,
+            status_5xx: true,
+            search: String::new(),
+            regex: false,
+            case_sensitive: false,
+            negative: false,
+            discard_without_response: false,
+        }
+    }
+}
+
+impl CaptureFilter {
+    /// The search term as a pattern; `Err` names why a regex does not
+    /// compile (Burp's dialog says "Invalid regex").
+    pub fn pattern(&self) -> Result<Option<regex::bytes::Regex>, regex::Error> {
+        if self.search.is_empty() {
+            return Ok(None);
+        }
+        let source = if self.regex {
+            self.search.clone()
+        } else {
+            regex::escape(&self.search)
+        };
+        regex::bytes::RegexBuilder::new(&source)
+            .case_insensitive(!self.case_sensitive)
+            .size_limit(1 << 20)
+            .build()
+            .map(Some)
+    }
+}
+
+/// [`CaptureFilter`] with its search term compiled once for an attack. A
+/// term that does not compile filters nothing, so no result is lost to a
+/// typo.
+pub struct CompiledCapture {
+    filter: CaptureFilter,
+    term: Option<regex::bytes::Regex>,
+}
+
+impl CompiledCapture {
+    pub fn new(filter: &CaptureFilter) -> Self {
+        Self {
+            filter: filter.clone(),
+            term: filter.pattern().ok().flatten(),
+        }
+    }
+
+    /// Whether this result is kept in the attack's results.
+    pub fn keeps(&self, row: &ResultRow) -> bool {
+        let f = &self.filter;
+        if !f.enabled {
+            return true;
+        }
+        let Some(response) = row.response.as_deref() else {
+            return !f.discard_without_response;
+        };
+        let code: u16 = row.status.trim().parse().unwrap_or_else(|_| {
+            String::from_utf8_lossy(response.split(|b| *b == b' ').nth(1).unwrap_or_default())
+                .trim()
+                .parse()
+                .unwrap_or(0)
+        });
+        let class_kept = match code / 100 {
+            2 => f.status_2xx,
+            3 => f.status_3xx,
+            4 => f.status_4xx,
+            5 => f.status_5xx,
+            _ => true,
+        };
+        if !class_kept {
+            return false;
+        }
+        match &self.term {
+            Some(re) => (re.is_match(&row.request) || re.is_match(response)) != f.negative,
+            None => true,
+        }
+    }
 }
 
 /// Burp's "Auto-pause attack" (burp.Zru1): the attack pauses itself when a
@@ -951,6 +1063,8 @@ pub struct RunState {
     pub grep: CompiledGrep,
     /// "Auto-pause attack", compiled once for this attack.
     auto_pause: CompiledAutoPause,
+    /// The capture filter, compiled once for this attack.
+    capture: CompiledCapture,
     pub sets: usize,
     pub kind: AttackType,
     pub target: (String, u16, bool),
@@ -1032,7 +1146,10 @@ impl RunState {
         };
         let mut rows = self.rows.lock();
         while let Ok(row) = rx.try_recv() {
-            rows.push(row);
+            // The capture filter decides what is stored, not what is sent.
+            if self.capture.keeps(&row) {
+                rows.push(row);
+            }
         }
     }
 
@@ -1066,6 +1183,7 @@ impl RunState {
             settings: settings.clone(),
             grep: CompiledGrep::new(&settings.grep_match, &settings.grep_extract),
             auto_pause: CompiledAutoPause::new(&settings.auto_pause),
+            capture: CompiledCapture::new(&settings.capture_filter),
             sets: kind.sets_needed(template.positions()),
             kind,
             target,
@@ -1294,6 +1412,7 @@ pub(crate) fn start_with_processor_within(
     let (row_tx, row_rx) = tokio::sync::mpsc::unbounded_channel();
     let grep = CompiledGrep::new(&settings.grep_match, &settings.grep_extract);
     let auto_pause = CompiledAutoPause::new(&settings.auto_pause);
+    let capture = CompiledCapture::new(&settings.capture_filter);
     let state = Arc::new(RunState {
         running: AtomicBool::new(true),
         blocking: AtomicUsize::new(0),
@@ -1306,6 +1425,7 @@ pub(crate) fn start_with_processor_within(
         settings,
         grep,
         auto_pause,
+        capture,
         sets,
         kind,
         target,
@@ -2898,6 +3018,153 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(off.trigger(resp), None);
+    }
+
+    /// The capture filter keeps the results that match: status classes, a
+    /// search term over request and response (negative too), and results
+    /// without a response.
+    #[test]
+    fn capture_filter_keeps_only_matching_results() {
+        let with = |status: &str, resp: Option<&[u8]>| ResultRow {
+            status: status.into(),
+            request: b"GET /?q=needle HTTP/1.1\r\n\r\n".to_vec(),
+            response: resp.map(<[u8]>::to_vec),
+            ..Default::default()
+        };
+        let ok = with("200", Some(b"HTTP/1.1 200 OK\r\n\r\nWelcome"));
+        let missing = with("404", Some(b"HTTP/1.1 404 Not Found\r\n\r\nnope"));
+        let none = with("", None);
+        let filter = |f: CaptureFilter| CompiledCapture::new(&CaptureFilter { enabled: true, ..f });
+        // Off: everything is kept.
+        let off = CompiledCapture::new(&CaptureFilter {
+            status_4xx: false,
+            ..Default::default()
+        });
+        assert!(off.keeps(&missing));
+        // Status classes.
+        let no4 = filter(CaptureFilter {
+            status_4xx: false,
+            ..Default::default()
+        });
+        assert!(no4.keeps(&ok) && !no4.keeps(&missing) && no4.keeps(&none));
+        // Search term: the response, then the request; case-insensitive by default.
+        let term = filter(CaptureFilter {
+            search: "WELCOME".into(),
+            ..Default::default()
+        });
+        assert!(term.keeps(&ok) && !term.keeps(&missing));
+        let req_term = filter(CaptureFilter {
+            search: "needle".into(),
+            ..Default::default()
+        });
+        assert!(req_term.keeps(&missing), "the request is searched too");
+        let cased = filter(CaptureFilter {
+            search: "WELCOME".into(),
+            case_sensitive: true,
+            ..Default::default()
+        });
+        assert!(!cased.keeps(&ok));
+        let neg = filter(CaptureFilter {
+            search: "welcome".into(),
+            negative: true,
+            ..Default::default()
+        });
+        assert!(!neg.keeps(&ok) && neg.keeps(&missing));
+        let re = filter(CaptureFilter {
+            search: "Wel.ome$".into(),
+            regex: true,
+            ..Default::default()
+        });
+        assert!(re.keeps(&ok) && !re.keeps(&missing));
+        // A regex that does not compile filters nothing.
+        let bad = CaptureFilter {
+            enabled: true,
+            search: "(".into(),
+            regex: true,
+            ..Default::default()
+        };
+        assert!(bad.pattern().is_err() && CompiledCapture::new(&bad).keeps(&missing));
+        // Items without responses.
+        let discard = filter(CaptureFilter {
+            discard_without_response: true,
+            ..Default::default()
+        });
+        assert!(!discard.keeps(&none) && discard.keeps(&ok));
+    }
+
+    /// An attack with the capture filter sends every request but keeps only
+    /// the results that match.
+    #[test]
+    fn an_attack_stores_only_captured_results() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut s) = conn else { return };
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut req = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !req.ends_with(b"\r\n\r\n") {
+                        match s.read(&mut b) {
+                            Ok(1) => req.push(b[0]),
+                            _ => return,
+                        }
+                    }
+                    // Odd payloads are found, even ones are not.
+                    let found = String::from_utf8_lossy(&req).contains("t=p1")
+                        || String::from_utf8_lossy(&req).contains("t=p3");
+                    let resp: &[u8] = if found {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    } else {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"
+                    };
+                    let _ = s.write_all(resp);
+                });
+            }
+        });
+        let template = &format!("GET /x?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(template).unwrap();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::SimpleList {
+                items: (0..4).map(|i| format!("p{i}")).collect(),
+            }],
+        )
+        .unwrap();
+        let settings = AttackSettings {
+            capture_filter: CaptureFilter {
+                enabled: true,
+                status_4xx: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let shared = net::Shared::in_memory();
+        let run = start(
+            shared.clone(),
+            template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the attack finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let rows = run.snapshot_rows();
+        let mut kept: Vec<String> = rows.iter().map(|r| r.payload_text()).collect();
+        kept.sort();
+        assert_eq!(kept, ["p1", "p3"], "only the 200 results are stored");
+        assert_eq!(
+            run.progress().0,
+            5,
+            "the baseline and all four payloads were sent"
+        );
     }
 
     /// The attack pauses itself on the first response that meets the
