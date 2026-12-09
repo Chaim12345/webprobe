@@ -1786,7 +1786,12 @@ pub mod attack_config {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("File");
-                    crate::file_chooser::path_field(ui, "intruder_attack_file", &mut dialog.path, "attack file", 390.0, crate::file_chooser::Mode::Save);
+                    let mode = if dialog.save {
+                        crate::file_chooser::Mode::Save
+                    } else {
+                        crate::file_chooser::Mode::Open
+                    };
+                    crate::file_chooser::path_field(ui, "intruder_attack_file", &mut dialog.path, "attack file", 390.0, mode);
                 });
                 ui.add_space(4.0);
                 let path = dialog.path.trim().to_string();

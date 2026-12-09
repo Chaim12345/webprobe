@@ -836,7 +836,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
             &mut opts_path,
             "project options .json",
             360.0,
-            crate::file_chooser::Mode::Save,
+            crate::file_chooser::Mode::Any,
         );
     });
     ui.horizontal(|ui| {
@@ -878,7 +878,14 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 Err(e) => toast(Level::Error, format!("Could not save project options: {e}")),
             }
         }
-        if ui.button("Load project options").clicked() {
+        if ui
+            .add_enabled(
+                crate::file_chooser::names_a_file(ui, "project_options_file", &opts_path),
+                egui::Button::new("Load project options"),
+            )
+            .on_disabled_hover_text("Load needs an existing options file")
+            .clicked()
+        {
             let loaded = std::fs::read_to_string(opts_path.trim())
                 .map_err(|e| e.to_string())
                 .and_then(|t| {
@@ -970,7 +977,14 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 Err(e) => toast(Level::Error, format!("Could not save user options: {e}")),
             }
         }
-        if ui.button("Load user options").clicked() {
+        if ui
+            .add_enabled(
+                crate::file_chooser::names_a_file(ui, "project_options_file", &opts_path),
+                egui::Button::new("Load user options"),
+            )
+            .on_disabled_hover_text("Load needs an existing options file")
+            .clicked()
+        {
             let loaded = std::fs::read_to_string(opts_path.trim())
                 .map_err(|e| e.to_string())
                 .and_then(|t| {

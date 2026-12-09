@@ -575,7 +575,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
             app.log.sel = None;
         }
         // L-04: export the rows the table shows (filtered, newest first).
-        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
+        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(crate::file_chooser::close_behavior(ui.ctx(), &["logger_export"]))).ui(ui, |ui| {
             if app.eng.log_export_path.is_empty() {
                 app.eng.log_export_path = std::env::current_dir()
                     .map(|d| d.join("webprobe-logger.csv").display().to_string())
@@ -1150,7 +1150,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         ui.add_space(8.0);
                         // #271: export the items shown (collection, search and
                         // status filter applied) as CSV.
-                        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
+                        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(crate::file_chooser::close_behavior(ui.ctx(), &["organizer_export"]))).ui(ui, |ui| {
                             let path_id = egui::Id::unique("org_export_path");
                             let mut path = ui.data_mut(|d| d.get_temp::<String>(path_id)).unwrap_or_else(|| {
                                 std::env::current_dir()
