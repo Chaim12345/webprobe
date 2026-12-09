@@ -74,7 +74,7 @@ impl<'a> SearchBar<'a> {
             cur,
             jump,
         } = fields;
-        let mut step = |forward: bool, cur: &mut usize, jump: &mut bool| {
+        let step = |forward: bool, cur: &mut usize, jump: &mut bool| {
             if highlights > 0 {
                 *cur = next_match(*cur, highlights, forward);
                 *jump = true;

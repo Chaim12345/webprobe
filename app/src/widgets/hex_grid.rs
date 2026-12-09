@@ -91,7 +91,9 @@ impl<'a> HexGrid<'a> {
                 }
             });
         ui.data_mut(|d| match editing {
-            Some(e) => d.insert_temp(buf_id, e),
+            Some(e) => {
+                d.insert_temp(buf_id, e);
+            }
             None => {
                 d.remove::<(usize, String)>(buf_id);
             }
