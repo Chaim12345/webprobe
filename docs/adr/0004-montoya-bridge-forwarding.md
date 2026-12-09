@@ -60,6 +60,8 @@ Extensions run in a sidecar JVM against the user-supplied Montoya API jar. WebPr
 
 **Golden test for this step:** fixed sequences of `set`/`delete` calls on nested objects, lists, byte arrays and HTTP values. The state the host rebuilds from the deltas must equal the decoded form of today's `Persist.toJson` snapshot for the same sequence. A real BApp that saves on unload, Reshaper (#881), must still keep its rules across a restart.
 
+**Progress:** extension data moved to delta frames on 2026-12-09 (#635). The golden test `persist_deltas_rebuild_the_bridge_snapshot` passes. One whole snapshot is still sent after the unloading handlers, because in-place edits of a `PersistedList` produce no delta. Preferences are still written by the sidecar; moving them is the next step.
+
 **Consequences:** values stay Java copies (decision 2). A crash of the sidecar loses only deltas not yet written to the line; a crash of the host loses unsaved project changes, as for any other project data.
 
 ## Consequences

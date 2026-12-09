@@ -367,6 +367,46 @@ pub struct JavaSidecar {
     data: Arc<Mutex<Option<serde_json::Value>>>,
 }
 
+/// M5 (#635, ADR 0004): one `extensionData()` change from the bridge,
+/// applied to the host's copy. `path` names the `ChildObject` keys from the
+/// root down to the object that changed; `kind` and `key` name the value, as
+/// in the bridge's snapshot (`Persist.toJson`), which leaves out empty kinds.
+fn apply_persist_delta(data: &mut Option<serde_json::Value>, put: bool, msg: &serde_json::Value) {
+    let (Some(kind), Some(key)) = (msg["kind"].as_str(), msg["key"].as_str()) else {
+        return;
+    };
+    let mut node = data.get_or_insert_with(|| serde_json::json!({}));
+    for step in msg["path"].as_array().into_iter().flatten() {
+        let Some(step) = step.as_str() else { return };
+        let Some(obj) = node.as_object_mut() else {
+            return;
+        };
+        node = obj
+            .entry("ChildObject")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .map(|kids| kids.entry(step).or_insert_with(|| serde_json::json!({})))
+            .expect("ChildObject is an object");
+    }
+    let Some(obj) = node.as_object_mut() else {
+        return;
+    };
+    if put {
+        if let Some(m) = obj
+            .entry(kind)
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+        {
+            m.insert(key.to_string(), msg["value"].clone());
+        }
+    } else if let Some(m) = obj.get_mut(kind).and_then(|v| v.as_object_mut()) {
+        m.remove(key);
+        if m.is_empty() {
+            obj.remove(kind);
+        }
+    }
+}
+
 fn push_line(errors: &Mutex<std::collections::VecDeque<String>>, line: String) {
     let mut e = errors.lock();
     if e.len() >= 200 {
@@ -636,6 +676,9 @@ impl JavaSidecar {
                             };
                         }
                         Some("persist") => *data.lock() = Some(msg["data"].clone()),
+                        Some(op @ ("persist.put" | "persist.delete")) => {
+                            apply_persist_delta(&mut data.lock(), op == "persist.put", &msg);
+                        }
                         Some("event") => {
                             let (level, text) = (
                                 msg["level"].as_str().unwrap_or("info"),
@@ -4986,6 +5029,58 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(prefs);
+    }
+
+    /// M5 (#635) golden test, ADR 0004: the store the host rebuilds from the
+    /// bridge's delta frames equals the bridge's own snapshot (`Persist.toJson`,
+    /// sent once after the unloading handlers) for a fixed sequence of sets
+    /// and deletes on nested objects, lists, byte arrays and HTTP values.
+    #[test]
+    fn persist_deltas_rebuild_the_bridge_snapshot() {
+        let Some(dir) = stage_extension("PersistDeltaExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let opts = SidecarOptions {
+            headless: true,
+            startup: false,
+            data: None,
+            prefs_dir: Some(
+                std::env::temp_dir().join(format!("wp-prefs-delta-{}", std::process::id())),
+            ),
+            tap: None,
+            library_jars: Vec::new(),
+        };
+        let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l == "[out] persist sequence done")
+                .then_some(())
+        });
+        let from_deltas = sc.extension_data().expect("deltas arrived");
+        sc.unload();
+        let snapshot = sc.extension_data().expect("snapshot after unload");
+        assert_eq!(from_deltas, snapshot);
+        // The sequence's end state, spot-checked.
+        assert_eq!(snapshot["String"]["name"], "second");
+        assert!(snapshot["String"].get("gone").is_none());
+        assert!(
+            snapshot.get("Boolean").is_none(),
+            "an emptied kind is left out"
+        );
+        let child = &snapshot["ChildObject"]["child"];
+        assert_eq!(child["Integer"]["n"], 2);
+        assert_eq!(
+            child["ChildObject"]["inner"]["Long"]["big"],
+            9_000_000_000_i64
+        );
+        assert_eq!(child["StringList"]["names"], serde_json::json!(["a", "b"]));
+        assert!(snapshot["ChildObject"].get("old").is_none());
+        assert_eq!(snapshot["ChildObject"]["swapped"]["String"]["v"], "new");
+        assert!(snapshot["HttpRequest"]["req"]["request"].is_string());
+        assert!(snapshot["ByteArray"]["raw"].is_string());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// extensionData() goes into the project file and comes back: a second
