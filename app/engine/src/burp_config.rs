@@ -870,9 +870,10 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
     }
     let mut scope = ScopeRules::with_advanced(simple.clone(), advanced.clone(), advanced_mode);
     if !scope.has_includes() {
-        // Burp puts nothing in scope without an enabled include. WebProbe's
-        // own scope reads "no includes" as everything, so the file's scope
-        // gets an include that matches nothing (#751 J2).
+        // Burp puts nothing in scope without an enabled include, and so does
+        // WebProbe since #909; the file's scope still gets an include that
+        // matches nothing (#751 J2), so a project saved from it keeps that
+        // meaning in builds that read "no includes" as everything.
         if advanced_mode {
             advanced.push(AdvancedScopeRule {
                 enabled: true,

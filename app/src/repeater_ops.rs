@@ -413,7 +413,7 @@ pub fn redirect_request(
 }
 
 /// Burp's scope test (Zex.ZU): an include rule must match and no exclude
-/// rule may. Unlike `net::in_scope`, an empty scope holds nothing.
+/// rule may. An empty scope holds nothing (as `net::in_scope` since #909).
 pub fn burp_in_scope(shared: &net::Shared, url: &str) -> bool {
     shared.scope.lock().burp_in_scope(url)
 }
