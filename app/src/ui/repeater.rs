@@ -61,8 +61,9 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))
                 .map(|r| r.id)
         };
-        let group = tab_id
-            .and_then(|t| webprobe_core::send_group::group_of(&app.rep_groups, t).map(|g| g.id));
+        let group = tab_id.and_then(|t| {
+            webprobe_core::send_group::group_of(&app.rep_grp.groups, t).map(|g| g.id)
+        });
         let mode = app.rops.send_mode;
         let group_busy_now = crate::repeater_groups::is_sending(app);
         let send = egui::Button::new(

@@ -1960,13 +1960,13 @@ fn plus_menu(app: &mut crate::App, ui: &mut Ui) {
         let reps = app.shared.repeaters.lock();
         selected(app.repeater.sel, reps.len()).map(|i| reps[i].id)
     };
-    let grouped =
-        current.is_some_and(|t| webprobe_core::send_group::group_of(&app.rep_groups, t).is_some());
+    let grouped = current
+        .is_some_and(|t| webprobe_core::send_group::group_of(&app.rep_grp.groups, t).is_some());
     if item(ui, "New tab group...", current.is_some() && !grouped) {
         ui.close();
         if let Some(tab) = current {
-            let colour = webprobe_core::send_group::next_colour(&app.rep_groups);
-            app.rep_group_dialog = Some(crate::repeater_groups::GroupDialog {
+            let colour = webprobe_core::send_group::next_colour(&app.rep_grp.groups);
+            app.rep_grp.dialog = Some(crate::repeater_groups::GroupDialog {
                 group: None,
                 tab,
                 name: String::new(),
@@ -2107,7 +2107,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
                             }
                         }
                     } else {
-                        crate::repeater_groups::chip(ui, &app.rep_groups, *id);
+                        crate::repeater_groups::chip(ui, &app.rep_grp.groups, *id);
                         let label = name.strip_prefix("Rep ").unwrap_or(name).to_string();
                         let l = ui.add(
                             egui::Label::new(

@@ -159,13 +159,9 @@ pub struct App {
     /// Reporting, engagement tools, content discovery, crash recovery.
     pub eng: engagement::State,
     pub repeater: tool_state::RepeaterState,
-    /// Repeater tab groups (R-12): membership, colours and bar order,
-    /// persisted in the project file and sent through core's send_group.
-    pub rep_groups: Vec<webprobe_core::send_group::RepGroup>,
-    /// The create/edit group dialog, when open.
-    pub rep_group_dialog: Option<repeater_groups::GroupDialog>,
-    /// The group send in flight, if any.
-    pub rep_group_send: Option<repeater_groups::GroupSend>,
+    /// Repeater tab groups (R-12): membership and colours, the create/edit
+    /// dialog and the group send in flight.
+    pub rep_grp: repeater_groups::RepGroupState,
     pub comparer: tool_state::ComparerState,
     pub decoder: tool_state::DecoderState,
     pub sequencer: tool_state::SequencerState,
@@ -747,9 +743,7 @@ impl App {
             port_txt,
             eng: engagement::State::default(),
             repeater: tool_state::RepeaterState::default(),
-            rep_groups: Vec::new(),
-            rep_group_dialog: None,
-            rep_group_send: None,
+            rep_grp: Default::default(),
             comparer: tool_state::ComparerState::default(),
             decoder: tool_state::DecoderState::default(),
             sequencer: tool_state::SequencerState::default(),
@@ -1331,14 +1325,14 @@ fn main() {
         let gid = app.shared.rep.new_tab_id();
         let members = order[..2].to_vec();
         webprobe_core::send_group::create_group(
-            &mut app.rep_groups,
+            &mut app.rep_grp.groups,
             &mut order,
             gid,
             "login",
             5,
             &members,
         );
-        app.rep_group_dialog = Some(repeater_groups::GroupDialog {
+        app.rep_grp.dialog = Some(repeater_groups::GroupDialog {
             group: Some(gid),
             tab: members[0],
             name: "login".into(),
