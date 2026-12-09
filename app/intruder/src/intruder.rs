@@ -3061,6 +3061,18 @@ pub fn one_for_one(payload: &str, rules: &[Processor]) -> String {
     CompiledRules::lenient(rules).run_one(payload)
 }
 
+/// As [`one_for_one`], with the position's base value for a "Replace
+/// placeholder with base value" rule (#1118).
+pub fn one_for_one_in(payload: &str, rules: &[Processor], base: &str) -> String {
+    CompiledRules::lenient(rules).run_one_in(
+        payload,
+        &RuleEnv {
+            base,
+            ..RuleEnv::default()
+        },
+    )
+}
+
 /// Burp's Hash rule hashes one byte per Java `char`, the low byte of each
 /// UTF-16 code unit, not the UTF-8 (qa/intruder-hash-r1: `é` hashes as E9,
 /// `日本` as E5 2C) (#907). A character outside the BMP is two code units

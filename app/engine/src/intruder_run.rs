@@ -1100,11 +1100,14 @@ pub type RecursiveProcessor =
 
 /// `processor` with the recursive-grep set's own processing rules (#891) run
 /// first on each probe's payload. A skip rule does not apply: every probe
-/// sends one payload. Unchanged when that set has no enabled rule.
+/// sends one payload. A "Replace placeholder with base value" rule resolves
+/// `{base}` to the probe's position's base value from `bases` (#1118).
+/// Unchanged when that set has no enabled rule.
 pub fn with_processing_rules(
     processor: Option<RecursiveProcessor>,
     specs: &[SetSpec],
     rules: &[Vec<intruder::ProcessingRule>],
+    bases: &[String],
 ) -> Option<RecursiveProcessor> {
     let own = specs
         .iter()
@@ -1115,8 +1118,10 @@ pub fn with_processing_rules(
     let Some(own) = own else {
         return processor;
     };
+    let bases = bases.to_vec();
     Some(Arc::new(move |payload, at| {
-        let payload = intruder::one_for_one(payload, &own);
+        let base = bases.get(at).map_or("", String::as_str);
+        let payload = intruder::one_for_one_in(payload, &own, base);
         match &processor {
             Some(next) => next(&payload, at),
             None => Ok(payload),
@@ -2643,13 +2648,31 @@ mod tests {
         // The extension adds lowercase text: had the rules run after it,
         // Uppercase would have changed it.
         let ext: RecursiveProcessor = Arc::new(|p, at| Ok(format!("{p}@x{at}")));
-        let both = with_processing_rules(Some(ext.clone()), &specs, &rules).unwrap();
+        let both = with_processing_rules(Some(ext.clone()), &specs, &rules, &[]).unwrap();
         assert_eq!(both("tok1", 0).unwrap(), "TOK1@x0");
-        let own = with_processing_rules(None, &specs, &rules).unwrap();
+        let own = with_processing_rules(None, &specs, &rules, &[]).unwrap();
         assert_eq!(own("tok1", 0).unwrap(), "TOK1");
-        assert!(with_processing_rules(None, &specs, &[vec![]]).is_none());
-        let kept = with_processing_rules(Some(ext), &specs, &[]).unwrap();
+        assert!(with_processing_rules(None, &specs, &[vec![]], &[]).is_none());
+        let kept = with_processing_rules(Some(ext), &specs, &[], &[]).unwrap();
         assert_eq!(kept("a", 1).unwrap(), "a@x1");
+    }
+
+    /// #1118: a recursive probe's "Replace placeholder with base value"
+    /// rule resolves `{base}` to the probe's position's base value.
+    #[test]
+    fn recursive_probes_base_value_rule_uses_the_probes_position() {
+        let specs = vec![SetSpec::Recursive {
+            initial: "start".into(),
+            extract_index: 0,
+            stop_on_duplicate: true,
+        }];
+        let rules = vec![vec![intruder::ProcessingRule::new(
+            intruder::Processor::ReplaceBase,
+        )]];
+        let bases = ["first".to_string(), "second".to_string()];
+        let probe = with_processing_rules(None, &specs, &rules, &bases).unwrap();
+        assert_eq!(probe("{base}-x", 1).unwrap(), "second-x");
+        assert_eq!(probe("{base}", 0).unwrap(), "first");
     }
 
     /// Issue #42: the probe pool bounds in-flight requests at

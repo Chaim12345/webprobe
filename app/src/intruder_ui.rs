@@ -1004,7 +1004,7 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         )?;
         let recursive =
             webprobe_core::ext_calls::recursive_processor(&shared, &template, &specs, &procs)?;
-        let recursive = run::with_processing_rules(recursive, &specs, &rules);
+        let recursive = run::with_processing_rules(recursive, &specs, &rules, &bases);
         let state =
             run::start_with_processor(shared, &request, kind, specs, target, settings, recursive)
                 .map_err(|e| e.to_string())?;
