@@ -352,10 +352,18 @@ def xroot_shot(name, tag, settle=1):
         raise Harness(f"xroot capture failed: {(r.stdout + r.stderr)[-150:]}")
 
 
+def toggle_event_log():
+    """Open or close the Event log with its status-bar button, found by its
+    accessible label: the button toggles the window, so no fixed
+    coordinates for the button or the window's close box (#706 item 13)."""
+    if not mcp_click("Event log", exact=True, role="Button"):
+        raise Harness("no Event log button in the status bar")
+
+
 def load_check(name):
     """Positive load proof from the Event log: 'Sidecar JVM loaded Montoya
     extension: <name>' present, 'Sidecar JVM failed' absent."""
-    sh("bash", QA_SH, "click", "37", "880")  # Event log button
+    toggle_event_log()  # open
     time.sleep(1)
     shot(name, "eventlog-check")  # per-BApp name: one sweep keeps them all
     ok = mcp("call", "find_by_label",
@@ -363,7 +371,7 @@ def load_check(name):
              timeout=30)
     bad = mcp("call", "find_by_label",
               json.dumps({"pattern": "Sidecar JVM failed"}), timeout=30)
-    sh("bash", QA_SH, "click", "797", "118")  # Event log window close (X)
+    toggle_event_log()  # close
     time.sleep(0.5)
     if "Sidecar JVM failed" in bad:
         raise Harness("sidecar failed to load the jar (Event log)")
@@ -422,7 +430,7 @@ def backslash_evidence(name, control=False):
             raise Harness(f"unsupported calls logged: {errs[0][:120]}")
     # Criterion 2 evidence: the Event log's scan.issues.reported lines in
     # both passes; the All-issues view is captured on the jar pass only.
-    sh("bash", QA_SH, "click", "37", "880")  # Event log
+    toggle_event_log()  # open
     time.sleep(1.5)
     rep = mcp("call", "find_by_label",
               json.dumps({"pattern": "scan.issues.reported"}), timeout=30)
@@ -434,10 +442,11 @@ def backslash_evidence(name, control=False):
                 n_reported += int(m.group(1))
     except json.JSONDecodeError:
         pass
-    sh("bash", QA_SH, "click", "797", "118")  # close Event log
+    toggle_event_log()  # close
     time.sleep(1)
     if not control:
-        sh("bash", QA_SH, "click", "110", "881")  # All issues (bottom bar)
+        if not mcp_click("All issues", exact=True, role="Button"):
+            raise Harness("no All issues button in the status bar")
         time.sleep(2)
         shot(name, "all-issues")
         # mcp() raises on a failed call or a tool error. The tree file must
@@ -649,7 +658,8 @@ def drive_wsturbointruder(name):
     off = plant_offset()
     time.sleep(1)
     # the seed row lives under Proxy > WebSockets history
-    sh("bash", QA_SH, "click", "295", "88")
+    if not mcp_click("WebSockets history", exact=True):
+        raise Harness("no WebSockets history sub-tab")
     time.sleep(1)
     shot(name, "ws-history")
     # This run's socket: rows from earlier runs (the project persists)
@@ -795,7 +805,7 @@ def drive_sharpener(name):
     """D1 #627: Sharpener's own version gate rejects the bridge identity;
     it loads, runs the check, and unloads itself during init. PASS means it
     loads and stays loaded."""
-    sh("bash", QA_SH, "click", "37", "880")  # Event log
+    toggle_event_log()  # open
     time.sleep(1)
     shot(name, "eventlog")
     unloaded = mcp("call", "find_by_label",
@@ -806,7 +816,7 @@ def drive_sharpener(name):
     loaded = mcp("call", "find_by_label",
                  json.dumps({"pattern": "Sidecar JVM loaded Montoya extension"}),
                  timeout=30)
-    sh("bash", QA_SH, "click", "797", "118")  # close the Event log window
+    toggle_event_log()  # close
     if "Sidecar JVM loaded Montoya extension" not in loaded:
         raise Harness("no positive sidecar-load line in the Event log")
     if "extension unloaded itself" in unloaded:
@@ -973,18 +983,17 @@ def click_in_window(wid, x, y):
     sh("xdotool", "click", "1", timeout=10)
 
 
-def start_active_scan(row_y=217):
-    """History context menu item 4 is 'Active scan selected message'
-    (app/src/ui/history.rs)."""
+def start_active_scan():
+    """Right-click this run's history row and pick 'Active scan selected
+    message', both by accessible label (#706 item 13: no row position or
+    menu-item count)."""
     sh("xdotool", "key", "Escape", timeout=10)
     time.sleep(0.3)
-    sh("bash", QA_SH, "rclick", "300", str(row_y))
-    time.sleep(1)
-    if find_label("Active scan selected message") == 0:
+    if not (mcp_click(TARGET) and mcp_click(TARGET, button="rclick")):
+        raise Harness(f"no history row for {TARGET}")
+    if not mcp_click("Active scan selected message", exact=True):
         sh("xdotool", "key", "Escape", timeout=10)
         raise Harness("no 'Active scan selected message' in the history menu")
-    key("Down", 4)
-    key("Return")
     time.sleep(2)
 
 
@@ -1116,9 +1125,13 @@ def open_history_extensions(row_y=217, ws=False, jar=None):
         return open_row_extensions_mcp(TARGET, jar)
     sh("xdotool", "key", "Escape", timeout=10)
     time.sleep(0.3)
-    sh("bash", QA_SH, "click", "300", str(row_y))  # select the row first
-    time.sleep(0.5)
-    sh("bash", QA_SH, "rclick", "300", str(row_y))
+    if ws:
+        sh("bash", QA_SH, "click", "300", str(row_y))  # select the row first
+        time.sleep(0.5)
+        sh("bash", QA_SH, "rclick", "300", str(row_y))
+    elif not (mcp_click(TARGET) and mcp_click(TARGET, button="rclick")):
+        # By label: this run's row, never a stale one from an earlier run.
+        return False
     time.sleep(1)
     if find_label("Extensions", role="Button", exact=True) == 0:
         shot("menu", "no-extensions")
