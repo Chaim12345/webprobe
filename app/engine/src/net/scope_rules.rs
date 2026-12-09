@@ -649,6 +649,14 @@ impl ScopeRules {
     /// The site-map tree's depth-0 shading: a host shows in scope unless
     /// the scope narrows and leaves it out (#853 tree shading).
     pub fn tree_host_in_scope(&self, url: &str) -> bool {
+        self.in_scope_or_unscoped(url)
+    }
+
+    /// "All traffic until a scope is set": true for every URL while the
+    /// scope does not narrow (simple mode with no enabled include rule),
+    /// else [`in_scope`](Self::in_scope). For WebProbe's own defaults that
+    /// predate the Burp rule (#909); a Burp scope test uses `in_scope`.
+    pub fn in_scope_or_unscoped(&self, url: &str) -> bool {
         !self.narrows() || self.in_scope(url)
     }
 
@@ -657,7 +665,9 @@ impl ScopeRules {
         if self.advanced_mode {
             self.advanced.iter().any(|r| r.enabled && r.include)
         } else {
-            self.rules.iter().any(|r| r.enabled && r.include)
+            self.rules
+                .iter()
+                .any(|r| r.enabled && r.include && !r.pattern.trim().is_empty())
         }
     }
 
@@ -665,9 +675,9 @@ impl ScopeRules {
     /// scope whose enabled includes all match nothing (#751 J2, #1064): the
     /// [`NEVER_MATCHING`] marker in any field, an invalid regular expression
     /// (an include with one matches nothing), or an Unknown protocol. A simple
-    /// scope with no include at all is not this: it admits everything, and so
-    /// does one whose only includes are blank (a blank pattern is never
-    /// compiled, as in [`ScopeRules::in_scope`]). The in-scope history uses this to
+    /// scope with no include at all holds nothing too (#909, as in Burp), and a
+    /// blank include is no include (it is never compiled, as in
+    /// [`ScopeRules::in_scope`]). The in-scope history uses this to
     /// explain an empty table (#915).
     pub fn admits_nothing(&self) -> bool {
         // Read from the matchers compiled when the list was edited, so a
@@ -682,14 +692,12 @@ impl ScopeRules {
                 .zip(&self.advanced_compiled)
                 .any(|(r, c)| r.include && !advanced_include_matches_nothing(r, c))
         } else {
-            let mut includes = self
+            !self
                 .rules
                 .iter()
                 .filter(|r| r.enabled && !r.pattern.trim().is_empty())
                 .zip(&self.compiled)
-                .filter(|(_, c)| c.include)
-                .peekable();
-            includes.peek().is_some() && includes.all(|(r, c)| simple_include_matches_nothing(r, c))
+                .any(|(r, c)| c.include && !simple_include_matches_nothing(r, c))
         }
     }
 
@@ -832,10 +840,11 @@ impl ScopeRules {
         key
     }
 
-    /// True when the URL is in target scope. In simple mode no include
-    /// entries means everything is in scope; in advanced mode an enabled
-    /// include rule must match, so an empty scope holds nothing (#853).
-    /// An exclude entry always wins.
+    /// True when the URL is in target scope: an enabled include rule must
+    /// match and no exclude rule may, in either mode, so a scope with no
+    /// include rule holds nothing, as in Burp (#853 advanced, #909 simple).
+    /// A caller that means "all traffic until a scope is set" says so with
+    /// [`in_scope_or_unscoped`](Self::in_scope_or_unscoped).
     pub fn in_scope(&self, url: &str) -> bool {
         if self.advanced_mode {
             // A URL that cannot be read has no protocol, host or port to
@@ -849,11 +858,11 @@ impl ScopeRules {
         {
             return false;
         }
-        let mut includes = self.compiled.iter().filter(|r| r.include);
-        let Some(first) = includes.next() else {
-            return true;
-        };
-        first.matcher.is_match(url) || includes.any(|r| r.matcher.is_match(url))
+        // A blank rule is not compiled: it is the one the editor adds before
+        // a pattern is typed, and selects nothing (#246).
+        self.compiled
+            .iter()
+            .any(|r| r.include && r.matcher.is_match(url))
     }
 }
 
@@ -901,7 +910,7 @@ mod tests {
         assert!(rules.in_scope("https://example.com/a"));
         assert!(!rules.in_scope("https://example.com/logout"));
         assert!(!rules.in_scope("https://other.test/a"));
-        assert!(ScopeRules::default().in_scope("anything"));
+        assert!(!ScopeRules::default().in_scope("anything"), "#909");
     }
 
     fn advanced(
@@ -1102,8 +1111,8 @@ mod tests {
         assert!(s.in_scope("https://example.com/a"));
         assert!(!s.in_scope("https://example.com/logout"));
         assert!(!s.in_scope("https://other.test/a"));
-        // Simple mode is unchanged by #853: no includes, everything in scope.
-        assert!(ScopeRules::default().in_scope("https://example.com/"));
+        // #909: simple mode too, as in Burp.
+        assert!(!ScopeRules::default().in_scope("https://example.com/"));
     }
 
     #[test]
@@ -1260,17 +1269,33 @@ mod tests {
         }
     }
 
+    /// #909: "all traffic until a scope is set" is said with its own call,
+    /// not read from an empty scope.
+    #[test]
+    fn unscoped_traffic_is_explicit() {
+        let empty = ScopeRules::default();
+        assert!(!empty.in_scope("https://a.test/"));
+        assert!(empty.in_scope_or_unscoped("https://a.test/"));
+        let set = ScopeRules::new(vec![ScopeRule::include("a.test", false)]);
+        assert!(set.in_scope_or_unscoped("https://a.test/"));
+        assert!(!set.in_scope_or_unscoped("https://b.test/"));
+        let advanced = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        assert!(!advanced.in_scope_or_unscoped("https://a.test/"), "#853");
+    }
+
     #[test]
     fn push_and_retain_recompile() {
         let mut rules = ScopeRules::default();
         rules.push(ScopeRule::include("^https://a\\.test/", true));
         assert!(rules.in_scope("https://a.test/x"));
         assert!(!rules.in_scope("https://b.test/x"));
-        rules.retain(|r| r.pattern.contains("b.test"));
+        rules.push(ScopeRule::include("^https://b\\.test/", true));
+        rules.retain(|r| r.pattern.contains("b\\.test"));
         assert!(rules.in_scope("https://b.test/x"));
+        rules.retain(|_| false);
         assert!(
-            rules.in_scope("https://a.test/x"),
-            "no include, all in scope"
+            !rules.in_scope("https://a.test/x"),
+            "no include, nothing in scope (#909)"
         );
     }
 
@@ -1320,8 +1345,8 @@ mod tests {
             true,
         );
         assert!(!mixed.admits_nothing());
-        // A simple scope with no includes admits everything.
-        assert!(!ScopeRules::default().admits_nothing());
+        // A simple scope with no includes admits nothing either (#909).
+        assert!(ScopeRules::default().admits_nothing());
         // Advanced mode with no include admits nothing (#853).
         assert!(ScopeRules::with_advanced(Vec::new(), Vec::new(), true).admits_nothing());
     }
@@ -1361,10 +1386,11 @@ mod tests {
         let simple =
             |pattern: &str, is_regex| ScopeRules::new(vec![ScopeRule::include(pattern, is_regex)]);
         assert!(simple("(unclosed", true).admits_nothing());
-        // A blank include is never compiled: it admits everything, as in_scope
-        // does, so the history must not blame the scope for an empty view.
-        assert!(!simple("  ", false).admits_nothing());
-        assert!(simple("  ", false).in_scope("https://example/x"));
+        // A blank include is never compiled: it is no include, so the scope
+        // holds nothing (#909) and the history says so.
+        assert!(simple("  ", false).admits_nothing());
+        assert!(!simple("  ", false).in_scope("https://example/x"));
+        assert!(!simple("  ", false).has_includes());
         // ...and beside an include that cannot match it changes nothing.
         let blank_and_bad = ScopeRules::new(vec![
             ScopeRule::include("  ", false),

@@ -649,7 +649,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     }
     hint(
         ui,
-        "With no include rules everything is in scope. A matching exclude rule always wins.",
+        "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.",
     );
 }
 
