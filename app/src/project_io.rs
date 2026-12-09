@@ -832,6 +832,24 @@ const SCAN_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// (Settings > Restore defaults, settings import) only settings change:
 /// history, issues, Repeater tabs, scan tasks and editors are left as they
 /// are, so traffic that arrived meanwhile is never rolled back.
+/// #940: a session that starts without a project file to restore, and with
+/// no rules from elsewhere, starts with the disabled preset rules, as a new
+/// project does.
+pub fn install_preset_rules(app: &App) {
+    // Rules that came from elsewhere (a config file, a test hook) win.
+    if !app.shared.mr_request.lock().is_empty() || !app.shared.mr_response.lock().is_empty() {
+        return;
+    }
+    let (request, response) = project::preset_match_rules();
+    let compile = |list: &[project::ProjectRule]| {
+        std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(
+            list.iter().map(project::ProjectRule::to_rule).collect(),
+        ))
+    };
+    *app.shared.mr_request.lock() = compile(&request);
+    *app.shared.mr_response.lock() = compile(&response);
+}
+
 pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) {
     // Another project's messages must not stay held for this one, and what
     // it was running must not keep sending into this one.

@@ -123,7 +123,7 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
     if let Some(p) = path {
         webprobe_core::project::save_new(
             std::path::Path::new(p),
-            &webprobe_core::project::ProjectData::default(),
+            &webprobe_core::project::ProjectData::new_project(),
         )
         .map_err(|e| format!("{p} could not be created ({e})"))?;
     }
@@ -140,7 +140,11 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
     };
     // A new project replaces the session, unlike settings import/defaults,
     // which deliberately keep traffic and tool contents.
-    crate::project_io::apply_project(app, &webprobe_core::project::ProjectData::default(), true);
+    crate::project_io::apply_project(
+        app,
+        &webprobe_core::project::ProjectData::new_project(),
+        true,
+    );
     app.proj.path = target.clone();
     // #642: a new project's own id, before its first save.
     webprobe_core::ext_calls::open_project_identity(&app.shared, &target, None);
