@@ -449,6 +449,20 @@ pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
 /// run the matching sender on a worker thread, updating each tab with its
 /// result as it lands. Problems refuse the send with a toast naming them.
 pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
+    // #971 review: one send at a time. A tab send in flight and a group send
+    // would both write the same tab's response and history.
+    if app.shared.rep.is_busy() || is_sending(app) {
+        feedback::toast(
+            feedback::Level::Error,
+            "Send group: wait for the send in progress, or cancel it",
+        );
+        return;
+    }
+    // #971 review: "Update Content-Length" applies to each grouped request,
+    // as Send does for a single tab.
+    if app.repeater.update_cl {
+        update_group_lengths(app, group);
+    }
     let keep_alive = app.shared.conn.keep_alive.load(Ordering::SeqCst);
     let items = group_items(app, group);
     let problems = send_group::validate(mode, &items, keep_alive);
@@ -540,6 +554,18 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     });
 }
 
+/// Rewrite Content-Length on every tab of `group` from its own body bytes,
+/// as `repeater_send` does for the selected tab (AR-09 body sync first).
+pub(crate) fn update_group_lengths(app: &mut crate::App, group: u64) {
+    let mut reps = app.shared.repeaters.lock();
+    for r in reps.iter_mut() {
+        if send_group::group_of(&app.rep_groups, r.id).is_some_and(|g| g.id == group) {
+            app.repeater.sync_body(r.id, &r.request);
+            r.request = crate::ui::update_content_length(&r.request);
+        }
+    }
+}
+
 /// Cancel the running group send, if any (the toolbar's Cancel button).
 pub fn cancel(app: &mut crate::App) {
     if let Some(s) = &app.rep_group_send {
@@ -613,5 +639,59 @@ mod tests {
             .filter(|t| send_group::group_of(&groups, *t).is_some())
             .collect();
         assert_eq!(members, [2, 4, 5]);
+    }
+
+    /// #971 review: a group send refuses to start while a tab send is in
+    /// flight, and a tab send refuses while a group send runs, so the two
+    /// never write the same tab's response and history.
+    #[test]
+    fn group_and_tab_sends_do_not_overlap() {
+        let mut app = crate::App::new(crate::net::Shared::in_memory());
+        let _gen = app.shared.rep.begin(1);
+        send(&mut app, 1, GroupMode::Parallel);
+        assert!(app.rep_group_send.is_none(), "a tab send is in flight");
+
+        let _ = app.shared.rep.cancel();
+        app.rep_group_send = Some(GroupSend {
+            cancel: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicBool::new(true)),
+            name: "g".into(),
+        });
+        crate::ui::repeater_send(&mut app);
+        assert!(!app.shared.rep.is_busy(), "the group send owns the tabs");
+    }
+
+    /// #971 review: with "Update Content-Length" on, a group send fixes each
+    /// member's length from its own body, and leaves other tabs alone.
+    #[test]
+    fn group_send_updates_each_members_content_length() {
+        let mut app = crate::App::new(crate::net::Shared::in_memory());
+        let req = "POST / HTTP/1.1\r\nHost: h.test\r\nContent-Length: 1\r\n\r\nabcd".to_string();
+        {
+            let mut reps = app.shared.repeaters.lock();
+            reps.clear();
+            for id in [10, 11, 12] {
+                reps.push(crate::repeater_ops::new_tab(
+                    id,
+                    "h.test",
+                    80,
+                    false,
+                    req.clone(),
+                ));
+            }
+        }
+        let mut order = vec![10, 11, 12];
+        send_group::create_group(&mut app.rep_groups, &mut order, 7, "g", 0, &[10, 12]).unwrap();
+        update_group_lengths(&mut app, 7);
+        let reps = app.shared.repeaters.lock();
+        let len = |i: usize| {
+            crate::util::get_header(
+                &crate::util::parse_http(reps[i].request.as_bytes()).headers,
+                "Content-Length",
+            )
+        };
+        assert_eq!(len(0).as_deref(), Some("4"));
+        assert_eq!(len(1).as_deref(), Some("1"), "not in the group");
+        assert_eq!(len(2).as_deref(), Some("4"));
     }
 }
