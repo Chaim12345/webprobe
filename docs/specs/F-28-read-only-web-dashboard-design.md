@@ -4,7 +4,7 @@ Part of #1319. Research/design only, per the lane assignment: no implementation.
 
 ## Scope and acceptance
 
-Read-only web dashboard served from the REST API for reviewing results from any device. Acceptance per #1319: the dashboard lists scans/issues from F-11's API, a mobile viewport renders issue detail, and no mutation endpoints are exposed. Constraint: bind loopback with token auth by default.
+Read-only web dashboard served from the REST API for reviewing results from any device. Acceptance per #1319, as reworded by the owner during review: the dashboard's routes are GET-only and the dashboard adds no mutation endpoints (the shared listener keeps F-11's Burp-parity `POST /v0.1/scan`, which is not a dashboard endpoint); the dashboard lists scans/issues from F-11's API; a mobile viewport renders issue detail. Constraint: bind loopback with token auth by default.
 
 ## What F-11's REST API already gives this design
 
@@ -23,32 +23,36 @@ On the existing REST API listener, under the keyed path, as GET-only routes. No 
 
 ### Routes
 
-- `GET /{key}/v0.1/dashboard` — the HTML shell. One self-contained document: inline CSS and a small inline script, no external assets, `<meta name="viewport" content="width=device-width, initial-scale=1">`. Headers: `Content-Type: text/html; charset=utf-8`, a tight CSP (`default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'`), `X-Content-Type-Options: nosniff`.
+- `GET /{key}/v0.1/dashboard` — the HTML shell. One self-contained document: inline CSS and one small inline script, no external assets, `<meta name="viewport" content="width=device-width, initial-scale=1">`. Headers: `Content-Type: text/html; charset=utf-8`, a tight CSP (`default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-<random>'` with a fresh random nonce generated per response and stamped on the inline script tag, so an escaping slip in attacker-controlled text cannot smuggle an executable script), `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`.
 - `GET /{key}/v0.1/dashboard/data` — the JSON snapshot the shell polls: scans from `shared.tasks` (id, name, state label, done/total, issues_found, created/finished) and issues from `shared.issues` (id, severity, name, host, path, confidence, time, type index). Capped at 500 issues (see the snapshot rule below).
-- `GET /{key}/v0.1/dashboard/issue/{id}` — one issue in full: all `ScanIssue` fields plus its evidence exchanges (request/response), so the detail view works on a phone without the desktop app (owner decision: evidence included, #1319). Each request/response message is truncated at 64 KiB with a truncation marker, HTML-escaped, and issue text passes through `webprobe_support::util::sanitize_issue_html`, the #980 choke point.
+- `GET /{key}/v0.1/dashboard/issue/{id}` — one issue in full: all `ScanIssue` fields plus its evidence exchanges (request/response), so the detail view works on a phone without the desktop app (owner decision: evidence included, #1319). Each request/response message is truncated at 64 KiB with a truncation marker and HTML-escaped. Evidence is never passed through `sanitize_issue_html`: that sanitizer emits HTML, which is wrong for raw request/response bytes; evidence travels as plain text and the shell renders it via `textContent` only. Issue text fields (name, host, path, detail) pass through `webprobe_support::util::sanitize_issue_html`, the #980 choke point, per the owner decision, and are likewise rendered via `textContent`.
 
 The shell is a small single-page app: it fetches the data JSON, renders the scan list and issue list (severity colors from the DarkTheme palette), and opens an issue into a detail view. Under a mobile viewport the layout is a single column and the detail view is full-width; the issue's request/response evidence renders in horizontally scrollable blocks. Snapshot rule (owner decision, #1319): the data route returns at most 500 issues, ordered severity-then-recency (high, medium, low, info; most recent first within a severity), with a total-count field so the shell renders "showing 500 of N".
 
 ### The read-only guarantee
 
-The dashboard contributes GET routes only, and its HTML never references the mutation route. `POST /v0.1/scan` is part of the Burp-compatible API surface F-11 shipped and stays exactly as it is; it is not a dashboard endpoint. For a pure read surface, the design adds a `dashboard_only` config flag (default off, owner decision on #1319): with it set, the listener refuses every non-GET method, leaving Burp-parity POST behavior unchanged whenever the flag is off.
+The dashboard contributes GET routes only, and its HTML never references the mutation route. `POST /v0.1/scan` is part of the Burp-compatible API surface F-11 shipped and stays exactly as it is; it is not a dashboard endpoint. A `dashboard_only` config flag (owner decision on #1319: added, default off — defaulting on would break F-11's scan-via-REST out of the box) makes the listener refuse every non-GET method when set. The flag is not a Burp field: Burp config imports leave it at its default, and exports to Burp's shape omit it, so the import/export round trip is unaffected.
 
 ### Auth and "any device"
 
 The keyed path is the token: bookmarkable on a phone, never logged, same as Burp. The default bind stays loopback, so "from any device" in practice means one of:
 
-- SSH port-forward (`ssh -L 1337:127.0.0.1:1337 <desktop>`) — the documented path, no config change;
-- an explicit `listen_mode: all_interfaces` opt-in, which already exists in `ApiConfig` and keeps the key requirement; the dashboard docs should warn that this puts a results-reading surface on the LAN and that the key is the only barrier.
+- SSH port-forward (`ssh -L 1337:127.0.0.1:1337 <desktop>`) — the documented, supported path, no config change;
+- an explicit `listen_mode: all_interfaces` opt-in, which already exists in `ApiConfig` and keeps the key requirement. The docs must warn plainly: the listener is plain HTTP, so with `all_interfaces` the API key (in the URL) and all scan results and request/response evidence cross the LAN in cleartext — anyone on the network can read them and replay the key. This is the same exposure the F-26 review raised. The F-26 rule therefore applies to this listener (owner decision on #1319): a non-loopback bind without TLS fails closed into GET-only, refusing mutation endpoints with a loud log line, regardless of `dashboard_only`; mutation endpoints require TLS when exposed off loopback. Loopback behavior is unchanged. Since F-28 does not build TLS, a non-loopback bind serves GET-only in practice until TLS lands; the SSH tunnel stays the recommendation.
 
 The key travels in the URL, so it lands in browser history on the device; that is Burp's model and is accepted, and it is worth one line in the user-facing docs.
 
 ### Rendering safety
 
-Every issue field is HTML-escaped at render (issue detail is attacker-controlled text from scanned targets), and rendered issue text additionally passes through `webprobe_support::util::sanitize_issue_html` (#980). The CSP above plus no external assets keeps a malicious issue string from exfiltrating anything; `X-Content-Type-Options: nosniff` keeps evidence text from being reinterpreted.
+Every issue field is HTML-escaped at render (issue detail is attacker-controlled text from scanned targets). The shell never uses `innerHTML` for issue or evidence content: everything renders through `textContent`, so even a sanitization regression cannot produce markup. Issue text fields additionally pass through `webprobe_support::util::sanitize_issue_html` (#980) per the owner decision; evidence does not (see the route list). The per-response CSP nonce means a `script-src` slip still cannot execute, and `style-src 'unsafe-inline'` covers only the shell's own static stylesheet. `Cache-Control: no-store` and `Referrer-Policy: no-referrer` ride on every dashboard response, shell and JSON, so results do not linger in a shared browser cache and the keyed URL does not leak via Referer. `X-Content-Type-Options: nosniff` keeps evidence text from being reinterpreted.
+
+### Shell behavior and listener load
+
+The shell polls the data route on a fixed interval of 5 seconds while the page is visible and backs off to 30 seconds when hidden (`visibilitychange`), with at most one fetch in flight. Each API connection is short-lived (`connection: close`), so the 32-client cap (`MAX_API_CLIENTS`) bounds concurrent connections, not cumulative ones: at this cadence a handful of phones cannot exhaust it, and a client that does see the cap hit retries on its next interval. The shell derives its fetch URLs from its own path prefix, so the key is never embedded in the HTML or the JS.
 
 ### Testing (when implemented)
 
-Extend the existing `rest_api.rs` test harness (`start_test_server`/`request`): the shell returns HTML with the viewport meta and CSP header; the data route lists a seeded scan and issue; the issue route returns detail plus evidence; non-GET methods on the dashboard routes are refused; keyless access is refused (already covered by the API key tests).
+Extend the existing `rest_api.rs` test harness (`start_test_server`/`request`): the shell returns HTML with the viewport meta, a nonce-bearing CSP and the no-store/no-referrer headers; the data route lists a seeded scan and issue and reports the total count when over the cap; the issue route returns detail plus evidence and truncates at 64 KiB with the marker; non-GET methods on the dashboard routes are refused under `dashboard_only`; a non-loopback bind without TLS fails closed into GET-only (POST refused, loud log line) regardless of the flag; keyless access is refused (already covered by the API key tests).
 
 ## Estimate
 
