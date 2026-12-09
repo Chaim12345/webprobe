@@ -10,6 +10,14 @@ use std::collections::VecDeque;
 /// Default number of entries retained before the oldest is dropped.
 pub const DEFAULT_CAP: usize = 5000;
 
+/// Burp's default Logger memory limit for captured messages (live Burp
+/// 2026.7.3 capture filter: "Logger memory limit set to 50MB", #1206).
+pub const DEFAULT_MEMORY_LIMIT: usize = 50 * 1024 * 1024;
+
+/// Burp captures requests and responses up to 1MB each by default; a longer
+/// message is stored cut at the cap and marked truncated (#1206).
+pub const DEFAULT_MESSAGE_CAP: usize = 1024 * 1024;
+
 /// One captured request/response pair.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct LogEntry {
@@ -30,19 +38,18 @@ pub struct LogEntry {
     /// The proxy history item this row mirrors; its messages are read from
     /// there. `None` for rows sent by a tool.
     pub hist_id: Option<u64>,
-    /// The messages of a tool row (Repeater, Intruder, Scanner, ...). Only the
-    /// newest [`BODIES_KEPT`] rows keep them.
+    /// The messages of a tool row (Repeater, Intruder, Scanner, ...). Each is
+    /// cut at the capture cap, and the oldest rows drop them once the stored
+    /// messages pass the memory limit.
     pub request: Option<std::sync::Arc<[u8]>>,
     pub response: Option<std::sync::Arc<[u8]>>,
     /// The user's note on this row (Burp's "Notes" column). Empty for none.
     pub note: String,
     /// The user's row highlight, an index into Burp's nine highlight colours.
     pub highlight: Option<u8>,
+    /// The stored request or response was cut at the capture cap.
+    pub truncated: bool,
 }
-
-/// How many tool rows keep their request and response bytes; older rows stay
-/// in the table but show no message (a scan sends thousands of requests).
-pub const BODIES_KEPT: usize = 500;
 
 /// Filter applied to the log view. All set fields must match.
 #[derive(Clone, Debug, Default)]
@@ -107,8 +114,40 @@ pub struct Logger {
     pub entries: VecDeque<LogEntry>,
     pub next_id: u64,
     pub cap: usize,
+    /// Messages kept across all rows, in bytes, before the oldest rows lose
+    /// theirs (Burp's "Logger memory limit").
+    pub memory_limit: usize,
+    /// Longest request and response stored per row.
+    pub request_cap: usize,
+    pub response_cap: usize,
     /// Ids of the rows that still hold message bytes, oldest first.
     with_bodies: VecDeque<u64>,
+    /// Bytes of message held by the rows in `with_bodies`.
+    body_bytes: usize,
+}
+
+fn body_len(e: &LogEntry) -> usize {
+    e.request.as_ref().map_or(0, |b| b.len()) + e.response.as_ref().map_or(0, |b| b.len())
+}
+
+/// `msg` cut to `cap` bytes; the flag says whether it was cut.
+fn capped(msg: Option<std::sync::Arc<[u8]>>, cap: usize) -> (Option<std::sync::Arc<[u8]>>, bool) {
+    match msg {
+        Some(b) if b.len() > cap => (Some(std::sync::Arc::from(&b[..cap])), true),
+        other => (other, false),
+    }
+}
+
+/// "50MB", "1MB", "512KB": the capture filter's wording for a byte limit.
+pub fn size_label(bytes: usize) -> String {
+    const MB: usize = 1024 * 1024;
+    if bytes >= MB && bytes.is_multiple_of(MB) {
+        format!("{}MB", bytes / MB)
+    } else if bytes >= 1024 {
+        format!("{}KB", bytes / 1024)
+    } else {
+        format!("{bytes}B")
+    }
 }
 
 impl Logger {
@@ -118,8 +157,22 @@ impl Logger {
             entries: VecDeque::new(),
             next_id: 1,
             cap: if cap == 0 { DEFAULT_CAP } else { cap },
+            memory_limit: DEFAULT_MEMORY_LIMIT,
+            request_cap: DEFAULT_MESSAGE_CAP,
+            response_cap: DEFAULT_MESSAGE_CAP,
             with_bodies: VecDeque::new(),
+            body_bytes: 0,
         }
+    }
+
+    /// The capture filter line Burp shows above the Logger table.
+    pub fn capture_filter_text(&self) -> String {
+        format!(
+            "Logger memory limit set to {} | Capturing requests up to {}; capturing responses up to {}",
+            size_label(self.memory_limit),
+            size_label(self.request_cap),
+            size_label(self.response_cap)
+        )
     }
 
     /// Append `entry`, assigning it a fresh id. Returns that id. The oldest
@@ -128,19 +181,30 @@ impl Logger {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         entry.id = id;
-        let has_bodies = entry.request.is_some() || entry.response.is_some();
+        let (request, cut_req) = capped(entry.request.take(), self.request_cap);
+        let (response, cut_resp) = capped(entry.response.take(), self.response_cap);
+        entry.request = request;
+        entry.response = response;
+        entry.truncated |= cut_req || cut_resp;
+        let size = body_len(&entry);
         self.entries.push_back(entry);
         while self.entries.len() > self.cap {
-            self.entries.pop_front();
+            if let Some(gone) = self.entries.pop_front() {
+                self.body_bytes = self.body_bytes.saturating_sub(body_len(&gone));
+            }
         }
-        if has_bodies {
+        if size > 0 {
             self.with_bodies.push_back(id);
-            while self.with_bodies.len() > BODIES_KEPT {
+            self.body_bytes += size;
+            // Past the memory limit the oldest rows stay listed but lose
+            // their messages, newest kept (Burp's memory limit, #1206).
+            while self.body_bytes > self.memory_limit && self.with_bodies.len() > 1 {
                 let Some(old) = self.with_bodies.pop_front() else {
                     break;
                 };
                 // Ids only grow, so `entries` is sorted by id.
                 if let Ok(i) = self.entries.binary_search_by_key(&old, |e| e.id) {
+                    self.body_bytes = self.body_bytes.saturating_sub(body_len(&self.entries[i]));
                     self.entries[i].request = None;
                     self.entries[i].response = None;
                 }
@@ -171,6 +235,8 @@ impl Logger {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.with_bodies.clear();
+        self.body_bytes = 0;
     }
 
     /// Entries matching `q`, oldest-first (same order as storage).
@@ -312,9 +378,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_tool_rows_keep_their_messages() {
+    fn past_the_memory_limit_the_oldest_tool_rows_lose_their_messages() {
         let mut log = Logger::new(0);
-        let body: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"GET / HTTP/1.1\r\n\r\n"[..]);
+        log.memory_limit = 100;
+        let body: std::sync::Arc<[u8]> = std::sync::Arc::from(&[b'x'; 30][..]);
         let proxy = log.push(LogEntry {
             hist_id: Some(9),
             ..sample()
@@ -325,22 +392,59 @@ mod tests {
             response: Some(body.clone()),
             ..sample()
         });
-        for _ in 0..BODIES_KEPT {
-            log.push(LogEntry {
-                tool: "Scanner".into(),
-                request: Some(body.clone()),
-                ..sample()
-            });
-        }
+        // 60 bytes held; two more 30-byte rows pass the 100-byte limit.
+        let second = log.push(LogEntry {
+            tool: "Scanner".into(),
+            request: Some(body.clone()),
+            ..sample()
+        });
+        let third = log.push(LogEntry {
+            tool: "Scanner".into(),
+            request: Some(body.clone()),
+            ..sample()
+        });
         // The oldest tool row is still listed, without its bytes.
         let old = log.get(first).unwrap();
         assert!(old.request.is_none() && old.response.is_none());
         assert_eq!(old.tool, "Scanner");
         // Newer ones keep theirs; a proxy row points at history instead.
-        assert!(log.get(first + 1).unwrap().request.is_some());
-        assert!(log.entries.back().unwrap().request.is_some());
+        assert!(log.get(second).unwrap().request.is_some());
+        assert!(log.get(third).unwrap().request.is_some());
         assert_eq!(log.get(proxy).unwrap().hist_id, Some(9));
         assert!(log.get(10_000).is_none());
+    }
+
+    #[test]
+    fn a_message_past_the_capture_cap_is_stored_cut_and_marked() {
+        let mut log = Logger::new(0);
+        let two_mb: std::sync::Arc<[u8]> =
+            std::sync::Arc::from(vec![b'a'; 2 * DEFAULT_MESSAGE_CAP]);
+        let small: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"GET / HTTP/1.1\r\n\r\n"[..]);
+        let id = log.push(LogEntry {
+            tool: "Repeater".into(),
+            request: Some(small.clone()),
+            response: Some(two_mb),
+            ..sample()
+        });
+        let e = log.get(id).unwrap();
+        assert_eq!(e.response.as_ref().unwrap().len(), DEFAULT_MESSAGE_CAP);
+        assert_eq!(e.request.as_deref(), Some(&small[..]));
+        assert!(e.truncated);
+        let fits = log.push(LogEntry {
+            tool: "Repeater".into(),
+            request: Some(small),
+            ..sample()
+        });
+        assert!(!log.get(fits).unwrap().truncated);
+    }
+
+    #[test]
+    fn the_capture_filter_reads_as_burp_writes_it() {
+        assert_eq!(
+            Logger::new(0).capture_filter_text(),
+            "Logger memory limit set to 50MB | Capturing requests up to 1MB; capturing responses up to 1MB"
+        );
+        assert_eq!(size_label(512 * 1024), "512KB");
     }
 
     #[test]

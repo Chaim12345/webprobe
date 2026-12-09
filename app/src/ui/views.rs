@@ -695,24 +695,50 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         let w = (ui.available_width() - 670.0).max(120.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
-        ui.painter().rect(rect, 2.0, theme::header_bg(), egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Outside);
+        ui.painter().rect(
+            rect,
+            2.0,
+            theme::header_bg(),
+            egui::Stroke::new(1.0, theme::line()),
+            egui::StrokeKind::Outside,
+        );
         ui.painter().with_clip_rect(rect.shrink(2.0)).text(
             egui::pos2(rect.left() + 8.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            format!("{}  Capture filter: Logger memory limit set to {} entries | Capturing requests and responses in full", theme::icon::FUNNEL, app.log.logger.cap),
+            format!(
+                "{}  Capture filter: {}",
+                theme::icon::FUNNEL,
+                app.log.logger.capture_filter_text()
+            ),
             egui::FontId::proportional(12.5),
             theme::ink_dim(),
         );
         ui.add_space(8.0);
-        ui.add(egui::TextEdit::singleline(&mut app.log.filter.text).hint_text("Search").desired_width(180.0));
+        ui.add(
+            egui::TextEdit::singleline(&mut app.log.filter.text)
+                .hint_text("Search")
+                .desired_width(180.0),
+        );
         ui.add_space(6.0);
         // View filters the engine already has (#270): tool, status class, MIME.
-        let mut tools: Vec<String> = app.log.logger.filter(&crate::logger::LogQuery::default()).into_iter().map(|e| e.tool.clone()).collect();
+        let mut tools: Vec<String> = app
+            .log
+            .logger
+            .filter(&crate::logger::LogQuery::default())
+            .into_iter()
+            .map(|e| e.tool.clone())
+            .collect();
         tools.sort();
         tools.dedup();
         egui::ComboBox::from_id_salt("log_tool")
             .width(90.0)
-            .selected_text(app.log.filter.tool.clone().unwrap_or_else(|| "All tools".into()))
+            .selected_text(
+                app.log
+                    .filter
+                    .tool
+                    .clone()
+                    .unwrap_or_else(|| "All tools".into()),
+            )
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut app.log.filter.tool, None, "All tools");
                 for t in tools {
@@ -721,49 +747,91 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
             });
         egui::ComboBox::from_id_salt("log_status")
             .width(70.0)
-            .selected_text(app.log.filter.status_class.map_or("Any status".to_string(), |c| format!("{c}xx")))
+            .selected_text(
+                app.log
+                    .filter
+                    .status_class
+                    .map_or("Any status".to_string(), |c| format!("{c}xx")),
+            )
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut app.log.filter.status_class, None, "Any status");
                 for c in 1..=5u8 {
-                    ui.selectable_value(&mut app.log.filter.status_class, Some(c), format!("{c}xx"));
+                    ui.selectable_value(
+                        &mut app.log.filter.status_class,
+                        Some(c),
+                        format!("{c}xx"),
+                    );
                 }
             });
-        ui.add(egui::TextEdit::singleline(&mut app.log.filter.mime).hint_text("MIME").desired_width(70.0));
+        ui.add(
+            egui::TextEdit::singleline(&mut app.log.filter.mime)
+                .hint_text("MIME")
+                .desired_width(70.0),
+        );
         ui.add_space(6.0);
         ui.add(crate::history_filter::toggle(&mut app.log.on));
-        ui.label(RichText::new("Logging on").size(12.5).color(theme::ink_dim()));
-        if ui.add(egui::Button::new(RichText::new(theme::icon::TRASH).size(14.0)).frame(false)).on_hover_text("Clear log").clicked() {
+        ui.label(
+            RichText::new("Logging on")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        if ui
+            .add(egui::Button::new(RichText::new(theme::icon::TRASH).size(14.0)).frame(false))
+            .on_hover_text("Clear log")
+            .clicked()
+        {
             app.log.logger.clear();
             app.log.sel = None;
         }
         // L-04: export the rows the table shows (filtered, newest first).
-        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(crate::file_chooser::close_behavior(ui.ctx(), &["logger_export"]))).ui(ui, |ui| {
-            if app.eng.log_export_path.is_empty() {
-                app.eng.log_export_path = std::env::current_dir()
-                    .map(|d| d.join("webprobe-logger.csv").display().to_string())
-                    .unwrap_or_else(|_| "webprobe-logger.csv".into());
-            }
-            ui.label("Save to");
-            crate::file_chooser::path_field(ui, "logger_export", &mut app.eng.log_export_path, "webprobe-logger.csv", 350.0, crate::file_chooser::Mode::Save);
-            if ui.button("Export as CSV").clicked() {
-                // L-04/R-16: the export writes the rows the table shows, so a
-                // Bambda filter applies here too.
-                let rows: Vec<crate::logger::LogEntry> = app
-                    .log.logger
-                    .filter(&app.log.filter)
-                    .into_iter()
-                    .rev()
-                    .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-                    .cloned()
-                    .collect();
-                let csv = crate::logger::to_csv(&rows, history_time);
-                match std::fs::write(&app.eng.log_export_path, csv) {
-                    Ok(()) => feedback::toast(feedback::Level::Success, format!("Exported {} row(s) to {}", rows.len(), app.eng.log_export_path)),
-                    Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
+        egui::menu::MenuButton::new("Export")
+            .config(egui::menu::MenuConfig::new().close_behavior(
+                crate::file_chooser::close_behavior(ui.ctx(), &["logger_export"]),
+            ))
+            .ui(ui, |ui| {
+                if app.eng.log_export_path.is_empty() {
+                    app.eng.log_export_path = std::env::current_dir()
+                        .map(|d| d.join("webprobe-logger.csv").display().to_string())
+                        .unwrap_or_else(|_| "webprobe-logger.csv".into());
                 }
-                ui.close();
-            }
-        });
+                ui.label("Save to");
+                crate::file_chooser::path_field(
+                    ui,
+                    "logger_export",
+                    &mut app.eng.log_export_path,
+                    "webprobe-logger.csv",
+                    350.0,
+                    crate::file_chooser::Mode::Save,
+                );
+                if ui.button("Export as CSV").clicked() {
+                    // L-04/R-16: the export writes the rows the table shows, so a
+                    // Bambda filter applies here too.
+                    let rows: Vec<crate::logger::LogEntry> = app
+                        .log
+                        .logger
+                        .filter(&app.log.filter)
+                        .into_iter()
+                        .rev()
+                        .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+                        .cloned()
+                        .collect();
+                    let csv = crate::logger::to_csv(&rows, history_time);
+                    match std::fs::write(&app.eng.log_export_path, csv) {
+                        Ok(()) => feedback::toast(
+                            feedback::Level::Success,
+                            format!(
+                                "Exported {} row(s) to {}",
+                                rows.len(),
+                                app.eng.log_export_path
+                            ),
+                        ),
+                        Err(e) => {
+                            feedback::toast(feedback::Level::Error, format!("Export failed: {e}"))
+                        }
+                    }
+                    ui.close();
+                }
+            });
     });
     ui.add_space(6.0);
     // R-16: a Bambda filter or custom column for the Logger table.
@@ -1042,6 +1110,18 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                     None => (None, None, None),
                 };
                 let resp = logger_response(&hist_resp, &tool_resp);
+                if row.as_ref().is_some_and(|r| r.truncated) {
+                    // #1206: the stored message was cut at the capture cap.
+                    ui.label(
+                        RichText::new(format!(
+                            "Message truncated: Logger captures requests up to {} and responses up to {}",
+                            crate::logger::size_label(app.log.logger.request_cap),
+                            crate::logger::size_label(app.log.logger.response_cap)
+                        ))
+                        .size(12.0)
+                        .color(theme::ink_dim()),
+                    );
+                }
                 let h = ui.available_height().max(full * 0.5);
                 egui_extras::StripBuilder::new(ui)
                     .size(egui_extras::Size::remainder())
