@@ -169,6 +169,7 @@ fn record_stores_the_exchange_with_derived_fields_and_increasing_ids() {
         8080,
         true,
         &ann,
+        Default::default(),
     );
     record(
         &shared,
@@ -180,6 +181,7 @@ fn record_stores_the_exchange_with_derived_fields_and_increasing_ids() {
         8080,
         false,
         &Annotations::default(),
+        Default::default(),
     );
     let rows = shared.history.snapshot();
     assert_eq!(rows.len(), 2);

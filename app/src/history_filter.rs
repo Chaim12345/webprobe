@@ -792,6 +792,8 @@ mod tests {
             audited: false,
             params: false,
             edited: false,
+            orig_req: None,
+            orig_resp: None,
             extension: String::new(),
             title: String::new(),
             cookies: String::new(),

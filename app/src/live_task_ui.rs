@@ -19,6 +19,7 @@ pub fn draft() -> LiveTask {
         url_scope: LiveUrlScope::Everything,
         skip_duplicates: false,
         paused: false,
+        taken: Vec::new(),
     }
 }
 

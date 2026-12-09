@@ -334,7 +334,7 @@ pub fn log_tool_exchange(
     if matches!(tool, "Repeater" | "Intruder")
         && let Some(resp) = &up.resp
     {
-        observe_exchange(shared, tool, host, port, https, request, resp);
+        observe_exchange(shared, ctx, tool, host, port, https, request, resp);
     }
     if tool == "Scanner" && up.resp.is_none() && up.error.is_some() {
         shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
