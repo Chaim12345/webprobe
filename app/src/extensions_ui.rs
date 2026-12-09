@@ -1238,7 +1238,16 @@ impl BcheckUiCache {
 /// text, and an unbounded read lets a mistyped path stall the UI.
 const BCHECK_MAX_FILE_BYTES: u64 = 1_048_576;
 
+/// The Custom scan checks tab scrolls as a whole: the editor and the
+/// tester below the library can be taller than the window.
 fn bcheck_checks(app: &mut App, ui: &mut Ui) {
+    egui::ScrollArea::vertical()
+        .id_salt("bcheck_checks_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| bcheck_checks_body(app, ui));
+}
+
+fn bcheck_checks_body(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         ui.label(
@@ -1403,6 +1412,15 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
                     .map_err(|e| format!("BCheck not imported: {e}")),
             );
         }
+        ui.add_space(12.0);
+        crate::file_chooser::path_field(
+            ui,
+            "bcheck_export",
+            &mut st.export_path,
+            "/path/to/export.bcheck",
+            220.0,
+            crate::file_chooser::Mode::Save,
+        );
         if ui.button("New").clicked() {
             match webprobe_core::bcheck_library::write_new(
                 &dir,
@@ -1467,6 +1485,48 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
                         {
                             st.editing = Some((r.key.clone(), src));
                         }
+                        if ui
+                            .small_button("Duplicate")
+                            .on_hover_text("Copy this check into a new library entry")
+                            .clicked()
+                            && let Ok(src) = webprobe_core::bcheck_library::source(&dir, &r.key)
+                        {
+                            // The copy is named "<name> - copy", Burp's naming
+                            // for duplicated rules and macros, so the two rows differ.
+                            let copy_name = format!("{} - copy", r.name);
+                            let src = src.replacen(
+                                &format!("name: \"{}\"", r.name),
+                                &format!("name: \"{copy_name}\""),
+                                1,
+                            );
+                            let res =
+                                webprobe_core::bcheck_library::write_new(&dir, &copy_name, &src);
+                            changed |= res.is_ok();
+                            report(
+                                res.map(|f| format!("Duplicated as {f}"))
+                                    .map_err(|e| format!("Could not duplicate {}: {e}", r.key)),
+                            );
+                        }
+                        if ui
+                            .small_button("Export")
+                            .on_hover_text("Write this check to the export path above")
+                            .clicked()
+                        {
+                            let path = st.export_path.trim().to_string();
+                            let res = if path.is_empty() {
+                                Err("choose an export path first".to_string())
+                            } else {
+                                webprobe_core::bcheck_library::source(&dir, &r.key)
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|src| {
+                                        std::fs::write(&path, src).map_err(|e| e.to_string())
+                                    })
+                            };
+                            report(
+                                res.map(|()| format!("Exported {} to {path}", r.key))
+                                    .map_err(|e| format!("Not exported: {e}")),
+                            );
+                        }
                         if ui.small_button("Delete").clicked() {
                             let res = webprobe_core::bcheck_library::remove(&dir, &r.key);
                             changed |= res.is_ok();
@@ -1521,6 +1581,107 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
                 close = true;
             }
         });
+        // Burp's custom scan check tester: the edited text, saved or not,
+        // run once against a test request.
+        ui.add_space(8.0);
+        ui.label(RichText::new("Test").strong().size(12.5));
+        ui.label(
+            RichText::new(
+                "Runs the check above against one request, as a scan would for that item. \
+                 Requests go only to the request's own host and port; issues are listed here, \
+                 not added to the project.",
+            )
+            .size(12.0)
+            .color(theme::ink_dim()),
+        );
+        ui.add(
+            egui::TextEdit::multiline(&mut st.test_request)
+                .code_editor()
+                .desired_rows(6)
+                .desired_width(f32::INFINITY)
+                .hint_text("GET / HTTP/1.1\nHost: example.com"),
+        );
+        let running = st
+            .test_run
+            .as_ref()
+            .is_some_and(|r| r.report.lock().is_none());
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut st.test_https, "HTTPS");
+            if ui
+                .add_enabled(
+                    !running && !st.test_request.trim().is_empty(),
+                    egui::Button::new("Run test"),
+                )
+                .clicked()
+            {
+                let run = TesterRun {
+                    report: std::sync::Arc::new(crate::sync::Mutex::new(None)),
+                    stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                };
+                let (shared, src, req, https) = (
+                    app.shared.clone(),
+                    src.clone(),
+                    tester_request(&st.test_request),
+                    st.test_https,
+                );
+                let (slot, stop) = (run.report.clone(), run.stop.clone());
+                webprobe_core::util::spawn_named("bcheck-tester", move || {
+                    let r = webprobe_core::scan::bcheck_checks::test_bcheck(
+                        &shared, &src, &req, https, &stop,
+                    );
+                    *slot.lock() = Some(r);
+                    shared.wake();
+                });
+                st.test_run = Some(run);
+            }
+            if running {
+                if ui.button("Stop").clicked()
+                    && let Some(r) = &st.test_run
+                {
+                    r.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                ui.spinner();
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        });
+        if let Some(rep) = st.test_run.as_ref().and_then(|r| r.report.lock().clone()) {
+            let section = |ui: &mut Ui, title: String| {
+                ui.add_space(4.0);
+                ui.label(RichText::new(title).strong().size(12.0));
+            };
+            section(ui, format!("Issues ({})", rep.issues.len()));
+            for (name, sev, conf) in &rep.issues {
+                ui.label(RichText::new(format!("{name}  ({sev}, {conf})")).size(12.0));
+            }
+            section(ui, format!("Requests sent ({})", rep.sent.len()));
+            egui::ScrollArea::vertical()
+                .id_salt("bcheck_tester_sent")
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    for (i, (req, resp)) in rep.sent.iter().enumerate() {
+                        let first = |b: &[u8]| {
+                            String::from_utf8_lossy(
+                                b.split(|c| *c == b'\n').next().unwrap_or_default(),
+                            )
+                            .trim()
+                            .to_string()
+                        };
+                        let status = resp
+                            .as_deref()
+                            .map_or_else(|| "no response".to_string(), first);
+                        ui.label(
+                            RichText::new(format!("{}. {}  ->  {status}", i + 1, first(req)))
+                                .monospace()
+                                .size(11.5),
+                        );
+                    }
+                });
+            section(ui, "Event log".to_string());
+            for line in &rep.log {
+                ui.label(RichText::new(line).size(11.5).color(theme::ink_dim()));
+            }
+        }
     }
     if close {
         st.editing = None;
@@ -1648,13 +1809,60 @@ fn bambda_check_states(app: &mut App, ui: &mut Ui) -> Vec<(String, String, bool)
 struct BcheckLibraryUi {
     search: String,
     import_path: String,
+    /// Where a row's Export writes the check.
+    export_path: String,
     /// The check open in the editor: its file and the edited text.
     editing: Option<(String, String)>,
+    /// Burp's custom scan check tester: the test request, its scheme, and
+    /// the run in progress or done.
+    test_request: String,
+    test_https: bool,
+    test_run: Option<TesterRun>,
+}
+
+/// One tester run on its own thread: the report once it finishes, and the
+/// flag its Stop button sets.
+#[derive(Clone)]
+struct TesterRun {
+    report: std::sync::Arc<
+        crate::sync::Mutex<Option<webprobe_core::scan::bcheck_checks::CheckTestReport>>,
+    >,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The tester's request with CRLF line ends and a complete head, whatever
+/// line ends the text box gave it.
+fn tester_request(text: &str) -> Vec<u8> {
+    let mut req = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    if !req.contains("\r\n\r\n") {
+        let trimmed = req.trim_end_matches("\r\n").len();
+        req.truncate(trimmed);
+        req.push_str("\r\n\r\n");
+    }
+    req.into_bytes()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tester's text box may hold LF line ends and no blank line; the
+    /// request sent is CRLF with a complete head, and a body is kept.
+    #[test]
+    fn tester_request_is_crlf_with_a_complete_head() {
+        assert_eq!(
+            tester_request("GET / HTTP/1.1\nHost: a\n"),
+            b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+        );
+        assert_eq!(
+            tester_request("GET / HTTP/1.1\r\nHost: a"),
+            b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+        );
+        assert_eq!(
+            tester_request("POST / HTTP/1.1\nHost: a\n\nx=1"),
+            b"POST / HTTP/1.1\r\nHost: a\r\n\r\nx=1"
+        );
+    }
 
     /// #1007: Burp lists BChecks and Bambda checks in one table; the
     /// search covers both, and a Bambda keeps its enabled state.
