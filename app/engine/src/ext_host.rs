@@ -1226,6 +1226,12 @@ impl ProxyHooks for JavaSidecar {
         &self.name
     }
 
+    fn unload(&self) {
+        if !self.dead.load(Ordering::Relaxed) {
+            JavaSidecar::unload(self);
+        }
+    }
+
     fn hooks_registered(&self) -> &'static str {
         "Montoya HTTP + Proxy handlers (sidecar JVM)"
     }
