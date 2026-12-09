@@ -926,6 +926,99 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
     out
 }
 
+/// Burp's `sessions.cookie_jar` "Monitor the following tools' traffic"
+/// keys and the WebProbe cookie-jar tool each one names (key names and
+/// defaults as a Burp 2026 export writes them,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`). WebProbe's own
+/// "Target" entry has no Burp key and is not exported.
+pub const COOKIE_JAR_MONITORS: [(&str, &str); 5] = [
+    ("monitor_proxy", "Proxy"),
+    ("monitor_scanner", "Scanner"),
+    ("monitor_repeater", "Repeater"),
+    ("monitor_intruder", "Intruder"),
+    ("monitor_sequencer", "Sequencer"),
+];
+
+/// Burp keys for traffic WebProbe never feeds into the jar (extension and
+/// Burp AI requests): exported as false; importing true is reported.
+const COOKIE_JAR_UNMODELLED: [&str; 2] = ["monitor_extender", "monitor_burp_ai"];
+
+/// `sessions.cookie_jar`: which tools' traffic updates the cookie jar.
+pub fn add_cookie_jar_options(options: &mut Value, update_from: &[String]) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let sessions = root
+        .entry("sessions")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(s) = sessions.as_object_mut() else {
+        return;
+    };
+    let mut jar = Map::new();
+    for key in COOKIE_JAR_UNMODELLED {
+        jar.insert(key.into(), Value::Bool(false));
+    }
+    for (key, tool) in COOKIE_JAR_MONITORS {
+        jar.insert(
+            key.into(),
+            Value::Bool(update_from.iter().any(|t| t == tool)),
+        );
+    }
+    s.insert("cookie_jar".into(), Value::Object(jar));
+}
+
+/// The cookie-jar monitor switches an options tree names
+/// (`sessions.cookie_jar`, top level or under `project_options`): each
+/// WebProbe tool with the value given, only for the keys present. A wrong
+/// type, an unknown key, an unmodelled monitor switched on and any other
+/// `sessions` section (macros, session handling rules) are reported and
+/// left alone.
+pub fn cookie_jar_monitors_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Vec<(&'static str, bool)>> {
+    let sessions = json
+        .get("sessions")
+        .or_else(|| json.pointer("/project_options/sessions"))?;
+    let Some(sessions) = sessions.as_object() else {
+        notes.push("sessions is not an object; ignored".to_string());
+        return None;
+    };
+    for key in sessions.keys().filter(|k| *k != "cookie_jar") {
+        notes.push(format!("unsupported setting `sessions.{key}` ignored"));
+    }
+    let jar = match sessions.get("cookie_jar")? {
+        Value::Object(m) => m,
+        _ => {
+            notes.push("sessions.cookie_jar is not an object; ignored".to_string());
+            return None;
+        }
+    };
+    let mut out = Vec::new();
+    for (key, value) in jar {
+        let Some(b) = value.as_bool() else {
+            notes.push(format!(
+                "sessions.cookie_jar.{key} is not true or false; ignored"
+            ));
+            continue;
+        };
+        if let Some((_, tool)) = COOKIE_JAR_MONITORS.iter().find(|(k, _)| k == key) {
+            out.push((*tool, b));
+        } else if COOKIE_JAR_UNMODELLED.contains(&key.as_str()) {
+            if b {
+                notes.push(format!(
+                    "sessions.cookie_jar.{key}: WebProbe does not feed that traffic into the cookie jar; ignored"
+                ));
+            }
+        } else {
+            notes.push(format!(
+                "unsupported setting `sessions.cookie_jar.{key}` ignored"
+            ));
+        }
+    }
+    Some(out)
+}
+
 /// The out-of-scope request setting in an options file
 /// (`connections.out_of_scope_requests`, top level or under
 /// `project_options`), or None when the file has none. An unreadable
@@ -1239,7 +1332,14 @@ pub fn apply_project_options(
     for section in root.keys() {
         if !matches!(
             section.as_str(),
-            "proxy" | "scanner" | "crawler" | "http" | "project_options" | "target" | "connections"
+            "proxy"
+                | "scanner"
+                | "crawler"
+                | "http"
+                | "project_options"
+                | "target"
+                | "connections"
+                | "sessions"
         ) {
             notes.push(format!("unsupported section `{section}` ignored"));
         }

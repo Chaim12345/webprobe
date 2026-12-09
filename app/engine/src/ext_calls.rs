@@ -1350,6 +1350,8 @@ pub fn dispatch(
                     strip_ws_extensions: Some(shared.ws.strip_extensions.load(Ordering::SeqCst)),
                 },
             );
+            // #633: which tools' traffic updates the cookie jar.
+            crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
@@ -1466,6 +1468,16 @@ pub fn dispatch(
             if let Some(v) = switches.strip_ws_extensions {
                 shared.ws.strip_extensions.store(v, Ordering::SeqCst);
                 switch_parts.push(format!("strip Sec-WebSocket-Extensions {}", if v { "on" } else { "off" }));
+            }
+            if let Some(monitors) = crate::burp_config::cookie_jar_monitors_from_options(&tree, &mut notes) {
+                let mut jar = shared.session.cookie_jar.lock();
+                for (tool, on) in monitors {
+                    jar.update_from.retain(|t| t != tool);
+                    if on {
+                        jar.update_from.push(tool.to_string());
+                    }
+                }
+                switch_parts.push(format!("cookie jar updated from: {}", if jar.update_from.is_empty() { "no tool".to_string() } else { jar.update_from.join(", ") }));
             }
             let switch_line: String = switch_parts.iter().map(|p| format!(", {p}")).collect();
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
@@ -2623,6 +2635,71 @@ mod tests {
                 && log.contains(
                     "match and replace in-scope only on, strip Sec-WebSocket-Extensions off"
                 ),
+            "{log}"
+        );
+    }
+
+    /// #633: the cookie jar's "Monitor the following tools' traffic" switches
+    /// in Burp's `sessions.cookie_jar` keys and defaults (Proxy only).
+    #[test]
+    fn project_options_carry_the_cookie_jar_monitors() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let all = export(&shared);
+        let jar = &all["sessions"]["cookie_jar"];
+        assert_eq!(jar["monitor_proxy"], true);
+        for key in [
+            "monitor_scanner",
+            "monitor_repeater",
+            "monitor_intruder",
+            "monitor_sequencer",
+            "monitor_extender",
+            "monitor_burp_ai",
+        ] {
+            assert_eq!(jar[key], false, "{key}");
+        }
+        // The same keys and defaults as a real Burp export.
+        let burp: Value = serde_json::from_str(include_str!(
+            "../../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
+        ))
+        .unwrap();
+        let burp_jar = burp
+            .pointer("/project_options/sessions/cookie_jar")
+            .or_else(|| burp.pointer("/sessions/cookie_jar"))
+            .unwrap();
+        assert_eq!(jar, burp_jar);
+        let import = |text: &str| {
+            dispatch(
+                &shared,
+                "x",
+                "suite.import-project-options",
+                &json!({ "json": text }),
+            )
+        };
+        import(r#"{"sessions":{"cookie_jar":{"monitor_repeater":true,"monitor_proxy":false,"monitor_extender":true,"monitor_scanner":"yes","made_up":true},"macros":{"macros":[]}}}"#).unwrap();
+        let from = shared.session.cookie_jar.lock().update_from.clone();
+        assert_eq!(
+            from,
+            vec!["Repeater".to_string()],
+            "only keys present change"
+        );
+        assert_eq!(
+            export(&shared)["sessions"]["cookie_jar"]["monitor_repeater"],
+            true
+        );
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("cookie jar updated from: Repeater")
+                && log.contains(
+                    "sessions.cookie_jar.monitor_extender: WebProbe does not feed that traffic"
+                )
+                && log.contains("sessions.cookie_jar.monitor_scanner is not true or false")
+                && log.contains("unsupported setting `sessions.cookie_jar.made_up` ignored")
+                && log.contains("unsupported setting `sessions.macros` ignored")
+                && !log.contains("unsupported section `sessions`"),
             "{log}"
         );
     }
