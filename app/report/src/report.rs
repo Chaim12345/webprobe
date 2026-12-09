@@ -1092,6 +1092,18 @@ fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut String) {
         "<tr><td>Confidence:&nbsp;&nbsp;</td><td><b>{}</b></td></tr>\n",
         is.confidence_label()
     ));
+    // Roadmap F-24: a built-in issue type's CVSS vector with its computed
+    // base score. Types with no vector (hygiene notes, extension and
+    // BCheck issues) show no row.
+    if let Some(vector) = crate::cvss::vector_for(&is.name) {
+        let score = crate::cvss::base_score(vector)
+            .map(|s| format!("{s:.1}"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "<tr><td>CVSS:&nbsp;&nbsp;</td><td><b>{score}</b> ({})</td></tr>\n",
+            html_encode(vector)
+        ));
+    }
     out.push_str(&format!(
         "<tr><td>Host:&nbsp;&nbsp;</td><td><b>{}</b></td></tr>\n",
         html_encode(&is.origin)
