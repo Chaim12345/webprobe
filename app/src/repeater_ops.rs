@@ -1465,6 +1465,8 @@ pub struct State {
     /// "URL-encode as you type" in the Repeater request editor.
     pub url_encode_live: bool,
     /// Tab being renamed: (tab id, edit buffer).
+    /// "Tab view settings" (#974): wrap the tab strip or scroll it.
+    pub tab_view: TabView,
     pub renaming: Option<(u64, String)>,
     /// Focus the rename field on its first frame.
     pub rename_focus: bool,
@@ -1656,6 +1658,7 @@ impl Default for State {
             url_encode_live: false,
             renaming: None,
             rename_focus: false,
+            tab_view: TabView::default(),
             closed: Vec::new(),
             drag_from: None,
             paste_url_pending: None,
@@ -1868,9 +1871,26 @@ pub enum TabCommand {
     Close(CloseWhich),
     Duplicate,
     Reopen,
+    View(TabView),
 }
 
-pub fn tab_menu(ui: &mut Ui, idx: usize, count: usize, can_reopen: bool) -> Option<TabCommand> {
+/// Burp's "Tab view settings" (#974): what the tab strip does when the tabs
+/// do not fit on one row. Wrapped (more rows) is Burp's default; Scrolling
+/// keeps one row that scrolls sideways.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabView {
+    #[default]
+    Wrapped,
+    Scrolling,
+}
+
+pub fn tab_menu(
+    ui: &mut Ui,
+    idx: usize,
+    count: usize,
+    can_reopen: bool,
+    view: TabView,
+) -> Option<TabCommand> {
     let mut out = None;
     let mut item = |ui: &mut Ui, label: &str, enabled: bool, cmd: TabCommand| {
         if ui
@@ -1911,6 +1931,19 @@ pub fn tab_menu(ui: &mut Ui, idx: usize, count: usize, can_reopen: bool) -> Opti
     );
     ui.separator();
     item(ui, "Reopen closed tab", can_reopen, TabCommand::Reopen);
+    ui.separator();
+    // Burp's order and wording (captured from 2026.7.3, #974).
+    ui.menu_button(RichText::new("Tab view settings").size(13.0), |ui| {
+        for (v, label) in [
+            (TabView::Scrolling, "Scrolling view"),
+            (TabView::Wrapped, "Wrapped view"),
+        ] {
+            if ui.radio(view == v, label).clicked() {
+                ui.close();
+                out = Some(TabCommand::View(v));
+            }
+        }
+    });
     out
 }
 
@@ -1927,6 +1960,10 @@ pub fn apply_tab_command(
     let mut reps = shared.repeaters.lock();
     let sel_id = reps.get(selected).map(|t| t.id);
     match cmd {
+        TabCommand::View(v) => {
+            st.tab_view = v;
+            selected
+        }
         TabCommand::Rename => {
             if let Some(t) = reps.get(idx) {
                 st.renaming = Some((t.id, t.name.clone()));
@@ -2146,11 +2183,12 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
         .collect();
     let n = tabs.len();
     let can_reopen = !app.rops.closed.is_empty();
+    let view = app.rops.tab_view;
     let mut cmd: Option<(usize, TabCommand)> = None;
     let mut rects: Vec<egui::Rect> = Vec::with_capacity(n);
     let mut commit: Option<(u64, String)> = None;
     let mut cancel_rename = false;
-    ui.horizontal(|ui| {
+    let strip = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for (i, (id, name)) in tabs.iter().enumerate() {
             let sel = app.repeater.sel == i;
@@ -2221,7 +2259,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
                         }
                         l.on_hover_text("Double-click to rename, drag to reorder")
                             .context_menu(|ui| {
-                                if let Some(c) = tab_menu(ui, i, n, can_reopen) {
+                                if let Some(c) = tab_menu(ui, i, n, can_reopen, view) {
                                     cmd = Some((i, c));
                                 }
                                 // R-12: group items (add/remove/edit/send group).
@@ -2260,7 +2298,17 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
         })
         .response
         .on_hover_text("New tab and tab actions");
-    });
+    };
+    match view {
+        TabView::Wrapped => {
+            ui.horizontal_wrapped(strip);
+        }
+        TabView::Scrolling => {
+            egui::ScrollArea::horizontal()
+                .id_salt("repeater_tab_strip")
+                .show(ui, |ui| ui.horizontal(strip));
+        }
+    }
     new_ws_dialog(app, ui.ctx());
     if cancel_rename {
         app.rops.renaming = None;
@@ -3581,6 +3629,36 @@ mod tests {
 
     fn svc(h: &str, p: u16, s: bool) -> Service {
         Service::new(h, p, s)
+    }
+
+    /// #974: Burp's default is the wrapped tab strip; the tab menu's view
+    /// command switches it and leaves the tabs and the selection alone.
+    #[test]
+    fn tab_view_defaults_to_wrapped_and_the_menu_switches_it() {
+        let shared = net::Shared::in_memory();
+        let mut st = State::default();
+        assert_eq!(st.tab_view, TabView::Wrapped);
+        let mut sni = std::collections::HashMap::new();
+        let before = shared.repeaters.lock().len();
+        let sel = apply_tab_command(
+            &shared,
+            &mut st,
+            &mut sni,
+            0,
+            0,
+            TabCommand::View(TabView::Scrolling),
+        );
+        assert_eq!((st.tab_view, sel), (TabView::Scrolling, 0));
+        assert_eq!(shared.repeaters.lock().len(), before);
+        apply_tab_command(
+            &shared,
+            &mut st,
+            &mut sni,
+            0,
+            0,
+            TabCommand::View(TabView::Wrapped),
+        );
+        assert_eq!(st.tab_view, TabView::Wrapped);
     }
 
     #[test]
