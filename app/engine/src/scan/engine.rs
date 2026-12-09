@@ -97,6 +97,13 @@ pub fn start_active_scan_collecting(
         return;
     };
     super::bcheck_checks::reset_scan_state(&shared);
+    // #1031: the Dashboard's Active phase and Insertion points for the item.
+    let audit_id = entry.id;
+    let records = super::audit_record::AuditRecords::of(&shared);
+    records.update(audit_id, |r| {
+        r.active = Some(super::audit_record::Phase::Running);
+        r.points = points.iter().map(|p| p.describe()).collect();
+    });
     // The stored-input store lives for one scan run: this scan, or the
     // batch (task, crawl) it belongs to.
     if !shared.stored.in_batch() {
@@ -188,6 +195,14 @@ pub fn start_active_scan_collecting(
                     checks::run_stored_stage(&shared, collect_gen);
                 }
             }));
+            let stopped = run.is_err() || shared.scan.stop.load(Ordering::SeqCst);
+            records.update(audit_id, |r| {
+                r.active = Some(if stopped {
+                    super::audit_record::Phase::Stopped
+                } else {
+                    super::audit_record::Phase::Done
+                });
+            });
             if run.is_err() {
                 shared.event(
                     Level::Error,
@@ -1373,13 +1388,25 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         .map(|e| (e.host.clone(), e.port, e.path.clone()))
         .collect();
     let mut fetched = known.clone();
-    for e in items
+    let audited: Vec<HistEntry> = items
         .into_iter()
         .filter(|e| crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs))
-    {
+        .collect();
+    // #1031: every item is queued for both phases before the first runs.
+    let records = super::audit_record::AuditRecords::of(shared);
+    for e in &audited {
+        records.update(e.id, |r| {
+            r.passive = Some(super::audit_record::Phase::Queued);
+            r.active = Some(super::audit_record::Phase::Queued);
+        });
+    }
+    for e in audited {
         if shared.scan.stop.load(Ordering::SeqCst) {
             return false;
         }
+        records.update(e.id, |r| {
+            r.passive = Some(super::audit_record::Phase::Running)
+        });
         // S-04: the page's external scripts first, so the page is
         // analysed with them.
         let mut passive = Vec::new();
@@ -1394,6 +1421,7 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         }
         shared.scan.collect(collect_gen, &passive);
         add_passive_issues(shared, passive);
+        records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
         let oob = pooled_oob(shared, &e.req_raw);
         start_active_scan_collecting(shared.clone(), e, &oob, &[], collect_gen);
         // start_active_scan claims the scanner before it returns.

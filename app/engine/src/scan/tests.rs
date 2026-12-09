@@ -5440,3 +5440,68 @@ fn crawl_and_audit_runs_after_a_cancelled_scan_left_the_stop_flag_set() {
         "the page was not audited: {paths:?}"
     );
 }
+
+/// #1031 acceptance: auditing a request with two parameters records both
+/// insertion points, and both phases end Done.
+#[test]
+fn an_audit_records_its_phases_and_insertion_points() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let _ = s.read(&mut buf);
+            let body = "<html><body>ok</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    let req = format!("GET /p?alpha=1&beta=2 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 28\r\n\r\n<html><body>ok</body></html>";
+    let entry = HistEntry {
+        id: 31,
+        ts: 0,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        https: false,
+        path: "/p?alpha=1&beta=2".into(),
+        status: "200".into(),
+        resp_len: 28,
+        req_raw: req.into_bytes().into(),
+        resp_raw: Some(resp.as_bytes().to_vec().into()),
+        note: None,
+        highlight: None,
+        audited: false,
+        params: true,
+        edited: false,
+        orig_req: None,
+        orig_resp: None,
+        extension: String::new(),
+        title: String::new(),
+        cookies: String::new(),
+        listener_port: 0,
+        ip: String::new(),
+        diffs: 0,
+    };
+    audit_requests(&shared, vec![entry]);
+    let record = audit_record::AuditRecords::of(&shared)
+        .get(31)
+        .expect("recorded");
+    assert_eq!(record.passive, Some(audit_record::Phase::Done));
+    assert_eq!(record.active, Some(audit_record::Phase::Done));
+    for name in ["alpha", "beta"] {
+        assert!(
+            record.points.iter().any(|p| p.contains(name)),
+            "{name} not in {:?}",
+            record.points
+        );
+    }
+}
