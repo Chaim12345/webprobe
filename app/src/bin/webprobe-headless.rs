@@ -172,6 +172,10 @@ fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
 /// Also the client TLS certificates of
 /// `project_options.ssl.client_certificates`, resolved from their files in
 /// file order; a file that cannot be used notes itself and is skipped.
+/// A --config-file's `target.scope` and its out-of-scope request handling
+/// (#831), each from the last file that has one.
+type ConfigScope = (Option<net::ScopeRules>, Option<net::OutOfScopeRequests>);
+
 fn load_burp_configs(
     flags: &BurpFlags,
 ) -> (
@@ -180,7 +184,7 @@ fn load_burp_configs(
     burp_config::ApiConfig,
     Vec<scan_library::LibraryConfig>,
     Vec<net::ClientCertRule>,
-    Option<net::ScopeRules>,
+    ConfigScope,
 ) {
     let mut listener = burp_config::ProxyListener::default();
     let mut http = burp_config::HttpOptions::default();
@@ -189,6 +193,8 @@ fn load_burp_configs(
     let mut client_certs = Vec::new();
     // `target.scope` of the last config file that has one.
     let mut scope = None;
+    // `connections.out_of_scope_requests` likewise (#831).
+    let mut out_of_scope = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -205,6 +211,9 @@ fn load_burp_configs(
         burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
         if let Some(s) = burp_config::scope_from_options(&json, &mut notes) {
             scope = Some(s);
+        }
+        if let Some(o) = burp_config::out_of_scope_from_options(&json, &mut notes) {
+            out_of_scope = Some(o);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -245,7 +254,14 @@ fn load_burp_configs(
             eprintln!("{f}: {n}");
         }
     }
-    (listener, http, api, configs, client_certs, scope)
+    (
+        listener,
+        http,
+        api,
+        configs,
+        client_certs,
+        (scope, out_of_scope),
+    )
 }
 
 /// Overlay the loaded scan configurations on the shared scan settings
@@ -839,7 +855,8 @@ impl BambdaPrint {
 
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (listener, http, api, scan_configs, config_certs, config_scope) = load_burp_configs(&flags);
+    let (listener, http, api, scan_configs, config_certs, (config_scope, config_oos)) =
+        load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
     let default_port = if flags.config_files.is_empty() {
@@ -900,6 +917,10 @@ fn proxy(mut args: Vec<String>) {
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
+    }
+    // #831: and its out-of-scope request handling.
+    if let Some(oos) = config_oos.clone() {
+        net::set_out_of_scope_requests(&shared, oos);
     }
     apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
@@ -1182,7 +1203,7 @@ fn pick_collaborator(
 
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (_listener, http, _api, scan_configs, config_certs, config_scope) =
+    let (_listener, http, _api, scan_configs, config_certs, (config_scope, config_oos)) =
         load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
@@ -1255,6 +1276,10 @@ fn scan_urls(mut args: Vec<String>) {
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
+    }
+    // #831: and its out-of-scope request handling.
+    if let Some(oos) = config_oos.clone() {
+        net::set_out_of_scope_requests(&shared, oos);
     }
     apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
