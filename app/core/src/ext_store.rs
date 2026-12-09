@@ -39,9 +39,25 @@ pub struct InstalledList {
     pub known: Vec<Installed>,
     /// Entries that did not parse, exactly as they stood in the file.
     pub unknown: Vec<serde_json::Value>,
+    /// The file this list was read from exists but could not be read or
+    /// parsed: the list then holds less than the file, so saving it would
+    /// overwrite good data with nothing (F-25 review). A list carrying
+    /// this is refused by [`save_to`].
+    pub load_error: Option<String>,
+    /// The startup load is still starting extensions in the background:
+    /// the list holds only what has started so far, so [`save_to`]
+    /// refuses it too.
+    pub loading: bool,
 }
 
 impl InstalledList {
+    /// A list that could not be read, carrying only the reason.
+    fn failed(reason: String) -> Self {
+        InstalledList {
+            load_error: Some(reason),
+            ..Default::default()
+        }
+    }
     /// Parse the file's text entry by entry: the top level must be a JSON
     /// array (anything else is a whole-file error), then each entry is an
     /// [`Installed`] this build knows or is kept aside verbatim.
@@ -123,6 +139,16 @@ pub enum StoreError {
     /// The saved list is not a valid list of extensions.
     #[error("{0}")]
     Parse(String),
+    /// The file the list came from could not be read; saving would
+    /// overwrite it with less than it holds (F-25 review).
+    #[error(
+        "not saving extensions.json: it could not be read ({0}); fix or remove it and restart WebProbe"
+    )]
+    LoadFailed(String),
+    /// The startup load is still starting extensions; a save now would
+    /// drop the entries not yet started (F-25 review).
+    #[error("not saving extensions.json: extensions are still loading; try again in a moment")]
+    LoadInProgress,
 }
 
 /// Why an extension did not start.
@@ -150,13 +176,32 @@ pub fn save(list: &InstalledList) -> Result<(), StoreError> {
 }
 
 pub fn load_from(f: &std::path::Path) -> InstalledList {
-    crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES)
-        .ok()
-        .and_then(|t| InstalledList::parse(&t).ok())
-        .unwrap_or_default()
+    // A missing file means nothing was ever installed; a file that exists
+    // but cannot be read or parsed is a failed load, marked so no save
+    // overwrites it (F-25 review).
+    if !f.exists() {
+        return InstalledList::default();
+    }
+    match crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES) {
+        Ok(text) => match InstalledList::parse(&text) {
+            Ok(list) => list,
+            Err(e) => InstalledList::failed(format!("{}: {e}", f.display())),
+        },
+        Err(e) => InstalledList::failed(format!("{}: {e}", f.display())),
+    }
 }
 
+/// [`save`] for a given file. A list that stands for less than the file
+/// on disk (the file could not be read, or the startup load is still
+/// running) is refused: saving it would overwrite extensions.json with
+/// less than it holds.
 pub fn save_to(f: &std::path::Path, list: &InstalledList) -> Result<(), StoreError> {
+    if let Some(reason) = &list.load_error {
+        return Err(StoreError::LoadFailed(reason.clone()));
+    }
+    if list.loading {
+        return Err(StoreError::LoadInProgress);
+    }
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d).map_err(|e| StoreError::Io(e.to_string()))?;
     }
@@ -669,6 +714,8 @@ pub fn current(shared: &Shared) -> InstalledList {
             .collect(),
         // Entries this build does not understand stay verbatim (F-25).
         unknown: host.unknown_entries.clone(),
+        load_error: host.load_error.clone(),
+        loading: host.startup_loading,
     })
 }
 
@@ -686,14 +733,24 @@ pub fn load_all_with(
     settings: &webprobe_support::ext::ExtSettings,
 ) {
     // Entries this build does not understand are kept for the next save
-    // before anything else can return early (F-25).
+    // before anything else can return early (F-25). A load error goes to
+    // the host the same way, so every later save is refused instead of
+    // overwriting the unreadable file (F-25 review).
+    if let Some(reason) = &list.load_error {
+        shared.log(&format!(
+            "extensions.json could not be read ({reason}): no extensions loaded, and saving is refused until the file is fixed or removed"
+        ));
+    }
+    crate::ext_host::with_host(shared, |h| {
+        h.load_error = list.load_error.clone();
+        h.unknown_entries.extend(list.unknown.clone());
+    });
     if !list.unknown.is_empty() {
         shared.log(&format!(
             "{} installed extension entr{} in extensions.json this build does not understand (written by a newer WebProbe?): kept in the file, not loaded",
             list.unknown.len(),
             if list.unknown.len() == 1 { "y" } else { "ies" },
         ));
-        crate::ext_host::with_host(shared, |h| h.unknown_entries.extend(list.unknown.clone()));
     }
     let list = list.known;
     if list.is_empty() {
@@ -709,6 +766,7 @@ pub fn load_all_with(
         return;
     }
     let shared = Arc::clone(shared);
+    crate::ext_host::with_host(&shared, |h| h.startup_loading = true);
     crate::util::spawn_contained("ext_store", move || {
         if list.iter().any(|i| i.auto_reload) {
             watch_for_changes(&shared);
@@ -736,6 +794,9 @@ pub fn load_all_with(
             }
             shared.wake();
         }
+        // The store now matches the file: saving covers every entry.
+        crate::ext_host::with_host(&shared, |h| h.startup_loading = false);
+        shared.wake();
     });
 }
 
@@ -1039,6 +1100,7 @@ mod tests {
             InstalledList {
                 known: vec![item.clone()],
                 unknown: Vec::new(),
+                ..Default::default()
             },
             &off,
         );
@@ -1257,7 +1319,8 @@ mod tests {
             try_load_from(&file),
             Ok(InstalledList {
                 known: list,
-                unknown: Vec::new()
+                unknown: Vec::new(),
+                ..Default::default()
             })
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1323,6 +1386,75 @@ mod tests {
             "a batch must not quietly start with a subset"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25 review finding 1: a whole-file parse failure must not become
+    /// an empty list the next save writes over the file.
+    #[test]
+    fn a_failed_load_refuses_to_save_over_the_file() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-failed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        std::fs::write(&file, "{ not json").unwrap();
+
+        let list = load_from(&file);
+        assert!(list.known.is_empty() && list.unknown.is_empty());
+        let reason = list.load_error.clone().expect("marked as a failed load");
+        assert!(reason.contains("extensions.json"), "{reason}");
+
+        let err = save_to(&file, &list).unwrap_err();
+        assert!(matches!(err, StoreError::LoadFailed(_)), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{ not json",
+            "the unreadable file is left exactly as it was"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A missing file is not a failed load: nothing was ever installed,
+    /// and saving an empty list there is fine.
+    #[test]
+    fn a_missing_file_loads_empty_and_saves() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-missing-{}", std::process::id()));
+        let file = dir.join("extensions.json");
+        let list = load_from(&file);
+        assert_eq!(list, InstalledList::default());
+        assert!(list.load_error.is_none());
+        save_to(&file, &list).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25 review finding 2: while the startup load is still starting
+    /// extensions in the background, a save would write only the entries
+    /// started so far, so it is refused.
+    #[test]
+    fn a_save_during_the_startup_load_is_refused() {
+        let shared = Shared::in_memory();
+        crate::ext_host::with_host(&shared, |h| h.startup_loading = true);
+        let list = current(&shared);
+        assert!(list.loading);
+        let dir = std::env::temp_dir().join(format!("wp-ext-loading-{}", std::process::id()));
+        let file = dir.join("extensions.json");
+        let err = save_to(&file, &list).unwrap_err();
+        assert!(matches!(err, StoreError::LoadInProgress), "{err}");
+        assert!(!file.exists(), "nothing was written");
+        crate::ext_host::with_host(&shared, |h| h.startup_loading = false);
+    }
+
+    /// The startup load carries a failed read into the host, so the
+    /// refusal above reaches the list `current` builds for a save.
+    #[test]
+    fn load_all_with_carries_a_load_error_into_saves() {
+        let shared = Shared::in_memory();
+        let failed = InstalledList::failed("test: unreadable".into());
+        load_all_with(&shared, failed, &ExtSettings::default());
+        let list = current(&shared);
+        assert_eq!(list.load_error.as_deref(), Some("test: unreadable"));
+        assert!(
+            !list.loading,
+            "an empty known list starts nothing, so loading is done"
+        );
     }
 
     #[test]
@@ -1443,6 +1575,7 @@ mod tests {
         let list = InstalledList {
             known: list,
             unknown: Vec::new(),
+            ..Default::default()
         };
         save_to(&file, &list).unwrap();
         assert_eq!(load_from(&file), list);

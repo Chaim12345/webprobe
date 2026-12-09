@@ -102,6 +102,14 @@ pub struct ExtensionHost {
     /// list does not drop them (F-25). Same idea as `not_loaded`, which
     /// holds entries this build understands but could not start.
     pub unknown_entries: Vec<serde_json::Value>,
+    /// extensions.json existed at startup but could not be read or
+    /// parsed: the host then holds less than the file, and every save is
+    /// refused until the user fixes or removes the file (F-25 review).
+    pub load_error: Option<String>,
+    /// The startup load is still starting extensions in the background:
+    /// a save now would write only the entries started so far and drop
+    /// the rest, so every save is refused until it finishes (F-25 review).
+    pub startup_loading: bool,
     /// The project's saved extension data (Montoya `extensionData()`), by
     /// extension key ([`extension_key`]): handed to an extension when it
     /// starts and kept for extensions not running now.
