@@ -669,13 +669,22 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 .cloned()
                                 .collect()
                         });
+                        // #1031: Burp's Passive phase / Active phase columns,
+                        // and the selected row's base request, base response
+                        // and insertion points below the table.
+                        let records =
+                            webprobe_core::scan::audit_record::AuditRecords::of(&app.shared);
+                        let phase = |p: Option<webprobe_core::scan::audit_record::Phase>| {
+                            p.map(|p| p.label()).unwrap_or_default().to_string()
+                        };
                         let cols = [
                             table::Column::new("#", 50.0),
                             table::Column::new("Host", 200.0),
                             table::Column::new("Method", 70.0),
                             table::Column::new("URL", 320.0),
-                            table::Column::new("Status", 80.0),
-                            table::Column::new("Audited", 80.0),
+                            table::Column::new("Status", 70.0),
+                            table::Column::new("Passive phase", 100.0),
+                            table::Column::new("Active phase", 100.0),
                         ];
                         let mut st = app.dash.items_table.clone();
                         let mut rows = rows;
@@ -685,9 +694,20 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             2 => e.method.clone(),
                             3 => e.path.clone(),
                             4 => e.status.clone(),
-                            _ => e.audited.to_string(),
+                            5 => phase(records.get(e.id).and_then(|r| r.passive)),
+                            _ => phase(records.get(e.id).and_then(|r| r.active)),
                         });
-                        let h = ui.available_height();
+                        if app
+                            .dash
+                            .items_sel
+                            .is_some_and(|id| !rows.iter().any(|e| e.id == id))
+                        {
+                            app.dash.items_sel = None;
+                        }
+                        let selected = app.dash.items_sel;
+                        let mut clicked = None;
+                        let full = ui.available_height();
+                        let h = if selected.is_some() { full * 0.5 } else { full };
                         table::table_body(
                             ui,
                             "dash_items",
@@ -697,6 +717,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             19.0,
                             h,
                             &mut |e, ui| {
+                                let rect = ui.max_rect();
+                                if selected == Some(e.id) {
+                                    ui.painter().rect_filled(rect, 0.0, theme::selection_bg());
+                                }
+                                let record = records.get(e.id).unwrap_or_default();
                                 table::cells(
                                     ui,
                                     &cols,
@@ -708,20 +733,33 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                         (2, e.method.clone(), None),
                                         (3, e.path.clone(), None),
                                         (4, e.status.clone(), None),
-                                        (
-                                            5,
-                                            if e.audited {
-                                                theme::icon::CHECK.to_string()
-                                            } else {
-                                                String::new()
-                                            },
-                                            None,
-                                        ),
+                                        (5, phase(record.passive), None),
+                                        (6, phase(record.active), None),
                                     ],
                                 );
+                                if ui
+                                    .interact(
+                                        rect,
+                                        ui.scope_id().with(("dash_item", e.id)),
+                                        egui::Sense::click(),
+                                    )
+                                    .clicked()
+                                {
+                                    clicked = Some(e.id);
+                                }
                             },
                         );
                         app.dash.items_table = st;
+                        if let Some(id) = clicked {
+                            app.dash.items_sel = (selected != Some(id)).then_some(id);
+                        }
+                        if let Some(e) = app
+                            .dash
+                            .items_sel
+                            .and_then(|id| rows.iter().find(|e| e.id == id))
+                        {
+                            audit_item_panes(ui, e, records.get(e.id));
+                        }
                     }
                     2 => {
                         // The task's own findings, like its card.
@@ -1129,6 +1167,62 @@ fn task_rows(tasks: &[crate::tasks::ScanTask], card: usize) -> TaskRows {
             TaskRows::Ids([entry.id].into_iter().collect())
         }
         Some(crate::tasks::TaskKind::CrawlAudit { urls, .. }) => TaskRows::Urls(urls.clone()),
+    }
+}
+
+/// #1031: the selected Audit item's Base request, Base response and
+/// Insertion points, side by side under the table.
+fn audit_item_panes(
+    ui: &mut egui::Ui,
+    e: &net::HistEntry,
+    record: Option<webprobe_core::scan::audit_record::AuditRecord>,
+) {
+    ui.add_space(6.0);
+    let request = String::from_utf8_lossy(&e.req_raw).into_owned();
+    let response = e
+        .resp_raw
+        .as_deref()
+        .map(|r| String::from_utf8_lossy(r).into_owned())
+        .unwrap_or_default();
+    let points = audit_points_text(record.as_ref());
+    ui.columns(3, |cols| {
+        for (ui, (title, text, id)) in cols.iter_mut().zip([
+            ("Base request", request, "dash_item_req"),
+            ("Base response", response, "dash_item_resp"),
+            ("Insertion points", points, "dash_item_points"),
+        ]) {
+            ui.label(egui::RichText::new(title).strong().size(12.5));
+            egui::ScrollArea::both()
+                .id_salt(id)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let shown: String = text.chars().take(200_000).collect();
+                    ui.label(
+                        egui::RichText::new(shown)
+                            .monospace()
+                            .size(12.0)
+                            .color(theme::ink()),
+                    );
+                });
+        }
+    });
+}
+
+/// The Insertion points pane: one point per line, or why there are none.
+fn audit_points_text(record: Option<&webprobe_core::scan::audit_record::AuditRecord>) -> String {
+    use webprobe_core::scan::audit_record::Phase;
+    match record {
+        Some(r) if !r.points.is_empty() => r.points.join("\n"),
+        Some(r)
+            if matches!(
+                r.active,
+                Some(Phase::Running | Phase::Done | Phase::Stopped)
+            ) =>
+        {
+            "None: only the per-request and per-host checks ran.".to_string()
+        }
+        Some(r) if r.active == Some(Phase::Queued) => "Not audited yet.".to_string(),
+        _ => "No active audit recorded for this item.".to_string(),
     }
 }
 
@@ -1996,5 +2090,39 @@ mod site_inspector_tests {
         assert_eq!(site_inspector_width(500.0, true), 0.0);
         let w = site_inspector_width(700.0, true);
         assert!(w > 0.0 && 700.0 - 26.0 - w >= 440.0, "{w}");
+    }
+}
+
+#[cfg(test)]
+mod audit_item_tests {
+    use webprobe_core::scan::audit_record::{AuditRecord, Phase};
+
+    /// #1031: the Insertion points pane lists the points, or says why
+    /// there are none.
+    #[test]
+    fn the_insertion_points_pane_says_what_was_audited() {
+        let done = AuditRecord {
+            passive: Some(Phase::Done),
+            active: Some(Phase::Done),
+            points: vec![
+                "value of the alpha request parameter".into(),
+                "value of the beta request parameter".into(),
+            ],
+        };
+        assert_eq!(
+            super::audit_points_text(Some(&done)),
+            "value of the alpha request parameter\nvalue of the beta request parameter"
+        );
+        let none = AuditRecord {
+            active: Some(Phase::Done),
+            ..AuditRecord::default()
+        };
+        assert!(super::audit_points_text(Some(&none)).starts_with("None:"));
+        let queued = AuditRecord {
+            active: Some(Phase::Queued),
+            ..AuditRecord::default()
+        };
+        assert_eq!(super::audit_points_text(Some(&queued)), "Not audited yet.");
+        assert!(super::audit_points_text(None).starts_with("No active audit"));
     }
 }

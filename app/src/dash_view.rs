@@ -10,6 +10,9 @@ pub struct DashView {
     pub sub: usize,
     pub search: String,
     pub items_table: table::TableState,
+    /// #1031: the Audit items row whose base request, base response and
+    /// insertion points show below the table.
+    pub items_sel: Option<u64>,
     pub new_scan_open: bool,
     pub new_scan_urls: String,
     /// New scan type: 0 Crawl and audit (Burp's default), 1 Audit selected items.
@@ -34,6 +37,7 @@ impl Default for DashView {
             sub: 0,
             search: String::new(),
             items_table: table::TableState::sorted(),
+            items_sel: None,
             new_scan_open: false,
             new_scan_urls: String::new(),
             new_scan_type: 0,
