@@ -2093,3 +2093,50 @@ fn organizer_copy_and_export_entries() {
     assert!(app.shared.organizer.lock().get(id).is_none());
     assert_eq!(app.org.sel, None);
 }
+
+/// #933 slices 4 and 5: the Organizer item menu scans the item's message
+/// and opens it in WebProbe's browser from the stored item.
+#[test]
+fn organizer_scan_and_browser_entries() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let id = app.shared.organizer.lock().add_with_service(
+        "item",
+        "",
+        "GET /org-scan HTTP/1.1\r\nHost: lab.local\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+        1,
+        "lab.local",
+        80,
+        false,
+    );
+    let labels = |t: &[(&str, &str)]| t.iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        labels(super::views::ORGANIZER_SCAN),
+        [
+            "Passive scan selected message",
+            "Active scan selected message"
+        ]
+    );
+    assert_eq!(
+        labels(super::views::ORGANIZER_BROWSER),
+        ["Open response in browser", "Request in browser"]
+    );
+    let ctx = egui::Context::default();
+    super::views::organizer_item_action(&mut app, &ctx, id, "req_browser");
+    let (_, url) = app.browser_url.clone().expect("a browser URL");
+    assert_eq!(url, format!("http://webprobe/repeat/organizer/{id}"));
+    let path = url.trim_start_matches("http://webprobe");
+    let page = net::browser_item_response(&app.shared, path).expect("the proxy answers it");
+    assert!(
+        String::from_utf8_lossy(&page).contains("Location: http://lab.local/org-scan"),
+        "{}",
+        String::from_utf8_lossy(&page)
+    );
+    super::views::organizer_item_action(&mut app, &ctx, id, "show_browser");
+    assert_eq!(
+        app.browser_url.as_ref().map(|(_, u)| u.as_str()),
+        Some(format!("http://webprobe/show/organizer/{id}").as_str())
+    );
+    // The passive scan runs on the stored item without sending anything.
+    super::views::organizer_item_action(&mut app, &ctx, id, "passive");
+}
