@@ -1500,6 +1500,8 @@ pub struct State {
     pub new_ws_url: Option<String>,
     /// The Send button's mode from its caret menu (#971).
     pub send_mode: SendMode,
+    /// #1205: the Custom actions panel's run state and last output.
+    pub actions: crate::custom_actions::Panel,
 }
 
 /// What the Repeater Send button sends (#971, Burp's caret menu).
@@ -1673,6 +1675,7 @@ impl Default for State {
             ws_sort: None,
             ws_handshake: false,
             ws_cols: crate::table::TableState::default(),
+            actions: Default::default(),
         }
     }
 }

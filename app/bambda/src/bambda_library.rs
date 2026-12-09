@@ -18,12 +18,17 @@ pub enum Function {
     /// S-03: an active scan check, run once per audited request.
     #[serde(rename = "SCAN_CHECK_ACTIVE_PER_REQUEST")]
     ScanCheckActivePerRequest,
+    /// #1205: a Repeater custom action, run on demand against the selected
+    /// message; what it logs is its output.
+    #[serde(rename = "CUSTOM_ACTION")]
+    CustomAction,
 }
 impl Function {
     pub fn kind(self) -> crate::bambda::Kind {
         match self {
             Self::ViewFilter => crate::bambda::Kind::Filter,
             Self::CustomColumn => crate::bambda::Kind::Column,
+            Self::CustomAction => crate::bambda::Kind::CustomAction,
             // An active check is not run by the one-shot runner (see
             // `bambda_active`); callers ask `is_active` first.
             Self::ScanCheckPassive | Self::ScanCheckActive | Self::ScanCheckActivePerRequest => {
@@ -38,6 +43,16 @@ impl Function {
             Self::ScanCheckActive | Self::ScanCheckActivePerRequest
         )
     }
+    /// Where Burp files a script of this function.
+    pub fn location(self) -> Location {
+        if self.is_scan_check() {
+            Location::Scanner
+        } else if self == Self::CustomAction {
+            Location::Repeater
+        } else {
+            Location::ProxyHttpHistory
+        }
+    }
     /// Any kind of scan check.
     pub fn is_scan_check(self) -> bool {
         self == Self::ScanCheckPassive || self.is_active()
@@ -49,6 +64,7 @@ impl Function {
             Self::ScanCheckPassive => "Passive scan check",
             Self::ScanCheckActive => "Active scan check (per insertion point)",
             Self::ScanCheckActivePerRequest => "Active scan check (per request)",
+            Self::CustomAction => "Custom action",
         }
     }
 }
@@ -59,6 +75,9 @@ pub enum Location {
     /// Where Burp files scan-check Bambdas.
     #[serde(rename = "SCANNER")]
     Scanner,
+    /// Where Burp files custom actions (#1205).
+    #[serde(rename = "REPEATER")]
+    Repeater,
 }
 
 impl Location {
@@ -66,6 +85,7 @@ impl Location {
         match self {
             Self::ProxyHttpHistory => "HTTP history",
             Self::Scanner => "Scanner",
+            Self::Repeater => "Repeater",
         }
     }
 }
@@ -434,5 +454,30 @@ mod import_tests {
         assert!(store.modified(&imported).is_some());
         assert!(matches!(store.import(&file), Err(super::Error::Conflict)));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1205: a custom action is filed under Repeater, in Burp's YAML names.
+    #[test]
+    fn a_custom_action_round_trips_as_burp_writes_it() {
+        assert_eq!(
+            serde_json::to_value(super::Function::CustomAction).unwrap(),
+            "CUSTOM_ACTION"
+        );
+        assert_eq!(
+            serde_json::to_value(super::Location::Repeater).unwrap(),
+            "REPEATER"
+        );
+        assert_eq!(
+            super::Function::CustomAction.location(),
+            super::Location::Repeater
+        );
+        assert_eq!(
+            super::Function::ScanCheckActive.location(),
+            super::Location::Scanner
+        );
+        assert_eq!(
+            super::Function::ViewFilter.location(),
+            super::Location::ProxyHttpHistory
+        );
     }
 }

@@ -37,6 +37,7 @@ mod log_view;
 use log_view::LogView;
 mod bambda_tables;
 mod bambda_ui;
+mod custom_actions;
 use webprobe_core::collaborator;
 use webprobe_core::compare;
 use webprobe_core::cookie_jar;

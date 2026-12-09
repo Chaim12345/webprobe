@@ -1357,7 +1357,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.dash.task = v.min(2);
     }
     if let Some(v) = l.dock {
-        app.detail.dock_sel = v.min(2);
+        app.detail.dock_sel = if v == 3 { 3 } else { v.min(2) };
     }
     if let Some(v) = l.split_detail {
         app.detail.split = v.clamp(80.0, 2000.0);

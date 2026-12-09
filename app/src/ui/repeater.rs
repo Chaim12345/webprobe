@@ -221,7 +221,13 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     let status_h = 26.0;
     let body_h = (ui.available_height() - status_h).max(120.0);
     let dock_w = 32.0;
-    let side_w = if app.detail.dock_sel < 2 { 330.0 } else { 0.0 };
+    // #1205: Repeater's rail adds Custom actions, kept as dock value 3 (2 is
+    // "collapsed" for every rail).
+    let side_w = if app.detail.dock_sel < 2 || app.detail.dock_sel == 3 {
+        330.0
+    } else {
+        0.0
+    };
     let mut rep_action: Option<crate::repeater_ops::RepAction> = None;
     // Request | response divider: draggable (Burp's split pane), kept in
     // the project layout as a fraction of the two panes' width.
@@ -399,6 +405,52 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             r.y_range(),
                             egui::Stroke::new(1.0, theme::line()),
                         );
+                        if app.detail.dock_sel == 3 {
+                            ui.add_space(6.0);
+                            egui::Frame::NONE
+                                .inner_margin(egui::Margin::symmetric(8, 0))
+                                .show(ui, |ui| {
+                                    let actions = app.bambdas.custom_actions();
+                                    let exchange = crate::repeater_ops::tab_entry(app)
+                                        .map(|e| webprobe_core::bambda::Exchange {
+                                            id: 1,
+                                            host: e.host.clone(),
+                                            port: e.port,
+                                            secure: e.https,
+                                            request: e.req_raw.to_vec(),
+                                            response: e.resp_raw.as_ref().map(|b| b.to_vec()),
+                                        })
+                                        .or_else(|| {
+                                            // No target set: an action still runs
+                                            // on the message, its service taken
+                                            // from the Host header.
+                                            let reps = app.shared.repeaters.lock();
+                                            let i =
+                                                app.repeater.sel.min(reps.len().checked_sub(1)?);
+                                            crate::custom_actions::exchange_from_text(
+                                                &reps[i].request,
+                                                reps[i].response.as_deref(),
+                                            )
+                                        });
+                                    match crate::custom_actions::panel(
+                                        ui,
+                                        &mut app.rops.actions,
+                                        &actions,
+                                        exchange,
+                                    ) {
+                                        Some(crate::custom_actions::Intent::NewAction) => {
+                                            app.bambdas.new_action();
+                                            app.tab = crate::ui::Tab::Extensions;
+                                            app.ext.sub = 4;
+                                        }
+                                        Some(crate::custom_actions::Intent::Reload) => {
+                                            app.bambdas.refresh();
+                                        }
+                                        None => {}
+                                    }
+                                });
+                            return;
+                        }
                         let req = {
                             let reps = app.shared.repeaters.lock();
                             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
@@ -427,8 +479,18 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         r.y_range(),
                         egui::Stroke::new(1.0, theme::line()),
                     );
-                    if let Some(i) = crate::msgpane::side_dock(ui, app.detail.dock_sel) {
-                        app.detail.dock_sel = if app.detail.dock_sel == i { 2 } else { i };
+                    let active = match app.detail.dock_sel {
+                        3 => 2,
+                        2 => usize::MAX,
+                        v => v,
+                    };
+                    if let Some(i) = crate::msgpane::side_dock_of(
+                        ui,
+                        &["Inspector", "Notes", "Custom actions"],
+                        active,
+                    ) {
+                        let v = if i == 2 { 3 } else { i };
+                        app.detail.dock_sel = if app.detail.dock_sel == v { 2 } else { v };
                     }
                 });
             });
