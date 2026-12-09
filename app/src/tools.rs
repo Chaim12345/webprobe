@@ -52,96 +52,179 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// #953: the rules a scope list adds: one URL per line (blank lines and
-/// lines starting with `#` skipped), each the rule for that host and port
-/// and everything under its path. Returns the rules and the number of lines
-/// that were not URLs.
-pub(crate) fn scope_rules_from_text(
+/// #953: Paste URL waits this long (seconds) for the clipboard's text;
+/// after that the request lapses, so a later paste is not taken for it.
+const PASTE_WAIT: f64 = 2.0;
+
+/// What an import did, as the toast says it.
+pub(crate) fn import_message(
+    out: net::UrlListImport,
+    include: bool,
+    from: &str,
+) -> (crate::feedback::Level, String) {
+    use crate::feedback::Level;
+    let side = if include { "include" } else { "exclude" };
+    let bad = if out.bad > 0 {
+        format!("; {} line(s) were not http:// or https:// URLs", out.bad)
+    } else {
+        String::new()
+    };
+    let present = if out.present > 0 {
+        format!("; {} already in the table", out.present)
+    } else {
+        String::new()
+    };
+    match (out.added, out.present) {
+        (0, 0) => (Level::Warn, format!("No URL in the {from}{bad}")),
+        (0, n) => (
+            Level::Info,
+            format!("All {n} URL(s) in the {from} are already in the table{bad}"),
+        ),
+        (n, _) => (
+            if out.bad > 0 {
+                Level::Warn
+            } else {
+                Level::Success
+            },
+            format!("Added {n} {side} rule(s) from the {from}{present}{bad}"),
+        ),
+    }
+}
+
+/// Paste URL and Load: add a URL list's rules to the shared scope at once
+/// (not to this frame's copy, which a concurrent change could drop), then
+/// say what happened.
+pub(crate) fn import_url_list(
+    shared: &net::Shared,
     text: &str,
     include: bool,
-) -> (Vec<net::AdvancedScopeRule>, usize) {
-    let mut out = Vec::new();
-    let mut bad = 0;
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        match net::AdvancedScopeRule::from_url(line, include) {
-            Some(rule) => out.push(rule),
-            None => bad += 1,
-        }
+    from: &str,
+) -> net::UrlListImport {
+    let out = shared.scope.lock().import_url_list(text, include);
+    if out.added > 0 {
+        webprobe_core::ext_host::scope_changed(shared);
     }
-    (out, bad)
+    let (level, message) = import_message(out, include, from);
+    crate::feedback::toast(level, message);
+    out
 }
 
-/// Add the rules of a scope list (Paste URL, Load) that are not there yet,
-/// and say what happened.
-fn add_scope_list(rules: &mut Vec<net::AdvancedScopeRule>, text: &str, include: bool, from: &str) {
-    use crate::feedback::{Level, toast};
-    let (found, bad) = scope_rules_from_text(text, include);
-    let mut added = 0;
-    for rule in found {
-        if !rules.contains(&rule) {
-            rules.push(rule);
-            added += 1;
+/// The end of a Load: the file's text (read on a worker) imported, or why
+/// it could not be read.
+pub(crate) fn finish_load(
+    shared: &net::Shared,
+    read: std::io::Result<String>,
+    include: bool,
+    path: &str,
+) -> Option<net::UrlListImport> {
+    match read {
+        Ok(text) => Some(import_url_list(shared, &text, include, "file")),
+        Err(e) => {
+            crate::feedback::toast(
+                crate::feedback::Level::Error,
+                format!("Could not read {path}: {e}"),
+            );
+            None
         }
     }
-    let side = if include { "include" } else { "exclude" };
-    match (added, bad) {
-        (0, 0) => toast(Level::Warn, format!("No URL in the {from}")),
-        (n, 0) => toast(
-            Level::Success,
-            format!("Added {n} {side} rule(s) from the {from}"),
-        ),
-        (n, b) => toast(
-            Level::Warn,
-            format!(
-                "Added {n} {side} rule(s) from the {from}; {b} line(s) were not http:// or https:// URLs"
-            ),
-        ),
-    }
 }
+
+/// Edit: the rule as it was when the dialog opened, and the draft.
+#[derive(Clone)]
+struct ScopeEdit {
+    index: usize,
+    original: net::AdvancedScopeRule,
+    draft: net::AdvancedScopeRule,
+}
+
+type LoadSlot = std::sync::Arc<std::sync::Mutex<Option<std::io::Result<String>>>>;
 
 /// What the scope tables are doing across frames: the row picked in each
-/// table, the rule open in Edit, a Paste URL waiting for the clipboard and
-/// the Load window.
+/// table, the rule open in Edit, a Paste URL waiting for the clipboard
+/// (since when), and the Load window with a read in progress.
 #[derive(Clone, Default)]
 struct ScopeTablesUi {
     picked: [Option<usize>; 2],
-    editing: Option<(usize, net::AdvancedScopeRule)>,
-    paste_into: Option<bool>,
+    editing: Option<ScopeEdit>,
+    paste: Option<(bool, f64)>,
     load_into: Option<bool>,
     load_path: String,
+    loading: Option<(bool, String, LoadSlot)>,
+}
+
+/// Write an edited rule into the shared scope, only if the rule at
+/// `index` is still the one the dialog opened with.
+fn replace_rule(shared: &net::Shared, edit: &ScopeEdit) -> bool {
+    let mut scope = shared.scope.lock();
+    let mut rules = scope.advanced_rules().to_vec();
+    if rules.get(edit.index) != Some(&edit.original) {
+        return false;
+    }
+    rules[edit.index] = edit.draft.clone();
+    *scope = net::ScopeRules::with_advanced(scope.rules().to_vec(), rules, scope.advanced_mode());
+    drop(scope);
+    webprobe_core::ext_host::scope_changed(shared);
+    true
+}
+
+/// The clipboard text Paste URL asked for: the first paste event, taken out
+/// of the frame's input so a focused text field does not get it too.
+fn take_paste(ui: &Ui) -> Option<String> {
+    ui.input_mut(|i| {
+        let at = i
+            .events
+            .iter()
+            .position(|e| matches!(e, egui::Event::Paste(_)))?;
+        match i.events.remove(at) {
+            egui::Event::Paste(text) => Some(text),
+            _ => None,
+        }
+    })
 }
 
 /// The rule tables of "Use advanced scope control": Burp's "Include in
 /// scope" and "Exclude from scope", each with Enabled, Protocol, Host / IP
 /// range, Port and File, and Add / Edit / Remove / Paste URL / Load (#953).
 fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
-    let saved = app.shared.scope.lock().advanced_rules().to_vec();
-    let mut rules = saved.clone();
     let state_id = egui::Id::unique("scope_adv_tables");
     let mut st: ScopeTablesUi = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
-    // Paste URL asked the window for the clipboard last frame; it arrives
-    // as a paste event.
-    if let Some(include) = st.paste_into {
-        let pasted = ui.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Paste(t) => Some(t.clone()),
-                _ => None,
-            })
-        });
-        if let Some(text) = pasted {
-            st.paste_into = None;
-            add_scope_list(&mut rules, &text, include, "clipboard");
+    // Imports first, into the shared scope, before this frame's copy.
+    if let Some((include, since)) = st.paste {
+        if let Some(text) = take_paste(ui) {
+            st.paste = None;
+            import_url_list(&app.shared, &text, include, "clipboard");
+        } else if ui.input(|i| i.time) - since > PASTE_WAIT {
+            st.paste = None;
+            crate::feedback::toast(
+                crate::feedback::Level::Warn,
+                "The clipboard gave no text to paste",
+            );
+        } else {
+            ui.ctx().request_repaint();
         }
     }
+    let read = st
+        .loading
+        .as_ref()
+        .and_then(|(_, _, slot)| slot.lock().ok().and_then(|mut g| g.take()));
+    if let Some(read) = read
+        && let Some((include, path, _)) = st.loading.take()
+    {
+        if finish_load(&app.shared, read, include, &path).is_some() {
+            st.load_into = None;
+        }
+    } else if st.loading.is_some() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    let saved = app.shared.scope.lock().advanced_rules().to_vec();
+    let mut rules = saved.clone();
     for include in [true, false] {
         scope_table(ui, &mut rules, &mut st, include);
         ui.add_space(8.0);
     }
-    scope_rule_dialog(ui.ctx(), &mut rules, &mut st);
-    scope_load_window(ui.ctx(), &mut rules, &mut st);
+    scope_rule_dialog(ui.ctx(), &app.shared, &mut st);
+    scope_load_window(ui.ctx(), &mut st);
     ui.data_mut(|d| d.insert_temp(state_id, st));
     // An invalid expression never matches: say so, or the rule silently
     // selects nothing.
@@ -233,7 +316,11 @@ fn scope_table(
                 .clicked()
                 && let Some(i) = picked
             {
-                st.editing = Some((i, rules[i].clone()));
+                st.editing = Some(ScopeEdit {
+                    index: i,
+                    original: rules[i].clone(),
+                    draft: rules[i].clone(),
+                });
             }
             if ui
                 .add_enabled(picked.is_some(), egui::Button::new("Remove"))
@@ -246,7 +333,7 @@ fn scope_table(
                 .on_hover_text("Add a rule for each URL on the clipboard")
                 .clicked()
             {
-                st.paste_into = Some(include);
+                st.paste = Some((include, ui.input(|i| i.time)));
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             }
@@ -311,79 +398,80 @@ fn scope_table(
     }
 }
 
-/// Edit: the picked rule in a window; OK writes it back.
-fn scope_rule_dialog(
-    ctx: &egui::Context,
-    rules: &mut [net::AdvancedScopeRule],
-    st: &mut ScopeTablesUi,
-) {
-    let Some((i, mut rule)) = st.editing.take() else {
+/// Edit: the picked rule in a window, its side (include or exclude)
+/// included; OK writes it to the shared scope if the rule has not changed
+/// since the dialog opened.
+fn scope_rule_dialog(ctx: &egui::Context, shared: &net::Shared, st: &mut ScopeTablesUi) {
+    let Some(mut edit) = st.editing.take() else {
         return;
     };
     let mut open = true;
     let mut done = None;
-    egui::Window::new(if rule.include {
-        "Edit include rule"
-    } else {
-        "Edit exclude rule"
-    })
-    .id(egui::Id::unique("scope_adv_edit"))
-    .collapsible(false)
-    .resizable(false)
-    .open(&mut open)
-    .show(ctx, |ui| {
-        egui::Grid::new("scope_adv_edit_grid")
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label("Enabled");
-                ui.checkbox(&mut rule.enabled, "");
-                ui.end_row();
-                ui.label("Protocol");
-                egui::ComboBox::from_id_salt("scope_adv_edit_protocol")
-                    .selected_text(rule.protocol.label())
-                    .show_ui(ui, |ui| {
-                        for p in net::ScopeProtocol::ALL {
-                            ui.selectable_value(&mut rule.protocol, p, p.label());
-                        }
-                    });
-                ui.end_row();
-                for (label, text) in [
-                    ("Host or IP range", &mut rule.host),
-                    ("Port", &mut rule.port),
-                    ("File", &mut rule.file),
-                ] {
-                    ui.label(label);
-                    ui.add(egui::TextEdit::singleline(text).desired_width(260.0));
+    egui::Window::new("Edit scope rule")
+        .id(egui::Id::unique("scope_adv_edit"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            let rule = &mut edit.draft;
+            egui::Grid::new("scope_adv_edit_grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Enabled");
+                    ui.checkbox(&mut rule.enabled, "");
                     ui.end_row();
+                    ui.label("Table");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut rule.include, true, "Include in scope");
+                        ui.radio_value(&mut rule.include, false, "Exclude from scope");
+                    });
+                    ui.end_row();
+                    ui.label("Protocol");
+                    egui::ComboBox::from_id_salt("scope_adv_edit_protocol")
+                        .selected_text(rule.protocol.label())
+                        .show_ui(ui, |ui| {
+                            for p in net::ScopeProtocol::ALL {
+                                ui.selectable_value(&mut rule.protocol, p, p.label());
+                            }
+                        });
+                    ui.end_row();
+                    for (label, text) in [
+                        ("Host or IP range", &mut rule.host),
+                        ("Port", &mut rule.port),
+                        ("File", &mut rule.file),
+                    ] {
+                        ui.label(label);
+                        ui.add(egui::TextEdit::singleline(text).desired_width(260.0));
+                        ui.end_row();
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
                 }
             });
-        ui.horizontal(|ui| {
-            if ui.button("OK").clicked() {
-                done = Some(true);
-            }
-            if ui.button("Cancel").clicked() {
-                done = Some(false);
-            }
         });
-    });
     match done {
         Some(true) => {
-            if let Some(slot) = rules.get_mut(i) {
-                *slot = rule;
+            if !replace_rule(shared, &edit) {
+                crate::feedback::toast(
+                    crate::feedback::Level::Warn,
+                    "The rule changed while it was open; the edit was not saved",
+                );
             }
         }
         Some(false) => {}
-        None if open => st.editing = Some((i, rule)),
+        None if open => st.editing = Some(edit),
         None => {}
     }
 }
 
 /// Load: a file of URLs, one per line, into the table it was opened from.
-fn scope_load_window(
-    ctx: &egui::Context,
-    rules: &mut Vec<net::AdvancedScopeRule>,
-    st: &mut ScopeTablesUi,
-) {
+/// The file is read on a worker; Cancel stops waiting for it.
+fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
     let Some(include) = st.load_into else {
         return;
     };
@@ -400,27 +488,31 @@ fn scope_load_window(
     .open(&mut open)
     .show(ctx, |ui| {
         ui.label("A text file with one URL per line; lines starting with # are skipped.");
-        ui.add(
+        ui.add_enabled(
+            st.loading.is_none(),
             egui::TextEdit::singleline(&mut st.load_path)
                 .desired_width(360.0)
                 .hint_text("/path/to/scope.txt")
                 .font(egui::TextStyle::Monospace),
         );
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!st.load_path.trim().is_empty(), egui::Button::new("Load"))
+            let path = st.load_path.trim().to_string();
+            if st.loading.is_some() {
+                ui.spinner();
+                ui.label("Reading ...");
+            } else if ui
+                .add_enabled(!path.is_empty(), egui::Button::new("Load"))
                 .clicked()
             {
-                match std::fs::read_to_string(st.load_path.trim()) {
-                    Ok(text) => {
-                        add_scope_list(rules, &text, include, "file");
-                        close = true;
+                let slot = LoadSlot::default();
+                let (out, at) = (slot.clone(), path.clone());
+                webprobe_core::util::spawn_contained("scope-load", move || {
+                    let r = net::read_url_list(std::path::Path::new(&at));
+                    if let Ok(mut g) = out.lock() {
+                        *g = Some(r);
                     }
-                    Err(e) => crate::feedback::toast(
-                        crate::feedback::Level::Error,
-                        format!("Could not read {}: {e}", st.load_path.trim()),
-                    ),
-                }
+                });
+                st.loading = Some((include, path, slot));
             }
             if ui.button("Cancel").clicked() {
                 close = true;
@@ -429,6 +521,7 @@ fn scope_load_window(
     });
     if close || !open {
         st.load_into = None;
+        st.loading = None;
     }
 }
 
@@ -3190,29 +3283,116 @@ mod save_restore_tests {
 mod scope_table_tests {
     use crate::net;
 
-    /// #953 acceptance: Load of a 3-line file adds 3 include rules (a
-    /// comment, a blank line and a non-URL are not rules), and a matching
-    /// exclude rule still wins.
+    fn fresh_file(name: &str, body: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wp-scope-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scope.txt");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    /// #953 acceptance, through the Load path (the worker's read, then the
+    /// import into the shared scope): a 3-URL file adds 3 include rules (a
+    /// byte-order mark, a comment, a blank line and a non-URL are not
+    /// rules), loading it again adds none, and a matching exclude rule
+    /// still wins.
     #[test]
-    fn a_scope_list_adds_one_rule_per_url_and_exclude_wins() {
-        let text = "https://app.test/api\n# engagement scope\n\nhttp://10.0.0.5:8080/\nhttps://cdn.test\nnot a url\n";
-        let (rules, bad) = super::scope_rules_from_text(text, true);
-        assert_eq!((rules.len(), bad), (3, 1));
-        assert!(rules.iter().all(|r| r.include && r.enabled));
+    fn loading_a_url_file_adds_one_rule_per_url_and_exclude_wins() {
+        let shared = net::Shared::in_memory();
+        let path = fresh_file(
+            "load",
+            "\u{feff}https://app.test/api\n# engagement scope\n\nhttp://10.0.0.5:8080/\nhttps://cdn.test\nnot a url\n".as_bytes(),
+        );
+        let p = path.display().to_string();
+        let out = super::finish_load(&shared, net::read_url_list(&path), true, &p).unwrap();
+        assert_eq!(
+            out,
+            net::UrlListImport {
+                added: 3,
+                present: 0,
+                bad: 1
+            }
+        );
+        let again = super::finish_load(&shared, net::read_url_list(&path), true, &p).unwrap();
+        assert_eq!((again.added, again.present), (0, 3));
+        assert_eq!(
+            super::import_message(again, true, "file").0,
+            crate::feedback::Level::Info
+        );
 
-        let mut list = Vec::new();
-        super::add_scope_list(&mut list, text, true, "file");
-        super::add_scope_list(&mut list, text, true, "file");
-        assert_eq!(list.len(), 3, "a URL already there is not added twice");
-
-        let (ex, _) = super::scope_rules_from_text("https://app.test/api/admin", false);
-        list.extend(ex);
-        let scope = net::ScopeRules::with_advanced(Vec::new(), list, true);
-        assert!(scope.in_scope("https://app.test/api/users"));
+        let ex = super::import_url_list(&shared, "https://app.test/api/admin", false, "clipboard");
+        assert_eq!(ex.added, 1);
+        let scope = shared.scope.lock();
+        assert_eq!(scope.advanced_rules().len(), 4);
+        let adv = net::ScopeRules::with_advanced(Vec::new(), scope.advanced_rules().to_vec(), true);
+        assert!(adv.in_scope("https://app.test/api/users"));
         assert!(
-            !scope.in_scope("https://app.test/api/admin/x"),
+            !adv.in_scope("https://app.test/api/admin/x"),
             "exclude wins"
         );
-        assert!(!scope.in_scope("https://other.test/"));
+        assert!(!adv.in_scope("https://other.test/"));
+        drop(scope);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+        assert!(
+            super::finish_load(
+                &shared,
+                net::read_url_list(std::path::Path::new("/nonexistent/x")),
+                true,
+                "x"
+            )
+            .is_none()
+        );
+    }
+
+    /// #953 review: an imported URL whose rule is there but disabled stays
+    /// disabled; the rule's side is part of what makes it the same.
+    #[test]
+    fn importing_a_present_url_keeps_its_rule_disabled() {
+        let shared = net::Shared::in_memory();
+        let mut off = net::AdvancedScopeRule::from_url("https://a.test/x", true).unwrap();
+        off.enabled = false;
+        *shared.scope.lock() = net::ScopeRules::with_advanced(Vec::new(), vec![off.clone()], true);
+        let out = super::import_url_list(&shared, "https://a.test/x\n", true, "clipboard");
+        assert_eq!((out.added, out.present), (0, 1));
+        assert_eq!(shared.scope.lock().advanced_rules(), [off]);
+        let out = super::import_url_list(&shared, "https://a.test/x\n", false, "clipboard");
+        assert_eq!(out.added, 1, "the exclude rule is a different rule");
+    }
+
+    /// #953 review: Edit writes only onto the rule it opened with.
+    #[test]
+    fn an_edit_is_not_saved_over_a_changed_rule() {
+        let shared = net::Shared::in_memory();
+        let rule = net::AdvancedScopeRule::from_url("https://a.test/", true).unwrap();
+        *shared.scope.lock() = net::ScopeRules::with_advanced(Vec::new(), vec![rule.clone()], true);
+        let mut draft = rule.clone();
+        draft.include = false;
+        let edit = super::ScopeEdit {
+            index: 0,
+            original: rule.clone(),
+            draft: draft.clone(),
+        };
+        assert!(super::replace_rule(&shared, &edit));
+        assert_eq!(
+            shared.scope.lock().advanced_rules(),
+            [draft.clone()],
+            "moved to Exclude"
+        );
+        assert!(
+            !super::replace_rule(&shared, &edit),
+            "the rule is no longer the original"
+        );
+    }
+
+    /// #953 review: a file past the limit is refused.
+    #[test]
+    fn an_oversized_url_file_is_refused() {
+        let path = fresh_file(
+            "big",
+            &vec![b'a'; usize::try_from(net::URL_LIST_MAX_BYTES).unwrap() + 1],
+        );
+        assert!(net::read_url_list(&path).is_err());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
