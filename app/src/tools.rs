@@ -2712,33 +2712,52 @@ mod save_restore_tests {
     #[test]
     fn a_pkcs12_key_in_the_store_reopens_without_the_archive_or_its_password() {
         let mut app = crate::App::new(net::Shared::in_memory());
-        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
         let dir = std::env::temp_dir().join(format!("wp-690-p12-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("cert.pem"), &cert_pem).unwrap();
-        std::fs::write(dir.join("key.pem"), &key_pem).unwrap();
-        let out = std::process::Command::new("openssl")
-            .current_dir(&dir)
-            .args([
-                "pkcs12",
-                "-export",
-                "-inkey",
-                "key.pem",
-                "-in",
-                "cert.pem",
-                "-out",
-                "client.p12",
-                "-passout",
-                "pass:p12-archive-pass",
-            ])
-            .output()
-            .expect("openssl runs");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        // The key and certificate come from openssl itself, as in the engine's
+        // PKCS#12 test: an older openssl (CI's) cannot read every PKCS#8 shape
+        // the CA helper writes.
+        let openssl = |args: &[&str]| {
+            let out = std::process::Command::new("openssl")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .expect("openssl runs");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        openssl(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-sha256",
+            "-nodes",
+            "-keyout",
+            "key.pem",
+            "-out",
+            "cert.pem",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=p12.test",
+        ]);
+        openssl(&[
+            "pkcs12",
+            "-export",
+            "-inkey",
+            "key.pem",
+            "-in",
+            "cert.pem",
+            "-out",
+            "client.p12",
+            "-passout",
+            "pass:p12-archive-pass",
+        ]);
         let p12 = dir.join("client.p12");
         let mut rule = net::ClientCertRule::from_files(
             "p12.test",
