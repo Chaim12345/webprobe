@@ -69,16 +69,52 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     };
     ui.horizontal(|ui| {
         ui.set_height(28.0);
-        let send = egui::Button::new(RichText::new("Send").strong().color(egui::Color32::WHITE))
-            .fill(c(theme::ORANGE_1))
-            .min_size(egui::vec2(64.0, 24.0));
+        // #971: the Send button follows the mode chosen on its caret menu;
+        // the group modes apply while the tab is in a group.
+        let tab_id = {
+            let reps = app.shared.repeaters.lock();
+            reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))
+                .map(|r| r.id)
+        };
+        let group = tab_id
+            .and_then(|t| webprobe_core::send_group::group_of(&app.rep_groups, t).map(|g| g.id));
+        let mode = app.rops.send_mode;
+        let group_busy_now = crate::repeater_groups::is_sending(app);
+        let send = egui::Button::new(
+            RichText::new(mode.button_label(group.is_some()))
+                .strong()
+                .color(egui::Color32::WHITE),
+        )
+        .fill(c(theme::ORANGE_1))
+        .min_size(egui::vec2(64.0, 24.0));
         if ui
-            .add_enabled(!busy, send)
+            .add_enabled(!busy && !group_busy_now, send)
             .on_hover_text("Send (Ctrl+Space)")
             .clicked()
         {
-            repeater_send(app);
+            match (mode.effective(group.is_some()), group) {
+                (crate::repeater_ops::SendMode::Group(m), Some(gid)) => {
+                    crate::repeater_groups::send(app, gid, m)
+                }
+                _ => repeater_send(app),
+            }
         }
+        ui.menu_button(RichText::new("\u{25be}").size(13.0), |ui| {
+            for m in crate::repeater_ops::SendMode::ALL {
+                let enabled = m == crate::repeater_ops::SendMode::Tab || group.is_some();
+                let label = if app.rops.send_mode == m {
+                    format!("\u{2713} {}", m.menu_label())
+                } else {
+                    format!("   {}", m.menu_label())
+                };
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    app.rops.send_mode = m;
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Send mode");
         egui::menu::MenuButton::new(RichText::new(theme::icon::GEAR).size(15.0))
             .config(
                 egui::menu::MenuConfig::new()
