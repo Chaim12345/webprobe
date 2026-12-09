@@ -1355,7 +1355,6 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
             }
         }
     });
-    bambda_checks(app, ui);
 }
 
 /// #1007: the BCheck library (per user): Search, Import, New, the table
@@ -1370,6 +1369,7 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
     let id = egui::Id::unique("bcheck_library_ui");
     let mut st: BcheckLibraryUi = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
     let mut changed = false;
+    let mut open_bambda_library = false;
     let report = |r: Result<String, String>| match r {
         Ok(m) => crate::feedback::toast(crate::feedback::Level::Success, m),
         Err(m) => crate::feedback::toast(crate::feedback::Level::Error, m),
@@ -1413,25 +1413,37 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
         }
     });
     let rows = webprobe_core::bcheck_library::list(&dir);
-    let shown: Vec<&webprobe_core::bcheck_library::LibraryEntry> = rows
-        .iter()
-        .filter(|r| webprobe_core::bcheck_library::matches(r, &st.search))
-        .collect();
+    let bambdas = bambda_check_states(app, ui);
+    let shown = library_rows(&rows, &bambdas, &st.search);
     egui::Grid::new("bcheck_library_grid")
         .striped(true)
-        .num_columns(5)
+        .num_columns(6)
         .show(ui, |g| {
-            for h in ["Enabled", "Name", "Author", "Tags", ""] {
+            for h in ["Enabled", "Name", "Type", "Author", "Tags", ""] {
                 g.label(RichText::new(h).size(11.5).color(theme::ink_faint()));
             }
             g.end_row();
             for r in &shown {
                 let mut on = r.enabled;
-                if g.checkbox(&mut on, "").changed() {
-                    if let Err(e) = webprobe_core::bcheck_library::set_enabled(&dir, &r.file, on) {
-                        report(Err(format!("Could not switch {}: {e}", r.file)));
+                match r.kind {
+                    CheckKind::BCheck => {
+                        if g.checkbox(&mut on, "").changed() {
+                            if let Err(e) =
+                                webprobe_core::bcheck_library::set_enabled(&dir, &r.key, on)
+                            {
+                                report(Err(format!("Could not switch {}: {e}", r.key)));
+                            }
+                            changed = true;
+                        }
                     }
-                    changed = true;
+                    // A Bambda is Java code: it is enabled where it is
+                    // reviewed and trusted, in the Bambda library.
+                    CheckKind::Bambda => {
+                        g.add_enabled(false, egui::Checkbox::without_text(&mut on))
+                            .on_disabled_hover_text(
+                                "Enable or disable it in Extensions > Bambda library",
+                            );
+                    }
                 }
                 let name = RichText::new(&r.name).size(12.5);
                 match &r.error {
@@ -1440,30 +1452,45 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
                         .on_hover_text(format!("Invalid; it does not run: {e}")),
                     None => g.label(name),
                 };
+                g.label(RichText::new(r.kind.label()).size(12.5));
                 g.label(RichText::new(&r.author).size(12.5));
                 g.label(RichText::new(r.tags.join(", ")).size(12.5));
-                g.horizontal(|ui| {
-                    if ui.small_button("Edit").clicked()
-                        && let Ok(src) = webprobe_core::bcheck_library::source(&dir, &r.file)
-                    {
-                        st.editing = Some((r.file.clone(), src));
+                g.horizontal(|ui| match r.kind {
+                    CheckKind::BCheck => {
+                        if ui.small_button("Edit").clicked()
+                            && let Ok(src) = webprobe_core::bcheck_library::source(&dir, &r.key)
+                        {
+                            st.editing = Some((r.key.clone(), src));
+                        }
+                        if ui.small_button("Delete").clicked() {
+                            let res = webprobe_core::bcheck_library::remove(&dir, &r.key);
+                            changed |= res.is_ok();
+                            if let Err(e) = res {
+                                report(Err(format!("Could not delete {}: {e}", r.key)));
+                            }
+                        }
                     }
-                    if ui.small_button("Delete").clicked() {
-                        let res = webprobe_core::bcheck_library::remove(&dir, &r.file);
-                        changed |= res.is_ok();
-                        if let Err(e) = res {
-                            report(Err(format!("Could not delete {}: {e}", r.file)));
+                    CheckKind::Bambda => {
+                        if ui
+                            .small_button("Open")
+                            .on_hover_text("Edit, test and enable it in the Bambda library")
+                            .clicked()
+                        {
+                            open_bambda_library = true;
                         }
                     }
                 });
                 g.end_row();
             }
         });
-    if rows.is_empty() {
+    if rows.is_empty() && bambdas.is_empty() {
         ui.label(
-            RichText::new("The library is empty: Import a .bcheck file or create one with New.")
-                .size(12.5)
-                .color(theme::ink_dim()),
+            RichText::new(
+                "The library is empty: Import a .bcheck file or create one with New. \
+                 Bambda scan checks saved in Extensions > Bambda library are listed here too.",
+            )
+            .size(12.5)
+            .color(theme::ink_dim()),
         );
     }
     let mut close = false;
@@ -1496,37 +1523,91 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
     if changed {
         webprobe_core::bcheck_library::install(&app.shared, Some(&dir));
     }
+    if open_bambda_library {
+        app.ext.sub = BAMBDA_LIBRARY_SUB;
+    }
     ui.data_mut(|d| d.insert_temp(id, st));
 }
 
-/// The BCheck library panel's own state (egui temp memory).
-#[derive(Clone, Default)]
-struct BcheckLibraryUi {
-    search: String,
-    import_path: String,
-    /// The check open in the editor: its file and the edited text.
-    editing: Option<(String, String)>,
+/// Extensions > Bambda library's sub-tab index.
+const BAMBDA_LIBRARY_SUB: usize = 4;
+
+/// What kind of custom scan check a library row is (#1007: Burp lists
+/// BChecks and Bambda checks in one table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckKind {
+    BCheck,
+    Bambda,
 }
 
-/// Extensions > Custom scan checks, second half (S-03): the saved Bambda
-/// passive scan checks and whether each runs after every scan. They are
-/// written, tested and enabled in Extensions > Bambda library.
-fn bambda_checks(app: &mut App, ui: &mut Ui) {
+impl CheckKind {
+    fn label(self) -> &'static str {
+        match self {
+            CheckKind::BCheck => "BCheck",
+            CheckKind::Bambda => "Bambda",
+        }
+    }
+}
+
+/// One row of the Custom scan checks table.
+#[derive(Clone, Debug, PartialEq)]
+struct LibraryRow {
+    kind: CheckKind,
+    /// The BCheck's file name, or the Bambda's id.
+    key: String,
+    name: String,
+    author: String,
+    tags: Vec<String>,
+    enabled: bool,
+    error: Option<String>,
+}
+
+/// The table's rows: the BChecks, then the Bambda scan checks
+/// (`(name, id, enabled)`), each kept when the search matches. A Bambda
+/// matches on its name or on "bambda".
+fn library_rows(
+    bchecks: &[webprobe_core::bcheck_library::LibraryEntry],
+    bambdas: &[(String, String, bool)],
+    search: &str,
+) -> Vec<LibraryRow> {
+    let q = search.trim().to_lowercase();
+    let mut rows: Vec<LibraryRow> = bchecks
+        .iter()
+        .filter(|r| webprobe_core::bcheck_library::matches(r, search))
+        .map(|r| LibraryRow {
+            kind: CheckKind::BCheck,
+            key: r.file.clone(),
+            name: r.name.clone(),
+            author: r.author.clone(),
+            tags: r.tags.clone(),
+            enabled: r.enabled,
+            error: r.error.clone(),
+        })
+        .collect();
+    rows.extend(
+        bambdas
+            .iter()
+            .filter(|(name, _, _)| {
+                q.is_empty() || name.to_lowercase().contains(&q) || "bambda".contains(&q)
+            })
+            .map(|(name, id, on)| LibraryRow {
+                kind: CheckKind::Bambda,
+                key: id.clone(),
+                name: name.clone(),
+                author: String::new(),
+                tags: Vec::new(),
+                enabled: *on,
+                error: None,
+            }),
+    );
+    rows
+}
+
+/// The saved Bambda passive scan checks as `(name, id, enabled)`. Which are
+/// enabled is read from the library's trust file about once a second, not
+/// every frame.
+fn bambda_check_states(app: &mut App, ui: &mut Ui) -> Vec<(String, String, bool)> {
     use webprobe_core::bambda_library::Store;
-    ui.add_space(14.0);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Custom scan checks (Bambdas)")
-                .strong()
-                .size(14.0)
-                .color(theme::ink()),
-        );
-    });
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(RichText::new("A Bambda passive scan check is Java that returns an AuditResult for one exchange; what it raises is reported as \"Bambda generated issue\". Write, test and enable checks in Extensions > Bambda library.").size(12.5).color(theme::ink_dim()));
-    });
     app.bambdas.ensure_loaded();
     let checks: Vec<_> = app
         .bambdas
@@ -1536,18 +1617,8 @@ fn bambda_checks(app: &mut App, ui: &mut Ui) {
         .cloned()
         .collect();
     if checks.is_empty() {
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("No Bambda scan checks are saved.")
-                    .size(12.5)
-                    .color(theme::ink_hint()),
-            );
-        });
-        return;
+        return Vec::new();
     }
-    // Which are enabled is read from the library's trust file about once a
-    // second, not every frame.
     let id = egui::Id::unique("bambda_scan_check_states");
     let now = ui.input(|i| i.time);
     let cached: Option<(f64, Vec<bool>)> = ui.data(|d| d.get_temp(id));
@@ -1560,26 +1631,64 @@ fn bambda_checks(app: &mut App, ui: &mut Ui) {
             states
         }
     };
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        egui::Grid::new("bambda_scan_checks")
-            .striped(true)
-            .show(ui, |ui| {
-                ui.strong("Name");
-                ui.strong("Runs after every scan");
-                ui.end_row();
-                for (check, on) in checks.iter().zip(enabled) {
-                    ui.label(&check.name).on_hover_text(&check.id);
-                    ui.label(if on { "Yes" } else { "No" });
-                    ui.end_row();
-                }
-            });
-    });
+    checks
+        .into_iter()
+        .zip(enabled)
+        .map(|(c, on)| (c.name, c.id, on))
+        .collect()
+}
+
+/// The BCheck library panel's own state (egui temp memory).
+#[derive(Clone, Default)]
+struct BcheckLibraryUi {
+    search: String,
+    import_path: String,
+    /// The check open in the editor: its file and the edited text.
+    editing: Option<(String, String)>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1007: Burp lists BChecks and Bambda checks in one table; the
+    /// search covers both, and a Bambda keeps its enabled state.
+    #[test]
+    fn one_table_lists_bchecks_then_bambdas_and_searches_both() {
+        let b = webprobe_core::bcheck_library::LibraryEntry {
+            file: "leak.bcheck".into(),
+            enabled: true,
+            name: "Key leak".into(),
+            author: "qa".into(),
+            tags: vec!["xss".into()],
+            error: None,
+        };
+        let bambdas = vec![
+            ("XSS sink".to_string(), "bmb-1".to_string(), false),
+            ("Server banner".to_string(), "bmb-2".to_string(), true),
+        ];
+        let all = library_rows(std::slice::from_ref(&b), &bambdas, "");
+        assert_eq!(
+            all.iter()
+                .map(|r| (r.kind, r.name.as_str(), r.enabled))
+                .collect::<Vec<_>>(),
+            [
+                (CheckKind::BCheck, "Key leak", true),
+                (CheckKind::Bambda, "XSS sink", false),
+                (CheckKind::Bambda, "Server banner", true),
+            ]
+        );
+        let xss = library_rows(std::slice::from_ref(&b), &bambdas, "xss");
+        assert_eq!(
+            xss.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+            ["leak.bcheck", "bmb-1"]
+        );
+        assert_eq!(
+            library_rows(std::slice::from_ref(&b), &bambdas, "bambda").len(),
+            2
+        );
+        assert_eq!(CheckKind::Bambda.label(), "Bambda");
+    }
 
     /// #1005, #1006: the links are public HTTPS pages and the built-in
     /// guide is WebProbe's own API document.
