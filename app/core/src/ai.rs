@@ -151,6 +151,53 @@ impl AiChat {
     }
 }
 
+/// A message for the Montoya bridge: role and content, as
+/// burp.api.montoya.ai.chat.Message carries them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiMessage {
+    pub role: String,
+    pub content: String,
+}
+
+/// Prompt options as Montoya's PromptOptions carries them. An unset field
+/// is not sent, so the endpoint's own default applies.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AiOptions {
+    pub temperature: Option<f64>,
+}
+
+/// The chat-completions body for a Montoya prompt: exactly the messages
+/// the extension gave, in order (no WebProbe system prompt), and a
+/// temperature only when the options set one.
+pub fn prompt_body(model: &str, options: AiOptions, messages: &[AiMessage]) -> String {
+    let msgs: Vec<_> = messages
+        .iter()
+        .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
+        .collect();
+    let mut v = serde_json::json!({"model": model, "messages": msgs});
+    if let Some(t) = options.temperature {
+        v["temperature"] = serde_json::json!(t);
+    }
+    v.to_string()
+}
+
+/// F-21: one blocking completion for the Montoya ai().prompt().execute(..)
+/// bridge. Montoya's execute is synchronous, so this is too. The bridge
+/// checks `AiChat::configured` before calling; the guard here is defense.
+pub fn prompt(
+    shared: &Shared,
+    endpoint: &str,
+    model: &str,
+    key: &str,
+    options: AiOptions,
+    messages: &[AiMessage],
+) -> Result<String, AiError> {
+    if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+        return Err(AiError::Transport("AI is not configured".into()));
+    }
+    perform(shared, endpoint, key, prompt_body(model, options, messages))
+}
+
 fn complete(
     shared: &Shared,
     endpoint: &str,
@@ -158,6 +205,11 @@ fn complete(
     key: &str,
     history: &[ChatMsg],
 ) -> Result<String, AiError> {
+    perform(shared, endpoint, key, request_body(model, history))
+}
+
+/// POST a chat-completions body and parse the assistant's reply.
+fn perform(shared: &Shared, endpoint: &str, key: &str, body: String) -> Result<String, AiError> {
     let https = endpoint.starts_with("https://");
     let rest = endpoint.split_once("://").map(|x| x.1).unwrap_or(endpoint);
     let (authority, base) = match rest.find('/') {
@@ -172,7 +224,6 @@ fn complete(
         format!("{base}/v1/chat/completions")
     };
     let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
-    let body = request_body(model, history);
     let auth = if key.is_empty() {
         String::new()
     } else {
@@ -279,6 +330,92 @@ mod tests {
             "{}",
             msgs[1].text
         );
+    }
+
+    /// F-21: a Montoya prompt body carries exactly the extension's
+    /// messages in order, with no WebProbe system prompt, and a
+    /// temperature only when the options set one.
+    #[test]
+    fn prompt_body_is_exactly_the_extensions_messages() {
+        let msgs = vec![
+            AiMessage {
+                role: "system".into(),
+                content: "you are terse".into(),
+            },
+            AiMessage {
+                role: "user".into(),
+                content: "one".into(),
+            },
+            AiMessage {
+                role: "user".into(),
+                content: "two".into(),
+            },
+        ];
+        let v: serde_json::Value =
+            serde_json::from_str(&prompt_body("m", AiOptions { temperature: None }, &msgs))
+                .unwrap();
+        assert_eq!(v["model"], "m");
+        let arr = v["messages"].as_array().unwrap();
+        assert_eq!(arr.len(), 3);
+        assert_eq!(arr[0]["role"], "system");
+        assert_eq!(arr[2]["content"], "two");
+        assert!(v.get("temperature").is_none());
+        let with: serde_json::Value = serde_json::from_str(&prompt_body(
+            "m",
+            AiOptions {
+                temperature: Some(0.7),
+            },
+            &msgs,
+        ))
+        .unwrap();
+        assert_eq!(with["temperature"], 0.7);
+    }
+
+    /// F-21: the bridge's completion round-trips against a mock endpoint,
+    /// and an unconfigured endpoint is an error, not a request.
+    #[test]
+    fn prompt_round_trips_and_refuses_when_unconfigured() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = vec![0u8; 65536];
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = r#"{"choices":[{"message":{"role":"assistant","content":"pong"}}]}"#;
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = tx.send(req);
+        });
+        let shared = Shared::new();
+        let reply = prompt(
+            &shared,
+            &format!("http://127.0.0.1:{port}"),
+            "m",
+            "k",
+            AiOptions {
+                temperature: Some(0.5),
+            },
+            &[AiMessage {
+                role: "user".into(),
+                content: "ping".into(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(reply, "pong");
+        let sent = rx.recv().unwrap();
+        assert!(sent.starts_with("POST /v1/chat/completions "), "{sent}");
+        let v: serde_json::Value =
+            serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(v["messages"][0]["content"], "ping");
+        assert_eq!(v["temperature"], 0.5);
+        let err = prompt(&shared, "", "m", "k", AiOptions::default(), &[]).unwrap_err();
+        assert_eq!(err.to_string(), "AI is not configured");
     }
 
     /// #34: the assistant's failures are typed, and read as they always did.
