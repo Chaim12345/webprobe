@@ -113,6 +113,30 @@ pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
     std::thread::sleep(timeout.min(Duration::from_millis(2)));
 }
 
+/// Block until `socket` can take more bytes (or has an error) or `timeout`
+/// passes. A writer whose peer's window is full waits here instead of
+/// sleeping and retrying (AR-06).
+///
+/// Where the kernel cannot be asked (not Linux, or the poll failed) this is
+/// a short sleep, which is what the writer did before.
+pub fn wait_writable(socket: &TcpStream, timeout: Duration) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let mut fds = [PollFd::new(socket, PollFlags::OUT)];
+        let wait = Timespec {
+            tv_sec: timeout.as_secs() as _,
+            tv_nsec: timeout.subsec_nanos() as _,
+        };
+        match poll(&mut fds, Some(&wait)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => return,
+            Err(_) => {}
+        }
+    }
+    let _ = socket;
+    std::thread::sleep(timeout.min(Duration::from_millis(2)));
+}
+
 /// The peer closed or reset the connection, seen without consuming data.
 ///
 /// On Linux this asks the kernel directly (POLLRDHUP), so a FIN is seen
