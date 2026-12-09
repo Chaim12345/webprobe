@@ -723,7 +723,7 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
                 app.org.sel = None;
             }
         }
-        "show_browser" | "req_browser" => app.browser_url = organizer_browser_url(id, cmd),
+        "show_browser" | "req_browser" => app.hist.browser_url = organizer_browser_url(id, cmd),
         "notes" => {
             app.org.sel = Some(id);
             ctx.data_mut(|d| d.insert_temp(org_notes_focus_id(), true));

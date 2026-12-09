@@ -150,7 +150,7 @@ pub(crate) fn csrf_poc_html(e: &net::HistEntry) -> String {
 
 /// The dialogs the history context menu opens.
 pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
-    if let Some((title, url)) = app.browser_url.clone() {
+    if let Some((title, url)) = app.hist.browser_url.clone() {
         let mut open = true;
         egui::Window::new(title).default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label("To show this item in your browser, copy the URL below and paste it into a browser that is configured to use WebProbe as its proxy.");
@@ -162,15 +162,15 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                     ui.ctx().copy_text(url.clone());
                 }
                 if ui.button("Close").clicked() {
-                    app.browser_url = None;
+                    app.hist.browser_url = None;
                 }
             });
         });
         if !open {
-            app.browser_url = None;
+            app.hist.browser_url = None;
         }
     }
-    if let Some(html) = app.csrf_poc.clone() {
+    if let Some(html) = app.hist.csrf_poc.clone() {
         let mut open = true;
         egui::Window::new("CSRF PoC generator")
             .default_pos(crate::theme::window_pos(ctx))
@@ -190,12 +190,12 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                         ui.ctx().copy_text(html.clone());
                     }
                     if ui.button("Close").clicked() {
-                        app.csrf_poc = None;
+                        app.hist.csrf_poc = None;
                     }
                 });
             });
         if !open {
-            app.csrf_poc = None;
+            app.hist.csrf_poc = None;
         }
     }
     if app.hist.window_open {
@@ -1152,13 +1152,13 @@ fn proxy_history_with_browser_launcher(
                 );
             }
             "show_browser" => {
-                app.browser_url = Some((
+                app.hist.browser_url = Some((
                     "Show response in browser".into(),
                     format!("http://webprobe/show/{}", e.id),
                 ))
             }
             "req_browser" => {
-                app.browser_url = Some((
+                app.hist.browser_url = Some((
                     "Request in browser".into(),
                     format!("http://webprobe/repeat/{}", e.id),
                 ))
@@ -1205,7 +1205,7 @@ fn proxy_history_with_browser_launcher(
                 app.search.query = history_url(&e);
                 app.search.open = true;
             }
-            "csrf_poc" => app.csrf_poc = Some(csrf_poc_html(&e)),
+            "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
             "sequencer" => {
                 app.hist.sel = Some(e.id);
                 app.sequencer.requests.push(e.clone());

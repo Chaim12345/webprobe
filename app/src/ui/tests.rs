@@ -2294,7 +2294,7 @@ fn organizer_scan_and_browser_entries() {
     );
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser");
-    let (_, url) = app.browser_url.clone().expect("a browser URL");
+    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
     assert_eq!(url, format!("http://webprobe/repeat/organizer/{id}"));
     let path = url.trim_start_matches("http://webprobe");
     let page = net::browser_item_response(&app.shared, path).expect("the proxy answers it");
@@ -2305,7 +2305,7 @@ fn organizer_scan_and_browser_entries() {
     );
     super::views::organizer_item_action(&mut app, &ctx, id, "show_browser");
     assert_eq!(
-        app.browser_url.as_ref().map(|(_, u)| u.as_str()),
+        app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
         Some(format!("http://webprobe/show/organizer/{id}").as_str())
     );
     // The passive scan runs on the stored item without sending anything.

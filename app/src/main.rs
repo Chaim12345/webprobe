@@ -141,9 +141,6 @@ pub struct App {
     pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
-    /// History context-menu dialogs: browser URL, CSRF PoC, extra history window.
-    pub browser_url: Option<(String, String)>,
-    pub csrf_poc: Option<String>,
     /// The site map tree built from `site_cache`, and the key it was built for.
     pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
     pub event_log_open: bool,
@@ -725,8 +722,6 @@ impl App {
             mcp: mcp_hook::Mcp::for_app(),
             // Proxy history opens newest-first, like Burp's HTTP history.
             ai: ai::AiChat::default(),
-            browser_url: None,
-            csrf_poc: None,
             // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
             // start (scripted runs and screenshots, like WEBPROBE_TAB).
             site_tree: Default::default(),
