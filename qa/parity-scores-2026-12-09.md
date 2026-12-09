@@ -41,6 +41,22 @@ This is the first pass with live Burp as the reference; the 2026-12-07 pass used
 
 **6 match, 7 partial, 0 gap** (2026-12-07: 1 match, 12 partial).
 
+## Re-check after the fixes (2026-12-09, parity head 0e01cb2d)
+
+Each partial tab's fix was driven live in WebProbe on Xvfb `:97` through egui-mcp. Shots are in `qa/r19-2026-12-09/recheck/`, WebProbe only. The Burp side is unchanged from the pass above.
+
+| # | Tab | Was | Now | What was checked |
+|---|---|---|---|---|
+| 1 | Dashboard | partial | **match** | #1207 (#1211): the task Summary shows "View all" and "View configuration". "View all" opens the task's Issues sub-tab; "View configuration" opens Settings > Configuration library (`v-dashboard.png`, `c-viewall.png`, `v-viewcfg.png`). |
+| 3 | Proxy | partial | **match** | #1204 (#1211): a new project opens Proxy on Intercept (`c-proxy.png`). |
+| 5 | Repeater | partial | **match** | #1205 (#1216): the Custom actions rail item lists library actions. A run on a typed request with no target printed the method, URL and parameter count (`repeater-custom-actions.png`). |
+| 7 | Sequencer | partial | **match** | #1203 (#1211): no token location is selected and the controls are disabled until a request is chosen (`c-seq.png`). |
+| 10 | Logger | partial | **match** | #1206 (#1212): "Logger memory limit set to 50MB \| Capturing requests up to 1MB; capturing responses up to 1MB" (`c-log.png`). |
+| 12 | Extensions | partial | **match** | #606 and #630 are closed (#1209): InQL loads, runs, and registers its UI. Its Swing tab opens in the extension's window ("Extension UI: InQL [Open]", `qa/bapps/evidence-606/inql-details.png`). Embedded Swing is recorded as not planned (#722 row 13), so this is a decision, not a gap. #1210 (#1213) keeps raised events out of the Errors tab. |
+| 6 | Collaborator | partial | partial | Unchanged: #610 (real or private Collaborator server) is deferred by the owner. |
+
+**12 match, 1 partial, 0 gap.**
+
 ## Corrections to the inventory (`qa/parity-inventory-2026-12-08.md`)
 
 - **Organizer "Delete item"**: the inventory recorded a confirmation dialog. Live Burp 2026.7.3 removes the item at once with no confirmation, and so does WebProbe (driven this pass). Both match.
