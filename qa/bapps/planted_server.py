@@ -23,6 +23,7 @@ Usage: planted_server.py LOGFILE.jsonl [HTTP_PORT] [WS_PORT]
 import base64
 import hashlib
 import json
+import os
 import socket
 import socketserver
 import struct
@@ -32,6 +33,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG_PATH = sys.argv[1] if len(sys.argv) > 1 else "/tmp/bapp-plant.jsonl"
+# The harness passes a per-run token; the preflight requires it back from
+# both ports, so a stale plant still holding them cannot pass as this run's
+# (#706 item 12).
+TOKEN = os.environ.get("PLANT_TOKEN", "")
 HTTP_PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 17668
 WS_PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 17669
 _lock = threading.Lock()
@@ -52,6 +57,13 @@ class Plant(BaseHTTPRequestHandler):
     def _handle(self):
         from urllib.parse import urlsplit, parse_qs, unquote_plus
         u = urlsplit(self.path)
+        if u.path == "/__plant":  # preflight ownership probe, not logged
+            out = TOKEN.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         q = parse_qs(u.query)
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
@@ -128,7 +140,8 @@ class WSEcho(threading.Thread):
                 (key + self.GUID).encode()).digest()).decode()
             conn.sendall(("HTTP/1.1 101 Switching Protocols\r\n"
                           "Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                          "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode())
+                          "Sec-WebSocket-Accept: %s\r\nX-Plant-Token: %s\r\n\r\n"
+                          % (accept, TOKEN)).encode())
             log("ws_open", request=head.split("\r\n")[0])
             while True:
                 hdr = self._recv(conn, 2)

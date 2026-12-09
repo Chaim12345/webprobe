@@ -8,7 +8,7 @@ PASS/FAIL with evidence.
 
 Layout (all overridable by env):
   display   Xvfb :97 (QA_DISPLAY)          proxy  127.0.0.1:16566 (QA_PORT)
-  HTTP plant 127.0.0.1:17668 (PLANT_HTTP)  WS echo 127.0.0.1:17669 (PLANT_WS)
+  HTTP plant 127.0.0.1:<free port> (PLANT_HTTP)  WS echo <free port> (PLANT_WS)
   jars      /home/sandbox/qa-bapps (BAPP_DIR), names and sha256 pinned below
   shots     qa/bapps/results-<date>/ (BAPP_RESULTS)
 
@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import stat
@@ -43,10 +44,22 @@ QA_SH = os.path.join(ROOT, "qa", "qa.sh")
 MCP = os.path.join(ROOT, "scripts", "uar", "mcp.py")
 PLANT = os.path.join(ROOT, "qa", "bapps", "planted_server.py")
 
+def _free_port():
+    """A loopback port nothing listens on right now. Per-run plant ports
+    keep other local traffic (another run, a stale plant) off this run's
+    plant log (#706 item 5); the token preflight covers the bind race."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 DISPLAY = os.environ.get("QA_DISPLAY", ":97")
 PROXY = os.environ.get("QA_PORT", "16566")
-PLANT_HTTP = int(os.environ.get("PLANT_HTTP", "17668"))
-PLANT_WS = int(os.environ.get("PLANT_WS", "17669"))
+PLANT_HTTP = int(os.environ.get("PLANT_HTTP") or _free_port())
+PLANT_WS = int(os.environ.get("PLANT_WS") or _free_port())
+# Served by this run's plant on /__plant and in its WS handshake; the
+# preflight requires it, so only this run's plant passes (#706 item 12).
+PLANT_TOKEN = secrets.token_hex(16)
 BAPP_DIR = os.environ.get("BAPP_DIR", "/home/sandbox/qa-bapps")
 RESULTS = os.environ.get(
     "BAPP_RESULTS",
@@ -326,13 +339,14 @@ def shot(name, tag):
 XROOT = os.path.join(ROOT, "qa", "bapps", "xroot.py")
 
 
-def xroot_shot(name, tag):
+def xroot_shot(name, tag, settle=1):
     """X-root capture into RESULTS. MCP shots capture only the egui
     window; Swing windows shown by the Montoya bridge are separate X
     windows and need a root capture (see xroot.py)."""
     os.makedirs(RESULTS, exist_ok=True)
     out = os.path.join(RESULTS, f"{name}-{tag}.png")
-    r = sh("python3", XROOT, out, timeout=60)
+    args = [out] if settle <= 1 else [out, "--settle", str(settle)]
+    r = sh("python3", XROOT, *args, timeout=60 + 2 * settle)
     if r.returncode != 0:
         raise Harness(f"xroot capture failed: {(r.stdout + r.stderr)[-150:]}")
 
@@ -594,7 +608,9 @@ def drive_turbointruder(name):
     # CTO follow-up: pixel proof the results table fills with responses.
     sh("xdotool", "windowactivate", wid, timeout=10)
     time.sleep(0.5)
-    xroot_shot(name, "results-table")
+    # The JTable repaint lags on Xvfb: capture once the screen stops
+    # changing, not at the first frame after "done" (#706 item 15).
+    xroot_shot(name, "results-table", settle=10)
     return f"{sent} requests sent by the script"
 
 
@@ -702,7 +718,9 @@ def drive_reshaper(name):
     # The harness loads exactly one jar, so the first Installed row is it.
     sh("bash", QA_SH, "click", "340", "253")  # Installed row
     time.sleep(1.5)
-    if find_label("Open", exact=True) == 0:
+    # "Open" alone would match any button of that name anywhere in the tree
+    # (#706 item 14): the Extension UI section must be showing too.
+    if find_label("Extension UI") == 0 or find_label("Open", exact=True) == 0:
         raise Harness("REGISTRATION: no Extension UI section/Open button "
                       "after selecting the extension row (#607: the tab "
                       "never registered a show_window hook)")
@@ -711,8 +729,7 @@ def drive_reshaper(name):
     wid = None
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        r = sh("xdotool", "search", "--onlyvisible", "--name", "[Rr]eshaper", timeout=10)
-        wins = [w for w in r.stdout.split() if w.strip()]
+        wins = app_windows("[Rr]eshaper")
         if wins:
             wid = wins[0]
             break
@@ -827,6 +844,37 @@ def find_label(pattern, role=None, exact=False):
     return len(els)
 
 
+def app_session():
+    """The app's session id: qa.sh starts it with setsid, so its PID (in
+    qa.sh's pid file) is the session every child, the sidecar JVM
+    included, belongs to."""
+    try:
+        with open(os.environ.get("QA_PIDFILE", "/tmp/webprobe-qa.pid")) as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def owned_by_app(wid):
+    """True when X window WID belongs to a process in the app's session.
+    A title match alone accepts any window with that name on the display
+    (#706 item 18); Swing frames set _NET_WM_PID, which xdotool reads."""
+    sid = app_session()
+    if sid is None:
+        return False
+    r = sh("xdotool", "getwindowpid", wid, timeout=10)
+    try:
+        return os.getsid(int(r.stdout.strip())) == sid
+    except (ValueError, ProcessLookupError, PermissionError):
+        return False
+
+
+def app_windows(name_re):
+    """Visible windows matching NAME_RE that the app's session owns."""
+    r = sh("xdotool", "search", "--onlyvisible", "--name", name_re, timeout=10)
+    return [w for w in r.stdout.split() if w.strip() and owned_by_app(w)]
+
+
 def activate_window(name_re, timeout_s=15):
     """Raise a Swing window for its screenshot; never fakes input into it.
     Swing startup can take seconds after the send-to click, so the search
@@ -834,13 +882,12 @@ def activate_window(name_re, timeout_s=15):
     deadline = time.monotonic() + timeout_s
     ids = []
     while time.monotonic() < deadline:
-        r = sh("xdotool", "search", "--onlyvisible", "--name", name_re, timeout=10)
-        ids = [i for i in r.stdout.split() if i.strip()]
+        ids = app_windows(name_re)
         if ids:
             break
         time.sleep(1)
     if not ids:
-        raise Harness(f"no window matching /{name_re}/")
+        raise Harness(f"no window of the app's session matching /{name_re}/")
     sh("xdotool", "windowactivate", ids[0], timeout=10)
     time.sleep(0.5)
     return ids[0]
@@ -1019,6 +1066,41 @@ DRIVERS = {
 }
 
 
+def require_private_display():
+    """xroot.py captures the whole X root, so every window on the display
+    lands in evidence PNGs. The harness runs only on its own Xvfb display,
+    never a desktop one (#706 item 16)."""
+    if re.fullmatch(r":0(\.\d+)?", DISPLAY):
+        sys.exit(f"QA_DISPLAY {DISPLAY} is a desktop display; the harness "
+                 "captures the whole screen and runs only on its own Xvfb")
+    r = subprocess.run(["pgrep", "-f", rf"(^|/)Xvfb {re.escape(DISPLAY)}( |$)"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"no Xvfb serves {DISPLAY}; start the QA display first "
+                 "(qa/qa.sh up starts it)")
+
+
+def plant_owned():
+    """True when both plant ports answer with this run's token."""
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    got = direct.open(f"http://127.0.0.1:{PLANT_HTTP}/__plant",
+                      timeout=1).read().decode()
+    if got != PLANT_TOKEN:
+        return False
+    with socket.create_connection(("127.0.0.1", PLANT_WS), timeout=1) as s:
+        s.sendall(b"GET /__plant HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                  b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                  b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                  b"Sec-WebSocket-Version: 13\r\n\r\n")
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            resp += chunk
+    return f"X-Plant-Token: {PLANT_TOKEN}".encode() in resp
+
+
 def main():
     names = sys.argv[1:] or list(BAPPS)
     unknown = [n for n in names if n not in BAPPS]
@@ -1039,6 +1121,7 @@ def main():
                  "satisfy a later run. Use a fresh directory, or set "
                  "BAPP_RESULTS_ALLOW_REUSE=1 to override.")
     os.makedirs(RESULTS, exist_ok=True)
+    require_private_display()
     start_dbus()
     # Kill only THIS clone's leftover plants (absolute path match): the QA
     # box is single-lane, but a pkill on the bare script name could still
@@ -1054,6 +1137,7 @@ def main():
                               str(PLANT_HTTP), str(PLANT_WS)],
                              stdout=open(os.path.join(RESULTS, "plant.out"), "w"),
                              stderr=subprocess.STDOUT,
+                             env=dict(os.environ, PLANT_TOKEN=PLANT_TOKEN),
                              start_new_session=True)
     try:
         # Preflight: THIS run's plant must own and serve BOTH ports. A
@@ -1067,17 +1151,16 @@ def main():
                 sys.exit(f"planted server exited rc={rc}; see plant.out in "
                          "the results dir - a stale plant may hold the ports")
             try:
-                urllib.request.urlopen(
-                    f"http://127.0.0.1:{PLANT_HTTP}/pm", timeout=1)
-                socket.create_connection(
-                    ("127.0.0.1", PLANT_WS), timeout=1).close()
-                live = True
-                break
+                if plant_owned():
+                    live = True
+                    break
             except Exception:
-                time.sleep(0.5)
+                pass
+            time.sleep(0.5)
         if not live:
-            sys.exit("planted server failed to start; see plant.out in the "
-                     "results dir - a stale plant may hold the ports")
+            sys.exit("planted server did not answer with this run's token; "
+                     "see plant.out in the results dir - a stale plant may "
+                     "hold the ports")
         rows = []
         for n in names:
             print(f"[{n}] running...", flush=True)
