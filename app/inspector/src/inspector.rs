@@ -221,9 +221,9 @@ pub fn sections(req: &[u8], resp: Option<&[u8]>) -> Vec<(Section, Vec<(String, S
         .into_iter()
         .flat_map(|(_, l)| l)
         .collect();
-    if !ck.is_empty() {
-        out.push((Section::Cookies, ck));
-    }
+    // Always listed, with its count even at 0, as Burp shows it (#976);
+    // an empty section still takes an added cookie.
+    out.push((Section::Cookies, ck));
     let hs = p
         .headers
         .iter()
@@ -390,6 +390,26 @@ mod tests {
             s[3].1,
             vec![("s".into(), "1".into()), ("t".into(), "2".into())]
         );
+    }
+
+    /// #976: a request without cookies still lists "Request cookies" (0),
+    /// and adding one there writes a Cookie header.
+    #[test]
+    fn cookies_section_is_listed_at_zero() {
+        let req = b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n";
+        let s = sections(req, None);
+        let cookies = s
+            .iter()
+            .find(|(k, _)| *k == Section::Cookies)
+            .expect("listed");
+        assert!(cookies.1.is_empty());
+        let e = Edit {
+            section: Section::Cookies,
+            index: 0,
+            item: Some(("sid".into(), "1".into())),
+        };
+        let out = String::from_utf8(apply(req, &e).expect("adds")).unwrap();
+        assert!(out.contains("Cookie: sid=1"), "{out}");
     }
 
     #[test]
