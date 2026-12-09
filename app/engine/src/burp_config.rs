@@ -1513,7 +1513,6 @@ pub fn apply_user_options_from_extension(
 /// encrypted with a key WebProbe does not have.
 pub const PROMPT_FOR_PASSWORD: &str = "***[PROMPT_FOR_PASSWORD]***";
 pub const ENCRYPTED_PREFIX: &str = "***[ENCRYPTED]***";
-
 /// A password read from a Burp configuration: Burp's placeholders become an
 /// empty password and a note naming `what`, so the user re-enters it in
 /// Settings instead of WebProbe sending the placeholder as the password.
@@ -1530,10 +1529,8 @@ pub fn config_password(raw: &str, what: &str, notes: &mut Vec<String>) -> String
         raw.to_string()
     }
 }
-
 /// Burp's upstream `auth_type` names (burp.Zrrw).
 const UPSTREAM_AUTH_TYPES: [&str; 5] = ["none", "basic", "NTLM_V2", "NTLM_V1", "digest"];
-
 fn upstream_server(rule: &webprobe_upstream::upstream::UpstreamRule) -> Value {
     let c = &rule.config;
     let direct = c.kind != webprobe_upstream::upstream::UpstreamKind::Http;
@@ -1551,7 +1548,6 @@ fn upstream_server(rule: &webprobe_upstream::upstream::UpstreamRule) -> Value {
         "domain_hostname": ""
     })
 }
-
 /// Burp's `user_options.connections` for WebProbe's upstream routing:
 /// per-destination rules become `upstream_proxy.servers` in order (a
 /// direct rule is a server with no proxy host, as in Burp), a global HTTP
@@ -1597,7 +1593,6 @@ pub fn export_connections(
         "upstream_proxy": { "servers": servers }
     })
 }
-
 /// Read Burp's `connections` (user or project options) into WebProbe's
 /// upstream rules and global setting. Servers keep Burp's order (the first
 /// enabled match wins in both). NTLM and digest authentication, a SOCKS
@@ -1708,7 +1703,6 @@ pub fn apply_connections(
         notes.push("platform_authentication credentials are not supported; ignored".to_string());
     }
 }
-
 /// [`apply_connections`] for a whole user options file, straight into
 /// `shared`'s upstream routing. Nothing changes when the file has no
 /// `user_options.connections`.
@@ -1721,6 +1715,193 @@ pub fn apply_user_connections(json: &Value, shared: &Shared, notes: &mut Vec<Str
     apply_connections(conn, &mut rules, &mut global, notes);
     *shared.egress.rules.lock() = rules;
     *shared.egress.upstream.lock() = global;
+}
+/// A stable positive id for a macro named `name` (Burp writes a random
+/// 64-bit `serial_number`; WebProbe keeps none, so one is derived).
+fn macro_serial(name: &str) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    (h >> 1) as i64
+}
+/// Request bytes as Burp's macro JSON string: one char per byte.
+fn bytes_as_text(b: &[u8]) -> String {
+    b.iter().map(|&c| char::from(c)).collect()
+}
+/// Burp's `project_options.sessions.macros` for WebProbe's macros (shape from
+/// a Burp 2026.7.3 export, `qa/burp-captures-2026-12-09/macro/`): each step
+/// is an item with its request, method, URL and the two cookie switches; a
+/// derived parameter names its prior response by 0-based index (omitted when
+/// 0, as Burp does) and a preset one carries its value. WebProbe keeps no
+/// recorded responses, so `response` is absent and `status_code` is 0.
+pub fn export_macros(macros: &[crate::net::Macro]) -> Value {
+    let list: Vec<Value> = macros
+        .iter()
+        .map(|m| {
+            let items: Vec<Value> = crate::macros::parse(&m.request)
+                .iter()
+                .enumerate()
+                .map(|(i, step)| {
+                    let p = webprobe_support::util::parse_http(&step.request);
+                    let host =
+                        webprobe_support::util::get_header(&p.headers, "Host").unwrap_or_default();
+                    let scheme = if step.https { "https" } else { "http" };
+                    let mut params: Vec<Value> = Vec::new();
+                    for (name, at) in &step.derive {
+                        let (kind, original) = crate::macros::param_location(&step.request, name)
+                            .unwrap_or(("url", String::new()));
+                        let index = at.map_or(i.saturating_sub(1), |n| n - 1);
+                        let mut e = json!({
+                            "name": name,
+                            "original_value": original,
+                            "parameter_handling": "derive_from_prior_response",
+                            "preset_value": original,
+                            "type": kind
+                        });
+                        if index > 0 {
+                            e["prior_response_index"] = json!(index);
+                        }
+                        params.push(e);
+                    }
+                    for (name, value) in &step.preset {
+                        let (kind, original) = crate::macros::param_location(&step.request, name)
+                            .unwrap_or(("url", String::new()));
+                        params.push(json!({
+                            "name": name,
+                            "original_value": original,
+                            "parameter_handling": "preset_value",
+                            "preset_value": value,
+                            "type": kind
+                        }));
+                    }
+                    json!({
+                        "accept_response_cookies": step.accept_cookies,
+                        "custom_parameters": [],
+                        "method": p.method,
+                        "request": bytes_as_text(&step.request),
+                        "request_parameters": params,
+                        "status_code": 0,
+                        "url": format!("{scheme}://{host}{}", p.path),
+                        "use_request_cookies": step.use_cookies
+                    })
+                })
+                .collect();
+            json!({
+                "description": m.name,
+                "items": items,
+                "serial_number": macro_serial(&m.name)
+            })
+        })
+        .collect();
+    json!({ "macros": list })
+}
+/// Read Burp's `sessions.macros` (the object holding the `macros` array)
+/// into WebProbe's macros: an existing macro of the same name is replaced,
+/// others are added. Custom parameters and parameter types WebProbe cannot
+/// substitute (anything but `url`, `body_url_encoded` and `json`) are
+/// noted.
+pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &mut Vec<String>) {
+    let Some(list) = json.get("macros").and_then(Value::as_array) else {
+        return;
+    };
+    for (n, m) in list.iter().enumerate() {
+        let name = m
+            .get("description")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(|| format!("Macro {}", n + 1), str::to_string);
+        let mut text = String::new();
+        for (i, item) in m
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let raw = item
+                .get("request")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // One char per byte, as Burp writes it; a char above 0xFF (not
+            // Burp's form) keeps its UTF-8 bytes.
+            let mut bytes = Vec::with_capacity(raw.len());
+            for ch in raw.chars() {
+                match u8::try_from(u32::from(ch)) {
+                    Ok(b) => bytes.push(b),
+                    Err(_) => bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+                }
+            }
+            let flag = |k: &str| item.get(k).and_then(Value::as_bool).unwrap_or(true);
+            let mut step = crate::macros::Step {
+                request: bytes,
+                https: item
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| u.to_ascii_lowercase().starts_with("https:")),
+                derive: Vec::new(),
+                preset: Vec::new(),
+                use_cookies: flag("use_request_cookies"),
+                accept_cookies: flag("accept_response_cookies"),
+            };
+            for p in item
+                .get("request_parameters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let pname = p
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let kind = p.get("type").and_then(Value::as_str).unwrap_or("url");
+                if !matches!(kind, "url" | "body_url_encoded" | "json") {
+                    notes.push(format!(
+                        "macro {name:?} item {}: parameter {pname:?} of type {kind} is not supported; it is filled only where it appears as a query, form or JSON value",
+                        i + 1
+                    ));
+                }
+                match p.get("parameter_handling").and_then(Value::as_str) {
+                    Some("preset_value") => step.preset.push((
+                        pname,
+                        p.get("preset_value")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    )),
+                    _ => {
+                        let index = p
+                            .get("prior_response_index")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        // The step just before this one reads as a plain name.
+                        let at = (index + 1 != i).then_some(index + 1);
+                        step.derive.push((pname, at));
+                    }
+                }
+            }
+            if item
+                .get("custom_parameters")
+                .and_then(Value::as_array)
+                .is_some_and(|c| !c.is_empty())
+            {
+                notes.push(format!(
+                    "macro {name:?} item {}: custom parameters are not supported; ignored",
+                    i + 1
+                ));
+            }
+            text.push_str(&crate::macros::step_block(&step));
+        }
+        let made = crate::net::Macro {
+            name: name.clone(),
+            request: text,
+        };
+        match macros.iter_mut().find(|x| x.name == name) {
+            Some(existing) => *existing = made,
+            None => macros.push(made),
+        }
+    }
 }
 
 /// Read a user options JSON into `api`; unknown sections are noted.
@@ -1782,6 +1963,92 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
             .collect();
         if api.keys.len() != keys.len() {
             notes.push("invalid API keys ignored (keys must be nonempty URL path segments)".into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod macro_tests {
+    use super::*;
+
+    /// Burp 2026.7.3's own export: item 2 derives csrf from response 1 and
+    /// presets user=bob, and does not use the cookie jar.
+    #[test]
+    fn burps_macro_export_loads_and_saves_back_in_its_shape() {
+        let text = include_str!(
+            "../../../qa/burp-captures-2026-12-09/macro/project-options-with-macro.json"
+        );
+        let json: Value = serde_json::from_str(text).unwrap();
+        let burp = json.pointer("/project_options/sessions/macros").unwrap();
+        let (mut macros, mut notes) = (Vec::new(), Vec::new());
+        apply_macros(burp, &mut macros, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(macros.len(), 1);
+        assert_eq!(macros[0].name, "Macro 1");
+        let steps = crate::macros::parse(&macros[0].request);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1].derive, [("csrf".to_string(), None)]);
+        assert_eq!(steps[1].preset, [("user".to_string(), "bob".to_string())]);
+        assert!(!steps[1].use_cookies && steps[1].accept_cookies && steps[0].use_cookies);
+
+        let out = export_macros(&macros);
+        let (ours, theirs) = (&out["macros"][0]["items"], &burp["macros"][0]["items"]);
+        for i in 0..2 {
+            for key in [
+                "method",
+                "url",
+                "request",
+                "use_request_cookies",
+                "accept_response_cookies",
+                "request_parameters",
+                "custom_parameters",
+            ] {
+                assert_eq!(ours[i][key], theirs[i][key], "item {i} {key}");
+            }
+        }
+        assert_eq!(out["macros"][0]["description"], "Macro 1");
+    }
+
+    /// The 3-item capture: Response 2 is index 1, Response 1 is index 0
+    /// and written without the key.
+    #[test]
+    fn prior_response_indexes_follow_burp() {
+        let text = include_str!(
+            "../../../qa/burp-captures-2026-12-09/macro/project-options-macro2-priorindex.json"
+        );
+        let json: Value = serde_json::from_str(text).unwrap();
+        let burp = json.pointer("/project_options/sessions/macros").unwrap();
+        let (mut macros, mut notes) = (Vec::new(), Vec::new());
+        apply_macros(burp, &mut macros, &mut notes);
+        let out = export_macros(&macros);
+        for (m, ours) in burp["macros"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(out["macros"].as_array().unwrap())
+        {
+            for (theirs_item, our_item) in m["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(ours["items"].as_array().unwrap())
+            {
+                let pick = |v: &Value| -> Vec<(String, Option<u64>)> {
+                    v["request_parameters"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|p| p["parameter_handling"] == "derive_from_prior_response")
+                        .map(|p| {
+                            (
+                                p["name"].as_str().unwrap().to_string(),
+                                p["prior_response_index"].as_u64(),
+                            )
+                        })
+                        .collect()
+                };
+                assert_eq!(pick(our_item), pick(theirs_item));
+            }
         }
     }
 }

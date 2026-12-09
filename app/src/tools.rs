@@ -1263,6 +1263,17 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     app.rops.ws_filter.to_burp_options(),
                 );
             }
+            {
+                let macros = app.shared.session.macros.lock().clone();
+                let sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+                if let Some(po) = json
+                    .as_object_mut()
+                    .map(|root| root.entry("project_options").or_insert_with(|| serde_json::json!({})))
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    po.insert("sessions".to_string(), sessions);
+                }
+            }
             if let Some(root) = json.as_object_mut() {
                 let l = &app.log.logger;
                 root.insert(
@@ -1371,6 +1382,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         .or_else(|| json.pointer("/project_options/proxy/web_sockets_history_display_filter"))
                     {
                         app.rops.ws_filter.apply_burp_options(f, &mut notes);
+                    }
+                    if let Some(m) = json.pointer("/project_options/sessions/macros") {
+                        let mut macros = app.shared.session.macros.lock().clone();
+                        webprobe_core::burp_config::apply_macros(m, &mut macros, &mut notes);
+                        *app.shared.session.macros.lock() = macros;
                     }
                     if let Some((request, response)) =
                         webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)

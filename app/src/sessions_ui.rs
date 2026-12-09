@@ -529,7 +529,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                         String::new()
                     } else {
                         format!(
-                            "  derived: {}",
+                            "  filled: {}",
                             r.derived
                                 .iter()
                                 .map(|(n, v)| format!("{n}={v}"))
@@ -554,7 +554,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     });
     hint(
         ui,
-        "Separate steps with a line starting with ###. Add 'https' to send a step over TLS and 'derive=name1,name2' to fill those parameters from the previous response.",
+        "Separate steps with a line starting with ###. On that line: 'https' sends the step over TLS; 'derive=csrf,token@1' fills parameters from the previous response (or step 1's); 'preset=user:bob' sets a fixed value (%20 for a space); 'nocookies' leaves out the session cookie jar's cookies and 'noaccept' keeps this response's cookies out of the jar.",
     );
     let results: Vec<String> = ui.data_mut(|d| d.get_temp(test_id)).unwrap_or_default();
     for line in &results {
