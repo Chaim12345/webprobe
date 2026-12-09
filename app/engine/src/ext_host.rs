@@ -3185,7 +3185,18 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("keyword extension loads");
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("keyword extension loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("keyword analysis regression passed") || l.contains("Error"))
+                .then_some(())
+        });
         sc.unload();
         let log = sc.errors();
         assert!(

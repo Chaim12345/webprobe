@@ -313,6 +313,39 @@ pub fn montoya_attributes(resp: &[u8]) -> Vec<(&'static str, i32)> {
         .collect()
 }
 
+/// Montoya `HttpResponse.keywordCounts` as Burp counts (burp.Ziwz over
+/// burp.Zpbf): each keyword's low bytes (Java chars cut to 8 bits, burp
+/// net.portswigger.Zhs.Zq) searched in the whole response, ASCII case
+/// ignored, each search resuming at the end of the last match, so matches do
+/// not overlap. An empty keyword counts every position, length + 1, as
+/// measured on real Burp 2026.11.2 (docs/parity/2026-11-22-real-burp).
+/// Case folding beyond ASCII was not measured and is not done.
+pub fn keyword_counts(resp: &[u8], keywords: &[String]) -> Vec<usize> {
+    keywords
+        .iter()
+        .map(|k| {
+            let needle: Vec<u8> = k.chars().map(|c| c as u32 as u8).collect();
+            count_ignore_ascii_case(resp, &needle)
+        })
+        .collect()
+}
+
+fn count_ignore_ascii_case(hay: &[u8], needle: &[u8]) -> usize {
+    if needle.is_empty() {
+        return hay.len() + 1;
+    }
+    let (mut n, mut i) = (0, 0);
+    while i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            n += 1;
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    n
+}
+
 /// burp.Zx33: the response attributes Burp compares.
 pub fn fingerprint(resp: &[u8]) -> Fingerprint {
     let mut fp = Fingerprint::new();
@@ -878,6 +911,21 @@ mod tests {
         assert_eq!(status, 200);
         // No ETag header: recorded as 0.
         assert_eq!(got.iter().find(|(n, _)| *n == "ETAG_HEADER").unwrap().1, 0);
+    }
+
+    #[test]
+    fn keyword_counts_follow_burps_search() {
+        let r = b"HTTP/1.1 200 OK\r\nX-Flag: on\r\n\r\ntoken TOKEN Token aaaaa";
+        let k = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // Case ignored, as measured on real Burp.
+        assert_eq!(keyword_counts(r, &k(&["token"])), vec![3]);
+        assert_eq!(keyword_counts(r, &k(&["x-flag", "absent"])), vec![1, 0]);
+        // Non-overlapping: "aa" in "aaaaa" is 2, not 4.
+        assert_eq!(keyword_counts(r, &k(&["aa"])), vec![2]);
+        // Empty keyword: length + 1.
+        assert_eq!(keyword_counts(r, &k(&[""])), vec![r.len() + 1]);
+        // Chars are cut to their low byte, as Burp does.
+        assert_eq!(keyword_counts(b"\xe9t\xe9", &k(&["\u{e9}t"])), vec![1]);
     }
 
     #[test]

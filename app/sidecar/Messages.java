@@ -542,6 +542,7 @@ final class Messages {
          .on("withBody", a -> editResp(r, x -> x.setBody(bodyArg(a[0]))))
          .on("withMarkers", a -> response(raw, null, HttpResponse.class))
          .onP("attributes", (self, proxy, a) -> VariationAnalysis.attributes((HttpResponse) proxy, a))
+         .onP("keywordCounts", (self, proxy, a) -> KeywordAnalysis.keywordCounts((HttpResponse) proxy, a))
          .text(new String(raw, L1));
         if (extra != null) o.impl.putAll(extra.impl);
         return Api.make(new Class<?>[] { iface }, o);

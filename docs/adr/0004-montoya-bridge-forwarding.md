@@ -64,6 +64,8 @@ Extensions run in a sidecar JVM against the user-supplied Montoya API jar. WebPr
 
 **Step 3, response attributes (2026-12-09):** `HttpResponse.attributes`, `createResponseVariationsAnalyzer` and `rankingUtils` read Burp's attribute engine in Rust (`app/variations`) over one `response.attributes` call per batch; the Java approximation (`VariationAnalysis` tag scan, about 300 lines) is deleted. The oracle is the Rust engine itself, already checked against Burp's scanner behaviour: `montoya_attributes_come_from_the_rust_engine` and `montoya_response_variation_analysis` compare what an extension sees with the engine's values on the same bytes.
 
+**Step 4, keyword counts (2026-12-09):** `HttpResponse.keywordCounts` (newly implemented) and `createResponseKeywordsAnalyzer` count with Burp's search ported to Rust (`webprobe_variations::keyword_counts`, burp.Ziwz over burp.Zpbf) over one `response.keywords` call; the Java counting (Unicode `Locale.ROOT` folding) is deleted. Golden tests: the Rust unit test pins the measured Burp behaviour (case ignored, no overlap, empty keyword = length + 1), and `montoya_response_keyword_analysis` runs the analyzer and `keywordCounts` from a real JVM extension.
+
 **Consequences:** values stay Java copies (decision 2). A crash of the sidecar loses only deltas not yet written to the line; a crash of the host loses unsaved project changes, as for any other project data.
 
 ## Consequences
