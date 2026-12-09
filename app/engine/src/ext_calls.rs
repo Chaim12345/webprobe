@@ -1288,8 +1288,7 @@ pub fn dispatch(
                 ..Default::default()
             };
             let mut listener = current_listener.clone();
-            let slot = crate::scan_config::shared_config(shared);
-            let mut http = slot.lock().http.clone();
+            let mut http = crate::scan_config::http_options(shared);
             let mut notes: Vec<String> = Vec::new();
             crate::burp_config::apply_project_options(&tree, &mut listener, &mut http, &mut notes);
             if listener.port != current_listener.port || listener.running != current_listener.running {
@@ -2384,7 +2383,6 @@ mod tests {
         let http2 = |shared: &Shared| {
             crate::scan_config::shared_config(shared)
                 .lock()
-                .http
                 .http2_enabled
         };
         assert!(http2(&shared));

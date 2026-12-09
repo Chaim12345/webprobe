@@ -948,7 +948,7 @@ impl RequestCheck for JwkSetDisclosed {
 /// Burp also returns, logging Zm8i.H2_DISABLED, when the project option
 /// project_options.http.http2.enable_http2 is off (Zps6.ZUp). WebProbe's
 /// upstream connections always offer HTTP/2, so that option gates only
-/// this check (`scan_config::run_config().http.http2_enabled`).
+/// this check (`scan_config::run_config().http2_enabled`).
 /// After reporting, Zpfw.Zd marks the host in the scan task (Zggr.Z_o),
 /// which only the request smuggling check reads (burp.Zg3d.Zn, to pick its
 /// HTTP/2 techniques); WebProbe has no such check, so nothing is marked.

@@ -1648,7 +1648,6 @@ mod save_restore_tests {
             app.proj.path = p2;
             webprobe_core::scan_config::shared_config(&app.shared)
                 .lock()
-                .http
                 .http2_enabled = false;
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
@@ -1657,7 +1656,6 @@ mod save_restore_tests {
             let _ = tx.send((
                 webprobe_core::scan_config::shared_config(&fresh.shared)
                     .lock()
-                    .http
                     .http2_enabled,
                 fresh.proj.status.clone(),
             ));

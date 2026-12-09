@@ -436,8 +436,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         embed_client_keys,
         streaming_responses: app.shared.streaming.lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
-        http2_enabled: settings.scan.http.http2_enabled,
-        http1_keep_alive: settings.scan.http.keep_alive,
+        http2_enabled: settings.scan.http2_enabled,
+        http1_keep_alive: settings.keep_alive,
         ws_match_replace_rules: app.shared.ws.rules.lock().rules().to_vec(),
         ws_match_replace_disable_out_of_scope: app
             .shared
@@ -1246,7 +1246,6 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // configuration this lives in.
     webprobe_core::scan_config::shared_config(&app.shared)
         .lock()
-        .http
         .http2_enabled = data.proxy.http2_enabled;
     app.shared
         .ws

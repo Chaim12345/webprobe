@@ -1033,7 +1033,7 @@ fn hidden_h2_scan_with_http2(
             cfg.disabled_checks.insert(id.into());
         }
     }
-    cfg.http.http2_enabled = http2_enabled;
+    cfg.http2_enabled = http2_enabled;
     *crate::scan_config::shared_config(&shared).lock() = cfg;
     let mut e = crate::net::HistEntry {
         method: "GET".into(),
