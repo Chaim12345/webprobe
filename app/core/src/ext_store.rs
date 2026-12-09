@@ -160,7 +160,9 @@ pub fn save_to(f: &std::path::Path, list: &InstalledList) -> Result<(), StoreErr
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d).map_err(|e| StoreError::Io(e.to_string()))?;
     }
-    let json = list.to_json().map_err(|e| StoreError::Encode(e.to_string()))?;
+    let json = list
+        .to_json()
+        .map_err(|e| StoreError::Encode(e.to_string()))?;
     std::fs::write(f, json).map_err(|e| StoreError::Io(format!("{}: {e}", f.display())))
 }
 
@@ -1276,8 +1278,11 @@ mod tests {
             "grants": ["log"]
         });
         let list = vec![item(Kind::Java, "/x/a.jar", true)];
-        let mut entries: Vec<serde_json::Value> =
-            list.iter().map(serde_json::to_value).collect::<Result<_, _>>().unwrap();
+        let mut entries: Vec<serde_json::Value> = list
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()
+            .unwrap();
         entries.push(future.clone());
         std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
 
