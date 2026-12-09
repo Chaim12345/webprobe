@@ -102,9 +102,85 @@ pub struct OrganizerItem {
     pub service_host: String,
     pub service_port: u16,
     pub service_https: bool,
+    /// The tool the item was sent from (Burp's "Tool" column, #931):
+    /// Proxy, Logger, Extensions; empty for items saved before it was
+    /// recorded.
+    pub tool: String,
+}
+
+/// The parsed request and response data Burp's Organizer table shows
+/// (#931): Method, Host, Path, Query, Param count and Status code.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemColumns {
+    pub method: String,
+    pub host: String,
+    pub path: String,
+    pub query: String,
+    /// URL, body (form) and cookie parameters.
+    pub params: usize,
+    /// Empty when there is no response.
+    pub status_code: String,
+}
+
+/// The `name=value` pairs of an `&`-separated list that have a name.
+fn count_pairs(text: &str, sep: char) -> usize {
+    text.split(sep)
+        .filter(|p| !p.split('=').next().unwrap_or_default().trim().is_empty())
+        .count()
 }
 
 impl OrganizerItem {
+    /// The columns parsed from the stored request and response.
+    pub fn columns(&self) -> ItemColumns {
+        let req = crate::util::parse_http(self.request.as_bytes());
+        // A proxy-form target ("http://host/path") shows its path only.
+        let target = match req.path.split_once("://") {
+            Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
+            None => req.path.as_str(),
+        };
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let query = query.split('#').next().unwrap_or_default();
+        let mut params = if query.is_empty() {
+            0
+        } else {
+            count_pairs(query, '&')
+        };
+        let header = |name: &str| {
+            req.headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
+        let form = header("Content-Type").iter().any(|v| {
+            v.to_ascii_lowercase()
+                .starts_with("application/x-www-form-urlencoded")
+        });
+        if form {
+            let body = self.request.get(req.head_len..).unwrap_or_default();
+            if !body.trim().is_empty() {
+                params += count_pairs(body.trim(), '&');
+            }
+        }
+        params += header("Cookie")
+            .iter()
+            .map(|v| count_pairs(v, ';'))
+            .sum::<usize>();
+        let status_code = if self.response.is_empty() {
+            String::new()
+        } else {
+            crate::util::parse_http(self.response.as_bytes()).status
+        };
+        ItemColumns {
+            method: req.method,
+            host: self.http_service().0,
+            path: path.to_string(),
+            query: query.to_string(),
+            params,
+            status_code,
+        }
+    }
+
     /// `(host, port, https)` for this item: the service stored at capture
     /// time when there is one, else parsed from the request's Host header
     /// (port 80, not secure) — the pre-#584 behaviour, kept for items and
@@ -356,8 +432,16 @@ impl Organizer {
             service_host: service_host.to_string(),
             service_port,
             service_https,
+            tool: String::new(),
         });
         id
+    }
+
+    /// Record the tool an item was sent from (#931).
+    pub fn set_tool(&mut self, id: u64, tool: &str) {
+        if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
+            i.tool = tool.to_string();
+        }
     }
 
     /// Note that the UI is showing the Inbox; clears the new-item dot.

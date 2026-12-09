@@ -32,10 +32,10 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
             let item = current_repeater_exchange(app);
             if let Some((req, resp)) = item {
                 let first = req.lines().next().unwrap_or("").to_string();
-                app.shared
-                    .organizer
-                    .lock()
-                    .add(&first, "", &req, &resp, util::now_secs());
+                let mut org = app.shared.organizer.lock();
+                let id = org.add(&first, "", &req, &resp, util::now_secs());
+                org.set_tool(id, "Repeater");
+                drop(org);
                 feedback::toast(feedback::Level::Success, "Sent to Organizer");
             }
         }
@@ -407,23 +407,27 @@ pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
 
 /// Add `e` to the Organizer (history and Logger menus). Returns the toast-free
 /// result so tests can assert on the Organizer contents.
-pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry) {
+pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry, tool: &str) {
     let req_text = String::from_utf8_lossy(&e.req_raw).into_owned();
     let resp_text = e
         .resp_raw
         .as_ref()
         .map(|r| String::from_utf8_lossy(r).into_owned())
         .unwrap_or_default();
-    app.shared.organizer.lock().add_with_service(
-        &format!("{} {}", e.method, e.path),
-        "",
-        &req_text,
-        &resp_text,
-        util::now_secs(),
-        &e.host,
-        e.port,
-        e.https,
-    );
+    {
+        let mut org = app.shared.organizer.lock();
+        let id = org.add_with_service(
+            &format!("{} {}", e.method, e.path),
+            "",
+            &req_text,
+            &resp_text,
+            util::now_secs(),
+            &e.host,
+            e.port,
+            e.https,
+        );
+        org.set_tool(id, tool);
+    }
     app.shared
         .log(&format!("Sent {} {} to Organizer", e.method, e.path));
     feedback::toast(feedback::Level::Success, "Sent to Organizer");
@@ -479,7 +483,7 @@ pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
         }
         "intruder" => send_entry_to_intruder(app, e),
         "repeater" => send_entry_to_repeater(app, e),
-        "organizer" => send_entry_to_organizer(app, e),
+        "organizer" => send_entry_to_organizer(app, e, "Logger"),
         "sequencer" => {
             app.sequencer.requests.push(e.clone());
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
