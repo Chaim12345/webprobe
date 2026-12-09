@@ -231,7 +231,13 @@ mod tests {
     /// of passing.
     #[test]
     fn parallel_single_packet_one_connection_all_at_once() {
-        const N: usize = 6;
+        // F-10 acceptance scale: a 20-request single-packet group.
+        for n in [6usize, 10, 20] {
+            single_packet_one_connection_all_at_once(n);
+        }
+    }
+
+    fn single_packet_one_connection_all_at_once(n: usize) {
         let mut shared = Shared::new();
         // Trust the lab's CA for the upstream side (the pattern of
         // net::tests::tls_alpn_h2_roundtrip).
@@ -248,20 +254,25 @@ mod tests {
             .unwrap();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let gate = Arc::new(Barrier::new(N));
+        let gate = Arc::new(Barrier::new(n));
         let server = std::thread::spawn(move || {
             // ONE connection is all the lab serves; a second would hang.
             let (s, _) = l.accept().unwrap();
-            s.set_read_timeout(Some(std::time::Duration::from_secs(60)))
-                .ok();
             let conn = rustls::ServerConnection::new(server_config).unwrap();
             let mut tls = rustls::StreamOwned::new(conn, s);
-            tls.conn.complete_io(&mut tls.sock).ok();
+            while tls.conn.is_handshaking() {
+                tls.conn.complete_io(&mut tls.sock).ok();
+            }
             assert_eq!(
                 tls.conn.alpn_protocol(),
                 Some(b"h2".as_slice()),
                 "the group must negotiate h2"
             );
+            // Nonblocking, as the proxy's own h2 serving runs (engine's
+            // serve_h2_client sets nonblocking io): a blocking read here
+            // stalls the response pump behind the read timeout once the
+            // handlers fan out.
+            tls.sock.set_nonblocking(true).ok();
             let handler: crate::h2_server::Handler = Arc::new(move |raw, mut out| {
                 let path = String::from_utf8_lossy(&raw)
                     .lines()
@@ -283,7 +294,7 @@ mod tests {
             });
             crate::h2_server::serve(&mut tls, handler);
         });
-        let items: Vec<GroupItem> = (0..N)
+        let items: Vec<GroupItem> = (0..n)
             .map(|i| GroupItem {
                 tab: i as u64,
                 host: "localhost".into(),
@@ -304,7 +315,7 @@ mod tests {
         assert_eq!(end, SequenceEnd::Completed);
         server.join().unwrap();
         let got = got.lock();
-        assert_eq!(got.len(), N);
+        assert_eq!(got.len(), n);
         for (n, r) in got.iter() {
             let body = String::from_utf8_lossy(
                 r.response
@@ -324,12 +335,12 @@ mod tests {
         arrivals.sort_unstable();
         assert_eq!(
             arrivals,
-            (1..=N).collect::<Vec<_>>(),
+            (1..=n).collect::<Vec<_>>(),
             "every stream has its arrival number"
         );
         assert!(
             got.iter()
-                .all(|(_, r)| r.arrival.is_some_and(|(_, total)| total == N))
+                .all(|(_, r)| r.arrival.is_some_and(|(_, total)| total == n))
         );
     }
 }
