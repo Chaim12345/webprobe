@@ -188,7 +188,9 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// them on save, and a stage holding a lone non-UTF-8 byte comes back lossy.
 /// Floor 10: a queued scan task's excluded URL prefixes (#1027). An older
 /// build drops them on save, and the resumed scan then requests them.
-pub const PROJECT_VERSION_FLOOR: u32 = 10;
+/// Floor 11: "Drop all out-of-scope requests" (#831). An older build drops
+/// it on save, and out-of-scope requests are then sent again.
+pub const PROJECT_VERSION_FLOOR: u32 = 11;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -850,6 +852,78 @@ impl ProjectAdvancedScope {
 }
 
 /// One session-handling rule.
+/// Target > Scope > "Out-of-scope request handling" (#831), in Burp's
+/// `connections.out_of_scope_requests` terms. Absent: off.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ProjectOutOfScope {
+    pub drop_all_out_of_scope: bool,
+    /// "suite" or "custom".
+    pub scope_option: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<ProjectScope>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub advanced_mode: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advanced: Vec<ProjectAdvancedScope>,
+}
+
+impl ProjectOutOfScope {
+    /// The saved form, or None for the default (off, suite scope, no
+    /// custom rules), which older files leave out.
+    pub fn from_setting(s: &crate::net::OutOfScopeRequests) -> Option<Self> {
+        let custom = &s.custom;
+        let empty = !s.drop_all
+            && s.scope == crate::net::OutOfScopeScope::Suite
+            && custom.is_empty()
+            && custom.advanced_rules().is_empty()
+            && !custom.advanced_mode();
+        (!empty).then(|| ProjectOutOfScope {
+            drop_all_out_of_scope: s.drop_all,
+            scope_option: s.scope.key().to_string(),
+            scope: custom
+                .iter()
+                .map(|r| ProjectScope {
+                    enabled: r.enabled,
+                    include: r.include,
+                    pattern: r.pattern.clone(),
+                    is_regex: r.is_regex,
+                })
+                .collect(),
+            advanced_mode: custom.advanced_mode(),
+            advanced: custom
+                .advanced_rules()
+                .iter()
+                .map(ProjectAdvancedScope::from_rule)
+                .collect(),
+        })
+    }
+
+    /// The setting this saved form puts in force. An unknown scope option
+    /// reads as the suite scope, so a drop rule that is on stays on.
+    pub fn to_setting(&self) -> crate::net::OutOfScopeRequests {
+        crate::net::OutOfScopeRequests {
+            drop_all: self.drop_all_out_of_scope,
+            scope: crate::net::OutOfScopeScope::from_key(&self.scope_option).unwrap_or_default(),
+            custom: crate::net::ScopeRules::with_advanced(
+                self.scope
+                    .iter()
+                    .map(|s| crate::net::ScopeRule {
+                        enabled: s.enabled,
+                        include: s.include,
+                        pattern: s.pattern.clone(),
+                        is_regex: s.is_regex,
+                    })
+                    .collect(),
+                self.advanced
+                    .iter()
+                    .map(ProjectAdvancedScope::to_rule)
+                    .collect(),
+                self.advanced_mode,
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectSessionRule {
     pub enabled: bool,
@@ -2122,6 +2196,9 @@ pub struct ProjectData {
     pub scope_advanced_mode: bool,
     #[serde(default)]
     pub scope_advanced: Vec<ProjectAdvancedScope>,
+    /// #831: "Drop all out-of-scope requests" and its scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_scope_requests: Option<ProjectOutOfScope>,
     #[serde(default)]
     pub session_rules: Vec<ProjectSessionRule>,
     /// The session-handling cookie jar; absent in older files, which load
@@ -2235,6 +2312,7 @@ impl Default for ProjectData {
             scope: Vec::new(),
             scope_advanced_mode: false,
             scope_advanced: Vec::new(),
+            out_of_scope_requests: None,
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,
@@ -2933,6 +3011,13 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
     // #939: the scope-only flag first, so the new rules never run under the
     // previous project's setting.
     crate::net::set_mr_in_scope_only(shared, data.proxy.match_replace_disable_out_of_scope);
+    crate::net::set_out_of_scope_requests(
+        shared,
+        data.out_of_scope_requests
+            .as_ref()
+            .map(ProjectOutOfScope::to_setting)
+            .unwrap_or_default(),
+    );
     *shared.mr_request.lock() = rules_of(&data.match_request, "request");
     *shared.mr_response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
@@ -3764,6 +3849,7 @@ mod tests {
 
     fn sample() -> ProjectData {
         ProjectData {
+            out_of_scope_requests: None,
             sequencer: ProjectSequencer::default(),
             extension_data: [(
                 "/opt/ext/demo.jar".to_string(),

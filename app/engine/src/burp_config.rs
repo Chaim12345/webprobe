@@ -656,6 +656,106 @@ pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
     }
 }
 
+/// `connections.out_of_scope_requests` in Burp's key names (#831):
+/// `drop_all_out_of_scope`, `scope_option` ("suite" or "custom") and the
+/// custom scope's `advanced_mode`, `include` and `exclude`, written as
+/// [`add_scope_options`] writes `target.scope`.
+pub fn add_out_of_scope_options(options: &mut Value, setting: &crate::net::OutOfScopeRequests) {
+    let mut custom = obj(vec![]);
+    add_scope_options(&mut custom, &setting.custom);
+    let mut section = custom
+        .pointer("/target/scope")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut m = Map::new();
+            m.insert(
+                "advanced_mode".into(),
+                Value::Bool(setting.custom.advanced_mode()),
+            );
+            m.insert("include".into(), json!([]));
+            m.insert("exclude".into(), json!([]));
+            m
+        });
+    section.insert(
+        "drop_all_out_of_scope".into(),
+        Value::Bool(setting.drop_all),
+    );
+    section.insert(
+        "scope_option".into(),
+        Value::String(setting.scope.key().into()),
+    );
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let connections = root
+        .entry("connections")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(c) = connections.as_object_mut() {
+        c.insert("out_of_scope_requests".into(), Value::Object(section));
+    }
+}
+
+/// The out-of-scope request setting in an options file
+/// (`connections.out_of_scope_requests`, top level or under
+/// `project_options`), or None when the file has none. An unreadable
+/// `scope_option` reads as the suite scope, so a drop rule that is on
+/// stays on; an unreadable `drop_all_out_of_scope` leaves the section out.
+pub fn out_of_scope_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::OutOfScopeRequests> {
+    const KEY: &str = "connections.out_of_scope_requests";
+    let section = json
+        .pointer("/connections/out_of_scope_requests")
+        .or_else(|| json.pointer("/project_options/connections/out_of_scope_requests"))?;
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return None;
+    };
+    let drop_all = match section.get("drop_all_out_of_scope") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            notes.push(format!(
+                "{KEY}.drop_all_out_of_scope is not true or false; ignored"
+            ));
+            return None;
+        }
+    };
+    let scope = match section.get("scope_option").map(|v| v.as_str()) {
+        None => crate::net::OutOfScopeScope::Suite,
+        Some(Some(k)) if crate::net::OutOfScopeScope::from_key(k).is_some() => {
+            crate::net::OutOfScopeScope::from_key(k).unwrap_or_default()
+        }
+        Some(_) => {
+            notes.push(format!(
+                "{KEY}.scope_option is not \"suite\" or \"custom\"; the suite scope is used"
+            ));
+            crate::net::OutOfScopeScope::Suite
+        }
+    };
+    let mut custom_notes = Vec::new();
+    let mut rules = section.clone();
+    rules.remove("drop_all_out_of_scope");
+    rules.remove("scope_option");
+    let custom = scope_from_options(&json!({ "target": { "scope": rules } }), &mut custom_notes)
+        .unwrap_or_default();
+    // The custom rules only matter when they are the ones in use.
+    if scope == crate::net::OutOfScopeScope::Custom {
+        notes.extend(
+            custom_notes
+                .into_iter()
+                .map(|n| n.replace("target.scope", KEY)),
+        );
+    }
+    Some(crate::net::OutOfScopeRequests {
+        drop_all,
+        scope,
+        custom,
+    })
+}
+
 /// The scope a Burp options file gives in `target.scope`, or None when it
 /// has no such section. With `advanced_mode` the rules are advanced rules;
 /// without it each `prefix` becomes a simple rule that must match from the
@@ -908,7 +1008,7 @@ pub fn apply_project_options(
     for section in root.keys() {
         if !matches!(
             section.as_str(),
-            "proxy" | "scanner" | "crawler" | "http" | "project_options" | "target"
+            "proxy" | "scanner" | "crawler" | "http" | "project_options" | "target" | "connections"
         ) {
             notes.push(format!("unsupported section `{section}` ignored"));
         }
@@ -1767,6 +1867,50 @@ mod tests {
 
 #[cfg(test)]
 mod keep_alive_setting_tests {
+    /// #831: Burp's own section (from a live export) reads as off with the
+    /// suite scope; WebProbe's export reads back as written.
+    #[test]
+    fn out_of_scope_requests_round_trip_in_burps_key_names() {
+        let burp = serde_json::json!({"project_options": {"connections": {"out_of_scope_requests": {
+            "advanced_mode": false, "drop_all_out_of_scope": false,
+            "exclude": [], "include": [], "scope_option": "suite"}}}});
+        let mut notes = Vec::new();
+        let s = out_of_scope_from_options(&burp, &mut notes).unwrap();
+        assert!(
+            !s.drop_all && s.scope == crate::net::OutOfScopeScope::Suite,
+            "{notes:?}"
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+
+        let setting = crate::net::OutOfScopeRequests {
+            drop_all: true,
+            scope: crate::net::OutOfScopeScope::Custom,
+            custom: crate::net::ScopeRules::with_advanced(
+                Vec::new(),
+                vec![
+                    crate::net::AdvancedScopeRule::from_url("https://lab.local/app", true).unwrap(),
+                ],
+                true,
+            ),
+        };
+        let mut json = serde_json::json!({});
+        add_out_of_scope_options(&mut json, &setting);
+        let section = &json["connections"]["out_of_scope_requests"];
+        assert_eq!(section["drop_all_out_of_scope"], true);
+        assert_eq!(section["scope_option"], "custom");
+        let back = out_of_scope_from_options(&json, &mut notes).unwrap();
+        assert!(back.drop_all && back.scope == crate::net::OutOfScopeScope::Custom);
+        assert_eq!(back.custom.cache_key(), setting.custom.cache_key());
+        assert!(notes.is_empty(), "{notes:?}");
+
+        // A scope option Burp does not have keeps the rule on.
+        let odd = serde_json::json!({"connections": {"out_of_scope_requests": {
+            "drop_all_out_of_scope": true, "scope_option": "elsewhere"}}});
+        let s = out_of_scope_from_options(&odd, &mut notes).unwrap();
+        assert!(s.drop_all && s.scope == crate::net::OutOfScopeScope::Suite);
+        assert_eq!(notes.len(), 1);
+    }
+
     use super::*;
 
     /// `http.http1.enable_keep_alive` reaches the engine from a config file

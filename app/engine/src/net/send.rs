@@ -22,6 +22,12 @@ pub fn send_raw_with(
     request: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Upstream {
+    // #831: Drop all out-of-scope requests, before anything leaves.
+    if let Some(dropped) =
+        super::out_of_scope::refuse_out_of_scope(shared, false, host, port, request)
+    {
+        return dropped;
+    }
     #[cfg(test)]
     if let Err(error) = scanner_send_admission(shared) {
         return Upstream {

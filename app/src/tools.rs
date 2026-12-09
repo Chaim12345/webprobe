@@ -50,6 +50,50 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     } else {
         simple_scope_editor(app, ui);
     }
+    ui.add_space(12.0);
+    out_of_scope_handling(app, ui);
+}
+
+/// Burp's "Out-of-scope request handling" (#831), off by default.
+fn out_of_scope_handling(app: &mut App, ui: &mut Ui) {
+    ui.label(
+        RichText::new("Out-of-scope request handling")
+            .strong()
+            .size(13.5),
+    );
+    let before = net::out_of_scope_requests(&app.shared);
+    let mut s = before.clone();
+    ui.checkbox(&mut s.drop_all, "Drop all out-of-scope requests")
+        .on_hover_text(
+            "Nothing is sent for a request outside the scope below: not from the Proxy, \
+         Repeater, Intruder, Scanner, Sequencer or an extension's HTTP calls. \
+         The browser's connection is closed and the event log says why.",
+        );
+    ui.add_enabled_ui(s.drop_all, |ui| {
+        ui.radio_value(&mut s.scope, net::OutOfScopeScope::Suite, "Use suite scope [defined above]");
+        ui.radio_value(&mut s.scope, net::OutOfScopeScope::Custom, "Use custom scope");
+        if s.scope == net::OutOfScopeScope::Custom {
+            let includes = s.custom.iter().filter(|r| r.include).count()
+                + s.custom.advanced_rules().iter().filter(|r| r.include).count();
+            let excludes = s.custom.len() + s.custom.advanced_rules().len() - includes;
+            ui.label(
+                RichText::new(format!(
+                    "{includes} include and {excludes} exclude rule(s), from a project options file \
+                     (connections.out_of_scope_requests). With no include rule, every request is dropped."
+                ))
+                .size(12.0)
+                .color(theme::ink_dim()),
+            );
+        }
+    });
+    ui.label(
+        RichText::new("Sockets that an extension opens itself are not covered.")
+            .size(12.0)
+            .color(theme::ink_hint()),
+    );
+    if s.drop_all != before.drop_all || s.scope != before.scope {
+        net::set_out_of_scope_requests(&app.shared, s);
+    }
 }
 
 /// #953: Paste URL waits this long (seconds) for the clipboard's text;
@@ -1185,6 +1229,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 webprobe_core::burp_config::add_scope_options(&mut json, &scope);
                 webprobe_core::burp_config::scope_export_notes(&scope)
             };
+            webprobe_core::burp_config::add_out_of_scope_options(
+                &mut json,
+                &webprobe_core::net::out_of_scope_requests(&app.shared),
+            );
             webprobe_core::burp_config::add_repeater_options(
                 &mut json,
                 &app.rops.options_snapshot(),
@@ -1243,6 +1291,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         *app.shared.scope.lock() = scope;
                         webprobe_core::ext_host::scope_changed(&app.shared);
+                    }
+                    if let Some(oos) =
+                        webprobe_core::burp_config::out_of_scope_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
                     }
                     let mut repeater =
                         webprobe_core::burp_config::RepeaterOptions::default();
