@@ -1258,6 +1258,18 @@ pub fn dispatch(
                 crate::burp_config::add_scope_options(&mut all, &scope);
                 crate::burp_config::scope_export_notes(&scope)
             };
+            // #633 row 2: the out-of-scope request handling (#831) and the
+            // WebSocket intercept switches.
+            crate::burp_config::add_out_of_scope_options(
+                &mut all,
+                &crate::net::out_of_scope_requests(shared),
+            );
+            crate::burp_config::add_ws_intercept_options(
+                &mut all,
+                shared.ws.intercept_client.load(Ordering::SeqCst),
+                shared.ws.intercept_server.load(Ordering::SeqCst),
+                shared.ws.intercept_in_scope.load(Ordering::SeqCst),
+            );
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
@@ -1273,7 +1285,9 @@ pub fn dispatch(
             Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
         }
         // The extension imports project options JSON. The HTTP/2 switch,
-        // HTTP/1 keep-alive and the streaming-response settings are applied; a proxy listener change, which would rebind the proxy
+        // HTTP/1 keep-alive, the streaming-response settings, the match and
+        // replace rules, the scope, the out-of-scope request handling and
+        // the WebSocket intercept switches are applied; a proxy listener change, which would rebind the proxy
         // for an extension, and every setting WebProbe does not model are
         // reported in the event log and left alone.
         "suite.import-project-options" => {
@@ -1317,6 +1331,40 @@ pub fn dispatch(
                 }
                 None => String::new(),
             };
+            let oos_line = match crate::burp_config::out_of_scope_from_options(&tree, &mut notes) {
+                Some(oos) => {
+                    let line = format!(
+                        ", out-of-scope requests: drop all {} ({} scope)",
+                        if oos.drop_all { "on" } else { "off" },
+                        oos.scope.key()
+                    );
+                    crate::net::set_out_of_scope_requests(shared, oos);
+                    line
+                }
+                None => String::new(),
+            };
+            let ws_line = match crate::burp_config::ws_intercept_from_options(&tree, &mut notes) {
+                Some(w) => {
+                    let ws = &shared.ws;
+                    for (value, flag) in [
+                        (w.client_to_server, &ws.intercept_client),
+                        (w.server_to_client, &ws.intercept_server),
+                        (w.in_scope_only, &ws.intercept_in_scope),
+                    ] {
+                        if let Some(v) = value {
+                            flag.store(v, Ordering::SeqCst);
+                        }
+                    }
+                    let on = |f: &std::sync::atomic::AtomicBool| if f.load(Ordering::SeqCst) { "on" } else { "off" };
+                    format!(
+                        ", WebSocket intercept: client to server {}, server to client {}, in-scope only {}",
+                        on(&ws.intercept_client),
+                        on(&ws.intercept_server),
+                        on(&ws.intercept_in_scope)
+                    )
+                }
+                None => String::new(),
+            };
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
                 *shared.scope.lock() = scope;
                 shared.wake();
@@ -1328,7 +1376,7 @@ pub fn dispatch(
                 crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
-            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{oos_line}{ws_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
         // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
@@ -2278,6 +2326,71 @@ mod tests {
         });
         assert_eq!(port(&shared), Value::Null);
         drop(taken);
+    }
+
+    /// #633 row 2: `connections.out_of_scope_requests` and
+    /// `proxy.intercept_web_sockets_messages`, in the key names and with the
+    /// defaults of a Burp 2026 export
+    /// (`qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+    #[test]
+    fn project_options_carry_out_of_scope_handling_and_websocket_intercept() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let all = export(&shared);
+        assert_eq!(
+            all["proxy"]["intercept_web_sockets_messages"],
+            json!({
+                "client_to_server_messages": true,
+                "intercept_in_scope_only": false,
+                "server_to_client_messages": true,
+            })
+        );
+        let oos = &all["connections"]["out_of_scope_requests"];
+        assert_eq!(oos["drop_all_out_of_scope"], false);
+        assert_eq!(oos["scope_option"], "suite");
+        let import = |text: &str| {
+            dispatch(
+                &shared,
+                "x",
+                "suite.import-project-options",
+                &json!({ "json": text }),
+            )
+        };
+        import(
+            r#"{"proxy":{"intercept_web_sockets_messages":{"server_to_client_messages":false,"intercept_in_scope_only":true}},"project_options":{"connections":{"out_of_scope_requests":{"drop_all_out_of_scope":true,"scope_option":"suite"}}}}"#,
+        )
+        .unwrap();
+        assert!(
+            shared.ws.intercept_client.load(Ordering::SeqCst),
+            "a key not named stays as it was"
+        );
+        assert!(!shared.ws.intercept_server.load(Ordering::SeqCst));
+        assert!(shared.ws.intercept_in_scope.load(Ordering::SeqCst));
+        assert!(crate::net::out_of_scope_requests(&shared).drop_all);
+        let again = export(&shared);
+        assert_eq!(
+            again["proxy"]["intercept_web_sockets_messages"]["server_to_client_messages"],
+            false
+        );
+        assert_eq!(
+            again["connections"]["out_of_scope_requests"]["drop_all_out_of_scope"],
+            true
+        );
+        // A wrong type and an unknown key are reported and left alone.
+        import(r#"{"proxy":{"intercept_web_sockets_messages":{"client_to_server_messages":"no","made_up":true}}}"#)
+            .unwrap();
+        assert!(shared.ws.intercept_client.load(Ordering::SeqCst));
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("proxy.intercept_web_sockets_messages.client_to_server_messages is not true or false")
+                && log.contains("unsupported setting `proxy.intercept_web_sockets_messages.made_up` ignored")
+                && log.contains("out-of-scope requests: drop all on (suite scope)")
+                && log.contains("WebSocket intercept: client to server on, server to client off, in-scope only on"),
+            "{log}"
+        );
     }
 
     #[test]
