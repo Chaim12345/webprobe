@@ -61,10 +61,10 @@ works. Loading them unmodified is still to do.
 | BApp (store version) | `MontoyaApi` accessors used | Unsupported calls it references |
 |---|---|---|
 | Reshaper (28) | comparer decoder extension http intruder logging organizer persistence proxy repeater scope siteMap userInterface utilities websockets | WebSocket `sendTextMessage` / `sendBinaryMessage` (proxy and created sockets) |
-| Hackvertor (68) | ai burpSuite http intruder logging persistence repeater userInterface utilities websockets | `ai` (reports itself switched off); hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| Hackvertor (68) | ai burpSuite http intruder logging persistence repeater userInterface utilities websockets | `ai` (reports itself switched off); hotkey registration (fires in every Montoya hotkey context, see the userInterface row) |
 | InQL (27) | burpSuite extension http intruder logging persistence proxy repeater scanner userInterface | `burpSuite().exportProjectOptionsAsJson` |
-| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson` (HTTP/2 switch only), `websockets().createWebSocket`; hotkey registration (fires in the Repeater request editor and the Proxy history only) |
-| Turbo Intruder (69) | collaborator http organizer userInterface utilities | `utilities().rankingUtils` (now answered, with WebProbe's own ranking); hotkey registration (fires in the Repeater request editor and the Proxy history only) |
+| Param Miner (39) | burpSuite http logging organizer scope userInterface utilities websockets | `exportProjectOptionsAsJson`, `importProjectOptionsFromJson` (the settings paths listed in the burpSuite row; others are reported and skipped, #633), `websockets().createWebSocket`; hotkey registration (fires in every Montoya hotkey context, see the userInterface row) |
+| Turbo Intruder (69) | collaborator http organizer userInterface utilities | `utilities().rankingUtils` (now answered, with WebProbe's own ranking); hotkey registration (fires in every Montoya hotkey context, see the userInterface row) |
 | HTTP Request Smuggler (52) | burpSuite http organizer scanner scope siteMap userInterface utilities websockets | `websockets().createWebSocket` |
 | Stepper (10) | burpSuite extension http intruder logging persistence project repeater userInterface | none known (`project()` now answers) |
 | Backslash Powered Scanner (29) | http organizer scope userInterface utilities websockets | `websockets().createWebSocket` |
