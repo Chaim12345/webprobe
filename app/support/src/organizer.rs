@@ -54,21 +54,35 @@ impl Status {
     }
 }
 
+/// Parsed columns kept per item between frames (#931 review): the key is
+/// the request and response lengths, so an item is parsed again only when
+/// they change.
+pub type ColumnCache = std::collections::HashMap<u64, ((usize, usize), ItemColumns)>;
+
+/// The Organizer Contents columns, Burp's set and order (#931): the table
+/// and the CSV export both use them.
+pub const COLUMNS: [&str; 10] = [
+    "#",
+    "Time",
+    "Status",
+    "Tool",
+    "Method",
+    "Host",
+    "Path",
+    "Query",
+    "Param count",
+    "Status code",
+];
+
 /// The items as CSV with a header line, CRLF-terminated, in the order given:
-/// the columns of the Organizer table plus the request line and the
-/// response status line. `time` formats the Time column like the table does.
+/// the Contents table's columns ([`COLUMNS`]) and the item's notes. `time`
+/// formats the Time column like the table does.
 pub fn to_csv(items: &[&OrganizerItem], time: impl Fn(u64) -> String) -> String {
-    let mut out = String::from("#,Time,Item,Status,Notes,Request,Response\r\n");
+    let mut out = COLUMNS.join(",");
+    out.push_str(",Notes\r\n");
     for item in items {
-        let cells = [
-            item.id.to_string(),
-            time(item.created),
-            item.name.clone(),
-            item.status.label().to_string(),
-            item.note.clone(),
-            item.request.lines().next().unwrap_or_default().to_string(),
-            item.response.lines().next().unwrap_or_default().to_string(),
-        ];
+        let mut cells = item.cells(&item.columns(), &time).to_vec();
+        cells.push(item.note.clone());
         out.push_str(
             &cells
                 .iter()
@@ -102,9 +116,109 @@ pub struct OrganizerItem {
     pub service_host: String,
     pub service_port: u16,
     pub service_https: bool,
+    /// The tool the item was sent from (Burp's "Tool" column, #931):
+    /// Proxy, Logger, Repeater or Extensions; empty for items saved before
+    /// it was recorded.
+    pub tool: String,
+}
+
+/// The parsed request and response data Burp's Organizer table shows
+/// (#931): Method, Host, Path, Query, Param count and Status code.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemColumns {
+    pub method: String,
+    pub host: String,
+    pub path: String,
+    pub query: String,
+    /// URL, body (form) and cookie parameters.
+    pub params: usize,
+    /// Empty when there is no response.
+    pub status_code: String,
+}
+
+/// The `name=value` pairs of an `&`-separated list that have a name.
+fn count_pairs(text: &str, sep: char) -> usize {
+    text.split(sep)
+        .filter(|p| !p.split('=').next().unwrap_or_default().trim().is_empty())
+        .count()
 }
 
 impl OrganizerItem {
+    /// The row's text in each of [`COLUMNS`], given its parsed columns.
+    pub fn cells(&self, c: &ItemColumns, time: impl Fn(u64) -> String) -> [String; 10] {
+        [
+            self.id.to_string(),
+            time(self.created),
+            self.status.label().to_string(),
+            self.tool.clone(),
+            c.method.clone(),
+            c.host.clone(),
+            c.path.clone(),
+            c.query.clone(),
+            c.params.to_string(),
+            c.status_code.clone(),
+        ]
+    }
+
+    /// The columns parsed from the stored request and response.
+    pub fn columns(&self) -> ItemColumns {
+        let req = crate::util::parse_http(self.request.as_bytes());
+        // A proxy-form target ("http://host/path?q") shows its path and
+        // query only; the authority ends at the first "/" or "?".
+        let target = match req.path.split_once("://") {
+            Some((_, rest)) => {
+                let tail = &rest[rest.find(['/', '?']).unwrap_or(rest.len())..];
+                if tail.starts_with('/') {
+                    tail.to_string()
+                } else {
+                    format!("/{tail}")
+                }
+            }
+            None => req.path.clone(),
+        };
+        let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+        let query = query.split('#').next().unwrap_or_default();
+        let mut params = if query.is_empty() {
+            0
+        } else {
+            count_pairs(query, '&')
+        };
+        let header = |name: &str| {
+            req.headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
+        let form = header("Content-Type").iter().any(|v| {
+            v.to_ascii_lowercase()
+                .starts_with("application/x-www-form-urlencoded")
+        });
+        if form {
+            let body = self.request.get(req.head_len..).unwrap_or_default();
+            if !body.trim().is_empty() {
+                params += count_pairs(body.trim(), '&');
+            }
+        }
+        params += header("Cookie")
+            .iter()
+            .map(|v| count_pairs(v, ';'))
+            .sum::<usize>();
+        let status_code = if self.response.is_empty() {
+            String::new()
+        } else {
+            crate::util::parse_http(self.response.as_bytes()).status
+        };
+        ItemColumns {
+            method: req.method,
+            host: self.http_service().0,
+            path: path.to_string(),
+            query: query.to_string(),
+            params,
+            status_code,
+        }
+    }
+
     /// `(host, port, https)` for this item: the service stored at capture
     /// time when there is one, else parsed from the request's Host header
     /// (port 80, not secure) — the pre-#584 behaviour, kept for items and
@@ -356,8 +470,16 @@ impl Organizer {
             service_host: service_host.to_string(),
             service_port,
             service_https,
+            tool: String::new(),
         });
         id
+    }
+
+    /// Record the tool an item was sent from (#931).
+    pub fn set_tool(&mut self, id: u64, tool: &str) {
+        if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
+            i.tool = tool.to_string();
+        }
     }
 
     /// Note that the UI is showing the Inbox; clears the new-item dot.
@@ -468,15 +590,27 @@ impl Organizer {
 mod tests {
     use super::*;
 
+    /// #931 review: the CSV has the Contents table's columns and values,
+    /// then the notes.
     #[test]
-    fn csv_has_the_table_columns_and_the_first_line_of_each_message() {
-        let mut o = org();
-        let id = o.list()[0].id;
+    fn csv_has_the_table_columns_and_the_notes() {
+        let mut o = Organizer::new();
+        let id = o.add_with_service(
+            "Login",
+            "auth flow",
+            "GET http://app.test?next=1 HTTP/1.1\r\nHost: app.test\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\n",
+            10,
+            "app.test",
+            80,
+            false,
+        );
+        o.set_tool(id, "Repeater");
         o.set_status(id, Status::Done);
         let csv = to_csv(&o.list()[..1], |t| format!("t{t}"));
         assert_eq!(
             csv,
-            "#,Time,Item,Status,Notes,Request,Response\r\n1,t10,Login,Done,auth flow,GET /login HTTP/1.1,200 OK\r\n"
+            "#,Time,Status,Tool,Method,Host,Path,Query,Param count,Status code,Notes\r\n1,t10,Done,Repeater,GET,app.test,/,next=1,1,200,auth flow\r\n"
         );
     }
 
