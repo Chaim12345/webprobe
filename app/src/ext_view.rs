@@ -29,6 +29,8 @@ pub struct ExtView {
     pub bcheck_load_path: String,
     /// Extensions > Custom scan checks: cached parse summaries (R-14).
     pub bcheck_ui_cache: crate::extensions_ui::BcheckUiCache,
+    /// #1003: the Installed table's Search text (matches names).
+    pub search: String,
 }
 
 impl ExtView {
@@ -71,6 +73,7 @@ impl Default for ExtView {
             tab_at: 0.0,
             bcheck_load_path: String::new(),
             bcheck_ui_cache: Default::default(),
+            search: String::new(),
         }
     }
 }
