@@ -31,8 +31,10 @@ final class Wire {
 
     static void start() {
         out = new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8);
-        // Extensions printing with System.out must not reach the protocol.
-        System.setOut(System.err);
+        // Extensions printing with System.out must not reach the protocol;
+        // their lines are standard output ("[out]"), not errors (#1002).
+        Logs.captureSink();
+        System.setOut(Logs.OUT);
         Thread t = new Thread(() -> {
             try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                 String line;

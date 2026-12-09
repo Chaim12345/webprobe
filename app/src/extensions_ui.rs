@@ -690,13 +690,26 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
 }
 
 /// The Add dialog's result screen (#1002): whether the load worked, and
-/// the extension's output and errors so far (or why it failed).
+/// the extension's output and errors (or why it failed).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AddResult {
     pub loaded: bool,
     pub name: String,
     pub output: Vec<String>,
     pub errors: Vec<String>,
+    /// The instance just added: its lines are read as they arrive, so
+    /// startup output written after the load still shows (#1002 review).
+    pub live: Option<webprobe_core::ext_store::LiveHooks>,
+}
+
+impl AddResult {
+    /// The output and error lines to show now.
+    pub fn lines(&self) -> (Vec<String>, Vec<String>) {
+        match &self.live {
+            Some(live) => split_streams(live.lines()),
+            None => (self.output.clone(), self.errors.clone()),
+        }
+    }
 }
 
 /// #1002: an extension's kept lines split into its output and its errors.
@@ -722,32 +735,19 @@ pub(crate) fn split_streams(lines: Vec<String>) -> (Vec<String>, Vec<String>) {
 
 /// The result screen for a finished load from the Add dialog.
 pub(crate) fn add_result_of(
-    shared: &webprobe_core::net::Shared,
-    source: &str,
-    res: Result<String, String>,
+    res: Result<(String, webprobe_core::ext_store::LiveHooks), String>,
 ) -> AddResult {
     match res {
-        Ok(name) => {
-            let lines = webprobe_core::ext_host::with_host(shared, |h| {
-                h.extensions
-                    .iter()
-                    .find(|e| e.source.as_ref().is_some_and(|s| s.source == source))
-                    .map(|e| e.hooks.errors())
-                    .unwrap_or_default()
-            });
-            let (output, errors) = split_streams(lines);
-            AddResult {
-                loaded: true,
-                name,
-                output,
-                errors,
-            }
-        }
+        Ok((name, live)) => AddResult {
+            loaded: true,
+            name,
+            live: Some(live),
+            ..AddResult::default()
+        },
         Err(e) => AddResult {
             loaded: false,
-            name: String::new(),
-            output: Vec::new(),
             errors: e.split(" | ").map(str::to_string).collect(),
+            ..AddResult::default()
         },
     }
 }
@@ -815,9 +815,10 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                         c(theme::BAD)
                     }),
                 );
+                let (output, errors) = r.lines();
                 for (title, lines, id) in [
-                    ("Output", &r.output, "ext_add_out"),
-                    ("Errors", &r.errors, "ext_add_err"),
+                    ("Output", &output, "ext_add_out"),
+                    ("Errors", &errors, "ext_add_err"),
                 ] {
                     ui.add_space(6.0);
                     ui.label(RichText::new(title).strong().size(12.5));
@@ -930,27 +931,30 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                     app.ext
                         .loading
                         .store(true, std::sync::atomic::Ordering::SeqCst);
-                    let (flag, slot, shared, source) = (
+                    let (flag, slot, shared) = (
                         std::sync::Arc::clone(&app.ext.loading),
                         std::sync::Arc::clone(&app.ext.add_result),
                         std::sync::Arc::clone(&app.shared),
-                        item.source.clone(),
                     );
-                    webprobe_core::ext_store::start_in_background(&app.shared, item, move |res| {
-                        if res.is_ok()
-                            && let Err(e) = webprobe_core::ext_store::save(
-                                &webprobe_core::ext_store::current(&shared),
-                            )
-                        {
-                            shared.log(&format!("Could not save the extension list: {e}"));
-                        }
-                        let r = add_result_of(&shared, &source, res);
-                        if let Ok(mut g) = slot.lock() {
-                            *g = Some(r);
-                        }
-                        flag.store(false, std::sync::atomic::Ordering::SeqCst);
-                        shared.wake();
-                    });
+                    webprobe_core::ext_store::start_in_background_live(
+                        &app.shared,
+                        item,
+                        move |res| {
+                            if res.is_ok()
+                                && let Err(e) = webprobe_core::ext_store::save(
+                                    &webprobe_core::ext_store::current(&shared),
+                                )
+                            {
+                                shared.log(&format!("Could not save the extension list: {e}"));
+                            }
+                            let r = add_result_of(res.map_err(|e| e.to_string()));
+                            if let Ok(mut g) = slot.lock() {
+                                *g = Some(r);
+                            }
+                            flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                            shared.wake();
+                        },
+                    );
                 }
                 if ui.button("Cancel").clicked() {
                     close = true;
@@ -1323,9 +1327,35 @@ mod add_dialog_tests {
         ]);
         assert_eq!(out, ["loaded v2"]);
         assert_eq!(err, ["warn", "boom", "bridge: lost"]);
-        let shared = webprobe_core::net::Shared::in_memory();
-        let r = super::add_result_of(&shared, "x.jar", Err("no class | at line 3".into()));
+        let r = super::add_result_of(Err("no class | at line 3".into()));
         assert!(!r.loaded);
-        assert_eq!(r.errors, ["no class", "at line 3"]);
+        assert_eq!(r.lines().1, ["no class", "at line 3"]);
+    }
+
+    /// #1002 review: the result screen reads the added instance's lines as
+    /// they arrive, not a copy taken when the load finished.
+    #[test]
+    fn the_result_screen_follows_the_added_instance() {
+        struct Lines(std::sync::Mutex<Vec<String>>);
+        impl webprobe_core::ext_host::ProxyHooks for Lines {
+            fn extension_name(&self) -> &str {
+                "x"
+            }
+            fn errors(&self) -> Vec<String> {
+                self.0.lock().unwrap().clone()
+            }
+        }
+        let typed = std::sync::Arc::new(Lines(std::sync::Mutex::new(vec!["[out] v1".into()])));
+        let hooks: std::sync::Arc<dyn webprobe_core::ext_host::ProxyHooks> = typed.clone();
+        let live = webprobe_core::ext_store::LiveHooks(std::sync::Arc::downgrade(&hooks));
+        let r = super::add_result_of(Ok(("x".into(), live)));
+        assert_eq!(r.lines(), (vec!["v1".to_string()], vec![]));
+        typed.0.lock().unwrap().push("[error] late".into());
+        assert_eq!(
+            r.lines(),
+            (vec!["v1".to_string()], vec!["late".to_string()])
+        );
+        drop((hooks, typed));
+        assert_eq!(r.lines(), (vec![], vec![]), "unloaded: nothing to follow");
     }
 }

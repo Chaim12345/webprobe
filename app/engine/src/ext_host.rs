@@ -21,6 +21,16 @@ pub struct LoadedExtension {
     /// Where it was installed from, for extensions the user added (saved
     /// in the extension list); None for built-in / test-hook extensions.
     pub source: Option<webprobe_support::ext::Installed>,
+    /// How it was started, so an auto-reload starts it the same way.
+    pub launch: Launch,
+}
+
+/// How an extension was started: at startup (no UI opened yet) and in a
+/// headless run (#1002 review).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub startup: bool,
+    pub headless: bool,
 }
 
 impl LoadedExtension {
@@ -29,6 +39,7 @@ impl LoadedExtension {
             enabled: true,
             hooks: Arc::new(hooks),
             source: None,
+            launch: Launch::default(),
         }
     }
 }
@@ -1685,6 +1696,7 @@ mod tests {
                     enabled: true,
                     hooks: Arc::new(DropExtension),
                     source: None,
+                    launch: Default::default(),
                 },
                 LoadedExtension {
                     enabled: true,
@@ -1692,6 +1704,7 @@ mod tests {
                         name: "Second".into(),
                     }),
                     source: None,
+                    launch: Default::default(),
                 },
             ],
         };
@@ -1718,6 +1731,7 @@ mod tests {
                     enabled: false,
                     hooks: Arc::new(DropExtension),
                     source: None,
+                    launch: Default::default(),
                 },
                 LoadedExtension {
                     enabled: true,
@@ -1725,6 +1739,7 @@ mod tests {
                         name: "Echo".into(),
                     }),
                     source: None,
+                    launch: Default::default(),
                 },
             ],
         };
@@ -1753,6 +1768,7 @@ mod tests {
                 enabled: true,
                 hooks: Arc::new(ExampleHeaderExtension),
                 source: None,
+                launch: Default::default(),
             }],
         };
         let mut req = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec();
@@ -1806,6 +1822,7 @@ mod tests {
                 enabled: true,
                 hooks: Arc::new(sidecar),
                 source: None,
+                launch: Default::default(),
             }],
         };
         // The demo extension drops any path containing "/admin-drop".
@@ -1890,6 +1907,7 @@ mod tests {
                 enabled: true,
                 hooks: Arc::new(sidecar),
                 source: None,
+                launch: Default::default(),
             }],
         };
         // The wrapped demo extension drops "/admin-drop" paths and stamps
@@ -2132,6 +2150,7 @@ mod tests {
             "[error] redirected stderr line",
             "[out] redirected stdout line",
             "[out] redirect survived",
+            "[out] plain stdout line",
         ] {
             assert!(
                 log.iter().filter(|l| *l == want).count() == 1,
@@ -2276,6 +2295,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             });
         });
         let entry = crate::net::HistEntry {
@@ -2491,6 +2511,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             });
         });
         let entry = crate::net::HistEntry {
@@ -3378,6 +3399,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             })
         });
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4553,6 +4575,7 @@ mod tests {
             enabled: true,
             hooks: Arc::new(sc),
             source: Some(source.clone()),
+            launch: Default::default(),
         });
         let saved = eventually(|| {
             host.data_to_save()
@@ -4856,6 +4879,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             });
         });
         // A stopped scan: the check's request is refused, nothing is sent.
