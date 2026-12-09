@@ -78,6 +78,8 @@ pub use conn_reuse::*;
 
 mod tool_log;
 pub use tool_log::*;
+mod ui_events;
+pub use ui_events::*;
 mod tool_state;
 pub use tool_state::*;
 

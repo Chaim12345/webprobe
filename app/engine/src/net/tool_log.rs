@@ -371,24 +371,22 @@ pub fn log_tool_exchange(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mut log = shared.tool_log.lock();
-    if log.len() >= TOOL_LOG_MAX {
-        log.remove(0);
-    }
     let keep = |b: &[u8]| -> Arc<[u8]> { Arc::from(&b[..b.len().min(TOOL_LOG_MESSAGE_MAX)]) };
-    log.push(ToolExchange {
-        ts,
-        tool,
-        host: host.to_string(),
-        port,
-        https,
-        method,
-        path,
-        status,
-        req_len: request.len(),
-        resp_len,
-        mime,
-        request: keep(request),
-        response: up.resp.as_deref().map(keep),
-    });
+    shared
+        .ui_events
+        .push(EngineEvent::ToolExchange(ToolExchange {
+            ts,
+            tool,
+            host: host.to_string(),
+            port,
+            https,
+            method,
+            path,
+            status,
+            req_len: request.len(),
+            resp_len,
+            mime,
+            request: keep(request),
+            response: up.resp.as_deref().map(keep),
+        }));
 }

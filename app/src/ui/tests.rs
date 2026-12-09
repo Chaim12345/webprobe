@@ -2223,14 +2223,15 @@ fn intruder_tabs_keep_their_own_attack() {
 
     // An extension's sendToIntruder(request, "named") opens a tab so titled.
     app.shared
-        .tool_sends
-        .lock()
-        .push(webprobe_core::ext_calls::ToolSend::Intruder {
-            request: "GET /three HTTP/1.1\r\nHost: lab.local\r\n\r\n".into(),
-            target: "http://lab.local".into(),
-            https: false,
-            tab_name: "named".into(),
-        });
+        .ui_events
+        .push(webprobe_core::net::EngineEvent::ToolSend(
+            webprobe_core::ext_calls::ToolSend::Intruder {
+                request: "GET /three HTTP/1.1\r\nHost: lab.local\r\n\r\n".into(),
+                target: "http://lab.local".into(),
+                https: false,
+                tab_name: "named".into(),
+            },
+        ));
     crate::tools::drain_tool_sends(&mut app);
     assert_eq!(app.intr.tab_names(), ["1", "login", "named"]);
     assert!(app.intr.req.contains("/three"));
