@@ -319,3 +319,46 @@ fn organizer_items_open_in_the_browser() {
         "{rep}"
     );
 }
+
+/// #1329 r3: the capture switch gates the crawl's processed-response
+/// record (the app crate's render test writes the record through this
+/// gated path).
+#[test]
+fn the_capture_switch_gates_the_crawls_processed_record() {
+    let shared = Shared::in_memory();
+    // The switch is on by default.
+    shared.crawl.note_processed(7);
+    shared.crawl.capture.store(false, Ordering::SeqCst);
+    shared.crawl.note_processed(8);
+    assert_eq!(
+        shared.crawl.captured.lock().iter().copied().collect::<Vec<_>>(),
+        vec![7],
+        "a response that arrived while capturing was off is not a crawl item"
+    );
+    assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), 1);
+    // The record clears with the history (a cleared or replaced history
+    // reuses ids), and the stamp moves so a cache keyed on it refreshes.
+    shared.crawl.clear_captured();
+    assert!(shared.crawl.captured.lock().is_empty());
+    assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), 2);
+}
+
+/// #1329 r3: the record stays bounded and its stamp keeps counting after
+/// the length saturates (a length-keyed cache would go stale).
+#[test]
+fn the_crawls_record_stays_bounded_and_its_stamp_keeps_counting() {
+    let shared = Shared::in_memory();
+    let n = crawl_state::CRAWL_CAPTURED_MAX as u64 + 5;
+    for id in 0..n {
+        shared.crawl.note_processed(id);
+    }
+    let captured = shared.crawl.captured.lock();
+    assert_eq!(captured.len(), crawl_state::CRAWL_CAPTURED_MAX);
+    assert_eq!(
+        captured.front().copied(),
+        Some(5),
+        "the oldest drops first"
+    );
+    drop(captured);
+    assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), n);
+}

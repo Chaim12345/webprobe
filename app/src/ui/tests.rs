@@ -2348,7 +2348,9 @@ fn the_crawl_summary_lists_the_crawls_own_items() {
         ..Default::default()
     };
     app.shared.push_history(not_crawled);
-    app.shared.crawl.captured.lock().push_back(5);
+    // #1329 r3: the record is written through the engine's gated path,
+    // not poked directly.
+    app.shared.crawl.note_processed(5);
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
     let mut texts: Vec<String> = Vec::new();
@@ -2385,8 +2387,18 @@ fn the_crawl_summary_lists_the_crawls_own_items() {
         !joined.contains("other.test"),
         "a response the crawl never processed is not a crawl item"
     );
+    // Burp's one sub-tab: the tab bar paints only "Summary". Match whole
+    // galleys: the interim Task progress card still shows audit counters
+    // ("Audit items pending:", disclosed in #1329 for the stacked
+    // follow-up), a line that contains the tab's words.
+    for tab in ["Audit items", "Issues", "Event log", "Logger", "Audit log"] {
+        assert!(
+            !texts.iter().any(|t| t == tab),
+            "the crawl card has Burp's one sub-tab: no {tab:?} tab"
+        );
+    }
     assert!(
-        !joined.contains("Audit items"),
-        "the crawl card has Burp's one sub-tab"
+        texts.iter().any(|t| t == "Summary"),
+        "the Summary tab shows"
     );
 }

@@ -1231,6 +1231,9 @@ fn proxy_history_with_browser_launcher(
             }
             "clear" => {
                 app.shared.history.clear();
+                // #1329 r3: the crawl's record holds history ids; a cleared
+                // history reuses them.
+                app.shared.crawl.clear_captured();
                 selected = None;
             }
             _ => {}

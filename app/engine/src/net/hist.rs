@@ -304,11 +304,7 @@ pub fn record_entry_verbatim(
         // #1329: the crawl's "Items added to site map" panel lists the
         // responses the crawl processed, so a response that arrived while
         // capturing was off never shows as a crawl item.
-        let mut captured = shared.crawl.captured.lock();
-        if captured.len() >= crawl_state::CRAWL_CAPTURED_MAX {
-            captured.pop_front();
-        }
-        captured.push_back(e.id);
+        shared.crawl.note_processed(e.id);
     }
     // live passive audit (AuditDefaults.json: scan_type_passive enabled),
     // bounded by the crawler's unique-location cap (CrawlDefaults.json: 1500)

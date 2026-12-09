@@ -818,6 +818,9 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         app.shared
             .history
             .replace_all(data.history.iter().map(|h| h.to_entry()));
+        // #1329 r3: the crawl's record holds this history's ids; the opened
+        // project's rows have their own.
+        app.shared.crawl.clear_captured();
         // #642: the opened project's own id (an older file: its path's id,
         // written by the next save). A new project sets its own afterwards.
         webprobe_core::ext_calls::open_project_identity(

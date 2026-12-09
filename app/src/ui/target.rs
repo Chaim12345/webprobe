@@ -1215,12 +1215,14 @@ fn crawl_summary(app: &mut App, ui: &mut Ui) {
                 // rows rebuild only when the history or the crawl's record
                 // changed: a frame does not walk the history (and hold its
                 // lock) for nothing.
-                type Cache = ((usize, u64, usize), std::sync::Arc<Vec<net::HistEntry>>);
+                type Cache = ((usize, u64, u64), std::sync::Arc<Vec<net::HistEntry>>);
                 let cache_id = egui::Id::unique("dash_crawl_items_rows");
+                // #1329 r3: the record's stamp is its monotonic counter
+                // (its length saturates at the bound).
                 let stamp = (
                     app.shared.history.len(),
                     app.shared.history.max_id(),
-                    app.shared.crawl.captured.lock().len(),
+                    app.shared.crawl.captured_seq.load(Ordering::SeqCst),
                 );
                 let cached: Option<Cache> = ui.data_mut(|d| d.get_temp(cache_id));
                 let items = match cached {
@@ -1228,10 +1230,12 @@ fn crawl_summary(app: &mut App, ui: &mut Ui) {
                     _ => {
                         let captured: std::collections::HashSet<u64> =
                             app.shared.crawl.captured.lock().iter().cloned().collect();
+                        // #1329 r3: newest first, filter, stop after 200 - a
+                        // full history no longer walks from the front.
                         let rows = std::sync::Arc::new(app.shared.history.with_rows(|h| {
                             h.iter()
-                                .filter(|e| captured.contains(&e.id))
                                 .rev()
+                                .filter(|e| captured.contains(&e.id))
                                 .take(200)
                                 .cloned()
                                 .collect::<Vec<_>>()
