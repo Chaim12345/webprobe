@@ -2029,3 +2029,67 @@ fn organizer_send_to_entries_reach_every_tool() {
         2
     );
 }
+
+/// #933 slice 2: Copy URL and Copy as curl give the Proxy history's text
+/// for the item's stored service; Export as CSV writes the item's row.
+#[test]
+fn organizer_copy_and_export_entries() {
+    let app = crate::App::new(net::Shared::in_memory());
+    let id = app.shared.organizer.lock().add_with_service(
+        "item",
+        "",
+        "POST /org-copy?x=1 HTTP/1.1\r\nHost: lab.local:8443\r\nContent-Length: 3\r\n\r\na=b",
+        "HTTP/1.1 200 OK\r\n\r\n",
+        1,
+        "lab.local",
+        8443,
+        true,
+    );
+    let item = app.shared.organizer.lock().get(id).cloned().unwrap();
+    let labels: Vec<&str> = super::views::ORGANIZER_ITEM_ACTIONS
+        .iter()
+        .map(|(l, _)| *l)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Add to scope",
+            "Delete item",
+            "Copy URL",
+            "Copy as curl command (bash)",
+            "Add notes"
+        ]
+    );
+    assert_eq!(
+        super::views::organizer_copy_text(&item, "copy_url").unwrap(),
+        "https://lab.local:8443/org-copy?x=1"
+    );
+    let curl = super::views::organizer_copy_text(&item, "copy_curl").unwrap();
+    assert!(curl.starts_with("curl"), "{curl}");
+    assert!(
+        curl.contains("https://lab.local:8443/org-copy?x=1"),
+        "{curl}"
+    );
+    assert!(curl.contains("POST"), "{curl}");
+    let path = std::env::temp_dir().join(format!("wp-org-item-{}.csv", std::process::id()));
+    super::views::export_organizer_item(&item, path.to_str().unwrap()).unwrap();
+    let csv = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(csv.lines().count(), 2, "{csv}");
+    assert!(csv.contains("/org-copy"), "{csv}");
+    let _ = std::fs::remove_file(path);
+
+    // Slice 3: Add to scope takes the stored service; Delete item removes it.
+    let mut app = app;
+    let ctx = egui::Context::default();
+    super::views::organizer_item_action(&mut app, &ctx, id, "scope");
+    assert!(
+        app.shared
+            .scope
+            .lock()
+            .in_scope("https://lab.local/anything")
+    );
+    app.org.sel = Some(id);
+    super::views::organizer_item_action(&mut app, &ctx, id, "delete");
+    assert!(app.shared.organizer.lock().get(id).is_none());
+    assert_eq!(app.org.sel, None);
+}
