@@ -1,0 +1,94 @@
+name: webprobe-scan
+description: >-
+  Build webprobe-headless from a webprobe checkout, scan a target, and
+  upload the results (roadmap F-20). The scan's exit code decides the
+  step: 0 clean, 4 an issue at or above the fail-on severity, 1 a run
+  error, 2 a usage error.
+inputs:
+  repository:
+    description: 'webprobe repository to build from'
+    required: false
+    default: 'Chaim12345/webprobe'
+  ref:
+    description: 'webprobe ref to build'
+    required: false
+    default: 'parity/2026-11-17'
+  url:
+    description: 'URL to crawl and audit (request files instead: pass --request through extra-args)'
+    required: false
+    default: ''
+  config-file:
+    description: 'Burp config JSON for the scan, relative to the calling workflow workspace'
+    required: false
+    default: ''
+  fail-on:
+    description: 'Severity that fails the step: high, medium, low or info'
+    required: false
+    default: ''
+  sarif:
+    description: 'Write a SARIF report here and upload it to code scanning (empty: skip)'
+    required: false
+    default: ''
+  junit:
+    description: 'Write a JUnit report here (empty: skip)'
+    required: false
+    default: ''
+  extra-args:
+    description: 'Extra webprobe-headless scan arguments, word-split'
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.ref }}
+        path: webprobe-src
+    - name: Install pinned Rust
+      shell: bash
+      run: rustup toolchain install 1.100.0 --profile minimal
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: webprobe-src/app
+        shared-key: headless-scan
+    - name: Build webprobe-headless
+      shell: bash
+      working-directory: webprobe-src/app
+      run: cargo +1.100.0 build --release --locked --bin webprobe-headless
+    - name: Scan
+      shell: bash
+      id: scan
+      run: |
+        ARGS=()
+        if [ -n "${{ inputs.config-file }}" ]; then ARGS+=(--config-file "${{ inputs.config-file }}"); fi
+        if [ -n "${{ inputs.fail-on }}" ]; then ARGS+=(--fail-on "${{ inputs.fail-on }}"); fi
+        if [ -n "${{ inputs.sarif }}" ]; then ARGS+=(--report "${{ inputs.sarif }}"); fi
+        if [ -n "${{ inputs.junit }}" ]; then ARGS+=(--junit "${{ inputs.junit }}"); fi
+        if [ -n "${{ inputs.url }}" ]; then ARGS+=("${{ inputs.url }}"); fi
+        read -r -a EXTRA <<< "${{ inputs.extra-args }}"
+        # The threshold breach code (4) is a result, not a step error:
+        # surface it as an output and let the caller's workflow fail on it.
+        set +e
+        ./webprobe-src/app/target/release/webprobe-headless scan "${ARGS[@]}" "${EXTRA[@]}"
+        CODE=$?
+        set -e
+        echo "exit-code=$CODE" >> "$GITHUB_OUTPUT"
+        if [ "$CODE" -ne 0 ] && [ "$CODE" -ne 4 ]; then exit "$CODE"; fi
+    - uses: github/codeql-action/upload-sarif@v3
+      if: inputs.sarif != ''
+      with:
+        sarif_file: ${{ inputs.sarif }}
+    - uses: actions/upload-artifact@v4
+      if: always() && inputs.junit != ''
+      with:
+        name: webprobe-junit
+        path: ${{ inputs.junit }}
+    - name: Fail on issues at or above the threshold
+      shell: bash
+      if: steps.scan.outputs.exit-code == '4'
+      run: exit 4
+outputs:
+  exit-code:
+    description: 'The scan exit code (0, 1, 2 or 4)'
+    value: ${{ steps.scan.outputs.exit-code }}
