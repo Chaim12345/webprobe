@@ -54,18 +54,24 @@ impl UiEvents {
 
     /// Take the waiting tool exchanges, oldest first, leaving other events.
     pub fn take_tool_exchanges(&self) -> Vec<ToolExchange> {
-        self.take(|e| match e {
-            EngineEvent::ToolExchange(x) => Ok(x),
-            other => Err(other),
-        })
+        self.take(|e| matches!(e, EngineEvent::ToolExchange(_)))
+            .into_iter()
+            .filter_map(|e| match e {
+                EngineEvent::ToolExchange(x) => Some(x),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Take the waiting extension sends, oldest first, leaving other events.
     pub fn take_tool_sends(&self) -> Vec<webprobe_support::ext::ToolSend> {
-        self.take(|e| match e {
-            EngineEvent::ToolSend(s) => Ok(s),
-            other => Err(other),
-        })
+        self.take(|e| matches!(e, EngineEvent::ToolSend(_)))
+            .into_iter()
+            .filter_map(|e| match e {
+                EngineEvent::ToolSend(s) => Some(s),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The waiting tool exchanges, without taking them.
@@ -94,16 +100,10 @@ impl UiEvents {
             .collect()
     }
 
-    fn take<T>(&self, split: impl Fn(EngineEvent) -> Result<T, EngineEvent>) -> Vec<T> {
+    /// Take the events `wanted` picks, oldest first; the rest stay queued.
+    fn take(&self, wanted: impl Fn(&EngineEvent) -> bool) -> Vec<EngineEvent> {
         let mut q = self.queue.lock();
-        let mut taken = Vec::new();
-        let mut kept = VecDeque::with_capacity(q.events.len());
-        for e in q.events.drain(..) {
-            match split(e) {
-                Ok(t) => taken.push(t),
-                Err(e) => kept.push_back(e),
-            }
-        }
+        let (taken, kept): (Vec<_>, VecDeque<_>) = q.events.drain(..).partition(|e| wanted(e));
         q.exchanges = kept
             .iter()
             .filter(|e| matches!(e, EngineEvent::ToolExchange(_)))
