@@ -200,12 +200,9 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                             crate::intruder_ui::stop(app);
                         } else {
                             let req = if app.intr.update_host { with_target_host(&app.intr.req, &app.intr.target) } else { app.intr.req.clone() };
-                            match crate::intruder_ui::start_attack(app, &req) {
-                                Ok(()) => {
-                                    app.intr.results_open = true;
-                                    app.intr.attack_no += 1;
-                                }
-                                Err(e) => feedback::toast(feedback::Level::Error, e),
+                            // start_attack numbers the attack and opens its window.
+                            if let Err(e) = crate::intruder_ui::start_attack(app, &req) {
+                                feedback::toast(feedback::Level::Error, e);
                             }
                         }
                     }
@@ -434,7 +431,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                     1 => crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x),
                     _ => {
                         if crate::intruder_ui::settings_panel(ui, &mut app.intr.x) {
-                            app.intr.results_open = true;
+                            app.intr.win.open = true;
                         }
                     }
                 }
@@ -462,7 +459,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
         });
 
     // Burp opens each attack in its own results window.
-    crate::intruder_ui::results_window(app, ui.ctx());
+    crate::intruder_history::results_window(app, ui.ctx());
 }
 
 /// Burp's per-type payload configuration panels for the generated types.

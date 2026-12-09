@@ -508,7 +508,7 @@ mod tests {
             let discovery = std::sync::Arc::new(crate::discovery::Progress::default());
             app.sequencer.live_stop = Some(capture.clone());
             app.eng.discovery.run = Some(discovery.clone());
-            app.intr.results_open = true;
+            app.intr.win.open = true;
             (capture, discovery)
         };
         let (capture, discovery) = arm(&mut app);
@@ -518,7 +518,7 @@ mod tests {
             "settings import: capture runs on"
         );
         assert!(!discovery.stop.load(Ordering::SeqCst));
-        assert!(app.intr.results_open);
+        assert!(app.intr.win.open);
 
         let tab = app.shared.repeaters.lock()[0].id;
         let sending = app.shared.rep.begin(tab);
@@ -536,7 +536,7 @@ mod tests {
             "discovery was stopped"
         );
         assert!(app.sequencer.live_stop.is_none());
-        assert!(!app.intr.results_open && app.intr.x.run.is_none());
+        assert!(!app.intr.win.open && app.intr.x.run.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

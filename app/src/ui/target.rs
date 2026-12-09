@@ -554,6 +554,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 crate::live_task_ui::cards(app, ui, rail_w - 46.0);
+                crate::intruder_history::cards(app, ui, rail_w - 46.0);
             });
             // ---------------- Selected task ----------------
             strip.cell(|ui| {

@@ -41,6 +41,9 @@ pub struct DashView {
     pub new_live: webprobe_core::net::LiveTask,
     pub new_live_scope: usize,
     pub new_live_custom: String,
+    /// #1253: the Intruder attack history the Dashboard lists, with the
+    /// close-window settings and dialog.
+    pub attacks: crate::intruder_history::AttackHistory,
 }
 
 impl Default for DashView {
@@ -67,6 +70,7 @@ impl Default for DashView {
             new_live: crate::live_task_ui::draft(),
             new_live_scope: 0,
             new_live_custom: String::new(),
+            attacks: Default::default(),
         }
     }
 }

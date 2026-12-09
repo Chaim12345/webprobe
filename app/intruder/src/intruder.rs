@@ -200,6 +200,21 @@ impl Template {
         &self.defaults
     }
 
+    /// The template as text with its `§` markers, as [`Template::parse`]
+    /// reads it (#1253: a saved attack keeps its request this way).
+    pub fn marked_text(&self) -> String {
+        let mut out = String::new();
+        for (i, literal) in self.literals.iter().enumerate() {
+            out.push_str(literal);
+            if let Some(default) = self.defaults.get(i) {
+                out.push('§');
+                out.push_str(default);
+                out.push('§');
+            }
+        }
+        out
+    }
+
     /// The request with `values[i]` in position `i`; `None` keeps the original text.
     pub fn render(&self, values: &[Option<&str>]) -> String {
         let mut out = String::new();
