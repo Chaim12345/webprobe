@@ -50,22 +50,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         let reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
         let r = &reps[i];
-        let host = util::get_header(&util::parse_http(r.request.as_bytes()).headers, "Host")
-            .unwrap_or_default();
-        let t = if !r.host.is_empty() {
-            let scheme = if r.https { "https" } else { "http" };
-            let default = if r.https { 443 } else { 80 };
-            if r.port == default {
-                format!("{scheme}://{}", r.host)
-            } else {
-                format!("{scheme}://{}:{}", r.host, r.port)
-            }
-        } else if !host.is_empty() {
-            format!("{}://{host}", if r.https { "https" } else { "http" })
-        } else {
-            "Not specified".to_string()
-        };
-        (t, r.result_line.clone(), r.https)
+        (target_label(r), r.result_line.clone(), r.https)
     };
     ui.horizontal(|ui| {
         ui.set_height(28.0);
@@ -209,7 +194,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                 )
                 .on_hover_text("Configure target details");
             if edit.clicked() {
-                app.repeater.target_edit = !app.repeater.target_edit;
+                open_target_dialog(app, false);
             }
             ui.label(
                 RichText::new(format!("Target: {target}"))
@@ -219,47 +204,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             );
         });
     });
-    if app.repeater.target_edit {
-        let mut open = true;
-        egui::Window::new("Configure target details")
-            .default_pos(crate::theme::window_pos(ui.ctx()))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ui.ctx(), |ui| {
-                let i = app
-                    .repeater
-                    .sel
-                    .min(app.shared.repeaters.lock().len().saturating_sub(1));
-                let mut reps = app.shared.repeaters.lock();
-                let r = &mut reps[i];
-                egui::Grid::new("rep_target").num_columns(2).show(ui, |ui| {
-                    ui.label("Host:");
-                    ui.text_edit_singleline(&mut r.host);
-                    ui.end_row();
-                    ui.label("Port:");
-                    let mut p = r.port.to_string();
-                    if ui.text_edit_singleline(&mut p).changed()
-                        && let Ok(v) = p.trim().parse()
-                    {
-                        r.port = v;
-                    }
-                    ui.end_row();
-                    ui.label("");
-                    let mut h = r.https;
-                    if ui.checkbox(&mut h, "Use HTTPS").changed() {
-                        r.https = h;
-                        if r.port == 80 || r.port == 443 {
-                            r.port = if h { 443 } else { 80 };
-                        }
-                    }
-                    ui.end_row();
-                });
-            });
-        if !open {
-            app.repeater.target_edit = false;
-        }
-    }
+    target_dialog(app, ui.ctx());
     let _ = https;
     let r = ui.cursor();
     ui.painter().hline(
@@ -553,6 +498,145 @@ pub(crate) fn update_content_length(req: &str) -> String {
     format!("{}{}", String::from_utf8_lossy(&wire[..head]), &req[body..])
 }
 
+/// The toolbar's "Target: ..." for a tab: its target, or "Not specified".
+/// Never the Host header (#972).
+pub(crate) fn target_label(r: &net::RepTab) -> String {
+    if r.host.trim().is_empty() {
+        return "Not specified".to_string();
+    }
+    let scheme = if r.https { "https" } else { "http" };
+    let default = if r.https { 443 } else { 80 };
+    if r.port == default {
+        format!("{scheme}://{}", r.host)
+    } else {
+        format!("{scheme}://{}:{}", r.host, r.port)
+    }
+}
+
+/// Open "Configure target details" for the selected tab; `send_after`
+/// when Send opened it.
+pub(crate) fn open_target_dialog(app: &mut App, send_after: bool) {
+    let reps = app.shared.repeaters.lock();
+    let Some(r) = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1))) else {
+        return;
+    };
+    let draft = crate::tool_state::TargetDraft::for_tab(r, app.repeater.sni.get(&r.id), send_after);
+    drop(reps);
+    app.repeater.target_dialog = Some(draft);
+}
+
+/// OK in "Configure target details": the tab's target and SNI override
+/// become the dialog's. Returns whether the dialog was opened by Send (so
+/// the request goes now), or what is wrong with the fields.
+pub(crate) fn apply_target_dialog(app: &mut App) -> Result<bool, &'static str> {
+    let Some(draft) = app.repeater.target_dialog.clone() else {
+        return Ok(false);
+    };
+    let (host, port, https, sni) = draft.target()?;
+    {
+        let mut reps = app.shared.repeaters.lock();
+        let Some(r) = reps.iter_mut().find(|r| r.id == draft.tab) else {
+            drop(reps);
+            app.repeater.target_dialog = None;
+            return Ok(false);
+        };
+        r.host = host;
+        r.port = port;
+        r.https = https;
+    }
+    match sni {
+        Some(name) => {
+            app.repeater.sni.insert(draft.tab, name);
+        }
+        None => {
+            app.repeater.sni.remove(&draft.tab);
+        }
+    }
+    app.repeater.target_dialog = None;
+    Ok(draft.send_after)
+}
+
+/// The "Configure target details" window: Host, Port, Use HTTPS and
+/// Override SNI; OK sets the target (and sends, when Send opened it),
+/// Cancel changes and sends nothing.
+fn target_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some(mut draft) = app.repeater.target_dialog.take() else {
+        return;
+    };
+    let mut open = true;
+    let mut ok = false;
+    let mut cancel = false;
+    let problem = draft.target().err();
+    egui::Window::new("Configure target details")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new(
+                    "Specify the details of the server to which the request will be sent.",
+                )
+                .size(12.5)
+                .color(theme::ink_dim()),
+            );
+            egui::Grid::new("rep_target").num_columns(2).show(ui, |ui| {
+                ui.label("Host:");
+                ui.text_edit_singleline(&mut draft.host);
+                ui.end_row();
+                ui.label("Port:");
+                ui.text_edit_singleline(&mut draft.port);
+                ui.end_row();
+                ui.label("");
+                if ui.checkbox(&mut draft.https, "Use HTTPS").changed()
+                    && let Ok(p) = draft.port.trim().parse::<u16>()
+                    && (p == 80 || p == 443)
+                {
+                    draft.port = if draft.https { "443" } else { "80" }.to_string();
+                }
+                ui.end_row();
+                ui.label("");
+                ui.add_enabled(
+                    draft.https,
+                    egui::Checkbox::new(&mut draft.sni_on, "Override SNI"),
+                );
+                ui.end_row();
+                if draft.https && draft.sni_on {
+                    ui.label("SNI:");
+                    ui.text_edit_singleline(&mut draft.sni);
+                    ui.end_row();
+                }
+            });
+            if let Some(p) = problem {
+                ui.label(
+                    RichText::new(p)
+                        .size(12.0)
+                        .color(crate::theme::c(theme::BAD)),
+                );
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(problem.is_none(), egui::Button::new("OK"))
+                    .clicked()
+                {
+                    ok = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    if !draft.https {
+        draft.sni_on = false;
+    }
+    if cancel || !open {
+        return;
+    }
+    app.repeater.target_dialog = Some(draft);
+    if ok && let Ok(true) = apply_target_dialog(app) {
+        repeater_send(app);
+    }
+}
+
 pub(crate) fn repeater_send(app: &mut App) {
     if app.shared.repeaters.lock().is_empty() {
         return;
@@ -587,36 +671,21 @@ pub(crate) fn repeater_send(app: &mut App) {
     }
     let reps_len = app.shared.repeaters.lock().len();
     let i = app.repeater.sel.min(reps_len.saturating_sub(1));
-    // Burp sends to the tab's Target; the Host header is just a header (so
-    // Host header attacks reach the real server). Only a tab without a
-    // target falls back to the Host header, which then becomes its target.
+    // #972: Burp sends to the tab's Target; the Host header is just a
+    // header (so Host header attacks reach the real server). A tab with no
+    // target asks for one first ("Configure target details", prefilled
+    // from the Host header); nothing is sent until OK.
+    let untargeted = app.shared.repeaters.lock()[i].host.trim().is_empty();
+    if untargeted {
+        open_target_dialog(app, true);
+        return;
+    }
     let (tab_id, request, h, p, https) = {
-        let mut reps = app.shared.repeaters.lock();
-        let r = &mut reps[i];
-        if r.host.trim().is_empty() {
-            let parts = util::parse_http(r.request.as_bytes());
-            let host = util::get_header(&parts.headers, "Host").unwrap_or_default();
-            if host.is_empty() {
-                // Shown where the user looks: the tab's status line.
-                r.result_line = "error: no target and no Host header in request".into();
-                drop(reps);
-                crate::feedback::toast(
-                    crate::feedback::Level::Error,
-                    "Repeater: set a target or a Host header first",
-                );
-                return;
-            }
-            let default_port = if r.port == 0 {
-                if r.https { 443 } else { 80 }
-            } else {
-                r.port
-            };
-            let (h, p) = net::split_h_p(&host, default_port);
-            r.host = h;
-            r.port = p;
-        }
+        let reps = app.shared.repeaters.lock();
+        let r = &reps[i];
         (r.id, r.request.clone(), r.host.clone(), r.port, r.https)
     };
+    let sni = app.repeater.sni.get(&tab_id).cloned();
     // AR-09: the worker restores the body from what is remembered for this
     // text; make that this tab's bytes.
     app.repeater.sync_body(tab_id, &request);
@@ -642,6 +711,8 @@ pub(crate) fn repeater_send(app: &mut App) {
     webprobe_core::util::spawn_contained("ui", move || {
         let _tool = net::tool_scope("Repeater");
         let _h2 = net::http2_scope(h2);
+        // #972: the tab's "Override SNI" name in the TLS ClientHello.
+        let _sni = net::sni_scope_opt(sni);
         let t0 = std::time::Instant::now();
         let service = crate::repeater_ops::Service::new(&h, p, https);
         let stale = || !sh.rep.is_current(r#gen);

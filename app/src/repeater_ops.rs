@@ -110,21 +110,10 @@ impl Service {
         )
     }
 
-    /// The service a Repeater tab sends to: the configured target, the Host
-    /// header's port overriding it as `repeater_send` does.
-    pub fn of_tab(host: &str, port: u16, https: bool, request: &str) -> Option<Self> {
-        let parts = util::parse_http(request.as_bytes());
-        let header = util::get_header(&parts.headers, "Host").unwrap_or_default();
-        let header = header.trim();
-        if header.is_empty() && host.is_empty() {
-            return None;
-        }
-        let (h, p) = if header.is_empty() {
-            (host.to_string(), port)
-        } else {
-            net::split_h_p(header, port)
-        };
-        Some(Self::new(&h, p, https))
+    /// The service a Repeater tab sends to: its target, and only that (the
+    /// Host header is request text, #972). None for a tab with no target.
+    pub fn of_tab(host: &str, port: u16, https: bool) -> Option<Self> {
+        (!host.trim().is_empty()).then(|| Self::new(host, port, https))
     }
 }
 
@@ -2275,7 +2264,7 @@ pub fn settings_menu(ui: &mut Ui, app: &mut crate::App) {
 pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>)> {
     let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
-    let service = Service::of_tab(&r.host, r.port, r.https, &r.request)?;
+    let service = Service::of_tab(&r.host, r.port, r.https)?;
     Some((r.request.clone(), service, r.response.clone()))
 }
 
@@ -2296,7 +2285,7 @@ fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>
     } else {
         (
             r.request.clone(),
-            Service::of_tab(&r.host, r.port, r.https, &r.request)?,
+            Service::of_tab(&r.host, r.port, r.https)?,
         )
     };
     Some((req, service, r.response.clone()))
@@ -4450,6 +4439,7 @@ mod tests {
             response_b64: None,
             request_body_b64: None,
             history: Vec::new(),
+            sni: None,
         };
         let d = crate::project::ProjectData {
             repeaters: vec![

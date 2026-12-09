@@ -1528,6 +1528,7 @@ fn send_group_items_carry_the_bytes_of_a_binary_body() {
     let tab = {
         let mut reps = app.shared.repeaters.lock();
         reps[0].request = text.clone();
+        reps[0].host = "h".into();
         reps[0].id
     };
     webprobe_core::util::remember_binary_body(&raw);
@@ -1704,4 +1705,142 @@ fn logger_view_cost_at_the_row_cap() {
     };
     println!("unsorted frame: {:?}", frame(false));
     println!("sorted by path frame: {:?}", frame(true));
+}
+
+/// #972: Send on a tab with no target opens "Configure target details"
+/// prefilled from the Host header and sends nothing; OK sets the target,
+/// and editing the Host header afterwards never moves it.
+#[test]
+fn an_untargeted_send_asks_for_the_target_and_the_host_header_never_moves_it() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    app.tab = Tab::Repeater;
+    {
+        let mut reps = app.shared.repeaters.lock();
+        reps[0].host = String::new();
+        reps[0].request = "GET / HTTP/1.1\r\nHost: 127.0.0.1:18765\r\n\r\n".into();
+    }
+    repeater_send(&mut app);
+    let draft = app
+        .repeater
+        .target_dialog
+        .clone()
+        .expect("the target dialog opens");
+    assert_eq!(
+        (draft.host.as_str(), draft.port.as_str()),
+        ("127.0.0.1", "18765")
+    );
+    assert!(draft.send_after && !draft.sni_on);
+    assert!(
+        app.shared.repeaters.lock()[0].host.is_empty(),
+        "nothing set before OK"
+    );
+    assert!(!app.shared.rep.is_busy(), "nothing sent before OK");
+    assert_eq!(app.shared.repeaters.lock()[0].result_line, "");
+
+    assert_eq!(crate::ui::repeater::apply_target_dialog(&mut app), Ok(true));
+    assert!(app.repeater.target_dialog.is_none());
+    let label = crate::ui::repeater::target_label(&app.shared.repeaters.lock()[0]);
+    assert_eq!(label, "http://127.0.0.1:18765");
+
+    app.shared.repeaters.lock()[0].request = "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n".into();
+    let reps = app.shared.repeaters.lock();
+    let r = &reps[0];
+    assert_eq!(
+        crate::ui::repeater::target_label(r),
+        "http://127.0.0.1:18765"
+    );
+    assert_eq!(
+        crate::repeater_ops::Service::of_tab(&r.host, r.port, r.https),
+        Some(crate::repeater_ops::Service::new("127.0.0.1", 18765, false))
+    );
+}
+
+/// #972: a tab with no target and no Host header shows "Not specified" and
+/// the dialog opens empty; the fields are checked before OK.
+#[test]
+fn the_target_dialog_checks_host_port_and_sni() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    {
+        let mut reps = app.shared.repeaters.lock();
+        reps[0].host = String::new();
+        reps[0].request = "GET / HTTP/1.1\r\n\r\n".into();
+        assert_eq!(crate::ui::repeater::target_label(&reps[0]), "Not specified");
+    }
+    crate::ui::repeater::open_target_dialog(&mut app, false);
+    let mut d = app.repeater.target_dialog.clone().unwrap();
+    assert_eq!(d.target(), Err("Enter the host"));
+    d.host = "t.test".into();
+    d.port = "0".into();
+    assert_eq!(d.target(), Err("Enter a port from 1 to 65535"));
+    d.port = "8443".into();
+    d.https = true;
+    d.sni_on = true;
+    d.sni = "bad name".into();
+    assert!(d.target().is_err());
+    d.sni = "front.test".into();
+    assert_eq!(
+        d.target(),
+        Ok((
+            "t.test".to_string(),
+            8443,
+            true,
+            Some("front.test".to_string())
+        ))
+    );
+    app.repeater.target_dialog = Some(d);
+    assert_eq!(
+        crate::ui::repeater::apply_target_dialog(&mut app),
+        Ok(false)
+    );
+    let id = app.shared.repeaters.lock()[0].id;
+    assert_eq!(
+        app.repeater.sni.get(&id).map(String::as_str),
+        Some("front.test")
+    );
+    // The override is saved with the project and comes back on load.
+    let data = crate::project_io::project_snapshot(&mut app);
+    assert_eq!(data.repeaters[0].sni.as_deref(), Some("front.test"));
+    let mut other = crate::App::new(net::Shared::in_memory());
+    crate::project_io::apply_project(&mut other, &data, true);
+    let id2 = other.shared.repeaters.lock()[0].id;
+    assert_eq!(
+        other.repeater.sni.get(&id2).map(String::as_str),
+        Some("front.test")
+    );
+    assert_eq!(other.shared.repeaters.lock()[0].port, 8443);
+}
+
+/// #972: "Send group" refuses a tab with no target (naming it) rather than
+/// reading the Host header, and tabs whose SNI overrides differ.
+#[test]
+fn a_group_send_needs_every_tab_targeted() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let (a, b) = {
+        let mut reps = app.shared.repeaters.lock();
+        let mut second =
+            crate::repeater_ops::new_tab(app.shared.rep.new_tab_id(), "", 80, false, String::new());
+        second.name = "second".into();
+        reps.push(second);
+        reps[0].host = "a.test".into();
+        reps[1].host = String::new();
+        reps[1].request = "GET / HTTP/1.1\r\nHost: b.test\r\n\r\n".into();
+        (reps[0].id, reps[1].id)
+    };
+    app.rep_groups.push(webprobe_core::send_group::RepGroup {
+        id: 9,
+        name: "g".into(),
+        colour: 0,
+        tabs: vec![a, b],
+    });
+    let err = crate::repeater_groups::group_sni(&app, 9).unwrap_err();
+    assert!(err.contains("\"second\" has no target"), "{err}");
+    app.shared.repeaters.lock()[1].host = "b.test".into();
+    assert_eq!(crate::repeater_groups::group_sni(&app, 9), Ok(None));
+    app.repeater.sni.insert(a, "x.test".into());
+    assert!(crate::repeater_groups::group_sni(&app, 9).is_err());
+    app.repeater.sni.insert(b, "x.test".into());
+    assert_eq!(
+        crate::repeater_groups::group_sni(&app, 9),
+        Ok(Some("x.test".into()))
+    );
 }

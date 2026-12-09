@@ -180,7 +180,9 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// and History then has no Original view for the item.
 /// Floor 6: live tasks added with "New live task" (#1028). An older build
 /// drops them on save, and the Dashboard loses them.
-pub const PROJECT_VERSION_FLOOR: u32 = 6;
+/// Floor 7: a Repeater tab's "Override SNI" name (#972). An older build
+/// drops it on save, and the tab then sends the target host as SNI.
+pub const PROJECT_VERSION_FLOOR: u32 = 7;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -914,6 +916,10 @@ pub struct ProjectRepeater {
     /// tabs come back without history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<ProjectRepeaterHistory>,
+    /// The tab's "Override SNI" server name (#972). Absent in older files
+    /// and for tabs without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sni: Option<String>,
 }
 
 /// The saved body bytes when they are the lossy source of `request`'s
@@ -3841,6 +3847,7 @@ mod tests {
                     status: "200 OK".into(),
                     request_body_b64: None,
                 }],
+                sni: None,
             }],
             repeater_groups: Vec::new(),
             issues: vec![ProjectIssue {
@@ -4826,6 +4833,7 @@ mod tests {
             response_b64: None,
             request_body_b64: ProjectRepeater::encode_request_body(&text),
             history: Vec::new(),
+            sni: None,
         };
         assert!(tab.request_body_b64.is_some());
         let json = serde_json::to_string(&tab).unwrap();
@@ -5022,6 +5030,7 @@ mod tests {
             response_b64,
             request_body_b64: None,
             history: Vec::new(),
+            sni: None,
         };
         let back: ProjectRepeater =
             serde_json::from_str(&serde_json::to_string(&tab).unwrap()).unwrap();
@@ -5542,6 +5551,7 @@ mod engine_restore_tests {
                 response_b64: None,
                 request_body_b64: None,
                 history: Vec::new(),
+                sni: None,
             }],
             ..Default::default()
         };

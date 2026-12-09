@@ -317,6 +317,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                     }
                 })
                 .collect(),
+            sni: app.repeater.sni.get(&r.id).cloned(),
         })
         .collect();
     // R-12: the Repeater groups, members as positions in the saved tab list.
@@ -912,6 +913,8 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         // AR-09: a captured binary body is sent as captured again, and each
         // tab keeps its own (two tabs can share one lossy text).
         let mut bodies = std::collections::HashMap::new();
+        // #972: each tab's "Override SNI" under its fresh id.
+        let mut sni = std::collections::HashMap::new();
         *app.shared.repeaters.lock() = data
             .repeaters
             .iter()
@@ -925,6 +928,9 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                 r.restore_request_body();
                 if let Some(body) = webprobe_core::util::binary_body_of(r.request.as_bytes()) {
                     bodies.insert(id, body);
+                }
+                if let Some(name) = &r.sni {
+                    sni.insert(id, name.clone());
                 }
                 (id, r)
             })
@@ -959,6 +965,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             })
             .collect();
         app.repeater.bodies = bodies;
+        app.repeater.sni = sni;
         // R-12: the project's groups over the tabs' fresh ids.
         let fresh: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
         app.rep_groups =
