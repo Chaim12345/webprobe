@@ -526,7 +526,7 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
                 .id_salt("lib_editor")
                 .max_height(460.0)
                 .show(ui, |ui| {
-                    crate::settings_dialog::scan_config_editor(ui, &mut ed.config, "library");
+                    crate::scan_config_ui::scan_config_editor(ui, &mut ed.config, "library");
                 });
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {

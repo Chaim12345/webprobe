@@ -109,17 +109,6 @@ pub(crate) fn history_new_rows(
         .collect()
 }
 
-/// The rows the history table shows: newest first, filtered, sorted, then capped.
-/// The order of those steps is the contract: the filter and the sort see the
-/// whole list and only the result is cut, otherwise an old match or the true
-/// top of a sort would silently vanish behind the cap. Pure, so it is tested.
-/// UTC time-of-day for a unix timestamp, for Burp's "Time requested" column
-/// (build 52685 burp.Zxwu line 52).
-pub(crate) fn time_of_day(ts: u64) -> String {
-    let s = ts % 86_400;
-    format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
-}
-
 /// Engagement tools > Generate CSRF PoC: an auto-submitting HTML form that
 /// replays the request's parameters (URL-encoded body, or query for GET).
 pub(crate) fn csrf_poc_html(e: &net::HistEntry) -> String {
@@ -296,27 +285,6 @@ pub(crate) fn highlight_colours(k: u8) -> (egui::Color32, egui::Color32) {
         _ => (0xB4B4B4, 0x000000),
     };
     (c(bg), c(fg))
-}
-
-/// Burp's Time column ("22:05:18 15 Nov 2026").
-pub(crate) fn history_time(ts: u64) -> String {
-    match time::OffsetDateTime::from_unix_timestamp(ts as i64) {
-        Ok(t) => {
-            const M: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            format!(
-                "{:02}:{:02}:{:02} {} {} {}",
-                t.hour(),
-                t.minute(),
-                t.second(),
-                t.day(),
-                M[(u8::from(t.month()) - 1) as usize],
-                t.year()
-            )
-        }
-        Err(_) => time_of_day(ts),
-    }
 }
 
 /// The text a history row sorts by in column `col`. `custom` gives the text

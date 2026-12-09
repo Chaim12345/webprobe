@@ -1,6 +1,8 @@
 //! Project persistence of the desktop app: the project as data
 //! (`project_snapshot`), saving it, and restoring it into the running app.
 
+use crate::intruder_ui::{attack_name, attack_of};
+
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
@@ -11,88 +13,28 @@ use crate::project;
 use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
-/// #690: the desktop add-certificate flow's keychain option. Moves the
-/// rule's private key into the active key store, marks the rule with the
-/// reference (saved projects carry the reference, not the key) and drops
-/// the key's file path. The in-memory copy stays for the run. Compiled
-/// for feature builds and tests: the checkbox that calls it is a
-/// `keychain`-feature UI element.
-///
-/// A combined PEM (certificate and key in one file) is split first: the key
-/// blocks move to the store and the rule keeps only the certificate (#1021).
-/// The reference is per rule, from the host and the certificate's SHA-256,
-/// so two rules for one host keep separate entries (#1023).
-#[cfg(any(feature = "keychain", test))]
-pub(crate) fn move_rule_key_to_key_store(
-    rule: &mut net::ClientCertRule,
-) -> Result<(), webprobe_core::keystore::KeyStoreError> {
-    let combined = rule.key_pem.is_empty() && project::has_private_key(&rule.cert_pem);
-    let key_pem = if combined {
-        project::private_key_blocks(&rule.cert_pem)
-    } else {
-        rule.key_pem.clone()
-    };
-    if key_pem.is_empty() {
-        return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
-    }
-    let cert_pem = if combined {
-        project::strip_private_keys(&rule.cert_pem)
-    } else {
-        rule.cert_pem.clone()
-    };
-    let reference =
-        webprobe_core::keystore::new_client_cert_key_reference(&rule.host_pattern, &cert_pem)
-            .ok_or(webprobe_core::keystore::KeyStoreError::NoCertificate)?;
-    webprobe_core::keystore::key_store().set(&reference, &key_pem)?;
-    rule.cert_pem = cert_pem;
-    rule.key_pem = key_pem;
-    rule.key_keychain = reference;
-    rule.key_path.clear();
-    Ok(())
-}
-
-/// A stored history row back as a live entry (derived columns filled in).
-pub(crate) fn attack_name(a: crate::intruder::AttackType) -> &'static str {
-    match a {
-        crate::intruder::AttackType::Sniper => "sniper",
-        crate::intruder::AttackType::BatteringRam => "battering_ram",
-        crate::intruder::AttackType::Pitchfork => "pitchfork",
-        crate::intruder::AttackType::ClusterBomb => "cluster_bomb",
-    }
-}
-
-pub(crate) fn attack_of(name: &str) -> Option<crate::intruder::AttackType> {
-    match name {
-        "sniper" => Some(crate::intruder::AttackType::Sniper),
-        "battering_ram" => Some(crate::intruder::AttackType::BatteringRam),
-        "pitchfork" => Some(crate::intruder::AttackType::Pitchfork),
-        "cluster_bomb" => Some(crate::intruder::AttackType::ClusterBomb),
-        _ => None,
-    }
-}
-
 /// Top-level tool names for the project layout (same words as WEBPROBE_TAB).
-const TAB_NAMES: [(&str, crate::ui::Tab); 17] = [
-    ("dashboard", crate::ui::Tab::Dashboard),
-    ("target", crate::ui::Tab::Target),
-    ("proxy", crate::ui::Tab::Proxy),
-    ("scanner", crate::ui::Tab::Scanner),
-    ("intruder", crate::ui::Tab::Intruder),
-    ("repeater", crate::ui::Tab::Repeater),
-    ("sequencer", crate::ui::Tab::Sequencer),
-    ("comparer", crate::ui::Tab::Comparer),
-    ("logger", crate::ui::Tab::Logger),
-    ("organizer", crate::ui::Tab::Organizer),
-    ("sessions", crate::ui::Tab::Sessions),
-    ("decoder", crate::ui::Tab::Decoder),
-    ("search", crate::ui::Tab::Search),
-    ("collaborator", crate::ui::Tab::Collaborator),
-    ("extensions", crate::ui::Tab::Extensions),
-    ("burp_ai", crate::ui::Tab::BurpAi),
-    ("discover", crate::ui::Tab::Discover),
+const TAB_NAMES: [(&str, crate::nav::Tab); 17] = [
+    ("dashboard", crate::nav::Tab::Dashboard),
+    ("target", crate::nav::Tab::Target),
+    ("proxy", crate::nav::Tab::Proxy),
+    ("scanner", crate::nav::Tab::Scanner),
+    ("intruder", crate::nav::Tab::Intruder),
+    ("repeater", crate::nav::Tab::Repeater),
+    ("sequencer", crate::nav::Tab::Sequencer),
+    ("comparer", crate::nav::Tab::Comparer),
+    ("logger", crate::nav::Tab::Logger),
+    ("organizer", crate::nav::Tab::Organizer),
+    ("sessions", crate::nav::Tab::Sessions),
+    ("decoder", crate::nav::Tab::Decoder),
+    ("search", crate::nav::Tab::Search),
+    ("collaborator", crate::nav::Tab::Collaborator),
+    ("extensions", crate::nav::Tab::Extensions),
+    ("burp_ai", crate::nav::Tab::BurpAi),
+    ("discover", crate::nav::Tab::Discover),
 ];
 
-fn tab_name(t: crate::ui::Tab) -> &'static str {
+fn tab_name(t: crate::nav::Tab) -> &'static str {
     TAB_NAMES
         .iter()
         .find(|(_, x)| *x == t)
@@ -100,7 +42,7 @@ fn tab_name(t: crate::ui::Tab) -> &'static str {
         .unwrap_or("dashboard")
 }
 
-fn tab_of(name: &str) -> Option<crate::ui::Tab> {
+fn tab_of(name: &str) -> Option<crate::nav::Tab> {
     TAB_NAMES.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
 }
 
@@ -707,7 +649,7 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     // on exit) must not overwrite the project the user may want back; the
     // new session goes to a per-process temporary file instead.
     let target = if quiet && app.eng.suppress_autosave {
-        crate::recovery::temporary_project_path(&std::env::temp_dir(), std::process::id(), 0)
+        temporary_project_path(&std::env::temp_dir(), std::process::id(), 0)
             .display()
             .to_string()
     } else {
@@ -1051,23 +993,6 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     }
     project::recount_ids(&app.shared);
     app.target.map_cache_len = usize::MAX;
-}
-
-/// Logs a client-certificate keychain entry the store could not delete.
-/// The host and the reference can come from a project file, so control
-/// characters are escaped and cannot forge extra event-log lines (review of
-/// #1096).
-pub(crate) fn log_orphaned_key(
-    app: &App,
-    host: &str,
-    reference: &str,
-    e: webprobe_core::keystore::KeyStoreError,
-) {
-    app.shared.log(&format!(
-        "Client certificate for {}: {e}; remove keychain entry {} by hand",
-        host.escape_debug(),
-        reference.escape_debug()
-    ));
 }
 
 /// What a settings reset must not lose (#698 c): the client-certificate
@@ -1797,4 +1722,9 @@ fn apply_project_intruder(
             ));
         }
     }
+}
+
+/// A project path in `dir` that is not the default project file.
+pub fn temporary_project_path(dir: &std::path::Path, pid: u32, now: u64) -> std::path::PathBuf {
+    dir.join(format!("webprobe-temporary-{pid}-{now}.json"))
 }

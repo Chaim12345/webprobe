@@ -1234,13 +1234,15 @@ pub fn html_report(issues: &[ReportIssue], o: &ReportOptions, generated: &str) -
     out
 }
 
-/// Generate the report in the chosen format.
-pub fn render(issues: &[ReportIssue], o: &ReportOptions, now_secs: u64) -> String {
+/// The HTML or XML report, or `None` for SARIF: the SARIF module writes
+/// that one and the crate root picks the format, so this module does not
+/// depend on the SARIF module (which uses the types here).
+pub fn render_markup(issues: &[ReportIssue], o: &ReportOptions, now_secs: u64) -> Option<String> {
     let when = export_time(now_secs);
     match o.format {
-        ReportFormat::Html => html_report(issues, o, &when),
-        ReportFormat::Xml => xml_report(issues, o, &when),
-        ReportFormat::Sarif => crate::sarif::sarif_report(issues, o),
+        ReportFormat::Html => Some(html_report(issues, o, &when)),
+        ReportFormat::Xml => Some(xml_report(issues, o, &when)),
+        ReportFormat::Sarif => None,
     }
 }
 

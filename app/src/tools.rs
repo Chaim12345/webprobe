@@ -726,7 +726,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
             // #1022: the rule's keychain entry goes with it.
             if let Err(e) = removed.release_key_reference(&certs) {
                 drop(certs);
-                crate::project_io::log_orphaned_key(
+                crate::tools::log_orphaned_key(
                     app,
                     &removed.host_pattern,
                     &removed.key_keychain,
@@ -782,7 +782,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     let mut rule = rule;
                     #[cfg(feature = "keychain")]
                     if keychain_pick {
-                        match crate::project_io::move_rule_key_to_key_store(&mut rule) {
+                        match crate::tools::move_rule_key_to_key_store(&mut rule) {
                             Ok(()) => crate::feedback::toast(
                                 crate::feedback::Level::Success,
                                 "Private key kept in the OS keychain; the project stores only its reference",
@@ -800,7 +800,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                         rule,
                     );
                     if let Some((reference, e)) = &added.orphaned {
-                        crate::project_io::log_orphaned_key(app, host.trim(), reference, *e);
+                        crate::tools::log_orphaned_key(app, host.trim(), reference, *e);
                     }
                     let replaced = added.replaced;
                     crate::feedback::toast(
@@ -1179,7 +1179,7 @@ pub fn drain_tool_sends(app: &mut App) {
                 // Send to Intruder tab.
                 app.intr
                     .tab_for_send(Some(tab_name).filter(|n| !n.trim().is_empty()));
-                app.intr.req = crate::ui::request_for_tools(request.as_bytes());
+                app.intr.req = crate::reqfmt::request_for_tools(request.as_bytes());
                 app.intr.https = https;
                 if !target.is_empty() {
                     app.intr.target = target;
@@ -2477,7 +2477,7 @@ mod save_restore_tests {
             named.key_pem.is_empty(),
             "a project-named key file was embedded"
         );
-        assert!(!project::has_private_key(&named.certificate_pem));
+        assert!(!crate::project::has_private_key(&named.certificate_pem));
         assert_eq!(named.key_path, key_path);
         let own = &saved.proxy.client_certificates[1];
         assert_eq!(
@@ -2571,7 +2571,7 @@ mod save_restore_tests {
         let entry = &data.proxy.client_certificates[0];
         assert_eq!(entry.key_keychain, reference);
         assert!(entry.key_pem.is_empty(), "keychain-backed key embedded");
-        assert!(!project::has_private_key(&entry.certificate_pem));
+        assert!(!crate::project::has_private_key(&entry.certificate_pem));
         let text = serde_json::to_string(&data).unwrap();
         assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
         // Opening the saved text resolves the reference through the store
@@ -2604,13 +2604,13 @@ mod save_restore_tests {
         let mut app = crate::App::new(net::Shared::in_memory());
         let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
         let combined = format!("{cert_pem}\n{key_pem}");
-        assert!(project::has_private_key(&combined));
+        assert!(crate::project::has_private_key(&combined));
         let file = dir.join("both.pem");
         std::fs::write(&file, &combined).unwrap();
         let rule = net::ClientCertRule::from_files("mtls.test", file.to_str().unwrap(), "", "")
             .expect("a combined file loads");
         assert!(rule.key_pem.is_empty() && rule.key_path.is_empty());
-        assert!(project::has_private_key(&rule.cert_pem));
+        assert!(crate::project::has_private_key(&rule.cert_pem));
         *app.shared.egress.client_certs.lock() = vec![rule];
 
         // Default: the saved project has no private key block anywhere.
@@ -2641,7 +2641,7 @@ mod save_restore_tests {
             .embed_client_keys
             .store(true, Ordering::SeqCst);
         let embedded = project_snapshot(&mut app);
-        assert!(project::has_private_key(
+        assert!(crate::project::has_private_key(
             &embedded.proxy.client_certificates[0].certificate_pem
         ));
 
@@ -2671,7 +2671,7 @@ mod save_restore_tests {
             key_from_project_path: false,
             key_keychain: String::new(),
         };
-        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
         assert!(rule.key_path.is_empty());
         assert!(webprobe_core::keystore::client_cert_key_reference_matches(
             &rule.key_keychain,
@@ -2701,9 +2701,9 @@ mod save_restore_tests {
             cert_path: "/c/combined.pem".into(),
             ..Default::default()
         };
-        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
-        assert!(!project::has_private_key(&rule.cert_pem));
-        assert!(project::has_private_key(&rule.key_pem));
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
+        assert!(!crate::project::has_private_key(&rule.cert_pem));
+        assert!(crate::project::has_private_key(&rule.key_pem));
         let stored = webprobe_core::keystore::key_store()
             .get(&rule.key_keychain)
             .expect("key stored");
@@ -2724,7 +2724,7 @@ mod save_restore_tests {
             ..Default::default()
         };
         assert_eq!(
-            crate::project_io::move_rule_key_to_key_store(&mut keyless),
+            crate::tools::move_rule_key_to_key_store(&mut keyless),
             Err(webprobe_core::keystore::KeyStoreError::NoSecret)
         );
     }
@@ -2790,7 +2790,7 @@ mod save_restore_tests {
             "p12-archive-pass",
         )
         .unwrap();
-        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
         app.shared.egress.client_certs.lock().push(rule);
         let text = serde_json::to_string(&project_snapshot(&mut app)).unwrap();
         assert!(!text.contains("PRIVATE KEY"), "key in the project text");
@@ -3558,4 +3558,79 @@ mod scope_table_tests {
         assert!(net::read_url_list(&path).is_err());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+}
+
+pub(crate) fn facts(ui: &mut Ui, rows: &[(&str, &str)]) {
+    egui::Grid::new("facts")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            for (k, v) in rows {
+                ui.label(RichText::new(*k).size(12.5).color(theme::ink_faint()));
+                ui.label(
+                    RichText::new(*v)
+                        .monospace()
+                        .size(12.0)
+                        .color(theme::ink_dim()),
+                );
+                ui.end_row();
+            }
+        });
+}
+
+/// Logs a client-certificate keychain entry the store could not delete.
+/// The host and the reference can come from a project file, so control
+/// characters are escaped and cannot forge extra event-log lines (review of
+/// #1096).
+pub(crate) fn log_orphaned_key(
+    app: &App,
+    host: &str,
+    reference: &str,
+    e: webprobe_core::keystore::KeyStoreError,
+) {
+    app.shared.log(&format!(
+        "Client certificate for {}: {e}; remove keychain entry {} by hand",
+        host.escape_debug(),
+        reference.escape_debug()
+    ));
+}
+
+/// #690: the desktop add-certificate flow's keychain option. Moves the
+/// rule's private key into the active key store, marks the rule with the
+/// reference (saved projects carry the reference, not the key) and drops
+/// the key's file path. The in-memory copy stays for the run. Compiled
+/// for feature builds and tests: the checkbox that calls it is a
+/// `keychain`-feature UI element.
+///
+/// A combined PEM (certificate and key in one file) is split first: the key
+/// blocks move to the store and the rule keeps only the certificate (#1021).
+/// The reference is per rule, from the host and the certificate's SHA-256,
+/// so two rules for one host keep separate entries (#1023).
+#[cfg(any(feature = "keychain", test))]
+pub(crate) fn move_rule_key_to_key_store(
+    rule: &mut net::ClientCertRule,
+) -> Result<(), webprobe_core::keystore::KeyStoreError> {
+    let combined = rule.key_pem.is_empty() && crate::project::has_private_key(&rule.cert_pem);
+    let key_pem = if combined {
+        crate::project::private_key_blocks(&rule.cert_pem)
+    } else {
+        rule.key_pem.clone()
+    };
+    if key_pem.is_empty() {
+        return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
+    }
+    let cert_pem = if combined {
+        crate::project::strip_private_keys(&rule.cert_pem)
+    } else {
+        rule.cert_pem.clone()
+    };
+    let reference =
+        webprobe_core::keystore::new_client_cert_key_reference(&rule.host_pattern, &cert_pem)
+            .ok_or(webprobe_core::keystore::KeyStoreError::NoCertificate)?;
+    webprobe_core::keystore::key_store().set(&reference, &key_pem)?;
+    rule.cert_pem = cert_pem;
+    rule.key_pem = key_pem;
+    rule.key_keychain = reference;
+    rule.key_path.clear();
+    Ok(())
 }

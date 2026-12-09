@@ -1,4 +1,8 @@
 // Repeater and message-editor operations (E-02, E-03, E-04, E-06, P-06,
+pub(crate) use crate::repeater_groups::{CloseWhich, ClosedTab, close_tabs, new_tab};
+pub(crate) use crate::reqfmt::is_http2;
+#[cfg(test)]
+use crate::reqfmt::{encode_typed, live_url_encode, paste_line_breaks, with_protocol};
 // B-09 history view). Pure functions live here with their tests; ui.rs only
 // wires them to widgets.
 //
@@ -904,90 +908,6 @@ pub fn toggle_body_encoding(req: &str, boundary: &str) -> String {
     join_message(&lines, &new_body)
 }
 
-/// Characters "URL-encode as you type" replaces. Burp's documentation names
-/// "& and ="; the set is Burp's own key-character list (the Intruder
-/// payload-encoding default, Zg3x/Zr71).
-pub const LIVE_ENCODE_CHARS: &str = " ./\\=<>?+&*;:\"{}|^`#";
-
-/// URL-encode the key characters of typed text; None when nothing changes.
-pub fn encode_typed(inserted: &str) -> Option<String> {
-    if !inserted.chars().any(|ch| LIVE_ENCODE_CHARS.contains(ch)) {
-        return None;
-    }
-    let mut out = String::with_capacity(inserted.len() * 3);
-    for ch in inserted.chars() {
-        if LIVE_ENCODE_CHARS.contains(ch) {
-            out.push_str(&format!("%{:02x}", ch as u32));
-        } else {
-            out.push(ch);
-        }
-    }
-    Some(out)
-}
-
-/// "URL-encode as you type": compare the text before and after an edit;
-/// when the edit typed (inserted at most a few characters, not a paste)
-/// key characters on one line, return the text with them encoded and the
-/// cursor (char index) after the encoded run.
-pub fn live_url_encode(before: &str, after: &str) -> Option<(String, usize)> {
-    if after.len() <= before.len() {
-        return None;
-    }
-    let prefix = before
-        .bytes()
-        .zip(after.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut prefix = prefix.min(before.len());
-    while !after.is_char_boundary(prefix) || !before.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let max_suffix = before.len() - prefix;
-    let suffix = before
-        .bytes()
-        .rev()
-        .zip(after.bytes().rev())
-        .take(max_suffix)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut end = after.len() - suffix;
-    while !after.is_char_boundary(end) {
-        end += 1;
-    }
-    if before.len() - suffix != prefix && before.len() - suffix > prefix {
-        return None; // a replacement, not a pure insertion
-    }
-    let inserted = &after[prefix..end];
-    if inserted.is_empty() || inserted.chars().count() > 4 || inserted.contains(['\r', '\n']) {
-        return None;
-    }
-    let enc = encode_typed(inserted)?;
-    let text = format!("{}{enc}{}", &after[..prefix], &after[end..]);
-    let cursor = after[..prefix].chars().count() + enc.chars().count();
-    Some((text, cursor))
-}
-
-/// UAT-06: text pasted into an HTTP message editor. egui-winit turns CRLF
-/// into LF before the paste reaches the widget; an editor holding a CRLF
-/// message (or an empty one: HTTP/1 is CRLF) gets its line breaks back as
-/// CRLF, an LF-only buffer keeps LF. Lone CRs stay as they are.
-pub fn paste_line_breaks(buffer: &str, pasted: &str) -> String {
-    let crlf = buffer.is_empty() || buffer.contains("\r\n");
-    if !crlf {
-        return pasted.replace("\r\n", "\n");
-    }
-    let mut out = String::with_capacity(pasted.len() + 16);
-    let mut prev = '\0';
-    for ch in pasted.chars() {
-        if ch == '\n' && prev != '\r' {
-            out.push('\r');
-        }
-        out.push(ch);
-        prev = ch;
-    }
-    out
-}
-
 // ====================== E-03 Copy as curl ======================
 
 /// Bash $'...' quoting as Burp's Zc2z.ZX writes it.
@@ -1165,134 +1085,6 @@ pub fn request_url(req: &str, service: &Service) -> String {
 }
 
 // ====================== E-04 Tab management ======================
-
-/// A fresh Repeater tab.
-pub fn new_tab(id: u64, host: &str, port: u16, https: bool, request: String) -> net::RepTab {
-    net::RepTab {
-        id,
-        name: id.to_string(),
-        host: host.to_string(),
-        port,
-        https,
-        request,
-        response: None,
-        result_line: String::new(),
-        history: Vec::new(),
-        response_sources: Vec::new(),
-        hist_pos: 0,
-        ws: None,
-    }
-}
-
-/// A closed tab, kept for "Reopen closed tab".
-pub struct ClosedTab {
-    pub name: String,
-    pub host: String,
-    pub port: u16,
-    pub https: bool,
-    pub request: String,
-    pub response: Option<Vec<u8>>,
-    pub result_line: String,
-    pub history: Vec<net::RepHistoryEntry>,
-    pub response_sources: Vec<Option<net::RepResponseSource>>,
-    /// Its "Override SNI" (#972), restored with the tab.
-    pub sni: Option<String>,
-    /// A WebSocket tab's upgrade request (#1131): reopening makes a new,
-    /// disconnected session with it.
-    pub ws_handshake: Option<String>,
-}
-
-impl ClosedTab {
-    fn of(t: net::RepTab) -> Self {
-        Self {
-            name: t.name,
-            host: t.host,
-            port: t.port,
-            https: t.https,
-            request: t.request,
-            response: t.response,
-            result_line: t.result_line,
-            history: t.history,
-            response_sources: t.response_sources,
-            sni: None,
-            ws_handshake: None,
-        }
-    }
-
-    fn reopen(self, id: u64) -> net::RepTab {
-        let hist_pos = self.history.len().saturating_sub(1);
-        net::RepTab {
-            id,
-            name: self.name,
-            host: self.host,
-            port: self.port,
-            https: self.https,
-            request: self.request,
-            response: self.response,
-            result_line: self.result_line,
-            history: self.history,
-            response_sources: self.response_sources,
-            hist_pos,
-            ws: None,
-        }
-    }
-}
-
-/// Which tabs a close command removes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CloseWhich {
-    This,
-    Others,
-    Left,
-    Right,
-    /// Every tab ("Close all tabs" on the "+" menu, #973).
-    All,
-}
-
-/// Close tabs relative to `idx`; returns the new selection. The closed tabs
-/// go on the reopen stack. Repeater always keeps one tab: closing the last
-/// one leaves a fresh empty tab with `fresh_id`.
-pub fn close_tabs(
-    reps: &mut Vec<net::RepTab>,
-    idx: usize,
-    which: CloseWhich,
-    closed: &mut Vec<ClosedTab>,
-    fresh_id: impl FnOnce() -> u64,
-) -> usize {
-    if idx >= reps.len() {
-        return reps.len().saturating_sub(1);
-    }
-    let keep = |i: usize| match which {
-        CloseWhich::This => i != idx,
-        CloseWhich::Others => i == idx,
-        CloseWhich::Left => i >= idx,
-        CloseWhich::Right => i <= idx,
-        CloseWhich::All => false,
-    };
-    let selected_id = reps[idx].id;
-    let mut kept = Vec::with_capacity(reps.len());
-    for (i, t) in std::mem::take(reps).into_iter().enumerate() {
-        if keep(i) {
-            kept.push(t);
-        } else {
-            closed.push(ClosedTab::of(t));
-        }
-    }
-    // Burp's reopen list is short; keep the last 20.
-    if closed.len() > 20 {
-        let n = closed.len() - 20;
-        closed.drain(..n);
-    }
-    *reps = kept;
-    if reps.is_empty() {
-        reps.push(new_tab(fresh_id(), "", 80, false, String::new()));
-        return 0;
-    }
-    match reps.iter().position(|t| t.id == selected_id) {
-        Some(i) => i,
-        None => idx.saturating_sub(1).min(reps.len() - 1),
-    }
-}
 
 /// "Duplicate tab": a copy of the request and target, inserted after the
 /// original; returns its index.
@@ -2469,7 +2261,7 @@ pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
 /// the ones ui.rs handles itself (active scan, Intruder, Repeater, follow).
 pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction) -> bool {
     use crate::feedback::{Level, toast};
-    use crate::ui::Tab;
+    use crate::nav::Tab;
     let Some((req, svc, resp)) = current_tab(app).or_else(|| {
         // An empty tab still takes "Paste URL as request".
         (action == RepAction::PasteUrl).then(|| (String::new(), Service::new("", 80, false), None))
@@ -2767,7 +2559,7 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
                 ),
             };
             let cells = vec![
-                crate::ui::time_of_day(i.ts),
+                crate::timefmt::time_of_day(i.ts),
                 kind.to_string(),
                 dir.to_string(),
                 i.host.clone(),
@@ -3230,7 +3022,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     },
                     e.payload.len().to_string(),
                     e.opcode.clone(),
-                    crate::ui::time_of_day(e.ts),
+                    crate::timefmt::time_of_day(e.ts),
                 ];
                 if let Some(index) = bambda_column {
                     debug_assert_eq!(index, cells.len());
@@ -4796,33 +4588,6 @@ mod tests {
         };
         assert!(!ws_row_visible(&f, &out, |_| false));
     }
-}
-
-/// True when a request is written as HTTP/2 (its request line's version).
-pub fn is_http2(req: &str) -> bool {
-    let first = req.lines().next().unwrap_or("");
-    matches!(first.split_whitespace().nth(2), Some(v) if v.eq_ignore_ascii_case("HTTP/2") || v.eq_ignore_ascii_case("HTTP/2.0"))
-}
-
-/// The request with its request line's version switched: HTTP/2 or
-/// HTTP/1.1 (Burp's Inspector "Protocol" control).
-pub fn with_protocol(req: &str, http2: bool) -> String {
-    let (first, rest) = match req.find('\n') {
-        Some(i) => (&req[..i], &req[i..]),
-        None => (req, ""),
-    };
-    let cr = first.ends_with('\r');
-    let words: Vec<&str> = first.trim_end_matches('\r').split_whitespace().collect();
-    if words.len() < 2 {
-        return req.to_string();
-    }
-    let version = if http2 { "HTTP/2" } else { "HTTP/1.1" };
-    format!(
-        "{} {} {version}{}{rest}",
-        words[0],
-        words[1],
-        if cr { "\r" } else { "" }
-    )
 }
 
 /// How Repeater sends this request (Burp's rules): an HTTP/2 request only

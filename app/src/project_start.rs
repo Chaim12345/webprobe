@@ -174,7 +174,7 @@ fn summary_line(s: &project_files::Summary) -> String {
         s.issues,
         s.repeater_tabs,
         if s.saved_at > 0 {
-            crate::ui::history_time(s.saved_at)
+            crate::timefmt::history_time(s.saved_at)
         } else {
             "unknown".into()
         },

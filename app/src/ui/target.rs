@@ -1760,7 +1760,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                         (6, crate::history_filter::HistoryFilter::burp_mime_of(e).to_string(), None),
                                         (7, e.title.clone(), None),
                                         (8, e.note.clone().unwrap_or_default(), None),
-                                        (9, super::history::history_time(e.ts), None),
+                                        (9, crate::timefmt::history_time(e.ts), None),
                                     ]);
                                 }).response.interact(egui::Sense::click());
                                 if row.clicked() {

@@ -12,6 +12,8 @@
 //! main menu (burp.Zxut). The functions here operate on stored history only:
 //! nothing is sent.
 
+pub(crate) use crate::site_index::{origin_of, site_entries, url_of};
+
 use eframe::egui;
 
 use std::collections::BTreeSet;
@@ -48,16 +50,6 @@ pub struct FindResults {
     /// (URL, matched text)
     pub rows: Vec<(String, String)>,
     pub sel: Option<usize>,
-}
-
-/// Burp's site-map host label for an entry (`scheme://host[:port]`).
-pub fn origin_of(e: &HistEntry) -> String {
-    crate::ui::history_host(e)
-}
-
-/// Absolute URL of a stored item (origin plus the request path).
-pub fn url_of(e: &HistEntry) -> String {
-    format!("{}{}", origin_of(e), e.path)
 }
 
 /// Items in the branch `prefix` of `origin` (an empty prefix or "/" = the
@@ -331,13 +323,6 @@ pub fn find_references(entries: &[HistEntry], origin: &str, path: &str) -> Vec<(
         }
     }
     rows
-}
-
-/// Everything the site map shows: proxy history plus crawler items.
-pub fn site_entries(app: &crate::App) -> Vec<HistEntry> {
-    let mut v = app.shared.history.snapshot();
-    v.extend(app.shared.crawl.items.snapshot().iter().cloned());
-    v
 }
 
 /// Site map node context menu: copy URLs and the Engagement tools submenu.

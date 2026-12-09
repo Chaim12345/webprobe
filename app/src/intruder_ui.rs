@@ -1637,7 +1637,7 @@ pub mod attack_config {
             webprobe_intruder_attack_config: 1,
             with_positions,
             attack: ProjectIntruder {
-                attack: crate::project_io::attack_name(app.intr.attack).into(),
+                attack: crate::intruder_ui::attack_name(app.intr.attack).into(),
                 // The target as the tab shows it ("https://host:port").
                 host: if with_positions {
                     app.intr.target.clone()
@@ -1670,7 +1670,7 @@ pub mod attack_config {
     /// them.
     pub fn apply_attack_config(app: &mut App, file: &AttackConfigFile, with_positions: bool) {
         let cfg = &file.attack;
-        if let Some(a) = crate::project_io::attack_of(&cfg.attack) {
+        if let Some(a) = crate::intruder_ui::attack_of(&cfg.attack) {
             app.intr.attack = a;
         }
         if with_positions && file.with_positions {
@@ -1907,6 +1907,26 @@ pub mod attack_config {
             assert!(load(&mut app, path, true).is_err(), "not this format");
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+/// A stored history row back as a live entry (derived columns filled in).
+pub(crate) fn attack_name(a: crate::intruder::AttackType) -> &'static str {
+    match a {
+        crate::intruder::AttackType::Sniper => "sniper",
+        crate::intruder::AttackType::BatteringRam => "battering_ram",
+        crate::intruder::AttackType::Pitchfork => "pitchfork",
+        crate::intruder::AttackType::ClusterBomb => "cluster_bomb",
+    }
+}
+
+pub(crate) fn attack_of(name: &str) -> Option<crate::intruder::AttackType> {
+    match name {
+        "sniper" => Some(crate::intruder::AttackType::Sniper),
+        "battering_ram" => Some(crate::intruder::AttackType::BatteringRam),
+        "pitchfork" => Some(crate::intruder::AttackType::Pitchfork),
+        "cluster_bomb" => Some(crate::intruder::AttackType::ClusterBomb),
+        _ => None,
     }
 }
 

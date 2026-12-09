@@ -128,7 +128,7 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
                                 ui,
                                 cookie
                                     .expires
-                                    .map(crate::ui::history_time)
+                                    .map(crate::timefmt::history_time)
                                     .unwrap_or_else(|| "Session".into()),
                             );
                             if ui.small_button("Remove").clicked() {
