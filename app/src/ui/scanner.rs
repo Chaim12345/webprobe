@@ -48,6 +48,17 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     // the proxy in absolute form.
     let req = entry.as_ref().map(|e| util::origin_form(&e.req_raw));
     let resp = entry.as_ref().and_then(|e| e.resp_raw.clone());
+    // #942: when rules or extensions changed the message, Burp offers the
+    // original beside the auto-modified one; the panes and the Inspector
+    // show the side picked.
+    let orig_req = entry
+        .as_ref()
+        .and_then(|e| e.orig_req.as_ref())
+        .map(|r| util::origin_form(r));
+    let orig_resp = entry.as_ref().and_then(|e| e.orig_resp.clone());
+    let (has_orig_req, has_orig_resp) = (orig_req.is_some(), orig_resp.is_some());
+    let req = shown_message(req, orig_req, app.detail.req_original);
+    let resp = shown_message(resp, orig_resp, app.detail.resp_original);
     // The editors' "Record an issue" submenu (burp.Zgmp), for a message with
     // a request and a response.
     let has_pair = req.is_some() && resp.is_some();
@@ -79,6 +90,11 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                     record = Some(p);
                                 }
                             };
+                            let used = if has_orig_req {
+                                original_switch(ui, "request", &mut app.detail.req_original)
+                            } else {
+                                0.0
+                            };
                             crate::msgpane::message_pane_ex(
                                 ui,
                                 "hist_req",
@@ -86,7 +102,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                 req.as_deref(),
                                 &mut app.detail.req_pane,
                                 false,
-                                full,
+                                full - used,
                                 has_pair.then_some(&mut menu as crate::msgpane::PaneMenu),
                             );
                         });
@@ -104,6 +120,11 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                     record = Some(p);
                                 }
                             };
+                            let used = if has_orig_resp {
+                                original_switch(ui, "response", &mut app.detail.resp_original)
+                            } else {
+                                0.0
+                            };
                             crate::msgpane::message_pane_ex(
                                 ui,
                                 "hist_resp",
@@ -111,7 +132,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                 resp.as_deref(),
                                 &mut app.detail.resp_pane,
                                 true,
-                                full,
+                                full - used,
                                 has_pair.then_some(&mut menu as crate::msgpane::PaneMenu),
                             );
                         });
@@ -178,6 +199,42 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     if let (Some(pick), Some(e), Some(req)) = (record, &entry, &req) {
         crate::manual_issue_ui::open_for_entry(app, pick, e, req);
     }
+}
+
+/// #942: the message a history pane shows: the original when it was picked
+/// and one was kept, else the message as it went on (auto-modified).
+pub(crate) fn shown_message<T>(
+    modified: Option<T>,
+    original: Option<T>,
+    want_original: bool,
+) -> Option<T> {
+    match original {
+        Some(o) if want_original => Some(o),
+        _ => modified,
+    }
+}
+
+/// #942: Burp's "Original" / "Auto-modified" switch above a history pane
+/// whose message the proxy's rules or extensions changed. Returns the height
+/// it took.
+pub(crate) fn original_switch(ui: &mut Ui, what: &str, original: &mut bool) -> f32 {
+    let top = ui.cursor().top();
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        if ui
+            .selectable_label(*original, format!("Original {what}"))
+            .clicked()
+        {
+            *original = true;
+        }
+        if ui
+            .selectable_label(!*original, format!("Auto-modified {what}"))
+            .clicked()
+        {
+            *original = false;
+        }
+    });
+    ui.cursor().top() - top
 }
 
 pub(crate) fn scan_sev_color(sev: &str) -> egui::Color32 {
@@ -532,5 +589,20 @@ pub(crate) fn scanner_of(
         {
             it.false_positive = !it.false_positive;
         }
+    }
+}
+
+#[cfg(test)]
+mod original_view_tests {
+    use super::shown_message;
+
+    /// #942: the pane shows the auto-modified message unless the original was
+    /// picked and one was kept.
+    #[test]
+    fn the_original_is_shown_only_when_picked_and_kept() {
+        assert_eq!(shown_message(Some("mod"), Some("orig"), true), Some("orig"));
+        assert_eq!(shown_message(Some("mod"), Some("orig"), false), Some("mod"));
+        assert_eq!(shown_message(Some("mod"), None, true), Some("mod"));
+        assert_eq!(shown_message::<&str>(None, None, false), None);
     }
 }

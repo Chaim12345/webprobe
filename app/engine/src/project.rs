@@ -172,7 +172,10 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// Floor 3: the scan configuration name on a saved scan task (#830). An
 /// older build drops it on save, and the Dashboard card then says it was
 /// not recorded.
-pub const PROJECT_VERSION_FLOOR: u32 = 3;
+/// Floor 4: the original request and response of a proxy history item that
+/// rules or extensions changed (#942). An older build drops them on save,
+/// and History then has no Original view for the item.
+pub const PROJECT_VERSION_FLOOR: u32 = 4;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -217,6 +220,10 @@ pub struct ProjectHistory {
     pub edited: bool,
     pub ip: String,
     pub listener_port: u16,
+    /// #942: the messages before match-and-replace, session rules or
+    /// extensions changed them; None when that side was not changed.
+    pub original_request: Option<webprobe_support::body::Body>,
+    pub original_response: Option<webprobe_support::body::Body>,
 }
 
 /// The file form of [`ProjectHistory`] (unchanged since version 2):
@@ -247,6 +254,14 @@ struct HistoryOut<'a> {
     request_b64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_request: Option<std::borrow::Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_request_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_response: Option<std::borrow::Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_response_b64: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -275,6 +290,14 @@ struct HistoryIn {
     request_b64: Option<String>,
     #[serde(default)]
     response_b64: Option<String>,
+    #[serde(default)]
+    original_request: Option<String>,
+    #[serde(default)]
+    original_request_b64: Option<String>,
+    #[serde(default)]
+    original_response: Option<String>,
+    #[serde(default)]
+    original_response_b64: Option<String>,
 }
 
 fn is_zero_port(p: &u16) -> bool {
@@ -295,6 +318,19 @@ fn message_out(bytes: &[u8]) -> (std::borrow::Cow<'_, str>, Option<String>) {
     }
 }
 
+/// [`message_out`] for a message that may be absent.
+fn optional_out(
+    m: &Option<webprobe_support::body::Body>,
+) -> (Option<std::borrow::Cow<'_, str>>, Option<String>) {
+    match m {
+        Some(r) => {
+            let (t, b) = message_out(r);
+            (Some(t), b)
+        }
+        None => (None, None),
+    }
+}
+
 impl Serialize for ProjectHistory {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let (request, request_b64) = message_out(&self.request);
@@ -305,6 +341,8 @@ impl Serialize for ProjectHistory {
             }
             None => (None, None),
         };
+        let (original_request, original_request_b64) = optional_out(&self.original_request);
+        let (original_response, original_response_b64) = optional_out(&self.original_response);
         HistoryOut {
             id: self.id,
             timestamp: self.timestamp,
@@ -323,6 +361,10 @@ impl Serialize for ProjectHistory {
             listener_port: self.listener_port,
             request_b64,
             response_b64,
+            original_request,
+            original_request_b64,
+            original_response,
+            original_response_b64,
         }
         .serialize(s)
     }
@@ -353,6 +395,16 @@ impl<'de> Deserialize<'de> for ProjectHistory {
             edited: h.edited,
             ip: h.ip,
             listener_port: h.listener_port,
+            original_request: h.original_request.as_deref().map(|r| {
+                webprobe_support::body::spill(
+                    &decode_message(r, h.original_request_b64.as_deref()).into(),
+                )
+            }),
+            original_response: h.original_response.as_deref().map(|r| {
+                webprobe_support::body::spill(
+                    &decode_message(r, h.original_response_b64.as_deref()).into(),
+                )
+            }),
         })
     }
 }
@@ -2196,6 +2248,8 @@ impl ProjectHistory {
             edited: e.edited,
             ip: e.ip.clone(),
             listener_port: e.listener_port,
+            original_request: e.orig_req.clone(),
+            original_response: e.orig_resp.clone(),
         }
     }
 
@@ -2218,6 +2272,8 @@ impl ProjectHistory {
             edited: self.edited,
             ip: self.ip.clone(),
             listener_port: self.listener_port,
+            orig_req: self.original_request.clone(),
+            orig_resp: self.original_response.clone(),
             ..Default::default()
         };
         let (params, extension, title, cookies) = crate::net::derive_history_fields(&e);
@@ -3654,6 +3710,8 @@ mod tests {
                 edited: false,
                 ip: String::new(),
                 listener_port: 0,
+                original_request: None,
+                original_response: None,
             }],
             match_request: vec![ProjectRule {
                 enabled: true,
@@ -3905,6 +3963,8 @@ mod tests {
                 edited: false,
                 ip: String::new(),
                 listener_port: 0,
+                original_request: None,
+                original_response: None,
             }],
             site_links: vec![("https://example.com".into(), "/unvisited".into())],
             scanner: ProjectScanner {
@@ -4114,6 +4174,37 @@ mod tests {
         );
         let old: ProjectScanTask = serde_json::from_str(r#"{"name":"t"}"#).unwrap();
         assert!(old.config_name.is_none());
+    }
+
+    /// #942: an auto-modified history item keeps its original request and
+    /// response through the project file, binary bytes included; an item
+    /// from an older file has none.
+    #[test]
+    fn history_originals_round_trip_and_older_items_load_without_them() {
+        let entry = crate::net::HistEntry {
+            id: 7,
+            req_raw: b"GET / HTTP/1.1\r\nX-Probe: after\r\n\r\n".to_vec().into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nrule".to_vec().into()),
+            orig_req: Some(b"GET / HTTP/1.1\r\nX-Probe: before\r\n\r\n".to_vec().into()),
+            orig_resp: Some(b"HTTP/1.1 200 OK\r\n\r\n\xff\x00raw".to_vec().into()),
+            edited: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&ProjectHistory::from_entry(&entry)).unwrap();
+        let back: ProjectHistory = serde_json::from_str(&json).unwrap();
+        let e = back.to_entry();
+        assert_eq!(e.orig_req.as_deref(), entry.orig_req.as_deref());
+        assert_eq!(e.orig_resp.as_deref(), entry.orig_resp.as_deref());
+
+        let plain = crate::net::HistEntry {
+            id: 8,
+            req_raw: b"GET / HTTP/1.1\r\n\r\n".to_vec().into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&ProjectHistory::from_entry(&plain)).unwrap();
+        assert!(!json.contains("original_"), "{json}");
+        let back: ProjectHistory = serde_json::from_str(&json).unwrap();
+        assert!(back.original_request.is_none() && back.original_response.is_none());
     }
 
     #[test]
@@ -5273,6 +5364,8 @@ mod tests {
                 edited: false,
                 ip: String::new(),
                 listener_port: 0,
+                original_request: None,
+                original_response: None,
             })
             .collect();
 

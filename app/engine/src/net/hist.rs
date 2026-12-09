@@ -121,7 +121,7 @@ pub fn record(
     listener_port: u16,
     edited: bool,
     ann: &webprobe_support::ext::Annotations,
-) {
+) -> u64 {
     // History shows the decoded message: chunked bodies reassembled and
     // content coding removed (MECHANICS.md A-01/A-02). The bytes forwarded to
     // the server or client are untouched.
@@ -138,7 +138,7 @@ pub fn record(
         edited,
         ann,
         true,
-    );
+    )
 }
 
 /// Record one proxied exchange whose response is already in its history
@@ -159,7 +159,7 @@ pub fn record_entry(
     edited: bool,
     ann: &webprobe_support::ext::Annotations,
     scan: bool,
-) {
+) -> u64 {
     let req = webprobe_codec::codec::normalize_request(req);
     record_entry_verbatim(
         shared,
@@ -172,7 +172,7 @@ pub fn record_entry(
         edited,
         ann,
         scan,
-    );
+    )
 }
 
 /// Like [`record_entry`] but stores the request bytes exactly as captured
@@ -193,7 +193,7 @@ pub fn record_entry_verbatim(
     edited: bool,
     ann: &webprobe_support::ext::Annotations,
     scan: bool,
-) {
+) -> u64 {
     let parts = util::parse_http(req);
     let (host, port) = host_of(&parts, default_port);
     // Proxied responses feed the session-handling cookie jar (Burp's default).
@@ -236,6 +236,8 @@ pub fn record_entry_verbatim(
         audited: false,
         params: false,
         edited,
+        orig_req: None,
+        orig_resp: None,
         extension: String::new(),
         title: String::new(),
         cookies: String::new(),
@@ -322,6 +324,28 @@ pub fn record_entry_verbatim(
             hooks.add_passive_issues(shared, issues);
         }
     }
+    e.id
+}
+
+/// #942: keep what the client sent and what the server answered when the
+/// proxy's rules or extensions changed either before it went on, as Burp's
+/// "Original request" / "Original response" beside "Auto-modified". The
+/// entry is marked edited, as Burp's Edited column shows for it.
+pub fn set_original(shared: &Shared, id: u64, req: Option<Vec<u8>>, resp: Option<Vec<u8>>) {
+    if req.is_none() && resp.is_none() {
+        return;
+    }
+    let req = req.map(|r| {
+        webprobe_support::body::spill(&webprobe_codec::codec::normalize_request(&r).into())
+    });
+    let resp = resp.map(|r| {
+        webprobe_support::body::spill(&webprobe_codec::codec::normalize_response(&r).into())
+    });
+    shared.history.update(id, |h| {
+        h.orig_req = req;
+        h.orig_resp = resp;
+        h.edited = true;
+    });
 }
 
 /// `/show/<id>`: the stored response verbatim. `/repeat/<id>`: make the

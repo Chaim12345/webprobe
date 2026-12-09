@@ -3290,6 +3290,8 @@ fn listener_restart_keeps_history() {
         audited: false,
         params: false,
         edited: false,
+        orig_req: None,
+        orig_resp: None,
         extension: String::new(),
         title: String::new(),
         cookies: String::new(),
@@ -5223,4 +5225,75 @@ fn unreachable_websocket_server_gets_a_marked_502() {
             "{target}"
         );
     }
+}
+
+/// #942: a request and a response that match-and-replace rules changed keep
+/// their originals in history, and the item is marked edited; an untouched
+/// exchange keeps none.
+#[test]
+fn match_and_replace_keeps_the_original_messages_in_history() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
+    let shared = Shared::in_memory();
+    let mut req_rule = MrRule::new(MrScope::RequestHeader);
+    req_rule.match_ = "X-Probe: before".into();
+    req_rule.replacement = "X-Probe: after".into();
+    let mut resp_rule = MrRule::new(MrScope::ResponseBody);
+    resp_rule.match_ = "server-body".into();
+    resp_rule.replacement = "rule-body".into();
+    let run = |shared: &Arc<Shared>, probe: &str| {
+        let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let uport = upstream.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = upstream.accept() {
+                let mut buf = [0u8; 4096];
+                let mut got = Vec::new();
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match std::io::Read::read(&mut s, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = std::io::Write::write_all(
+                    &mut s,
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nserver-body",
+                );
+            }
+        });
+        let client_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = std::net::TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
+        let (mut accepted, _) = client_listener.accept().unwrap();
+        let req = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{uport}\r\nX-Probe: {probe}\r\n\r\n")
+            .into_bytes();
+        engine::upstream_and_deliver(
+            shared,
+            &mut accepted,
+            req,
+            uport,
+            false,
+            ReqState::default(),
+        );
+        shared.history.snapshot().last().cloned().unwrap()
+    };
+
+    let plain = run(&shared, "before");
+    assert!(plain.orig_req.is_none() && plain.orig_resp.is_none() && !plain.edited);
+
+    *shared.mr_request.lock() = Arc::new(CompiledMrRules::new(vec![req_rule]));
+    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![resp_rule]));
+    let e = run(&shared, "before");
+    let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
+    assert!(
+        text(&e.req_raw).contains("X-Probe: after"),
+        "{}",
+        text(&e.req_raw)
+    );
+    let orig_req = e.orig_req.as_ref().expect("original request kept");
+    assert!(
+        text(orig_req).contains("X-Probe: before"),
+        "{}",
+        text(orig_req)
+    );
+    assert!(text(e.resp_raw.as_ref().unwrap()).ends_with("rule-body"));
+    assert!(text(e.orig_resp.as_ref().expect("original response kept")).ends_with("server-body"));
+    assert!(e.edited, "an auto-modified item is marked edited");
 }
