@@ -1507,6 +1507,7 @@ mod tests {
     fn audit_status_reports_the_failed_requests_of_its_own_tasks() {
         let shared = Shared::in_memory();
         let task = |id: u64, errors: usize| crate::tasks::ScanTask {
+            config_name: None,
             id,
             name: "audit".into(),
             kind: crate::tasks::TaskKind::Audit(Vec::new()),

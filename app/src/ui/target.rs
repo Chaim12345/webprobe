@@ -982,7 +982,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                 let cfg = crate::dash_view::task_configuration(
                     app.dash.task,
                     selected.as_ref(),
-                    selected.as_ref().and_then(|t| app.dash.task_configs.get(&t.id)).map(String::as_str),
+                    selected.as_ref().and_then(|t| t.config_name.as_deref()),
                 );
                 card(ui, "Task configuration", theme::icon::GEAR, &mut |ui| {
                     egui::Grid::new("dash_cfg").num_columns(2).spacing([40.0, 8.0]).show(ui, |ui| {
@@ -1183,7 +1183,7 @@ pub(crate) fn start_url_scan(
     } else {
         config.join(", ")
     };
-    app.dash.task_configs.insert(id, label);
+    crate::tasks::set_config_name(&app.shared, id, Some(label));
 }
 
 /// One node of the site map tree.
@@ -1296,9 +1296,11 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // The site contents are rebuilt only when the history, the crawl, the
     // scope or the filter changed, not on every frame.
     let (hist_len, crawl_len) = (app.shared.history.len(), app.shared.crawl.items.len());
+    // Edits in place (a note, #952 review) keep the length: count them too.
+    let edits = (app.shared.history.edits(), app.shared.crawl.items.edits());
     let scope_key = app.shared.scope.lock().cache_key();
     let key = format!(
-        "{hist_len}|{crawl_len}|{}|{}|{}|{scope_key}",
+        "{hist_len}|{crawl_len}|{edits:?}|{}|{}|{}|{scope_key}",
         app.target.site_filter.text,
         app.target.site_filter.in_scope_only,
         app.target.site_filter.hide_unrequested
@@ -1536,32 +1538,14 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                     .iter()
                     .filter_map(|&i| entries.get(i).map(|e| (crawl_flags.get(i).copied().unwrap_or(false), e)))
                     .collect();
-                table::sort_rows(&mut rows, &app.target.table, |(_, e), col| match col {
-                    0 => history_host(e),
-                    1 => e.method.clone(),
-                    2 => e.path.clone(),
-                    3 => e.path.contains('?').to_string(),
-                    4 => e.status.clone(),
-                    5 => format!("{:020}", e.resp_len),
-                    _ => String::new(),
-                });
+                table::sort_rows(&mut rows, &app.target.table, |(_, e), col| site_sort_key(e, col));
                 let full_h = ui.available_height();
                 egui_extras::StripBuilder::new(ui)
                     .size(egui_extras::Size::relative(0.45))
                     .size(egui_extras::Size::remainder())
                     .vertical(|mut col| {
                         col.cell(|ui| {
-                            let cols = [
-                                table::Column::new("Host", 170.0),
-                                table::Column::new("Method", 56.0),
-                                table::Column::new("URL", 260.0),
-                                table::Column::new("Params", 54.0),
-                                table::Column::new("Status code", 80.0),
-                                table::Column::new("Length", 60.0),
-                                table::Column::new("MIME type", 70.0),
-                                table::Column::new("Title", 160.0),
-                                table::Column::new("Comment", 140.0),
-                            ];
+                            let cols = site_contents_columns();
                             let mut st = app.target.table.clone();
                             let mut pick = None;
                             let h = ui.available_height();
@@ -1582,6 +1566,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                         (6, crate::history_filter::HistoryFilter::burp_mime_of(e).to_string(), None),
                                         (7, e.title.clone(), None),
                                         (8, e.note.clone().unwrap_or_default(), None),
+                                        (9, super::history::history_time(e.ts), None),
                                     ]);
                                 }).response.interact(egui::Sense::click());
                                 if row.clicked() {
@@ -1639,6 +1624,41 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     );
 }
 
+/// The site map Contents columns, Burp's set and order (#952): "Notes" (the
+/// row's note) and "Time requested".
+pub(crate) fn site_contents_columns() -> [table::Column; 10] {
+    [
+        table::Column::new("Host", 170.0),
+        table::Column::new("Method", 56.0),
+        table::Column::new("URL", 260.0),
+        table::Column::new("Params", 54.0),
+        table::Column::new("Status code", 80.0),
+        table::Column::new("Length", 60.0),
+        table::Column::new("MIME type", 70.0),
+        table::Column::new("Title", 160.0),
+        table::Column::new("Notes", 140.0),
+        table::Column::new("Time requested", 150.0),
+    ]
+}
+
+/// What a site map Contents column sorts by: every column sorts (#952),
+/// numbers and times by value.
+pub(crate) fn site_sort_key(e: &net::HistEntry, col: usize) -> String {
+    match col {
+        0 => history_host(e),
+        1 => e.method.clone(),
+        2 => e.path.clone(),
+        3 => e.params.to_string(),
+        4 => e.status.clone(),
+        5 => format!("{:020}", e.resp_len),
+        6 => crate::history_filter::HistoryFilter::burp_mime_of(e).to_string(),
+        7 => e.title.clone(),
+        8 => e.note.clone().unwrap_or_default(),
+        9 => format!("{:020}", e.ts),
+        _ => String::new(),
+    }
+}
+
 /// The site map row a selection key points at. Proxy history and crawler items
 /// number independently, so the id alone is ambiguous: the key is (is_crawl, id).
 pub(crate) fn find_site_entry<'a>(
@@ -1656,6 +1676,54 @@ pub(crate) fn find_site_entry<'a>(
 #[cfg(test)]
 mod site_selection_tests {
     use super::*;
+
+    /// #952: Burp's Contents columns, Notes and Time requested included.
+    #[test]
+    fn contents_columns_match_burp() {
+        let names: Vec<_> = site_contents_columns()
+            .iter()
+            .map(|c| c.label.clone())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Host",
+                "Method",
+                "URL",
+                "Params",
+                "Status code",
+                "Length",
+                "MIME type",
+                "Title",
+                "Notes",
+                "Time requested",
+            ]
+        );
+    }
+
+    /// #952: Time requested sorts by time, not by its text (a later day
+    /// can read "smaller" as text).
+    #[test]
+    fn time_requested_sorts_by_time() {
+        let at = |ts| net::HistEntry {
+            ts,
+            ..Default::default()
+        };
+        let (early, late) = (at(9), at(1_794_000_000));
+        assert!(site_sort_key(&early, 9) < site_sort_key(&late, 9));
+        let noted = net::HistEntry {
+            note: Some("b".into()),
+            ..Default::default()
+        };
+        assert_eq!(site_sort_key(&noted, 8), "b");
+        // Params sorts by what the column shows (body parameters count).
+        let body = net::HistEntry {
+            path: "/login".into(),
+            params: true,
+            ..Default::default()
+        };
+        assert_eq!(site_sort_key(&body, 3), "true");
+    }
 
     #[test]
     fn selection_distinguishes_history_and_crawl_rows_with_the_same_id() {
@@ -1741,6 +1809,7 @@ mod dashboard_missing_task_tests {
 
     fn task(id: u64, kind: crate::tasks::TaskKind) -> crate::tasks::ScanTask {
         crate::tasks::ScanTask {
+            config_name: None,
             id,
             name: "t".into(),
             kind,
