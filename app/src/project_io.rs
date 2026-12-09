@@ -572,8 +572,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             intruder_target: app.intr.target.clone(),
             comparer_items: app.comparer.items.clone(),
             comparer_raws: app.comparer.saved_raws(),
-            macro_name: app.macro_name.clone(),
-            macro_request: app.macro_request.clone(),
+            macro_name: app.macro_ed.name.clone(),
+            macro_request: app.macro_ed.request.clone(),
             sequencer_manual: app.sequencer.manual.clone(),
         },
         // Target rows are derived from history + crawl items. Collaborator
@@ -1323,10 +1323,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .set_items_with_raws(ed.comparer_items.clone(), &ed.comparer_raws);
     restore_comparer_view(app, &data.comparer_view);
     if !ed.macro_name.is_empty() {
-        app.macro_name = ed.macro_name.clone();
+        app.macro_ed.name = ed.macro_name.clone();
     }
     if !ed.macro_request.is_empty() {
-        app.macro_request = ed.macro_request.clone();
+        app.macro_ed.request = ed.macro_request.clone();
     }
     app.sequencer.manual = ed.sequencer_manual.clone();
     // Sequencer: the requests sent to it and the token location. The

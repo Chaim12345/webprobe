@@ -151,8 +151,8 @@ pub struct App {
     pub scope_only: bool,
     pub comparer_state: analysis::ComparerState,
     pub collab_state: collab_runtime::SharedCollaborator,
-    pub macro_name: String,
-    pub macro_request: String,
+    /// The session macro editor's name and request text.
+    pub macro_ed: sessions_ui::MacroEditor,
     /// Repeater/intercept/WebSockets state (E-02..E-06, P-06, B-09).
     pub rops: repeater_ops::State,
     pub port_txt: String,
@@ -736,9 +736,7 @@ impl App {
             scope_only: false,
             comparer_state: analysis::ComparerState::default(),
             collab_state,
-            macro_name: "Macro 1".to_string(),
-            // Empty: a prefilled example host would get real traffic from Test macro.
-            macro_request: String::new(),
+            macro_ed: Default::default(),
             rops: repeater_ops::State::default(),
             port_txt,
             eng: engagement::State::default(),

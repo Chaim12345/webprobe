@@ -7,6 +7,22 @@ use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
 
+/// The macro editor: the name being edited and the request text.
+pub struct MacroEditor {
+    pub name: String,
+    pub request: String,
+}
+
+impl Default for MacroEditor {
+    fn default() -> Self {
+        MacroEditor {
+            name: "Macro 1".to_string(),
+            // Empty: a prefilled example host would get real traffic from Test macro.
+            request: String::new(),
+        }
+    }
+}
+
 /// Burp's Sessions > Cookie jar: which tools' responses update the jar, which
 /// tools' requests get its cookies, and the jar's contents ("Open cookie jar").
 fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
@@ -439,8 +455,8 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     ));
                 }
                 if ui.button("load into editor").clicked() {
-                    app.macro_name = m.name.clone();
-                    app.macro_request = m.request.clone();
+                    app.macro_ed.name = m.name.clone();
+                    app.macro_ed.request = m.request.clone();
                 }
                 if ui
                     .button("Duplicate")
@@ -461,18 +477,18 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         });
     ui.horizontal(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut app.macro_name)
+            egui::TextEdit::singleline(&mut app.macro_ed.name)
                 .desired_width(130.0)
                 .font(egui::TextStyle::Monospace),
         );
-        if ui.button("Save macro").clicked() && !app.macro_name.trim().is_empty() {
+        if ui.button("Save macro").clicked() && !app.macro_ed.name.trim().is_empty() {
             let mut macros = app.shared.session.macros.lock();
-            if let Some(existing) = macros.iter_mut().find(|m| m.name == app.macro_name) {
-                existing.request = app.macro_request.clone();
+            if let Some(existing) = macros.iter_mut().find(|m| m.name == app.macro_ed.name) {
+                existing.request = app.macro_ed.request.clone();
             } else {
                 macros.push(net::Macro {
-                    name: app.macro_name.clone(),
-                    request: app.macro_request.clone(),
+                    name: app.macro_ed.name.clone(),
+                    request: app.macro_ed.request.clone(),
                 });
             }
         }
@@ -497,18 +513,18 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
             && let Some(e) = selected
         {
             // An editor still holding a single plain request becomes step one.
-            if !app.macro_request.trim().is_empty() && !app.macro_request.contains("###") {
-                app.macro_request =
-                    crate::macros::step_text(app.macro_request.as_bytes(), false, &[]);
+            if !app.macro_ed.request.trim().is_empty() && !app.macro_ed.request.contains("###") {
+                app.macro_ed.request =
+                    crate::macros::step_text(app.macro_ed.request.as_bytes(), false, &[]);
             }
-            app.macro_request.push_str(&crate::macros::step_text(
+            app.macro_ed.request.push_str(&crate::macros::step_text(
                 &crate::util::origin_form(&e.req_raw),
                 e.https,
                 &[],
             ));
         }
         if ui.button("Test macro").clicked() {
-            let lines: Vec<String> = net::run_macro_text(&app.shared, &app.macro_request)
+            let lines: Vec<String> = net::run_macro_text(&app.shared, &app.macro_ed.request)
                 .iter()
                 .enumerate()
                 .map(|(i, r)| {
@@ -569,7 +585,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         .id_salt("macro_scroll")
         .max_height(180.0)
         .show(ui, |ui| {
-            egui::TextEdit::multiline(&mut app.macro_request)
+            egui::TextEdit::multiline(&mut app.macro_ed.request)
                 .font(egui::TextStyle::Monospace)
                 .code_editor()
                 .desired_rows(7)
