@@ -674,6 +674,171 @@ public class RequestEngineExtension implements BurpExtension {
         check(wrong == 0, "stressj: " + wrong + " request(s) missing, failed or disagreeing with the server, first: " + firstWrong);
         check(overrun == 0, "stressj: " + overrun + " round(s) had more than the in-flight four arrive after cancel returned");
 
+        // 24. A ResponseHandler is told of every sent request, and its
+        //     Retention decides what results() keeps; stats count all (#633).
+        RequestExecutionEngine rh = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("rhj"));
+        for (int i = 0; i < 4; i++) rh.queue(req(svc, 0, "rh" + i), "RH" + i);
+        AtomicInteger told = new AtomicInteger();
+        RequestExecutionResult rhRes = rh.sendAll((burp.api.montoya.http.execution.ResponseHandler) (r, ex) -> {
+            told.incrementAndGet();
+            check(ex != null, "the handler gets the execution");
+            int n = Integer.parseInt(r.label().substring(2));
+            return n % 2 == 0 ? burp.api.montoya.http.execution.Retention.KEEP : burp.api.montoya.http.execution.Retention.DROP;
+        }).lifetime().awaitCompletion();
+        check(told.get() == 4, "rhj: handler told of 4 responses, got " + told.get());
+        java.util.Set<String> kept = new java.util.TreeSet<>();
+        for (RequestResult x : rhRes.results()) kept.add(x.label());
+        check(kept.equals(new java.util.TreeSet<>(List.of("RH0", "RH2"))), "rhj: kept only the KEEP results: " + kept);
+        check(rhRes.stats().completed() == 4 && rhRes.stats().requested() == 4,
+                "rhj: stats count dropped results too: " + rhRes.stats().completed() + "/" + rhRes.stats().requested());
+
+        // 25. A handler can queue a follow-up on the running execution
+        //     (RequestExecution.queue); it is sent and reported (#633).
+        RequestExecutionEngine fq = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("fqj"));
+        fq.queue(req(svc, 0, "fq0"), "FQ0");
+        RequestExecutionResult fqRes = fq.sendAll((burp.api.montoya.http.execution.ResponseHandler) (r, ex) -> {
+            if (r.label().equals("FQ0")) ex.queue(req(svc, 0, "fq1"), "FQ1");
+            return burp.api.montoya.http.execution.Retention.KEEP;
+        }).lifetime().awaitCompletion();
+        java.util.Set<String> fql = new java.util.TreeSet<>();
+        for (RequestResult x : fqRes.results()) fql.add(x.label() + ":" + x.status());
+        check(fql.equals(new java.util.TreeSet<>(List.of("FQ0:RESPONDED", "FQ1:RESPONDED"))), "fqj: the follow-up was sent: " + fql);
+        check(hits("fq1") == 1, "fqj: fq1 reached the server once");
+        // A handler that waits for its own execution is refused at once
+        // rather than hanging the run (#633 review).
+        RequestExecutionEngine sw = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("selfwait"));
+        sw.queue(req(svc, 0, "sw0"), "SW0");
+        java.util.concurrent.atomic.AtomicReference<String> swSaw = new java.util.concurrent.atomic.AtomicReference<>("not called");
+        RequestExecution swRun = sw.sendAll((burp.api.montoya.http.execution.ResponseHandler) (r, ex) -> {
+            try { ex.lifetime().awaitCompletion(); swSaw.set("returned"); }
+            catch (IllegalStateException e) { swSaw.set("refused"); }
+            return burp.api.montoya.http.execution.Retention.KEEP;
+        });
+        check(until(() -> swRun.lifetime().finished()), "selfwait: the run finishes");
+        check(swSaw.get().equals("refused"), "selfwait: awaitCompletion from its own handler is refused: " + swSaw.get());
+
+        // 26. queue() on an execution that is still running adds to it; on a
+        //     finished one it is refused (#633).
+        RequestExecutionEngine qe = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("qej"));
+        qe.queue(reqGate(svc, "qe0"), "QE0");
+        RequestExecution qrun = qe.sendAll();
+        check(until(() -> hits("qe0") == 1), "qej: qe0 on the wire");
+        qrun.queue(req(svc, 0, "qe1"), "QE1");
+        release("qe0");
+        RequestExecutionResult qres = qrun.lifetime().awaitCompletion();
+        check(qres.results().size() == 2 && qres.stats().requested() == 2, "qej: two results, two requested: " + qres.results().size());
+        boolean refused = false;
+        try { qrun.queue(req(svc, 0, "qe2")); } catch (IllegalStateException e) { refused = true; }
+        check(refused, "qej: queue on a finished execution is refused");
+        check(hits("qe2") == 0, "qej: the refused request was not sent");
+
+        // 27. A RequestSource is pulled until it returns null, with its
+        //     labels; RequestSource.from(stream) works too (#633).
+        AtomicInteger pulled = new AtomicInteger();
+        burp.api.montoya.http.execution.RequestSource five = () -> {
+            int n = pulled.getAndIncrement();
+            return n < 5 ? burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(req(svc, 0, "src" + n), "S" + n) : null;
+        };
+        RequestExecutionEngine se = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("srcj"));
+        RequestExecutionResult sres = se.sendAll(five).lifetime().awaitCompletion();
+        java.util.Set<String> sl = new java.util.TreeSet<>();
+        for (RequestResult x : sres.results()) sl.add(x.label());
+        check(sl.equals(new java.util.TreeSet<>(List.of("S0", "S1", "S2", "S3", "S4"))), "srcj: every sourced request with its label: " + sl);
+        check(hitsOf("src", 5) == 5, "srcj: each sourced request reached the server once");
+        RequestExecutionEngine se2 = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("srcs"));
+        se2.queue(req(svc, 0, "sq0"), "SQ0");
+        RequestExecutionResult srcs2 = se2.sendAll(burp.api.montoya.http.execution.RequestSource.from(
+                java.util.stream.Stream.of(req(svc, 0, "ss0"), req(svc, 0, "ss1")))).lifetime().awaitCompletion();
+        check(srcs2.results().size() == 3 && hits("sq0") == 1 && hitsOf("ss", 2) == 2,
+                "srcs: the engine queue and the stream source are both sent: " + srcs2.results().size());
+
+        // 28. An endless source ends at the sendAll deadline, without hanging
+        //     (#633): pulling stops, and the run finishes.
+        AtomicInteger endless = new AtomicInteger();
+        burp.api.montoya.http.execution.RequestSource forever = () -> burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(req(svc, 20, "inf" + endless.getAndIncrement()));
+        RequestExecutionEngine fe = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("infj"));
+        long infStart = System.nanoTime();
+        RequestExecution frun = fe.sendAll(forever, Duration.ofMillis(400));
+        check(until(() -> frun.lifetime().finished()), "infj: an endless source ends at the deadline");
+        long infMs = (System.nanoTime() - infStart) / 1_000_000;
+        int pulledAtEnd = endless.get();
+        check(pulledAtEnd > 1, "infj: the source was pulled while the run ran: " + pulledAtEnd);
+        check(infMs >= 350, "infj: the run lasted until its deadline, not less: " + infMs + " ms");
+        Thread.sleep(200);
+        check(endless.get() == pulledAtEnd, "infj: nothing is pulled after the run ended");
+
+        // 29. Throttle: sends from one pool start at least the throttle apart
+        //     (#633). Four workers are free, so without it all four would
+        //     start together.
+        RequestExecutionEngine te = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("thrj")
+                .withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(4).withThrottle(Duration.ofMillis(150))));
+        for (int i = 0; i < 4; i++) te.queue(req(svc, 0, "thr" + i));
+        te.sendAll().lifetime().awaitCompletion();
+        List<Long> at = new ArrayList<>();
+        for (int i = 0; i < 4; i++) at.add(ARRIVED.get("thr" + i));
+        java.util.Collections.sort(at);
+        for (int i = 1; i < 4; i++) {
+            long gapMs = (at.get(i) - at.get(i - 1)) / 1_000_000;
+            check(gapMs >= 120, "thrj: sends " + (i - 1) + " and " + i + " started " + gapMs + " ms apart, throttle 150 ms");
+        }
+        boolean negative = false;
+        try { ResourcePool.resourcePool().withThrottle(Duration.ofMillis(-1)); } catch (IllegalArgumentException e) { negative = true; }
+        check(negative, "thrj: a negative throttle is refused");
+
+        // 30. Retries: a send that gets no response is tried again up to the
+        //     pool's count; a response ends the attempts (#633). The closer
+        //     accepts and hangs up at once, counting connections.
+        ServerSocket closer = new ServerSocket(0);
+        AtomicInteger accepts = new AtomicInteger();
+        Thread ct = new Thread(() -> {
+            try {
+                while (!closer.isClosed()) {
+                    Socket s = closer.accept();
+                    accepts.incrementAndGet();
+                    s.close();
+                }
+            } catch (Exception e) {
+                // closed at the end
+            }
+        });
+        ct.setDaemon(true);
+        ct.start();
+        HttpService dead = HttpService.httpService("127.0.0.1", closer.getLocalPort(), false);
+        HttpRequest toDead = HttpRequest.httpRequest(dead, "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        RequestExecutionEngine once = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("rt0"));
+        once.queue(toDead);
+        RequestExecutionResult onceRes = once.sendAll().lifetime().awaitCompletion();
+        int base = accepts.getAndSet(0);
+        check(count(onceRes, RequestStatus.CONNECTION_FAILED) == 1 && base >= 1, "rt0: one failed send, " + base + " connection(s)");
+        RequestExecutionEngine thrice = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("rt2")
+                .withResourcePool(ResourcePool.resourcePool().withMaxRetries(2)));
+        thrice.queue(toDead);
+        RequestExecutionResult thriceRes = thrice.sendAll().lifetime().awaitCompletion();
+        int tried = accepts.get();
+        check(count(thriceRes, RequestStatus.CONNECTION_FAILED) == 1 && tried == 3 * base,
+                "rt2: two retries make three attempts: " + tried + " connection(s) against " + base + " for one attempt");
+        RequestExecutionEngine okRetry = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("rt3")
+                .withResourcePool(ResourcePool.resourcePool().withMaxRetries(3)));
+        okRetry.queue(req(svc, 0, "rtok"));
+        okRetry.sendAll().lifetime().awaitCompletion();
+        check(hits("rtok") == 1, "rt3: a response is not retried");
+        closer.close();
+        boolean negRetries = false;
+        try { ResourcePool.resourcePool().withMaxRetries(-1); } catch (IllegalArgumentException e) { negRetries = true; }
+        check(negRetries, "rt: negative retries are refused");
+
+        // 31. existingResourcePool: the default pool by name; an unknown name
+        //     falls back to the default pool and still runs (#633).
+        RequestExecutionEngine ep = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("epj")
+                .withResourcePool(ResourcePool.existingResourcePool("Default resource pool")));
+        ep.queue(req(svc, 0, "ep0"));
+        RequestExecutionEngine eu = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("euj")
+                .withResourcePool(ResourcePool.existingResourcePool("no such pool")));
+        eu.queue(req(svc, 0, "eu0"));
+        check(count(ep.sendAll().lifetime().awaitCompletion(), RequestStatus.RESPONDED) == 1, "epj: default pool by name");
+        check(count(eu.sendAll().lifetime().awaitCompletion(), RequestStatus.RESPONDED) == 1, "euj: unknown pool name still runs");
+        check(burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(req(svc, 0, "lbl")).label().isEmpty(), "sourcedRequest without a label reads empty");
+
         api.logging().logToOutput("request engine regression passed");
     }
 }
