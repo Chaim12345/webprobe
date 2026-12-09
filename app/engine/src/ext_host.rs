@@ -1815,6 +1815,7 @@ mod tests {
     fn drop_stops_the_chain_and_later_extensions_do_not_run() {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
             saved_data: Default::default(),
             extensions: vec![
                 LoadedExtension {
@@ -1850,6 +1851,7 @@ mod tests {
     fn disabled_extensions_are_skipped() {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
             saved_data: Default::default(),
             extensions: vec![
                 LoadedExtension {
@@ -1888,6 +1890,7 @@ mod tests {
     fn example_extension_adds_its_header() {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
@@ -1942,6 +1945,7 @@ mod tests {
         assert_eq!(sidecar.extension_name(), "Montoya bridge (demo-ext.jar)");
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
@@ -2027,6 +2031,7 @@ mod tests {
         );
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
