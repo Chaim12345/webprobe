@@ -498,6 +498,7 @@ impl eframe::App for App {
         let busy = self.shared.scan.is_busy()
             || self.shared.rep.is_busy()
             || crate::intruder_ui::is_running(self)
+            || self.intr.parked_running()
             || fresh_traffic
             || self
                 .sequencer

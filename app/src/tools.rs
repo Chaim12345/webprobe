@@ -1171,7 +1171,12 @@ pub fn drain_tool_sends(app: &mut App) {
                 request,
                 target,
                 https,
+                tab_name,
             } => {
+                // #663: a tab named as the extension asked, else the usual
+                // Send to Intruder tab.
+                app.intr
+                    .tab_for_send(Some(tab_name).filter(|n| !n.trim().is_empty()));
                 app.intr.req = crate::ui::request_for_tools(request.as_bytes());
                 app.intr.https = https;
                 if !target.is_empty() {

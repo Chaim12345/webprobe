@@ -1133,7 +1133,13 @@ pub fn dispatch(
         "intruder.send" => {
             let req = b64(args, "request").ok_or(CallError::NoRequest)?;
             let (target, https) = origin(args);
-            shared.tool_sends.lock().push(ToolSend::Intruder { request: String::from_utf8_lossy(&req).into_owned(), target, https });
+            let tab_name = args["tab_name"].as_str().unwrap_or_default().to_string();
+            shared.tool_sends.lock().push(ToolSend::Intruder {
+                request: String::from_utf8_lossy(&req).into_owned(),
+                target,
+                https,
+                tab_name,
+            });
             shared.wake();
             Ok(Value::Null)
         }

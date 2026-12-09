@@ -41,6 +41,216 @@ pub struct IntruderView {
     pub rules: Vec<Vec<intruder::ProcessingRule>>,
     /// Shared table state for the intruder result list.
     pub table: table::TableState,
+    /// #663: the Intruder tabs. This view is the active tab's; the others
+    /// are parked here.
+    pub tabs: IntruderTabs,
+}
+
+/// #663: Burp's numbered Intruder tabs. Each tab owns a whole
+/// [`IntruderView`] (request, positions, payloads, settings, attack). The
+/// active tab's view is the one in `App::intr`; the others wait in
+/// `parked`, and an attack in a parked tab keeps running.
+#[derive(Default)]
+pub struct IntruderTabs {
+    /// Tab names, in order. Empty until a second tab exists: one tab "1".
+    pub names: Vec<String>,
+    /// Every tab's view but the active one's (None at `active`).
+    pub parked: Vec<Option<Box<IntruderView>>>,
+    pub active: usize,
+    /// Number of the next tab Burp-style ("1", "2", ...).
+    pub next_no: usize,
+}
+
+impl IntruderView {
+    fn ensure_tabs(&mut self) {
+        if self.tabs.names.is_empty() {
+            self.tabs.names = vec!["1".into()];
+            self.tabs.parked = vec![None];
+            self.tabs.active = 0;
+            self.tabs.next_no = 2;
+        }
+    }
+
+    /// Tab names, in order (one tab "1" until another is opened).
+    pub fn tab_names(&self) -> Vec<String> {
+        if self.tabs.names.is_empty() {
+            vec!["1".into()]
+        } else {
+            self.tabs.names.clone()
+        }
+    }
+
+    pub fn active_tab(&self) -> usize {
+        self.tabs.active
+    }
+
+    /// Show tab `to`; the current tab is parked as it is.
+    pub fn switch_tab(&mut self, to: usize) {
+        self.ensure_tabs();
+        if to == self.tabs.active || to >= self.tabs.names.len() {
+            return;
+        }
+        let mut tabs = std::mem::take(&mut self.tabs);
+        let Some(next) = tabs.parked[to].take() else {
+            self.tabs = tabs;
+            return;
+        };
+        let current = std::mem::replace(self, *next);
+        tabs.parked[tabs.active] = Some(Box::new(current));
+        tabs.active = to;
+        self.tabs = tabs;
+    }
+
+    /// Open a new, empty tab after the others and show it. `name` is the
+    /// tab's title (Montoya `sendToIntruder(request, tabName)`); None
+    /// numbers it. Returns its index.
+    pub fn new_tab(&mut self, name: Option<String>) -> usize {
+        self.ensure_tabs();
+        let mut tabs = std::mem::take(&mut self.tabs);
+        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+            let n = tabs.next_no.to_string();
+            tabs.next_no += 1;
+            n
+        });
+        let current = std::mem::take(self);
+        tabs.parked[tabs.active] = Some(Box::new(current));
+        tabs.names.push(name);
+        tabs.parked.push(None);
+        tabs.active = tabs.names.len() - 1;
+        self.tabs = tabs;
+        self.tabs.active
+    }
+
+    /// A tab Send to Intruder fills: the current one while it is still
+    /// empty (no request, no attack), else a new one, as in Burp.
+    pub fn tab_for_send(&mut self, name: Option<String>) {
+        let fresh =
+            self.req.trim().is_empty() && self.x.run.is_none() && self.x.preparing.is_none();
+        if fresh && name.is_none() {
+            return;
+        }
+        if fresh && self.tabs.names.len() <= 1 {
+            // The only tab, still empty: name it.
+            self.ensure_tabs();
+            if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
+                let at = self.tabs.active;
+                self.tabs.names[at] = n;
+            }
+            return;
+        }
+        self.new_tab(name);
+    }
+
+    pub fn rename_tab(&mut self, at: usize, name: &str) {
+        self.ensure_tabs();
+        if let Some(n) = self.tabs.names.get_mut(at)
+            && !name.trim().is_empty()
+        {
+            *n = name.trim().to_string();
+        }
+    }
+
+    /// Close tab `at` and stop its attack. The last tab is never removed:
+    /// closing it leaves one empty tab, as in Burp.
+    pub fn close_tab(&mut self, at: usize) {
+        self.ensure_tabs();
+        if at >= self.tabs.names.len() {
+            return;
+        }
+        if self.tabs.names.len() == 1 {
+            self.stop_attack();
+            let next_no = self.tabs.next_no;
+            *self = IntruderView::default();
+            self.ensure_tabs();
+            self.tabs.next_no = next_no;
+            return;
+        }
+        if at == self.tabs.active {
+            let to = if at + 1 < self.tabs.names.len() {
+                at + 1
+            } else {
+                at - 1
+            };
+            self.switch_tab(to);
+        }
+        let mut tabs = std::mem::take(&mut self.tabs);
+        if let Some(mut closed) = tabs.parked.remove(at) {
+            closed.stop_attack();
+        }
+        tabs.names.remove(at);
+        if tabs.active > at {
+            tabs.active -= 1;
+        }
+        self.tabs = tabs;
+    }
+
+    /// Stop this view's attack (or the one being prepared).
+    pub fn stop_attack(&mut self) {
+        use std::sync::atomic::Ordering;
+        if let Some((_, cancel)) = self.x.preparing.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        if let Some(r) = &self.x.run {
+            r.stop.store(true, Ordering::SeqCst);
+            r.paused.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// An attack runs in a parked tab.
+    pub fn parked_running(&self) -> bool {
+        self.tabs
+            .parked
+            .iter()
+            .flatten()
+            .any(|v| v.x.preparing.is_some() || v.x.run.as_ref().is_some_and(|r| r.is_running()))
+    }
+
+    /// The parked tabs' views with their positions (for a project save).
+    pub fn parked_views(&self) -> impl Iterator<Item = (usize, &IntruderView)> {
+        self.tabs
+            .parked
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.as_deref().map(|v| (i, v)))
+    }
+
+    /// Replace every tab (a project open): `views` in order with their
+    /// names, `active` shown. Running attacks in the old tabs stop.
+    pub fn set_tabs(&mut self, mut views: Vec<(String, IntruderView)>, active: usize) {
+        self.stop_attack();
+        for v in self.tabs.parked.iter_mut().flatten() {
+            v.stop_attack();
+        }
+        if views.is_empty() {
+            views.push(("1".into(), IntruderView::default()));
+        }
+        let active = active.min(views.len() - 1);
+        let next_no = views
+            .iter()
+            .filter_map(|(n, _)| n.parse::<usize>().ok())
+            .max()
+            .unwrap_or(0)
+            .max(views.len())
+            + 1;
+        let mut tabs = IntruderTabs {
+            names: Vec::new(),
+            parked: Vec::new(),
+            active,
+            next_no,
+        };
+        let mut shown = None;
+        for (i, (name, v)) in views.into_iter().enumerate() {
+            tabs.names.push(name);
+            if i == active {
+                shown = Some(v);
+                tabs.parked.push(None);
+            } else {
+                tabs.parked.push(Some(Box::new(v)));
+            }
+        }
+        *self = shown.unwrap_or_default();
+        self.tabs = tabs;
+    }
 }
 
 impl Default for IntruderView {
@@ -73,6 +283,7 @@ impl Default for IntruderView {
             ext_proc: Vec::new(),
             rules: Vec::new(),
             table: table::TableState::sorted(),
+            tabs: IntruderTabs::default(),
         }
     }
 }

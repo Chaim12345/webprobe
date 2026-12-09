@@ -2179,3 +2179,76 @@ fn organizer_copy_and_export_entries() {
     assert!(app.shared.organizer.lock().get(id).is_none());
     assert_eq!(app.org.sel, None);
 }
+
+/// #663: Send to Intruder opens a tab per request (the empty first tab is
+/// used first); each tab keeps its own request; tabs close, rename and come
+/// back with the project; an extension's tab name titles its tab.
+#[test]
+fn intruder_tabs_keep_their_own_attack() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let entry = |path: &str| net::HistEntry {
+        method: "GET".into(),
+        host: "lab.local".into(),
+        port: 80,
+        path: path.into(),
+        req_raw: format!("GET {path} HTTP/1.1\r\nHost: lab.local\r\n\r\n")
+            .into_bytes()
+            .into(),
+        ..Default::default()
+    };
+    super::actions::send_entry_to_intruder(&mut app, &entry("/one"));
+    assert_eq!(app.intr.tab_names(), ["1"], "the empty tab is used");
+    super::actions::send_entry_to_intruder(&mut app, &entry("/two"));
+    assert_eq!(app.intr.tab_names(), ["1", "2"]);
+    assert_eq!(app.intr.active_tab(), 1);
+    assert!(app.intr.req.contains("/two"));
+    app.intr.sets = vec!["a\nb".into()];
+    app.intr.switch_tab(0);
+    assert!(app.intr.req.contains("/one"));
+    assert_eq!(
+        app.intr.sets,
+        vec![String::new()],
+        "tab 1 keeps its own payloads"
+    );
+    app.intr.switch_tab(1);
+    assert_eq!(app.intr.sets, vec!["a\nb".to_string()]);
+    app.intr.rename_tab(1, "login");
+
+    // An extension's sendToIntruder(request, "named") opens a tab so titled.
+    app.shared
+        .tool_sends
+        .lock()
+        .push(webprobe_core::ext_calls::ToolSend::Intruder {
+            request: "GET /three HTTP/1.1\r\nHost: lab.local\r\n\r\n".into(),
+            target: "http://lab.local".into(),
+            https: false,
+            tab_name: "named".into(),
+        });
+    crate::tools::drain_tool_sends(&mut app);
+    assert_eq!(app.intr.tab_names(), ["1", "login", "named"]);
+    assert!(app.intr.req.contains("/three"));
+
+    // Project save and open: every tab, its name and the one shown.
+    app.intr.switch_tab(1);
+    let data = crate::project_io::project_snapshot(&mut app);
+    let json = serde_json::to_string(&data).unwrap();
+    let data: webprobe_core::project::ProjectData = serde_json::from_str(&json).unwrap();
+    let mut other = crate::App::new(net::Shared::in_memory());
+    crate::project_io::apply_project(&mut other, &data, true);
+    assert_eq!(other.intr.tab_names(), ["1", "login", "named"]);
+    assert_eq!(other.intr.active_tab(), 1);
+    assert!(other.intr.req.contains("/two"));
+    assert_eq!(other.intr.sets, vec!["a\nb".to_string()]);
+    other.intr.switch_tab(2);
+    assert!(other.intr.req.contains("/three"));
+    assert_eq!(other.intr.target, "http://lab.local");
+
+    // Close: the neighbour shows; the last tab stays, empty.
+    other.intr.close_tab(2);
+    assert_eq!(other.intr.tab_names(), ["1", "login"]);
+    assert!(other.intr.req.contains("/two"));
+    other.intr.close_tab(0);
+    other.intr.close_tab(0);
+    assert_eq!(other.intr.tab_names().len(), 1);
+    assert!(other.intr.req.is_empty());
+}

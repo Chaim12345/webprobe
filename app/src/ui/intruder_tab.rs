@@ -27,7 +27,73 @@ pub(crate) fn with_target_host(req: &str, target: &str) -> String {
     .into_owned()
 }
 
+/// #663: the Intruder tab strip (Burp's numbered tabs): click to show a
+/// tab, "+" for a new one, right-click to rename or close, double-click to
+/// rename.
+pub(crate) fn intruder_tab_strip(app: &mut App, ui: &mut Ui) {
+    let names = app.intr.tab_names();
+    let active = app.intr.active_tab();
+    let rename_id = egui::Id::unique("intruder_tab_rename");
+    let mut renaming: Option<(usize, String)> = ui.data_mut(|d| d.get_temp(rename_id));
+    let mut switch = None;
+    let mut close = None;
+    let mut rename_done = None;
+    ui.horizontal_wrapped(|ui| {
+        for (i, name) in names.iter().enumerate() {
+            if let Some((at, text)) = renaming.as_mut()
+                && *at == i
+            {
+                let r = ui.add(egui::TextEdit::singleline(text).desired_width(90.0));
+                r.request_focus();
+                if r.lost_focus() || ui.input(|inp| inp.key_pressed(egui::Key::Enter)) {
+                    rename_done = Some((i, text.clone()));
+                }
+                continue;
+            }
+            let r = ui.selectable_label(i == active, name);
+            if r.clicked() {
+                switch = Some(i);
+            }
+            if r.double_clicked() {
+                renaming = Some((i, name.clone()));
+            }
+            r.context_menu(|ui| {
+                if ui.button("Rename tab").clicked() {
+                    renaming = Some((i, name.clone()));
+                    ui.close();
+                }
+                if ui.button("Close tab").clicked() {
+                    close = Some(i);
+                    ui.close();
+                }
+            });
+        }
+        if ui.button("+").on_hover_text("New Intruder tab").clicked() {
+            app.intr.new_tab(None);
+        }
+    });
+    if let Some((at, text)) = rename_done {
+        app.intr.rename_tab(at, &text);
+        renaming = None;
+    }
+    ui.data_mut(|d| {
+        if let Some(r) = &renaming {
+            d.insert_temp(rename_id, r.clone());
+        } else {
+            d.remove::<(usize, String)>(rename_id);
+        }
+    });
+    if let Some(i) = switch {
+        app.intr.switch_tab(i);
+    }
+    if let Some(i) = close {
+        app.intr.close_tab(i);
+    }
+    ui.separator();
+}
+
 pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
+    intruder_tab_strip(app, ui);
     // Attacks run through intruder_run (pool, retries, grep, recursive grep).
     let running = crate::intruder_ui::is_running(app);
     if app.intr.req.trim().is_empty() {

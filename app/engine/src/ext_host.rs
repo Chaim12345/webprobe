@@ -5233,7 +5233,8 @@ mod tests {
                 ToolSend::Intruder {
                     request: "GET /?a=\u{a7}1\u{a7} HTTP/1.1\r\n\r\n".into(),
                     target: "https://site.test:8443".into(),
-                    https: true
+                    https: true,
+                    tab_name: String::new(),
                 },
                 ToolSend::Comparer(b"left".to_vec()),
                 ToolSend::Comparer(b"right".to_vec()),
