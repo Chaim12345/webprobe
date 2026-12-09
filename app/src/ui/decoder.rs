@@ -18,12 +18,23 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                 let hex = if k == 0 { app.decoder.hex } else { app.decoder.chain[k - 1].1 };
                 egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).fill(theme::surface()).show(ui, |ui| {
                     ui.set_width(w);
-                    let text: &mut String = if k == 0 { &mut app.decoder.input } else { &mut app.decoder.chain[k - 1].0 };
+                    let bytes: &mut Vec<u8> = if k == 0 { &mut app.decoder.input } else { &mut app.decoder.chain[k - 1].0 };
+                    // #958: the stage is bytes. Text shows them as UTF-8
+                    // (lossily) and an edit stores the text's UTF-8; Hex
+                    // edits the bytes as hex pairs.
                     if hex {
-                        let mut shown = util::hex_view(text.as_bytes(), 65536);
-                        ui.add(egui::TextEdit::multiline(&mut shown).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))).interactive(false));
+                        let buf = app.decoder.hex_edit.entry(k).or_insert_with(|| hex_pairs(bytes));
+                        if ui.add(egui::TextEdit::multiline(buf).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed()
+                            && let Some(parsed) = parse_hex_pairs(buf)
+                        {
+                            *bytes = parsed;
+                        }
                     } else {
-                        ui.add(egui::TextEdit::multiline(text).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))));
+                        app.decoder.hex_edit.remove(&k);
+                        let mut text = String::from_utf8_lossy(bytes).into_owned();
+                        if ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed() {
+                            *bytes = text.into_bytes();
+                        }
                     }
                 });
                 ui.add_space(6.0);
@@ -74,6 +85,7 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
 
 /// Drop a decoder stage. Stage 0 clears the input and the whole chain.
 pub(crate) fn clear_stage(state: &mut crate::tool_state::DecoderState, stage: usize) {
+    state.hex_edit.clear();
     if stage == 0 {
         state.input.clear();
         state.chain.clear();
@@ -83,10 +95,38 @@ pub(crate) fn clear_stage(state: &mut crate::tool_state::DecoderState, stage: us
         state.output = state
             .chain
             .last()
-            .map(|(text, _)| text.clone())
+            .map(|(bytes, _)| bytes.clone())
             .unwrap_or_else(|| state.input.clone());
     }
     state.error.clear();
+}
+
+/// #958: a stage's bytes as the Hex view's editable text: lowercase pairs,
+/// 16 to a line.
+pub(crate) fn hex_pairs(bytes: &[u8]) -> String {
+    bytes
+        .chunks(16)
+        .map(|line| {
+            line.iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The bytes a Hex view text holds, when it is whole hex pairs (spaces and
+/// line breaks between them are ignored); None while it is not.
+pub(crate) fn parse_hex_pairs(text: &str) -> Option<Vec<u8>> {
+    let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !digits.len().is_multiple_of(2) {
+        return None;
+    }
+    digits
+        .chunks(2)
+        .map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok())
+        .collect()
 }
 
 /// Apply one transform under stage `k`. A failure stays in `error` and leaves
@@ -102,17 +142,18 @@ pub(crate) fn push_stage(
         state
             .chain
             .get(stage - 1)
-            .map(|(text, _)| text.clone())
+            .map(|(bytes, _)| bytes.clone())
             .unwrap_or_default()
     };
-    match crate::decoder_ops::apply(op, &src) {
+    match crate::decoder_ops::apply_bytes(op, &src) {
         Ok(out) => {
             state.error.clear();
+            state.hex_edit.retain(|k, _| *k <= stage);
             state.chain.truncate(stage);
             state.chain.push((out.clone(), false));
             state.output = out;
         }
-        Err(e) => state.error = e,
+        Err(e) => state.error = e.to_string(),
     }
 }
 
@@ -152,17 +193,58 @@ mod tests {
     #[test]
     fn clear_removes_the_chain_and_a_failed_decode_does_not_become_a_stage() {
         let mut state = crate::tool_state::DecoderState {
-            input: "hello".into(),
-            chain: vec![("aGVsbG8=".into(), false)],
-            output: "aGVsbG8=".into(),
+            input: b"hello".to_vec(),
+            chain: vec![(b"aGVsbG8=".to_vec(), false)],
+            output: b"aGVsbG8=".to_vec(),
             ..Default::default()
         };
         clear_stage(&mut state, 1);
         assert!(state.chain.is_empty());
-        assert_eq!(state.output, "hello");
+        assert_eq!(state.output, b"hello");
         push_stage(&mut state, 0, crate::decoder_ops::Op::Base64Decode);
         assert!(state.chain.is_empty(), "hello is not base64");
         assert!(!state.error.is_empty());
-        assert_eq!(state.input, "hello");
+        assert_eq!(state.input, b"hello");
+    }
+
+    /// #958 acceptance: Base64 "oA==" decodes to the byte a0 (shown as
+    /// "a0" in the Hex view) and encodes back to "oA=="; Hex edits bytes.
+    #[test]
+    fn a_lone_high_byte_survives_the_chain() {
+        let mut state = crate::tool_state::DecoderState {
+            input: b"oA==".to_vec(),
+            ..Default::default()
+        };
+        push_stage(&mut state, 0, crate::decoder_ops::Op::Base64Decode);
+        assert_eq!(state.chain[0].0, [0xa0]);
+        assert_eq!(hex_pairs(&state.chain[0].0), "a0");
+        push_stage(&mut state, 1, crate::decoder_ops::Op::Base64Encode);
+        assert_eq!(state.chain[1].0, b"oA==");
+        assert_eq!(parse_hex_pairs("a0 ff\n41"), Some(vec![0xa0, 0xff, 0x41]));
+        assert_eq!(parse_hex_pairs("a0 f"), None, "half a pair waits");
+        assert_eq!(parse_hex_pairs("zz"), None);
+    }
+
+    /// #958: the lone byte survives a project save and load (through the
+    /// file format), and an older file without bytes loads its text.
+    #[test]
+    fn decoder_bytes_survive_a_project_round_trip() {
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        app.decoder.input = b"oA==".to_vec();
+        push_stage(&mut app.decoder, 0, crate::decoder_ops::Op::Base64Decode);
+        let data = crate::project_io::project_snapshot(&mut app);
+        let json = serde_json::to_string(&data).unwrap();
+        let mut data: webprobe_core::project::ProjectData = serde_json::from_str(&json).unwrap();
+        let mut other = crate::App::new(webprobe_core::net::Shared::in_memory());
+        crate::project_io::apply_project(&mut other, &data, true);
+        assert_eq!(other.decoder.input, b"oA==");
+        assert_eq!(other.decoder.chain[0].0, [0xa0]);
+        assert_eq!(other.decoder.output, [0xa0]);
+        // An older file: text only.
+        data.decoder.steps[0].output_b64 = None;
+        data.decoder.steps[0].output = "plain".into();
+        let mut old = crate::App::new(webprobe_core::net::Shared::in_memory());
+        crate::project_io::apply_project(&mut old, &data, true);
+        assert_eq!(old.decoder.chain[0].0, b"plain");
     }
 }

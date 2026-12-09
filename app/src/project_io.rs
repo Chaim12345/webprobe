@@ -588,27 +588,37 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             processing_rules: app.intr.rules.clone(),
             update_host: Some(app.intr.update_host),
         },
-        decoder: project::ProjectDecoder {
-            input: app.decoder.input.clone(),
-            output: app.decoder.output.clone(),
-            // Issue #508: the stages below the input, each with the text it
-            // was made from.
-            steps: {
-                let mut prev = app.decoder.input.clone();
-                app.decoder
-                    .chain
-                    .iter()
-                    .map(|(text, hex)| {
-                        let step = project::ProjectDecoderStep {
-                            input: std::mem::take(&mut prev),
-                            output: text.clone(),
-                            hex: *hex,
-                        };
-                        prev = text.clone();
-                        step
-                    })
-                    .collect()
-            },
+        decoder: {
+            // #958: stages are bytes; text in the file, plus the exact bytes
+            // where the text cannot hold them.
+            let (input, input_b64) = project::ProjectDecoder::encode(&app.decoder.input);
+            let (output, output_b64) = project::ProjectDecoder::encode(&app.decoder.output);
+            project::ProjectDecoder {
+                input: input.clone(),
+                output,
+                input_b64,
+                output_b64,
+                // Issue #508: the stages below the input, each with the text
+                // it was made from.
+                steps: {
+                    let mut prev = input;
+                    app.decoder
+                        .chain
+                        .iter()
+                        .map(|(bytes, hex)| {
+                            let (text, output_b64) = project::ProjectDecoder::encode(bytes);
+                            let step = project::ProjectDecoderStep {
+                                input: std::mem::take(&mut prev),
+                                output: text.clone(),
+                                hex: *hex,
+                                output_b64,
+                            };
+                            prev = text;
+                            step
+                        })
+                        .collect()
+                },
+            }
         },
         crawl_items,
         site_links: locked_site_links,
@@ -1452,14 +1462,23 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             ));
         }
     }
-    app.decoder.input = data.decoder.input.clone();
-    app.decoder.output = data.decoder.output.clone();
+    // #958: the exact bytes where they were saved, else the text.
+    app.decoder.input =
+        project::ProjectDecoder::decode(&data.decoder.input, data.decoder.input_b64.as_deref());
+    app.decoder.output =
+        project::ProjectDecoder::decode(&data.decoder.output, data.decoder.output_b64.as_deref());
+    app.decoder.hex_edit.clear();
     // Issue #508: the conversion stages below the input come back too.
     app.decoder.chain = data
         .decoder
         .steps
         .iter()
-        .map(|s| (s.output.clone(), s.hex))
+        .map(|s| {
+            (
+                project::ProjectDecoder::decode(&s.output, s.output_b64.as_deref()),
+                s.hex,
+            )
+        })
         .collect();
     // Organizer.
     let mut org = app.shared.organizer.lock();
