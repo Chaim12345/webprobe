@@ -15,6 +15,7 @@ use crate::net::NEVER_MATCHING;
 use crate::net::Shared;
 use serde_json::{Map, Value, json};
 use std::sync::atomic::AtomicBool;
+use webprobe_analysis::rules::{MrRule, MrScope};
 use webprobe_support::sync::Mutex;
 
 fn obj(pairs: Vec<(&str, Value)>) -> Value {
@@ -1064,6 +1065,156 @@ pub fn apply_project_options(
     }
 }
 
+/// Burp's `proxy.match_replace_rules` `rule_type` for a WebProbe scope.
+/// `request_header` and `response_header` and the `category` values
+/// `literal` and `regex` are as a live Burp export writes them
+/// (qa/burp-comparison-2026-12-07/mcp/project-options.json); the other five
+/// follow the same pattern from the editor's labels and are unverified
+/// against a Burp export (#633 row 2).
+fn mr_rule_type(scope: MrScope) -> &'static str {
+    match scope {
+        MrScope::RequestHeader => "request_header",
+        MrScope::RequestBody => "request_body",
+        MrScope::ResponseHeader => "response_header",
+        MrScope::ResponseBody => "response_body",
+        MrScope::RequestParamName => "request_param_name",
+        MrScope::RequestParamValue => "request_param_value",
+        MrScope::RequestFirstLine => "request_first_line",
+    }
+}
+
+fn mr_scope_of(rule_type: &str) -> Option<MrScope> {
+    MrScope::ALL
+        .into_iter()
+        .find(|s| mr_rule_type(*s) == rule_type)
+}
+
+/// `proxy.match_replace_rules`: WebProbe's request rules, then its response
+/// rules, in Burp's shape. As in a Burp export, an empty match or an empty
+/// replacement is left out of its entry.
+pub fn add_match_replace_options(options: &mut Value, request: &[MrRule], response: &[MrRule]) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let rules: Vec<Value> = request
+        .iter()
+        .chain(response)
+        .map(|r| {
+            let mut entry = vec![
+                (
+                    "category",
+                    Value::String(if r.is_regex { "regex" } else { "literal" }.to_string()),
+                ),
+                ("comment", Value::String(r.comment.clone())),
+                ("enabled", Value::Bool(r.enabled)),
+                (
+                    "rule_type",
+                    Value::String(mr_rule_type(r.scope).to_string()),
+                ),
+            ];
+            if !r.match_.is_empty() {
+                entry.push(("string_match", Value::String(r.match_.clone())));
+            }
+            if !r.replacement.is_empty() {
+                entry.push(("string_replace", Value::String(r.replacement.clone())));
+            }
+            obj(entry)
+        })
+        .collect();
+    let proxy = root
+        .entry("proxy".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(proxy) = proxy.as_object_mut() {
+        proxy.insert("match_replace_rules".to_string(), Value::Array(rules));
+    }
+}
+
+/// The request and response rule lists from `proxy.match_replace_rules`,
+/// or None when the tree has no such list. An entry that is not an object,
+/// has an unknown `rule_type` or `category`, or a field of the wrong type
+/// is left out with a note; a missing `enabled` reads as on and a missing
+/// match, replacement or comment as empty, as Burp leaves empty ones out.
+pub fn match_replace_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<(Vec<MrRule>, Vec<MrRule>)> {
+    let value = json.get("proxy")?.get("match_replace_rules")?;
+    let Some(entries) = value.as_array() else {
+        notes.push("proxy.match_replace_rules is not a list; ignored".to_string());
+        return None;
+    };
+    let (mut request, mut response) = (Vec::new(), Vec::new());
+    for (i, entry) in entries.iter().enumerate() {
+        let Some(entry) = entry.as_object() else {
+            notes.push(format!(
+                "match and replace rule {} is not an object; skipped",
+                i + 1
+            ));
+            continue;
+        };
+        let text = |key: &str| match entry.get(key) {
+            None => Some(String::new()),
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => None,
+        };
+        let rule_type = entry.get("rule_type").and_then(Value::as_str).unwrap_or("");
+        let Some(scope) = mr_scope_of(rule_type) else {
+            notes.push(format!(
+                "match and replace rule {} has rule_type \"{rule_type}\", which WebProbe does not know; skipped",
+                i + 1
+            ));
+            continue;
+        };
+        let is_regex = match entry.get("category").and_then(Value::as_str) {
+            Some("regex") => true,
+            Some("literal") | None => false,
+            Some(other) => {
+                notes.push(format!(
+                    "match and replace rule {} has category \"{other}\"; skipped",
+                    i + 1
+                ));
+                continue;
+            }
+        };
+        let (Some(match_), Some(replacement), Some(comment)) = (
+            text("string_match"),
+            text("string_replace"),
+            text("comment"),
+        ) else {
+            notes.push(format!(
+                "match and replace rule {} has a field that is not text; skipped",
+                i + 1
+            ));
+            continue;
+        };
+        let enabled = match entry.get("enabled") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                notes.push(format!("match and replace rule {} has an enabled flag that is not true or false; skipped", i + 1));
+                continue;
+            }
+        };
+        let rule = MrRule {
+            enabled,
+            match_,
+            replacement,
+            is_regex,
+            comment,
+            scope,
+        };
+        if !rule.pattern_is_valid() {
+            notes.push(format!("match and replace rule {} has an invalid regex; kept, it does not apply until fixed", i + 1));
+        }
+        if scope.is_request() {
+            request.push(rule);
+        } else {
+            response.push(rule);
+        }
+    }
+    Some((request, response))
+}
+
 /// User options JSON: Burp's `user_options.misc.api` (UserDefaults.json).
 /// Mirrors Burp > User options > Save user options.
 pub fn export_user_options(api: &ApiConfig) -> Value {
@@ -1800,6 +1951,83 @@ mod tests {
 
     /// The user options JSON has Burp's user_options.misc.api shape and
     /// round-trips.
+    #[test]
+    fn match_replace_rules_round_trip_in_burps_shape() {
+        let req = vec![
+            MrRule {
+                enabled: false,
+                match_: "^User-Agent.*$".into(),
+                replacement: "User-Agent: wp".into(),
+                is_regex: true,
+                comment: "Emulate".into(),
+                scope: MrScope::RequestHeader,
+            },
+            MrRule {
+                replacement: "X-Added: 1".into(),
+                ..MrRule::new(MrScope::RequestHeader)
+            },
+            MrRule {
+                match_: "a=1".into(),
+                replacement: "a=2".into(),
+                ..MrRule::new(MrScope::RequestBody)
+            },
+        ];
+        let resp = vec![MrRule {
+            match_: "^Server.*$".into(),
+            is_regex: true,
+            ..MrRule::new(MrScope::ResponseHeader)
+        }];
+        let mut tree = json!({});
+        add_match_replace_options(&mut tree, &req, &resp);
+        let list = tree["proxy"]["match_replace_rules"].as_array().unwrap();
+        assert_eq!(list.len(), 4);
+        // The first entry is shaped as a live Burp export writes it.
+        assert_eq!(
+            list[0],
+            json!({"category": "regex", "comment": "Emulate", "enabled": false,
+                   "rule_type": "request_header", "string_match": "^User-Agent.*$",
+                   "string_replace": "User-Agent: wp"})
+        );
+        // Empty match / replacement are left out, as Burp does.
+        assert!(list[1].get("string_match").is_none());
+        assert!(list[3].get("string_replace").is_none());
+        let mut notes = Vec::new();
+        let (r2, s2) = match_replace_from_options(&tree, &mut notes).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((r2, s2), (req, resp));
+    }
+
+    #[test]
+    fn match_replace_import_reads_burps_export_and_notes_what_it_skips() {
+        // Two entries as a live Burp export has them, plus three bad ones.
+        let tree = json!({"proxy": {"match_replace_rules": [
+            {"category": "regex", "comment": "Emulate Edge", "enabled": false,
+             "rule_type": "request_header", "string_match": "^User-Agent.*$",
+             "string_replace": "User-Agent: Edge"},
+            {"category": "literal", "comment": "", "enabled": true,
+             "rule_type": "response_header", "string_replace": "X-Frame-Options: DENY"},
+            {"category": "literal", "rule_type": "websocket_message", "string_match": "a"},
+            {"category": "glob", "rule_type": "request_body", "string_match": "a"},
+            "not an object"
+        ]}});
+        let mut notes = Vec::new();
+        let (req, resp) = match_replace_from_options(&tree, &mut notes).unwrap();
+        assert_eq!(req.len(), 1);
+        assert!(req[0].is_regex && !req[0].enabled);
+        assert_eq!(resp.len(), 1);
+        assert!(resp[0].adds_header());
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        // No list in the tree: nothing to replace.
+        assert!(match_replace_from_options(&json!({"proxy": {}}), &mut notes).is_none());
+        // A list that is not a list is noted and changes nothing.
+        let mut bad = Vec::new();
+        assert!(
+            match_replace_from_options(&json!({"proxy": {"match_replace_rules": {}}}), &mut bad)
+                .is_none()
+        );
+        assert_eq!(bad.len(), 1);
+    }
+
     #[test]
     fn user_options_round_trip() {
         let api = ApiConfig {

@@ -1244,6 +1244,15 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &mut json,
                 &app.rops.options_snapshot(),
             );
+            {
+                let request = app.shared.mr_request.lock().clone();
+                let response = app.shared.mr_response.lock().clone();
+                webprobe_core::burp_config::add_match_replace_options(
+                    &mut json,
+                    request.rules(),
+                    response.rules(),
+                );
+            }
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
@@ -1303,6 +1312,16 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         webprobe_core::burp_config::out_of_scope_from_options(&json, &mut notes)
                     {
                         webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
+                    }
+                    if let Some((request, response)) =
+                        webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)
+                    {
+                        *app.shared.mr_request.lock() = std::sync::Arc::new(
+                            webprobe_core::rules::CompiledMrRules::new(request),
+                        );
+                        *app.shared.mr_response.lock() = std::sync::Arc::new(
+                            webprobe_core::rules::CompiledMrRules::new(response),
+                        );
                     }
                     let mut repeater =
                         webprobe_core::burp_config::RepeaterOptions::default();
