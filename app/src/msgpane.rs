@@ -1587,6 +1587,18 @@ pub struct InspectorState {
     pub open: std::collections::BTreeSet<String>,
     /// Item open for editing: section, index (past the end = new item), name, value.
     pub edit: Option<(Section, usize, String, String)>,
+    /// A hash of the request the open edit belongs to: a different request
+    /// (another row, or the editor changed it) drops the edit, so a stale
+    /// index never lands on another message (#976 review).
+    pub edit_req: u64,
+}
+
+/// The key `InspectorState::edit_req` compares.
+pub(crate) fn inspector_req_key(req: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    req.hash(&mut h);
+    h.finish()
 }
 
 use webprobe_core::inspector::{self as insp, Section};
@@ -1635,6 +1647,11 @@ pub fn inspector_ex(
         );
         return None;
     };
+    let key = inspector_req_key(req);
+    if st.edit_req != key {
+        st.edit = None;
+        st.edit_req = key;
+    }
     if !editable {
         st.edit = None;
     }

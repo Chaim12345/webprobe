@@ -409,7 +409,10 @@ mod tests {
             item: Some(("sid".into(), "1".into())),
         };
         let out = String::from_utf8(apply(req, &e).expect("adds")).unwrap();
-        assert!(out.contains("Cookie: sid=1"), "{out}");
+        assert!(
+            out.lines().any(|l| l.trim_end() == "Cookie: sid=1"),
+            "a request Cookie header line: {out}"
+        );
     }
 
     #[test]
