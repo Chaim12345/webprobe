@@ -193,8 +193,10 @@ mod tests {
     /// a temporary project "Temporary project", as Burp's title bar does.
     #[test]
     fn project_display_name_follows_the_project_kind() {
-        let mut proj = ProjectView::default();
-        proj.path = "/home/user/audits/client-a.json".into();
+        let mut proj = ProjectView {
+            path: "/home/user/audits/client-a.json".into(),
+            ..Default::default()
+        };
         assert_eq!(project_display_name(&proj), "client-a");
         proj.path = crate::project_io::temporary_project_path(&std::env::temp_dir(), 4242, 7)
             .display()
@@ -205,8 +207,10 @@ mod tests {
     /// A path with no usable stem still gets a label.
     #[test]
     fn project_display_name_without_a_stem_is_untitled() {
-        let mut proj = ProjectView::default();
-        proj.path = "/".into();
+        let proj = ProjectView {
+            path: "/".into(),
+            ..Default::default()
+        };
         assert_eq!(project_display_name(&proj), "Untitled project");
     }
 
