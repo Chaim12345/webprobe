@@ -385,16 +385,8 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                 .hint_text("host or *.example.com")
                 .desired_width(170.0),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut cert_path)
-                .hint_text("certificate.pem or file.p12")
-                .desired_width(190.0),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut key_path)
-                .hint_text("key.pem (blank: in the certificate file)")
-                .desired_width(230.0),
-        );
+        crate::file_chooser::path_field(ui, "client_cert_file", &mut cert_path, "certificate.pem or file.p12", 220.0, crate::file_chooser::Mode::Open);
+        crate::file_chooser::path_field(ui, "client_cert_key", &mut key_path, "key.pem (blank: in the certificate file)", 260.0, crate::file_chooser::Mode::Open);
         ui.add(
             egui::TextEdit::singleline(&mut password)
                 .password(true)
@@ -838,10 +830,13 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut opts_path)
-                .desired_width(330.0)
-                .font(egui::TextStyle::Monospace),
+        crate::file_chooser::path_field(
+            ui,
+            "project_options_file",
+            &mut opts_path,
+            "project options .json",
+            360.0,
+            crate::file_chooser::Mode::Any,
         );
     });
     ui.horizontal(|ui| {
@@ -883,7 +878,14 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 Err(e) => toast(Level::Error, format!("Could not save project options: {e}")),
             }
         }
-        if ui.button("Load project options").clicked() {
+        if ui
+            .add_enabled(
+                crate::file_chooser::names_a_file(ui, "project_options_file", &opts_path),
+                egui::Button::new("Load project options"),
+            )
+            .on_disabled_hover_text("Load needs an existing options file")
+            .clicked()
+        {
             let loaded = std::fs::read_to_string(opts_path.trim())
                 .map_err(|e| e.to_string())
                 .and_then(|t| {
@@ -975,7 +977,14 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 Err(e) => toast(Level::Error, format!("Could not save user options: {e}")),
             }
         }
-        if ui.button("Load user options").clicked() {
+        if ui
+            .add_enabled(
+                crate::file_chooser::names_a_file(ui, "project_options_file", &opts_path),
+                egui::Button::new("Load user options"),
+            )
+            .on_disabled_hover_text("Load needs an existing options file")
+            .clicked()
+        {
             let loaded = std::fs::read_to_string(opts_path.trim())
                 .map_err(|e| e.to_string())
                 .and_then(|t| {

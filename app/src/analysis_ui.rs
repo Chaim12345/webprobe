@@ -175,10 +175,13 @@ pub fn show_bit_report(
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(export_path)
-                .hint_text("file")
-                .desired_width(260.0),
+        crate::file_chooser::path_field(
+            ui,
+            "analysis_export",
+            export_path,
+            "file",
+            290.0,
+            crate::file_chooser::Mode::Save,
         );
         let write = |what: &str, bytes: Vec<u8>, path: &str| {
             if path.trim().is_empty() {

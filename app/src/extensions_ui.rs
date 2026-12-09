@@ -706,12 +706,16 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         }
                     };
                     ui.label(label);
-                    ui.add_enabled(
-                        !loading,
-                        egui::TextEdit::singleline(&mut app.ext.add_path)
-                            .hint_text(hint)
-                            .desired_width(360.0),
-                    );
+                    ui.add_enabled_ui(!loading, |ui| {
+                        crate::file_chooser::path_field(
+                            ui,
+                            "extension_add",
+                            &mut app.ext.add_path,
+                            hint,
+                            390.0,
+                            crate::file_chooser::Mode::Open,
+                        );
+                    });
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -960,10 +964,13 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         ui.label(RichText::new("File:").size(12.5).color(theme::ink()));
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ext.bcheck_load_path)
-                .desired_width(360.0)
-                .font(egui::TextStyle::Monospace),
+        crate::file_chooser::path_field(
+            ui,
+            "bcheck_load",
+            &mut app.ext.bcheck_load_path,
+            "/path/to/check.bcheck",
+            390.0,
+            crate::file_chooser::Mode::Open,
         );
         if ui.button("Load").clicked() {
             let path = app.ext.bcheck_load_path.trim();
