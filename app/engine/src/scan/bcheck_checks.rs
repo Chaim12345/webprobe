@@ -317,7 +317,8 @@ impl Collaborator for ScanCollab {
             {
                 return found;
             }
-            std::thread::sleep(Duration::from_millis(250));
+            // A stop wakes the wait; the check above then returns.
+            self.shared.scan.stop.sleep(Duration::from_millis(250));
         }
     }
 }
