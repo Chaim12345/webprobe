@@ -27,18 +27,18 @@ use crate::theme;
 
 /// The message a dialog was opened on.
 #[derive(Clone, Debug, Default)]
-struct Message {
+pub(crate) struct Message {
     request: Vec<u8>,
-    response: Option<Vec<u8>>,
+    pub(crate) response: Option<Vec<u8>>,
 }
 
 /// "Create an issue" (burp.Zgwg).
 #[derive(Clone, Debug, Default)]
-struct CreateDialog {
+pub(crate) struct CreateDialog {
     form: ManualIssueForm,
     /// The messages it was opened on: one for a single row, one per row for
     /// a multi-row selection (#1333).
-    messages: Vec<Message>,
+    pub(crate) messages: Vec<Message>,
     /// Burp validates on the first edit of the name, service or path
     /// (burp.Zr7j adds its document listener to those three, after setting
     /// the defaults): until then the button is disabled and no error shows.
@@ -64,7 +64,7 @@ struct AddDialog {
 /// Both dialogs; one field of the engagement state.
 #[derive(Clone, Debug, Default)]
 pub struct State {
-    create: Option<CreateDialog>,
+    pub(crate) create: Option<CreateDialog>,
     add: Option<AddDialog>,
 }
 

@@ -372,10 +372,14 @@ pub(crate) fn history_selection_after_arrow(
 /// #1333: the rows a multi-row "Record an issue" / "Add to issue" acts on,
 /// in table order, and each row's messages for the dialog: the request as
 /// the panes show it, and the response when the row has one.
+/// #1333: one selected row's messages for the issue dialog: the request
+/// as the panes show it, and the response when the row has one.
+type DialogMessages = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+
 pub(crate) fn issue_dialog_entries(
     rows: &[net::HistEntry],
     ids: &[u64],
-) -> (Vec<net::HistEntry>, Vec<(Vec<u8>, Option<Vec<u8>>)>) {
+) -> (Vec<net::HistEntry>, DialogMessages) {
     let entries: Vec<net::HistEntry> = rows
         .iter()
         .filter(|r| ids.contains(&r.id))
