@@ -1,0 +1,64 @@
+# Headless CI scanning (roadmap F-20)
+
+`webprobe-headless scan` audits a target without the desktop app and
+prints each issue the run found as one JSON object per line. Three
+additions make it a CI step: JUnit output, a severity-threshold exit
+code, and a reusable GitHub Action.
+
+## Flags
+
+- `--report FILE.html|FILE.xml|FILE.sarif` — Burp's HTML report, Burp's
+  XML issue export, or SARIF 2.1.0 for code-scanning dashboards, chosen
+  by the file's extension.
+- `--junit FILE` — the run's issues as JUnit XML. JUnit has no severity
+  concept: an issue at or above the `--fail-on` severity (High when
+  `--fail-on` is absent) fails its test case, milder issues pass, and an
+  issue classified as a false positive shows as skipped.
+- `--fail-on high|medium|low|info` — exit 4 when the run found an issue
+  at or above that severity.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The run completed; no issue at or above the threshold. |
+| 1 | A run error (a config, request file or report path failed). |
+| 2 | A usage error (an unknown or invalid flag, no URL). |
+| 4 | The run completed and found an issue at or above `--fail-on`. |
+
+The threshold check runs last, after the project file and every report
+are written, so a breached run still uploads its artifacts.
+
+## The reusable Action
+
+`.github/actions/webprobe-scan` builds `webprobe-headless` from a
+webprobe checkout, scans, uploads SARIF to GitHub code scanning, and
+archives the JUnit file. A workflow in any repository:
+
+```yaml
+name: scan
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  security-events: write # SARIF upload to code scanning
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4 # the lab app's config, if any
+      - name: Scan the lab app
+        uses: Chaim12345/webprobe/.github/actions/webprobe-scan@parity/2026-11-17
+        with:
+          url: http://lab.internal:8080/
+          config-file: scan-config.json
+          fail-on: medium
+          sarif: webprobe.sarif
+          junit: webprobe-junit.xml
+```
+
+The step fails with exit code 4 when the scan finds an issue at or above
+`fail-on`; the SARIF and JUnit artifacts are uploaded first.

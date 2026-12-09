@@ -56,12 +56,18 @@
 //!         fails exits 1 and names the step; nothing is printed to stdout.
 //!
 //!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N]
-//!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
+//!                           [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
 //!         issue this run found as one JSON object per line. Issues already
 //!         stored in an opened project are not printed. `--https` sends
 //!         every `--request` file over TLS. --report also writes Burp's
 //!         HTML report or XML issue export, by the file's extension.
+//!         --junit FILE writes the run's issues as JUnit XML: an issue at
+//!         or above the --fail-on severity (High when --fail-on is absent)
+//!         fails its test case; a false positive is skipped. --fail-on
+//!         high|medium|low|info exits 4 when the run found an issue at or
+//!         above that severity (0 clean, 1 error, 2 usage); the check runs
+//!         last, after the project and report files are written.
 //!         `--collaborator-from-project` (also in proxy mode) uses the
 //!         Collaborator server saved in the --project file. Only use it
 //!         with a project file you trust: a project can name any server,
@@ -89,7 +95,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -1212,6 +1218,17 @@ fn scan_urls(mut args: Vec<String>) {
         load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
+    // Roadmap F-20: JUnit XML beside --report's formats, and a severity
+    // threshold that decides the process exit code.
+    let junit_file = take_opt(&mut args, "--junit");
+    let fail_on = match take_opt(&mut args, "--fail-on").as_deref() {
+        None => None,
+        Some("high") => Some(0),
+        Some("medium") => Some(1),
+        Some("low") => Some(2),
+        Some("info") | Some("information") => Some(3),
+        Some(_) => usage(),
+    };
     // AR-02: out-of-band checks need Collaborator payloads, which only the
     // desktop app used to mint. Opt-in: the scan contacts this server.
     let collaborator = take_opt(&mut args, "--collaborator");
@@ -1372,6 +1389,41 @@ fn scan_urls(mut args: Vec<String>) {
                 eprintln!("could not write {path}: {e}");
                 std::process::exit(1);
             }
+        }
+    }
+    if let Some(path) = junit_file {
+        // A fresh selection with default options: JUnit has no per-format
+        // choices, and --report's options stay its own.
+        let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
+        known.extend(shared.history.snapshot().iter().cloned());
+        let chosen = report::select_issues(&issues, &report::ReportOptions::default());
+        let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
+            eprintln!("{missing}");
+            report::KnowledgeBase::default()
+        });
+        let items = report::build_report_issues(&chosen, &known, &kb);
+        let text = webprobe_report::junit::junit_report(&items, fail_on.unwrap_or(0));
+        match std::fs::write(&path, text) {
+            Ok(()) => eprintln!("JUnit report of {} issue(s) written to {path}", items.len()),
+            Err(e) => {
+                eprintln!("could not write {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // The threshold gate runs last, after every artifact is written, so a
+    // CI run keeps its reports on a breach.
+    if let Some(threshold) = fail_on {
+        let breaches = found
+            .iter()
+            .filter(|i| !i.false_positive && report::severity_index(&i.sev) <= threshold)
+            .count();
+        if breaches > 0 {
+            eprintln!(
+                "--fail-on {}: {breaches} issue(s) at or above it",
+                report::SEVERITIES[threshold].to_ascii_lowercase()
+            );
+            std::process::exit(4);
         }
     }
 }
