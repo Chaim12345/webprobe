@@ -1,10 +1,12 @@
 //! webprobe_engine: extracted from webprobe-core (ADR 0002 phase 8).
 
+pub mod ai;
 pub mod audit_plan;
 pub mod burp_config;
 pub mod ca_export;
 pub mod crawl;
 pub mod crawl_login;
+pub mod ext_ai;
 pub mod ext_calls;
 pub mod ext_host;
 mod ext_send_pool;
