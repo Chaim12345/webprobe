@@ -335,6 +335,8 @@ pub fn cancel(shared: &Shared, id: u64) {
                 if shared.scan.running_task.load(Ordering::SeqCst) == id {
                     shared.scan.stop.store(true, Ordering::SeqCst);
                     shared.scan.paused.store(false, Ordering::SeqCst);
+                    // A request blocked on a slow server ends now (AR-06).
+                    crate::net::abort_scanner_sends(shared);
                 }
                 t.state = TaskState::Cancelled;
                 t.finished = Some(webprobe_support::util::now_secs());
