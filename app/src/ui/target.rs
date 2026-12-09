@@ -867,7 +867,6 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                     });
                             });
                     }
-                    crate::dash_view::LIVE_CRAWL_TAB => live_crawl_view(app, ui),
                     _ => logger_view(app, ui),
                 }
             });
