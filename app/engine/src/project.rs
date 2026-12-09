@@ -1970,7 +1970,9 @@ impl ProjectScanTask {
             .collect()
     }
 
-    /// Queue the saved tasks again (paused ones stay paused).
+    /// Queue the saved tasks again. A task saved paused is enqueued paused
+    /// (`enqueue_paused`): enqueuing it as waiting and pausing after would
+    /// let the runner claim, start or even finish it in between (#1313).
     pub fn restore_all(saved: &[Self], shared: &std::sync::Arc<crate::net::Shared>) {
         for s in saved {
             let kind = if s.urls.is_empty() {
@@ -1987,19 +1989,16 @@ impl ProjectScanTask {
                     audit_only: s.audit_only,
                 }
             };
-            let id = match &s.settings {
-                Some(saved) => crate::tasks::enqueue_with(
-                    shared,
-                    s.name.clone(),
-                    kind,
-                    crate::tasks::TaskScanSettings::from_saved(saved),
-                ),
-                None => crate::tasks::enqueue(shared, s.name.clone(), kind),
+            let settings = match &s.settings {
+                Some(saved) => crate::tasks::TaskScanSettings::from_saved(saved),
+                None => crate::tasks::TaskScanSettings::current(shared),
+            };
+            let id = if s.paused {
+                crate::tasks::enqueue_paused(shared, s.name.clone(), kind, settings)
+            } else {
+                crate::tasks::enqueue_with(shared, s.name.clone(), kind, settings)
             };
             crate::tasks::set_config_name(shared, id, s.config_name.clone());
-            if s.paused {
-                crate::tasks::pause(shared, id);
-            }
         }
     }
 }

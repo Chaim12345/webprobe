@@ -210,6 +210,28 @@ pub fn enqueue_with(
     kind: TaskKind,
     settings: TaskScanSettings,
 ) -> u64 {
+    enqueue_as(shared, name, kind, settings, TaskState::Queued)
+}
+
+/// [`enqueue_with`] for a task that must not start yet: it enters the queue
+/// as paused, so the runner can never claim it between the enqueue and a
+/// separate pause (#1313). A project restore uses it for tasks saved paused.
+pub fn enqueue_paused(
+    shared: &Arc<Shared>,
+    name: impl Into<String>,
+    kind: TaskKind,
+    settings: TaskScanSettings,
+) -> u64 {
+    enqueue_as(shared, name, kind, settings, TaskState::Paused)
+}
+
+fn enqueue_as(
+    shared: &Arc<Shared>,
+    name: impl Into<String>,
+    kind: TaskKind,
+    settings: TaskScanSettings,
+    state: TaskState,
+) -> u64 {
     let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
     // Before the task is listed: the runner may claim it at once.
     {
@@ -226,7 +248,7 @@ pub fn enqueue_with(
         id,
         name: name.into(),
         kind,
-        state: TaskState::Queued,
+        state,
         done: 0,
         total,
         issues_found: 0,
