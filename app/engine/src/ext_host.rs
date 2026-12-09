@@ -4424,29 +4424,60 @@ mod tests {
         );
         let exts: Vec<Arc<dyn ProxyHooks>> = vec![sc.clone()];
         let svc = HttpService::new("qa.test", 80, false);
-        const WARM: usize = 300;
+        const WARM: usize = 1000;
         const N: usize = 3000;
         let mut table = String::from("| case | calls | p50 | p99 | max |\n|---|---|---|---|---|\n");
+        // The monotonic clock as nanoseconds: on Linux Instant reads
+        // CLOCK_MONOTONIC, as the JVM's System.nanoTime() does, and its Debug
+        // form shows the raw timespec.
+        fn mono_ns(t: std::time::Instant) -> Option<i128> {
+            let d = format!("{t:?}");
+            let num = |key: &str| -> Option<i128> {
+                let rest = &d[d.find(key)? + key.len()..];
+                rest.trim_start()
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()
+            };
+            Some(num("tv_sec:")? * 1_000_000_000 + num("tv_nsec:")?)
+        }
+        let p50 = |v: &mut Vec<f64>| -> f64 {
+            v.sort_by(f64::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
+        };
+        let mut legs = String::from(
+            "| case | round trip p50 | host to handler exit p50 | handler exit to host p50 | host JSON encode p50 |\n|---|---|---|---|---|\n",
+        );
         for (label, size, reenter) in [
+            ("empty body", 0usize, false),
             ("4 KB", 4096usize, false),
             ("10 KB", 10_240, false),
             ("100 KB", 102_400, false),
             ("4 KB, one re-entrant host call", 4096, true),
         ] {
             let request = format!(
-                "POST /m0 HTTP/1.1\r\nHost: qa.test\r\n{}Content-Length: {size}\r\n\r\n{}",
+                "POST /m0 HTTP/1.1\r\nHost: qa.test\r\nX-Stamp: 1\r\n{}Content-Length: {size}\r\n\r\n{}",
                 if reenter { "X-Reenter: 1\r\n" } else { "" },
                 "x".repeat(size)
             )
             .into_bytes();
             let mut times = Vec::with_capacity(N);
+            let (mut out_leg, mut back_leg, mut total) = (Vec::new(), Vec::new(), Vec::new());
             for i in 0..WARM + N {
                 let mut req = request.clone();
                 let mut ann = Annotations::default();
                 let t = std::time::Instant::now();
                 run_request_hooks_annotated(&exts, &svc, "POST", "/m0", &mut req, &mut ann);
+                let done = std::time::Instant::now();
                 if i >= WARM {
-                    times.push(t.elapsed());
+                    times.push(done - t);
+                    let stamp = ann.notes.parse::<i128>().ok();
+                    if let (Some(s), Some(a), Some(b)) = (stamp, mono_ns(t), mono_ns(done)) {
+                        out_leg.push((s - a) as f64 / 1e3);
+                        back_leg.push((b - s) as f64 / 1e3);
+                        total.push((b - a) as f64 / 1e3);
+                    }
                 }
                 assert_eq!(
                     req.len(),
@@ -4454,6 +4485,29 @@ mod tests {
                     "the handler passes the request on unchanged"
                 );
             }
+            // What the host spends building the message line (base64 and
+            // JSON), the part of the first leg that runs before the write.
+            let mut encode = Vec::with_capacity(N);
+            for _ in 0..N {
+                let t = std::time::Instant::now();
+                let line = serde_json::json!({
+                    "type": "request", "id": 1u64,
+                    "raw": webprobe_support::util::b64_encode(&request),
+                    "host": svc.host, "port": svc.port, "secure": svc.secure,
+                    "tool": "Proxy", "listener": "", "source": "", "destination": "",
+                    "notes": "", "highlight": serde_json::Value::Null,
+                })
+                .to_string();
+                encode.push(t.elapsed().as_secs_f64() * 1e6);
+                std::hint::black_box(line);
+            }
+            legs.push_str(&format!(
+                "| {label} | {:.1} µs | {:.1} µs | {:.1} µs | {:.1} µs |\n",
+                p50(&mut total),
+                p50(&mut out_leg),
+                p50(&mut back_leg),
+                p50(&mut encode),
+            ));
             times.sort();
             table.push_str(&format!(
                 "| {label} | {N} | {:.1} µs | {:.1} µs | {:.1} µs |\n",
@@ -4483,7 +4537,34 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
-        eprintln!("\n{table}\n{baseline}\n");
+        // One thread-to-thread hop on this machine: a channel ping-pong
+        // between two threads, half its round trip. The bridge path makes six
+        // such hops per message (host caller, host writer, bridge reader,
+        // bridge main loop, bridge lane, host reader, host caller).
+        let (to_peer, peer_rx) = std::sync::mpsc::channel::<u64>();
+        let (to_host, host_rx) = std::sync::mpsc::channel::<u64>();
+        let peer = std::thread::spawn(move || {
+            for v in peer_rx {
+                if to_host.send(v).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut hops = Vec::with_capacity(N);
+        for i in 0..(WARM + N) as u64 {
+            let t = std::time::Instant::now();
+            to_peer.send(i).unwrap();
+            host_rx.recv().unwrap();
+            if i >= WARM as u64 {
+                hops.push(t.elapsed().as_secs_f64() * 1e6 / 2.0);
+            }
+        }
+        drop(to_peer);
+        let _ = peer.join();
+        let hop = p50(&mut hops);
+        eprintln!(
+            "\n{table}\n{legs}\none thread hop (channel ping-pong / 2): p50 {hop:.1} µs\n{baseline}\n"
+        );
         drop(exts);
         if let Ok(sc) = Arc::try_unwrap(sc) {
             sc.unload();
