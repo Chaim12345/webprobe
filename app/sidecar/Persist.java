@@ -253,9 +253,10 @@ final class Persist {
     }
 
     private static String message(HttpRequest q, HttpResponse r) {
+        // A request built from bytes alone has no service (as in Burp).
         HttpService svc = q.httpService();
-        return "{\"request\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(q))) + ",\"host\":" + Wire.Json.esc(svc.host()) + ",\"port\":" + svc.port()
-                + ",\"secure\":" + svc.secure() + (r == null ? "" : ",\"response\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(r)))) + "}";
+        return "{\"request\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(q))) + ",\"host\":" + Wire.Json.esc(svc == null ? "" : svc.host()) + ",\"port\":" + (svc == null ? 80 : svc.port())
+                + ",\"secure\":" + (svc != null && svc.secure()) + (r == null ? "" : ",\"response\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(r)))) + "}";
     }
 
     /** Replace a store's contents with saved JSON (the same store object, so
