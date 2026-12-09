@@ -63,6 +63,38 @@ final class Legacy {
 
     private static final java.nio.charset.Charset L1 = StandardCharsets.ISO_8859_1;
 
+    /**
+     * IExtensionHelpers.urlEncode as observed in Burp 2026.7.3 (#894): a
+     * byte-level encoder that turns a space into '+' and only
+     * '#', '%', '&', '+', ':', ';', '=', '?' and '@' into lowercase %hh; every
+     * other byte, control and high bytes included, passes through. The String
+     * form takes each char's low byte, as Burp does (U+20AC becomes 0xAC).
+     * Montoya's urlUtils().encode is java.net.URLEncoder; this is not.
+     */
+    static byte[] legacyUrlEncode(byte[] in) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(in.length + 8);
+        for (byte b : in) {
+            int c = b & 0xff;
+            if (c == ' ') {
+                out.write('+');
+            } else if ("#%&+:;=?@".indexOf(c) >= 0) {
+                out.write('%');
+                out.write(Character.forDigit(c >> 4, 16));
+                out.write(Character.forDigit(c & 0xf, 16));
+            } else {
+                out.write(c);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** Each char's low byte: Burp's String-to-bytes for the legacy helpers. */
+    static byte[] lowBytes(String s) {
+        byte[] b = new byte[s.length()];
+        for (int i = 0; i < s.length(); i++) b[i] = (byte) s.charAt(i);
+        return b;
+    }
+
     /** The extension's class loader; set by discovery. */
     static volatile ClassLoader loader;
 
@@ -1482,8 +1514,8 @@ final class Legacy {
                  ? java.net.URLDecoder.decode(new String(b, L1), L1).getBytes(L1)
                  : java.net.URLDecoder.decode(String.valueOf(a[0]), StandardCharsets.UTF_8))
          .on("urlEncode", a -> a[0] instanceof byte[] b
-                 ? java.net.URLEncoder.encode(new String(b, L1), L1).getBytes(L1)
-                 : java.net.URLEncoder.encode(String.valueOf(a[0]), StandardCharsets.UTF_8))
+                 ? legacyUrlEncode(b)
+                 : new String(legacyUrlEncode(lowBytes(String.valueOf(a[0]))), L1))
          .on("base64Decode", a -> java.util.Base64.getMimeDecoder().decode(a[0] instanceof byte[] b ? b : String.valueOf(a[0]).getBytes(L1)))
          .on("base64Encode", a -> java.util.Base64.getEncoder().encodeToString(a[0] instanceof byte[] b ? b : String.valueOf(a[0]).getBytes(L1)))
          .on("stringToBytes", a -> String.valueOf(a[0]).getBytes(L1))
