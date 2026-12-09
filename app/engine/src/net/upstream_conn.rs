@@ -51,6 +51,14 @@ impl ResponseRead for UpstreamConn {
 }
 
 impl UpstreamConn {
+    /// The TCP connection under this one.
+    pub fn tcp(&self) -> &TcpStream {
+        match self {
+            UpstreamConn::Plain(s) => s,
+            UpstreamConn::Tls(s) => &s.sock,
+        }
+    }
+
     pub fn writable(&mut self) -> bool {
         // A pooled connection is reusable only if the peer has neither closed
         // it nor sent anything unasked: bytes waiting now (a late or extra

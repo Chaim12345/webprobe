@@ -68,8 +68,10 @@ pub use live_tasks::*;
 
 mod scan_hooks;
 mod send;
+mod send_abort;
 pub use scan_hooks::*;
 pub use send::*;
+pub use send_abort::abort_scanner_sends;
 
 pub use webprobe_support::io_traits::*;
 

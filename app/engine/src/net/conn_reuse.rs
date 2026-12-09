@@ -294,6 +294,8 @@ pub fn send_inner(
             UpstreamConn::Plain(tcp)
         }
     };
+    // A stopped scan can cut this send short (AR-06).
+    let _in_flight = super::send_abort::register(shared, ctx, &stream);
     // h2c upgrade (RFC 7540 §3.2) on direct plain connections. Burp never
     // sends one (cleartext traffic stays HTTP/1.1), and servers such as Node's
     // http module drop the socket on an unhandled `Upgrade: h2c`, so it is
@@ -589,6 +591,8 @@ pub fn send_tls_inner(
             UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
         }
     };
+    // A stopped scan can cut this send short (AR-06).
+    let _in_flight = super::send_abort::register(shared, ctx, &stream);
     // Fresh connections settle ALPN during the handshake; if the server chose
     // h2, run this request through the HTTP/2 client (pooled connections are
     // always HTTP/1.x — the h2 path returns without pooling).

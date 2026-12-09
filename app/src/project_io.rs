@@ -735,6 +735,9 @@ fn stop_session_work(app: &mut App) {
     if app.shared.scan.is_busy() {
         app.shared.scan.stop.store(true, Ordering::SeqCst);
         app.shared.scan.paused.store(false, Ordering::SeqCst);
+        // Requests blocked on a slow server end now, so the scan does not
+        // outlive the switch (AR-06).
+        crate::net::abort_scanner_sends(&app.shared);
         if !app.shared.scan.wait_idle(Some(SCAN_STOP_WAIT)) {
             app.shared
                 .log("Project switch: a scan was still stopping when the project was replaced");
