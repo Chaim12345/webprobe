@@ -24,6 +24,8 @@ pub struct ExtView {
     pub add_result: std::sync::Arc<std::sync::Mutex<Option<crate::extensions_ui::AddResult>>>,
     /// A tab refresh is in flight / when the last one started (UI time).
     pub tab_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// F-21: unanswered "may this extension use WebProbe AI?" questions.
+    pub ai_consent: crate::extensions_ui::AiConsent,
     pub tab_at: f64,
     /// Extensions > Custom scan checks: path of the BCheck file to load.
     pub bcheck_load_path: String,
@@ -74,6 +76,7 @@ impl Default for ExtView {
             bcheck_load_path: String::new(),
             bcheck_ui_cache: Default::default(),
             search: String::new(),
+            ai_consent: crate::extensions_ui::AiConsent::default(),
         }
     }
 }
