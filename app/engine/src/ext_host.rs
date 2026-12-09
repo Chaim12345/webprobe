@@ -1824,6 +1824,8 @@ mod tests {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
             unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![
                 LoadedExtension {
@@ -1860,6 +1862,8 @@ mod tests {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
             unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![
                 LoadedExtension {
@@ -1899,6 +1903,8 @@ mod tests {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
             unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
@@ -1954,6 +1960,8 @@ mod tests {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
             unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
@@ -2040,6 +2048,8 @@ mod tests {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
             unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
