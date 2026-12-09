@@ -541,12 +541,14 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
         shared.oob.want(false);
     }
     drop(stored);
-    // #1027: excluded URL prefixes belong to this scan only.
-    crate::scan_config::shared_config(shared)
-        .lock()
-        .crawl
-        .exclude
-        .clear();
+    // #1027, #1154: excluded URL prefixes and login credentials belong to
+    // this scan only.
+    {
+        let slot = crate::scan_config::shared_config(shared);
+        let mut live = slot.lock();
+        live.crawl.exclude.clear();
+        live.crawl.login = None;
+    }
     shared.scan.running_task.store(0, Ordering::SeqCst);
     shared.scan.paused.store(false, Ordering::SeqCst);
     let found = shared.issues.lock().len().saturating_sub(issues_before);

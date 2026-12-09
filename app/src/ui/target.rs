@@ -839,6 +839,18 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.label(RichText::new("Excluded URL prefixes").size(12.5).color(theme::ink_dim()));
                 ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_exclude).desired_rows(2).desired_width(520.0))
                     .on_hover_text("One per line. The crawl never requests a URL that starts with one of these; a prefix starting with / matches the path on any host.");
+                ui.add_space(8.0);
+                // #1154: credentials for the site's login form.
+                ui.label(RichText::new("Application login").strong().size(14.0));
+                egui::Grid::new(egui::Id::unique("new_scan_login")).num_columns(2).show(ui, |ui| {
+                    ui.label(RichText::new("Username").size(12.5).color(theme::ink_dim()));
+                    ui.add(egui::TextEdit::singleline(&mut app.dash.new_scan_login_user).desired_width(260.0));
+                    ui.end_row();
+                    ui.label(RichText::new("Password").size(12.5).color(theme::ink_dim()));
+                    ui.add(egui::TextEdit::singleline(&mut app.dash.new_scan_login_pass).password(true).desired_width(260.0));
+                    ui.end_row();
+                });
+                ui.label(RichText::new("With a username, the crawl first finds the site's login form, submits these credentials, and crawls and audits in that session. The credentials are not saved with the project.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(6.0);
                 ui.label(RichText::new("Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Crawl does the same crawl and fills the site map without auditing anything. Audit selected items audits only the URLs listed.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(8.0);
@@ -850,6 +862,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
                         let (mut settings, applied) = crate::scan_library_ui::launch_settings(app);
                         settings.config.crawl.exclude = exclude_prefixes(&app.dash.new_scan_exclude);
+                        settings.config.crawl.login = new_scan_login(&app.dash);
                         if !applied.is_empty() {
                             app.shared.log(&format!("Scan configuration from library: {}", applied.join(", ")));
                         }
@@ -2148,4 +2161,16 @@ mod audit_item_tests {
         assert_eq!(super::audit_points_text(Some(&queued)), "Not audited yet.");
         assert!(super::audit_points_text(None).starts_with("No active audit"));
     }
+}
+
+/// New scan > Application login (#1154): credentials when a username is
+/// given.
+pub(crate) fn new_scan_login(
+    dash: &crate::DashView,
+) -> Option<webprobe_core::crawl_login::LoginCredentials> {
+    let username = dash.new_scan_login_user.trim();
+    (!username.is_empty()).then(|| webprobe_core::crawl_login::LoginCredentials {
+        username: username.to_string(),
+        password: dash.new_scan_login_pass.clone(),
+    })
 }

@@ -5581,3 +5581,117 @@ fn a_crawl_only_scan_fills_the_site_map_and_audits_nothing() {
         "an audit request reached the origin: {requests:?}"
     );
 }
+
+/// #1154 acceptance: a scan with login credentials logs in through the
+/// site's form and reaches a page behind the login; the crawled requests
+/// carry the session, so the audit replays them logged in.
+#[test]
+fn a_scan_with_login_credentials_reaches_a_page_behind_the_login() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { break };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got);
+                if let Some(h) = text.find("\r\n\r\n") {
+                    let len = text[..h]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if got.len() >= h + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let req = String::from_utf8_lossy(&got).into_owned();
+            let target = req
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            let logged_in = req
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("sid=ok"));
+            let page = |body: &str| {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            let resp = match target.as_str() {
+                "/" => page("<html><body><a href=\"/login\">Log in</a></body></html>"),
+                "/login" => page(
+                    "<html><body><form method=\"post\" action=\"/session\">\
+                     <input type=\"hidden\" name=\"csrf\" value=\"t0k\">\
+                     <input type=\"text\" name=\"username\">\
+                     <input type=\"password\" name=\"password\">\
+                     </form></body></html>",
+                ),
+                "/session"
+                    if req.ends_with("csrf=t0k&username=alice&password=pw") =>
+                {
+                    "HTTP/1.1 302 Found\r\nLocation: /account\r\nSet-Cookie: sid=ok; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                }
+                "/account" | "/account/settings" if logged_in => page(
+                    "<html><body>secret area <a href=\"/account/settings\">settings</a></body></html>",
+                ),
+                "/account" | "/account/settings" => {
+                    "HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                }
+                _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            };
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = Arc::new(net::Shared::in_memory());
+    {
+        let slot = crate::scan_config::shared_config(&shared);
+        let mut c = slot.lock();
+        c.crawl.engine = "none".into();
+        c.crawl.login = Some(crate::crawl_login::LoginCredentials {
+            username: "alice".into(),
+            password: "pw".into(),
+        });
+    }
+    crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+    let items = shared.crawl.items.snapshot();
+    let settings = items
+        .iter()
+        .find(|e| e.path == "/account/settings")
+        .unwrap_or_else(|| {
+            panic!(
+                "the page behind the login was not reached: {:?}",
+                items
+                    .iter()
+                    .map(|e| (&e.path, &e.status))
+                    .collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(settings.status, "200");
+    assert!(
+        String::from_utf8_lossy(&settings.req_raw).contains("sid=ok"),
+        "the crawled request carries the session for the audit"
+    );
+    // The session was this scan's only.
+    assert!(
+        crate::crawl_login::with_session(
+            &shared,
+            b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+            "127.0.0.1",
+            false
+        ) == b"GET / HTTP/1.1\r\n\r\n".to_vec()
+    );
+}

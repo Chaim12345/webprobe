@@ -1163,6 +1163,21 @@ fn crawl_run(
     // Ask the UI thread for Collaborator payloads for the whole run, so the
     // out-of-band checks work here as they do for a scan started on one item.
     let _wanted = OobWanted::new(shared);
+    // #1154: log in to each origin once, before its crawl; the session is
+    // this run's only.
+    struct LoginGuard<'a>(&'a Shared);
+    impl Drop for LoginGuard<'_> {
+        fn drop(&mut self) {
+            crate::crawl_login::clear(self.0);
+        }
+    }
+    let login = crate::scan_config::run_config(shared)
+        .lock()
+        .crawl
+        .login
+        .clone();
+    let _login = LoginGuard(shared);
+    let mut logged_in = std::collections::BTreeSet::new();
     // Scope and dedup publication is atomic at batch admission above.
     // Items already audited in this run, by location: a page that several
     // start URLs lead to is audited once (#763).
@@ -1172,7 +1187,12 @@ fn crawl_run(
     // Origins whose robots.txt and sitemap.xml an earlier crawl of this run
     // already fetched (#763), keyed as the crawler keys them (#827 review).
     let mut extras_done = std::collections::BTreeSet::new();
-    for url in start_urls {
+    // #1154: a login's landing page joins the start URLs.
+    let mut starts: Vec<String> = start_urls.to_vec();
+    let mut next = 0;
+    while next < starts.len() {
+        let url = &starts[next].clone();
+        next += 1;
         // A start URL is not fetched again when an earlier one already did
         // what it would do: see `seed_is_covered`.
         if seed_location(url)
@@ -1185,6 +1205,13 @@ fn crawl_run(
                 &[],
             );
             continue;
+        }
+        if let Some(creds) = &login
+            && logged_in.insert(crate::crawl::origin_key(url))
+            && let Some(landing) = crate::crawl_login::log_in(shared, url, creds)
+            && !starts.contains(&landing)
+        {
+            starts.push(landing);
         }
         let mut items = if audit_only {
             crate::crawl::crawl_single(shared, url)

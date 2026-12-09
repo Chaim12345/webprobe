@@ -17,6 +17,9 @@ pub struct DashView {
     pub new_scan_urls: String,
     /// New scan > Scan scope: excluded URL prefixes, one per line (#1027).
     pub new_scan_exclude: String,
+    /// New scan > Application login (#1154): username and password.
+    pub new_scan_login_user: String,
+    pub new_scan_login_pass: String,
     /// New scan type: 0 Crawl and audit (Burp's default), 1 Audit selected
     /// items, 2 Crawl (#1153).
     pub new_scan_type: usize,
@@ -44,6 +47,8 @@ impl Default for DashView {
             new_scan_open: false,
             new_scan_urls: String::new(),
             new_scan_exclude: String::new(),
+            new_scan_login_user: String::new(),
+            new_scan_login_pass: String::new(),
             new_scan_type: 0,
             scan_lib: Default::default(),
             scan_table: table::TableState::sorted(),
