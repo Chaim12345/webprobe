@@ -831,7 +831,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 });
                 ui.add_space(4.0);
                 ui.label(RichText::new("URLs to scan").size(12.5).color(theme::ink_dim()));
-                ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_urls).desired_rows(4).desired_width(520.0).hint_text("https://example.com/"));
+                // #1027: no example host, so nothing is scanned by accident.
+                ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_urls).desired_rows(4).desired_width(520.0));
+                ui.add_space(8.0);
+                ui.label(RichText::new("Scan scope").strong().size(14.0));
+                ui.label(RichText::new("Excluded URL prefixes").size(12.5).color(theme::ink_dim()));
+                ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_exclude).desired_rows(2).desired_width(520.0))
+                    .on_hover_text("One per line. The crawl never requests a URL that starts with one of these; a prefix starting with / matches the path on any host.");
                 ui.add_space(6.0);
                 ui.label(RichText::new("Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Audit selected items audits only the URLs listed.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(8.0);
@@ -841,7 +847,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     let ok = egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1)).min_size(egui::vec2(70.0, 24.0));
                     if ui.add(ok).clicked() {
                         let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-                        let (settings, applied) = crate::scan_library_ui::launch_settings(app);
+                        let (mut settings, applied) = crate::scan_library_ui::launch_settings(app);
+                        settings.config.crawl.exclude = exclude_prefixes(&app.dash.new_scan_exclude);
                         if !applied.is_empty() {
                             app.shared.log(&format!("Scan configuration from library: {}", applied.join(", ")));
                         }
@@ -858,6 +865,15 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
             app.dash.new_scan_open = false;
         }
     }
+}
+
+/// New scan > Scan scope: the excluded URL prefixes, one per line.
+pub(crate) fn exclude_prefixes(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Dashboard > live crawl task > "Live crawl view" (UI-DB-03): the

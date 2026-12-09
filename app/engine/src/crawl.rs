@@ -187,8 +187,20 @@ fn fetch_raw(
     e
 }
 
+/// Whether the scan's detailed scope excludes `url` (#1027).
+pub fn excluded(shared: &Shared, url: &str) -> bool {
+    crate::scan_config::shared_config(shared)
+        .lock()
+        .crawl
+        .excluded(url)
+}
+
 /// "Audit selected items": just the URL itself.
 pub fn crawl_single(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
+    // #1027: an excluded URL is not requested at all.
+    if excluded(shared, url) {
+        return Vec::new();
+    }
     let (https, rest) = split_scheme(url);
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
@@ -315,6 +327,11 @@ pub fn crawl_expanding_with(
                 d: usize,
                 seen: &mut BTreeSet<String>,
                 queue: &mut VecDeque<(String, usize)>| {
+        // #1027: an excluded location is never queued, so never requested.
+        let url = format!("{}://{authority}{p}", if https { "https" } else { "http" });
+        if limits.excluded(&url) {
+            return;
+        }
         if seen.len() < limits.max_locations && seen.insert(location_key(&p)) {
             queue.push_back((p, d));
         }
@@ -330,6 +347,12 @@ pub fn crawl_expanding_with(
     .into_iter()
     .filter(|(_, on)| *on)
     .map(|(p, _)| p)
+    .filter(|p| {
+        !limits.excluded(&format!(
+            "{}://{authority}{p}",
+            if https { "https" } else { "http" }
+        ))
+    })
     .collect();
     for extra in extras {
         let e = fetch(
@@ -532,6 +555,64 @@ mod tests {
         assert!(
             !expanded.contains(&id("/a")),
             "/a was fetched at the depth limit, its links were not followed: {expanded:?}"
+        );
+    }
+
+    /// #1027: a scan with an excluded path does not request it, whether the
+    /// path is linked from a page, listed in robots.txt, or is a start URL.
+    #[test]
+    fn an_excluded_path_is_never_requested() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let paths = Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+        let log = paths.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                log.lock().push(path.clone());
+                let body = match path.as_str() {
+                    "/" => {
+                        "<a href=\"/admin/delete\">x</a><a href=\"/ok\">ok</a><a href=\"/Logout\">bye</a>"
+                    }
+                    "/robots.txt" => "User-agent: *\nDisallow: /admin/hidden\n",
+                    _ => "end",
+                };
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let shared = Shared::in_memory();
+        {
+            let cfg_slot = crate::scan_config::shared_config(&shared);
+            let mut c = cfg_slot.lock();
+            c.crawl = crate::scan_config::CrawlLimits {
+                max_depth: 3,
+                max_locations: 100,
+                robots: true,
+                sitemap: false,
+                exclude: vec!["/admin".into(), format!("http://127.0.0.1:{port}/logout")],
+                ..Default::default()
+            };
+        }
+        let (items, _) = crawl_expanding(&shared, &format!("http://127.0.0.1:{port}/"));
+        let fetched: Vec<&str> = items.iter().map(|e| e.path.as_str()).collect();
+        assert!(fetched.contains(&"/ok"), "{fetched:?}");
+        assert!(crawl_single(&shared, &format!("http://127.0.0.1:{port}/admin/x")).is_empty());
+        let seen = paths.lock().clone();
+        assert!(seen.iter().any(|p| p == "/ok"), "{seen:?}");
+        assert!(
+            !seen
+                .iter()
+                .any(|p| p.to_ascii_lowercase().starts_with("/admin")
+                    || p.eq_ignore_ascii_case("/logout")),
+            "an excluded path reached the origin: {seen:?}"
         );
     }
 
@@ -1601,6 +1682,28 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
         let mut cdp = Cdp::connect(&ws_url.ok_or("browser DevTools endpoint did not come up")?)?;
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
+        // #1027: the browser does not load an excluded URL either.
+        let blocked: Vec<String> = crate::scan_config::shared_config(shared)
+            .lock()
+            .crawl
+            .exclude
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                if p.starts_with('/') {
+                    format!("*{p}*")
+                } else {
+                    format!("{p}*")
+                }
+            })
+            .collect();
+        if !blocked.is_empty() {
+            cdp.call(
+                "Network.setBlockedURLs",
+                serde_json::json!({ "urls": blocked }),
+            )?;
+        }
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut queue: VecDeque<(String, usize)> = VecDeque::new();
         seen.insert(start_url.to_string());

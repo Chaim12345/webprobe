@@ -184,7 +184,9 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// save, and the Organizer's Tool column then goes blank.
 /// Floor 8: a Repeater tab's "Override SNI" name (#972). An older build
 /// drops it on save, and the tab then sends the target host as SNI.
-pub const PROJECT_VERSION_FLOOR: u32 = 8;
+/// Floor 10: a queued scan task's excluded URL prefixes (#1027). An older
+/// build drops them on save, and the resumed scan then requests them.
+pub const PROJECT_VERSION_FLOOR: u32 = 10;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
