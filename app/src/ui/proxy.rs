@@ -270,6 +270,15 @@ pub(crate) fn proxy_match_replace(app: &mut App, ui: &mut Ui) {
         .id_salt("proxy_match_replace")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // #939: Burp's checkbox above the HTTP rules; off by default.
+            let mut in_scope = crate::net::mr_in_scope_only(&app.shared);
+            if ui
+                .checkbox(&mut in_scope, "Only apply to in-scope items")
+                .on_hover_text("When on, the HTTP rules leave requests outside the target scope, and their responses, unchanged")
+                .changed()
+            {
+                crate::net::set_mr_in_scope_only(&app.shared, in_scope);
+            }
             mr_table(ui, app, true);
             ui.add_space(6.0);
             mr_table(ui, app, false);

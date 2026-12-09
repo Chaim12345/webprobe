@@ -15,6 +15,10 @@ pub struct TargetView {
     pub site_rows_key: String,
     pub site_req_pane: msgpane::PaneState,
     pub site_resp_pane: msgpane::PaneState,
+    /// #956: the read-only Inspector beside the site map's Request and
+    /// Response, as in Burp, and whether it is expanded.
+    pub site_insp: msgpane::InspectorState,
+    pub site_insp_open: bool,
     /// Target: sub-tab, URL/Crawl paths view, selected tree node and entry, panes.
     pub sub: usize,
     pub view: usize,
@@ -42,6 +46,8 @@ impl Default for TargetView {
             site_rows_key: String::new(),
             site_req_pane: msgpane::PaneState::default(),
             site_resp_pane: msgpane::PaneState::default(),
+            site_insp: msgpane::InspectorState::default(),
+            site_insp_open: true,
             sub: 0,
             view: 0,
             node: None,

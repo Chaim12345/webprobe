@@ -434,6 +434,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .rules_in_scope_only
             .load(Ordering::SeqCst),
         ws_intercept_in_scope_only: app.shared.ws.intercept_in_scope.load(Ordering::SeqCst),
+        match_replace_disable_out_of_scope: crate::net::mr_in_scope_only(&app.shared),
         strip_sec_websocket_extensions: app.shared.ws.strip_extensions.load(Ordering::SeqCst),
     };
     let locked_tasks = project::ProjectTasks {

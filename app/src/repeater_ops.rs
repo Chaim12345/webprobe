@@ -1500,6 +1500,53 @@ pub struct State {
     pub ws_cols: crate::table::TableState,
     /// "New WebSocket tab" (#973): the URL being typed, while its dialog is open.
     pub new_ws_url: Option<String>,
+    /// The Send button's mode from its caret menu (#971).
+    pub send_mode: SendMode,
+}
+
+/// What the Repeater Send button sends (#971, Burp's caret menu).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SendMode {
+    #[default]
+    Tab,
+    Group(webprobe_core::send_group::GroupMode),
+}
+
+impl SendMode {
+    /// The caret menu's entries, in Burp's order.
+    pub const ALL: [SendMode; 4] = [
+        SendMode::Tab,
+        SendMode::Group(webprobe_core::send_group::GroupMode::SingleConnection),
+        SendMode::Group(webprobe_core::send_group::GroupMode::Separate),
+        SendMode::Group(webprobe_core::send_group::GroupMode::Parallel),
+    ];
+
+    pub fn menu_label(self) -> &'static str {
+        use webprobe_core::send_group::GroupMode as G;
+        match self {
+            SendMode::Tab => "Send (current tab)",
+            SendMode::Group(G::SingleConnection) => "Send group in sequence (single connection)",
+            SendMode::Group(G::Separate) => "Send group in sequence (separate connections)",
+            SendMode::Group(G::Parallel) => "Send group in parallel (last-byte sync)",
+        }
+    }
+
+    /// The mode that applies to a tab: a group mode only while the tab is
+    /// in a group.
+    pub fn effective(self, grouped: bool) -> SendMode {
+        if grouped { self } else { SendMode::Tab }
+    }
+
+    /// The Send button's label for the mode in force.
+    pub fn button_label(self, grouped: bool) -> &'static str {
+        use webprobe_core::send_group::GroupMode as G;
+        match self.effective(grouped) {
+            SendMode::Tab => "Send",
+            SendMode::Group(G::SingleConnection) => "Send group (single connection)",
+            SendMode::Group(G::Separate) => "Send group (separate connections)",
+            SendMode::Group(G::Parallel) => "Send group (parallel)",
+        }
+    }
 }
 
 /// A `ws://` or `wss://` URL as a WebSocket Repeater target: (host, port,
@@ -1601,6 +1648,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             new_ws_url: None,
+            send_mode: SendMode::Tab,
             follow: FollowMode::Never,
             process_cookies: false,
             h2_alpn_override: false,
@@ -4270,6 +4318,26 @@ mod tests {
 
     fn ids(v: &[net::RepTab]) -> Vec<u64> {
         v.iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn send_mode_labels_and_fallback() {
+        use webprobe_core::send_group::GroupMode as G;
+        let par = SendMode::Group(G::Parallel);
+        assert_eq!(par.menu_label(), "Send group in parallel (last-byte sync)");
+        assert_eq!(par.button_label(true), "Send group (parallel)");
+        // A tab outside any group sends itself whatever the menu says.
+        assert_eq!(par.effective(false), SendMode::Tab);
+        assert_eq!(par.button_label(false), "Send");
+        assert_eq!(
+            SendMode::ALL,
+            [
+                SendMode::Tab,
+                SendMode::Group(G::SingleConnection),
+                SendMode::Group(G::Separate),
+                SendMode::Group(G::Parallel),
+            ]
+        );
     }
 
     #[test]

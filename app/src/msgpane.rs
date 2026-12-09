@@ -1587,6 +1587,18 @@ pub struct InspectorState {
     pub open: std::collections::BTreeSet<String>,
     /// Item open for editing: section, index (past the end = new item), name, value.
     pub edit: Option<(Section, usize, String, String)>,
+    /// A hash of the request the open edit belongs to: a different request
+    /// (another row, or the editor changed it) drops the edit, so a stale
+    /// index never lands on another message (#976 review).
+    pub edit_req: u64,
+}
+
+/// The key `InspectorState::edit_req` compares.
+pub(crate) fn inspector_req_key(req: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    req.hash(&mut h);
+    h.finish()
 }
 
 use webprobe_core::inspector::{self as insp, Section};
@@ -1599,6 +1611,9 @@ pub fn inspector(
     resp: Option<&[u8]>,
     st: &mut InspectorState,
 ) {
+    // Read-only, so the request is looked at through its preview prefix too:
+    // the Inspector parses it every frame (#956 review).
+    let req = req.map(|r| preview_of(r).0);
     let _ = inspector_ex(ui, id, req, resp, st, false);
 }
 
@@ -1635,6 +1650,11 @@ pub fn inspector_ex(
         );
         return None;
     };
+    let key = inspector_req_key(req);
+    if st.edit_req != key {
+        st.edit = None;
+        st.edit_req = key;
+    }
     if !editable {
         st.edit = None;
     }
@@ -1803,9 +1823,15 @@ fn item_editor(ui: &mut Ui, st: &mut InspectorState, section: Section) -> Option
 
 /// The narrow right-hand dock with vertical "Inspector" / "Notes" labels.
 pub fn side_dock(ui: &mut Ui, active: usize) -> Option<usize> {
+    side_dock_of(ui, &["Inspector", "Notes"], active)
+}
+
+/// The narrow right-hand dock with the given vertical labels; `active` past
+/// the end highlights none (the panel is collapsed).
+pub fn side_dock_of(ui: &mut Ui, labels: &[&str], active: usize) -> Option<usize> {
     let mut picked = None;
     let w = ui.available_width();
-    for (i, label) in ["Inspector", "Notes"].iter().enumerate() {
+    for (i, label) in labels.iter().enumerate() {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 120.0), egui::Sense::click());
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, i == active, *label)

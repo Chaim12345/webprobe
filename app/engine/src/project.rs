@@ -172,7 +172,10 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// Floor 3: the scan configuration name on a saved scan task (#830). An
 /// older build drops it on save, and the Dashboard card then says it was
 /// not recorded.
-pub const PROJECT_VERSION_FLOOR: u32 = 3;
+/// Floor 4: Match and replace "Only apply to in-scope items" for the HTTP
+/// rules (#939). An older build drops it on save, and the rules then apply
+/// to out-of-scope traffic again.
+pub const PROJECT_VERSION_FLOOR: u32 = 4;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -1462,6 +1465,10 @@ pub struct ProjectProxy {
     pub ws_match_replace_rules: Vec<webprobe_session::ws_rules::WsRule>,
     #[serde(default)]
     pub ws_match_replace_disable_out_of_scope: bool,
+    /// Match and replace > "Only apply to in-scope items" for the HTTP
+    /// rules (#939), off by default as in Burp.
+    #[serde(default)]
+    pub match_replace_disable_out_of_scope: bool,
     /// proxy.intercept_web_sockets_messages.intercept_in_scope_only.
     #[serde(default)]
     pub ws_intercept_in_scope_only: bool,
@@ -1487,6 +1494,7 @@ impl Default for ProjectProxy {
             http1_keep_alive: false,
             ws_match_replace_rules: Vec::new(),
             ws_match_replace_disable_out_of_scope: false,
+            match_replace_disable_out_of_scope: false,
             ws_intercept_in_scope_only: false,
             strip_sec_websocket_extensions: true,
         }
@@ -2792,6 +2800,9 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
                 .collect(),
         ))
     };
+    // #939: the scope-only flag first, so the new rules never run under the
+    // previous project's setting.
+    crate::net::set_mr_in_scope_only(shared, data.proxy.match_replace_disable_out_of_scope);
     *shared.mr_request.lock() = rules_of(&data.match_request, "request");
     *shared.mr_response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
@@ -3955,6 +3966,7 @@ mod tests {
                     true, "a", "b",
                 )],
                 ws_match_replace_disable_out_of_scope: true,
+                match_replace_disable_out_of_scope: true,
                 ws_intercept_in_scope_only: true,
                 strip_sec_websocket_extensions: false,
             },

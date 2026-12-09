@@ -399,6 +399,10 @@ fn settings_signature(app: &App) -> u64 {
     // edited on Proxy > Match and replace, outside the Settings dialog, so
     // nothing else checkpoints them.
     format!("{:?}", app.shared.ws.rules.lock().rules()).hash(&mut h);
+    // The HTTP rules and their scope flag sit on the same tab (#939).
+    format!("{:?}", app.shared.mr_request.lock().rules()).hash(&mut h);
+    format!("{:?}", app.shared.mr_response.lock().rules()).hash(&mut h);
+    webprobe_core::net::mr_in_scope_only(&app.shared).hash(&mut h);
     app.shared
         .ws
         .rules_in_scope_only
