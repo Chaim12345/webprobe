@@ -21,6 +21,10 @@ pub struct TargetView {
     pub site_insp_open: bool,
     /// Target: sub-tab, URL/Crawl paths view, selected tree node and entry, panes.
     pub sub: usize,
+    /// Target > Issues (#955): the definitions filter and the selected
+    /// definition's type index.
+    pub defs_filter: String,
+    pub defs_sel: Option<u64>,
     pub view: usize,
     pub node: Option<(String, String)>,
     /// Selected site map row as (is_crawl, id).
@@ -49,6 +53,8 @@ impl Default for TargetView {
             site_insp: msgpane::InspectorState::default(),
             site_insp_open: true,
             sub: 0,
+            defs_filter: String::new(),
+            defs_sel: None,
             view: 0,
             node: None,
             entry: None,

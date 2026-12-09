@@ -205,6 +205,9 @@ pub struct KbEntry {
     pub remediation: Option<String>,
     pub references: Option<String>,
     pub classifications: Option<String>,
+    /// Burp's "Typical severity" (High, Medium, Low, Information), shown in
+    /// Target > Issues (#955).
+    pub typical_severity: Option<String>,
 }
 
 /// Issue definitions keyed by lower-case issue name.
@@ -256,6 +259,16 @@ impl KnowledgeBase {
             remediation: s("remediation"),
             references: link_list(v.get("references")),
             classifications: link_list(v.get("vulnerabilityClassifications")),
+            typical_severity: s("typicalSeverity").map(|sev| {
+                match sev.to_ascii_uppercase().as_str() {
+                    "HIGH" => "High",
+                    "MEDIUM" => "Medium",
+                    "LOW" => "Low",
+                    "INFO" | "INFORMATION" => "Information",
+                    _ => return sev,
+                }
+                .to_string()
+            }),
         })
     }
 
@@ -1234,6 +1247,25 @@ pub fn render(issues: &[ReportIssue], o: &ReportOptions, now_secs: u64) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #955: Target > Issues shows Burp's typical severity in its own words.
+    #[test]
+    fn parse_entry_reads_typical_severity() {
+        let e = KnowledgeBase::parse_entry(
+            r#"{"typeIndex":1048832,"name":"OS command injection","typicalSeverity":"HIGH"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (e.type_index, e.typical_severity.as_deref()),
+            (1_048_832, Some("High"))
+        );
+        let info =
+            KnowledgeBase::parse_entry(r#"{"typeIndex":1,"name":"x","typicalSeverity":"INFO"}"#)
+                .unwrap();
+        assert_eq!(info.typical_severity.as_deref(), Some("Information"));
+        let none = KnowledgeBase::parse_entry(r#"{"typeIndex":1,"name":"x"}"#).unwrap();
+        assert_eq!(none.typical_severity, None);
+    }
 
     #[test]
     fn stored_evidence_is_preferred_over_the_history_lookup() {
