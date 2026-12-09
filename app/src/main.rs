@@ -1235,7 +1235,13 @@ fn main() {
     // Reopen the project as Burp reopens its project file: history, issues,
     // Repeater tabs and rules come back after a restart.
     // J-02: an unclean previous exit asks first (recovery::startup).
-    if autosave_enabled() && recovery::startup(&mut app) {
+    let restoring = autosave_enabled() && recovery::startup(&mut app);
+    if !restoring {
+        // #940: no project file to restore, so this is a new session: it
+        // starts with the preset rules (a later restore replaces them).
+        project_io::install_preset_rules(&app);
+    }
+    if restoring {
         project_io::restore_project(&mut app, true);
         // The command line is the later, explicit source: it wins over the
         // setting the project was saved with.

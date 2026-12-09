@@ -774,6 +774,118 @@ pub struct ProjectRule {
     pub scope: String,
 }
 
+/// #940: the disabled preset rules a new project starts with. Burp ships the
+/// same set (observed in Burp Suite Professional 2026.7.3 on 2026-12-09: the
+/// header names, patterns and user-agent strings, in Burp's order); the
+/// labels are WebProbe's own. A project file keeps the rules it saved, so an
+/// older project does not gain these.
+pub fn preset_match_rules() -> (Vec<ProjectRule>, Vec<ProjectRule>) {
+    use webprobe_analysis::rules::{MrRule, MrScope};
+    let rule = |scope, is_regex, match_: &str, replacement: &str, comment: &str| MrRule {
+        enabled: false,
+        match_: match_.into(),
+        replacement: replacement.into(),
+        is_regex,
+        comment: comment.into(),
+        scope,
+    };
+    let req = MrScope::RequestHeader;
+    let resp = MrScope::ResponseHeader;
+    let ua = r"^User-Agent.*$";
+    let request = [
+        rule(
+            req,
+            true,
+            ua,
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 Edg/145.0.0.0",
+            "Send a Microsoft Edge (Windows) User-Agent",
+        ),
+        rule(
+            req,
+            true,
+            ua,
+            "User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+            "Send an iPhone Safari User-Agent",
+        ),
+        rule(
+            req,
+            true,
+            ua,
+            "User-Agent: Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36",
+            "Send an Android Chrome User-Agent",
+        ),
+        rule(
+            req,
+            true,
+            r"^If-Modified-Since.*$",
+            "",
+            "Remove If-Modified-Since (always fetch a fresh response)",
+        ),
+        rule(
+            req,
+            true,
+            r"^If-None-Match.*$",
+            "",
+            "Remove If-None-Match (always fetch a fresh response)",
+        ),
+        rule(req, true, r"^Referer.*$", "", "Remove the Referer header"),
+        rule(
+            req,
+            true,
+            r"^Accept-Encoding.*$",
+            "",
+            "Remove Accept-Encoding (ask for uncompressed responses)",
+        ),
+        rule(
+            req,
+            true,
+            r"^Host: foo.example.org$",
+            "Host: bar.example.org",
+            "Example: send another Host header",
+        ),
+        rule(
+            req,
+            false,
+            "",
+            "Origin: foo.example.org",
+            "Add an Origin header (CORS testing)",
+        ),
+    ];
+    let response = [
+        rule(
+            resp,
+            true,
+            r"^Set-Cookie.*$",
+            "",
+            "Remove Set-Cookie from responses",
+        ),
+        rule(
+            resp,
+            true,
+            r"^Strict\-Transport\-Security.*$",
+            "",
+            "Remove Strict-Transport-Security from responses",
+        ),
+        rule(
+            resp,
+            false,
+            "",
+            "X-XSS-Protection: 0",
+            "Add X-XSS-Protection: 0 to responses",
+        ),
+    ];
+    (
+        request
+            .iter()
+            .map(|r| ProjectRule::from_rule("request", r))
+            .collect(),
+        response
+            .iter()
+            .map(|r| ProjectRule::from_rule("response", r))
+            .collect(),
+    )
+}
+
 impl ProjectRule {
     pub fn from_rule(kind: &str, rule: &webprobe_analysis::rules::MrRule) -> Self {
         ProjectRule {
@@ -2351,6 +2463,19 @@ fn default_listener_port() -> u16 {
     8080
 }
 
+impl ProjectData {
+    /// A new project: the defaults plus the disabled preset match-and-replace
+    /// rules (#940). Loading a file never adds them.
+    pub fn new_project() -> Self {
+        let (match_request, match_response) = preset_match_rules();
+        Self {
+            match_request,
+            match_response,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for ProjectData {
     fn default() -> Self {
         Self {
@@ -3395,6 +3520,57 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests {
+    /// #940: a new project lists every preset, all disabled; an older file
+    /// without the rule lists keeps none; the presets do what they say.
+    #[test]
+    fn new_project_starts_with_disabled_presets_and_old_files_gain_none() {
+        let fresh = ProjectData::new_project();
+        assert_eq!(
+            (fresh.match_request.len(), fresh.match_response.len()),
+            (9, 3)
+        );
+        assert!(
+            fresh
+                .match_request
+                .iter()
+                .chain(&fresh.match_response)
+                .all(|r| !r.enabled),
+            "every preset starts disabled"
+        );
+        assert!(ProjectData::default().match_request.is_empty());
+        let mut old = serde_json::to_value(ProjectData::default()).unwrap();
+        let obj = old.as_object_mut().unwrap();
+        obj.remove("match_request");
+        obj.remove("match_response");
+        let loaded: ProjectData = serde_json::from_value(old).unwrap();
+        assert!(loaded.match_request.is_empty() && loaded.match_response.is_empty());
+
+        let enabled = |list: &[ProjectRule], label: &str| {
+            let mut rule = list
+                .iter()
+                .find(|r| r.comment == label)
+                .unwrap_or_else(|| panic!("no preset {label:?}"))
+                .to_rule();
+            rule.enabled = true;
+            webprobe_analysis::rules::CompiledMrRules::new(vec![rule])
+        };
+        let resp = b"HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=31536000\r\nContent-Length: 0\r\n\r\n";
+        let out = enabled(
+            &fresh.match_response,
+            "Remove Strict-Transport-Security from responses",
+        )
+        .apply(resp);
+        let text = String::from_utf8_lossy(&out);
+        assert!(!text.contains("Strict-Transport-Security"), "{text}");
+        assert!(
+            text.starts_with("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n"),
+            "{text}"
+        );
+        let req = b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n";
+        let out = enabled(&fresh.match_request, "Add an Origin header (CORS testing)").apply(req);
+        assert!(String::from_utf8_lossy(&out).contains("Origin: foo.example.org\r\n"));
+    }
+
     use super::*;
 
     /// Issue #571: every private key block goes, certificates stay.
