@@ -19,6 +19,24 @@ pub struct DetailView {
     pub dock_sel: usize,
     /// Height of the Proxy message pane, dragged by the splitter (B-05).
     pub split: f32,
+    /// #942: show the original request / response instead of the
+    /// auto-modified one, for an item the proxy's rules changed.
+    pub req_original: bool,
+    pub resp_original: bool,
+    /// The history item those two switches belong to.
+    pub original_for: Option<u64>,
+}
+
+impl DetailView {
+    /// #942 review: the Original / Auto-modified switches start at
+    /// Auto-modified for each history item; picking another item resets them.
+    pub fn follow_original_selection(&mut self, sel: Option<u64>) {
+        if self.original_for != sel {
+            self.original_for = sel;
+            self.req_original = false;
+            self.resp_original = false;
+        }
+    }
 }
 
 impl Default for DetailView {
@@ -34,6 +52,9 @@ impl Default for DetailView {
             insp: msgpane::InspectorState::default(),
             dock_sel: 0,
             split: 260.0,
+            req_original: false,
+            resp_original: false,
+            original_for: None,
         }
     }
 }

@@ -63,6 +63,7 @@ fn passive_audit_runs_for_in_scope_traffic() {
         8080,
         false,
         &Default::default(),
+        Default::default(),
     );
     let n = shared.issues.lock().len();
     assert!(n > 0, "in-scope response audited");
@@ -76,6 +77,7 @@ fn passive_audit_runs_for_in_scope_traffic() {
         8080,
         false,
         &Default::default(),
+        Default::default(),
     );
     assert!(
         shared
