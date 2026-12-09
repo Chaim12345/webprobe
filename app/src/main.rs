@@ -56,6 +56,7 @@ mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
 use webprobe_core::intruder_run;
+mod intruder_history;
 mod intruder_ui;
 use webprobe_core::logger;
 mod manual_issue_ui;
@@ -478,6 +479,9 @@ impl eframe::App for App {
         // collaborator-pump thread, not here. A minimized window does not
         // repaint, and a scan would otherwise skip its out-of-band probes.
         ui::show(self, ui);
+        // #1253: the attack history's results windows and the close dialog,
+        // over whichever tab is shown.
+        intruder_history::show(self, ctx);
         self.shell.toasts.show(ctx);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
@@ -509,6 +513,7 @@ impl eframe::App for App {
             || self.shared.rep.is_busy()
             || crate::intruder_ui::is_running(self)
             || self.intr.parked_running()
+            || self.dash.attacks.any_running()
             || fresh_traffic
             || self
                 .sequencer

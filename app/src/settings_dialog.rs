@@ -42,7 +42,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Intruder",
         pane: SettingsPane::Intruder,
         kind: Kind::User,
-        keywords: "resource pool concurrent requests delay retries grep match extract payloads attack",
+        keywords: "resource pool concurrent requests delay retries grep match extract payloads attack closing result windows history",
     },
     PageDef {
         group: "Tools",
@@ -225,6 +225,8 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                 "Defaults for new attacks. They apply to the next attack you start.",
             );
             ui.add_space(6.0);
+            crate::intruder_history::settings_panel(ui, &mut app.dash.attacks.close);
+            ui.add_space(8.0);
             crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x);
             ui.add_space(8.0);
             crate::intruder_ui::settings_panel(ui, &mut app.intr.x);

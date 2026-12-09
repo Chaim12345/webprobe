@@ -1597,6 +1597,36 @@ impl Default for ProjectIntruder {
     }
 }
 
+/// #1253: an Intruder attack kept in the attack history and saved to the
+/// project file (Burp's "Save to project file"): its number and window
+/// title, and the attack as a tab saves its last one (the request
+/// template, target, attack type, captured settings and the rows).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ProjectIntruderAttack {
+    pub number: usize,
+    pub title: String,
+    pub attack: ProjectIntruder,
+}
+
+/// #1253: Settings > Tools > Intruder > "Behavior when closing result
+/// windows", in Burp's codes. `running`: 1 continue in the background,
+/// 2 delete, 3 ask (default). `finished`: 1 save to the project file,
+/// 2 keep in memory, 3 delete, 4 ask (default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectIntruderClose {
+    pub running: u8,
+    pub finished: u8,
+}
+
+impl Default for ProjectIntruderClose {
+    fn default() -> Self {
+        Self {
+            running: 3,
+            finished: 4,
+        }
+    }
+}
+
 /// One Decoder conversion step (input and its output).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectDecoderStep {
@@ -2406,6 +2436,14 @@ pub struct ProjectData {
     pub intruder_tabs: Vec<ProjectIntruder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intruder_active: Option<usize>,
+    /// #1253: the attacks saved from the attack history. Empty in older
+    /// files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intruder_attacks: Vec<ProjectIntruderAttack>,
+    /// #1253: what closing an attack's results window does. None in older
+    /// files: Burp's defaults (ask).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intruder_close: Option<ProjectIntruderClose>,
     #[serde(default)]
     pub decoder: ProjectDecoder,
     #[serde(default)]
@@ -2516,6 +2554,8 @@ impl Default for ProjectData {
             intruder: ProjectIntruder::default(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
+            intruder_attacks: Vec::new(),
+            intruder_close: None,
             decoder: ProjectDecoder::default(),
             target: Vec::new(),
             collaborator: ProjectCollaborator::default(),
@@ -2685,6 +2725,8 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         // A settings file is not this project.
         project_id: String::new(),
         intruder: blank.intruder,
+        // #1253: saved attacks are project content.
+        intruder_attacks: Vec::new(),
         decoder: blank.decoder,
         editors: blank.editors,
         layout: blank.layout,
@@ -2740,6 +2782,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         proxy: settings.proxy.clone(),
         tasks: settings.tasks.clone(),
         repeater_options: settings.repeater_options,
+        intruder_close: settings.intruder_close,
         ..current.clone()
     }
 }
@@ -4093,6 +4136,8 @@ mod tests {
             out_of_scope_requests: None,
             intruder_tabs: Vec::new(),
             intruder_active: None,
+            intruder_attacks: Vec::new(),
+            intruder_close: None,
             sequencer: ProjectSequencer::default(),
             extension_data: [(
                 "/opt/ext/demo.jar".to_string(),

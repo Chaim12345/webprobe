@@ -505,6 +505,17 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .map(|(i, v)| project_intruder_of(v, &app.intr.tab_names()[i]))
             .collect(),
         intruder_active: (app.intr.tab_names().len() > 1).then(|| app.intr.active_tab()),
+        // #1253: the attacks of the history saved to the project file, and
+        // what closing a results window does.
+        intruder_attacks: app
+            .dash
+            .attacks
+            .entries
+            .iter()
+            .filter(|e| e.saved)
+            .map(project_attack_of)
+            .collect(),
+        intruder_close: Some(app.dash.attacks.close.to_project()),
         decoder: {
             // #958: stages are bytes; text in the file, plus the exact bytes
             // where the text cannot hold them.
@@ -689,8 +700,9 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
 fn stop_session_work(app: &mut App) {
     crate::intruder_ui::stop(app);
     app.intr.x.run = None;
-    app.intr.results_open = false;
-    app.intr.row_sel = None;
+    app.intr.win = Default::default();
+    // #1253: the attack history goes with the session.
+    app.dash.attacks.clear();
     if let Some(stop) = app.sequencer.live_stop.take() {
         stop.store(true, Ordering::SeqCst);
     }
@@ -1246,6 +1258,12 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.rops.normalize_line_endings = true;
         app.rops.enforce_protocol_in_redirections = false;
     }
+    // #1253: "Behavior when closing result windows" is a setting too; older
+    // files and Restore defaults carry none (Burp's defaults: ask).
+    app.dash.attacks.close = data
+        .intruder_close
+        .map(crate::intruder_history::CloseSettings::from_project)
+        .unwrap_or_default();
     if !content {
         return;
     }
@@ -1349,6 +1367,14 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             ),
         );
         app.intr.set_tabs(views, at);
+    }
+    // #1253: the old session's attacks stop; the saved ones come back,
+    // their windows closed, reachable from the Dashboard.
+    app.dash.attacks.clear();
+    for a in &data.intruder_attacks {
+        if let Some(e) = attack_of_project(&app.shared, a) {
+            app.dash.attacks.push(e);
+        }
     }
     // #958: the exact bytes where they were saved, else the text.
     app.decoder.input =
@@ -1618,26 +1644,8 @@ fn project_intruder_of(v: &crate::IntruderView, name: &str) -> project::ProjectI
         results: v
             .x
             .run
-            .as_ref()
-            .map(|s| {
-                s.snapshot_rows()
-                    .iter()
-                    .map(|row| project::ProjectIntruderResult {
-                        number: row.number,
-                        payloads: row.payloads.clone(),
-                        status: row.status.clone(),
-                        length: row.length,
-                        ms: row.ms.min(u64::MAX as u128) as u64,
-                        error: row.error,
-                        attempts: row.attempts,
-                        request_b64: webprobe_core::util::b64_encode(&row.request),
-                        response_b64: row.response.as_deref().map(webprobe_core::util::b64_encode),
-                        matches: row.matches.clone(),
-                        extracts: row.extracts.clone(),
-                        reflected: row.reflected.clone(),
-                    })
-                    .collect()
-            })
+            .as_deref()
+            .map(project_results_of)
             .unwrap_or_default(),
         sources: v.sources.clone(),
         settings: Some(v.x.settings.clone()),
@@ -1684,45 +1692,118 @@ fn apply_project_intruder(
     // with a line in the log. Rows are labeled from the attack's captured
     // settings when the file has them, else from the editor settings.
     if v.x.run.is_none() && !p.results.is_empty() {
-        if let Some(target) = webprobe_core::intruder_run::parse_target(target) {
-            match webprobe_core::intruder::Template::parse(&p.base_request) {
-                Ok(template) => {
-                    let b64 = |t: &str| webprobe_core::util::b64_decode(t).unwrap_or_default();
-                    let rows = p
-                        .results
-                        .iter()
-                        .map(|r| webprobe_core::intruder_run::ResultRow {
-                            number: r.number,
-                            payloads: r.payloads.clone(),
-                            status: r.status.clone(),
-                            length: r.length,
-                            ms: r.ms as u128,
-                            error: r.error,
-                            attempts: r.attempts,
-                            request: b64(&r.request_b64),
-                            response: r.response_b64.as_deref().map(b64),
-                            matches: r.matches.clone(),
-                            extracts: r.extracts.clone(),
-                            reflected: r.reflected.clone(),
-                        })
-                        .collect();
-                    let settings = p
-                        .run_settings
-                        .clone()
-                        .unwrap_or_else(|| v.x.settings.clone());
-                    v.x.run = Some(webprobe_core::intruder_run::RunState::restored(
-                        template, v.attack, target, settings, rows,
-                    ));
-                }
-                Err(e) => shared.log(&format!("Saved Intruder results not restored: {e}")),
-            }
-        } else {
-            shared.log(&format!(
-                "Saved Intruder results not restored: invalid target '{}'",
-                target
-            ));
-        }
+        v.x.run = restored_run(shared, p, v.attack, target, &v.x.settings);
     }
+}
+
+/// An attack's rows as the project file keeps them (issue #508).
+fn project_results_of(
+    s: &webprobe_core::intruder_run::RunState,
+) -> Vec<project::ProjectIntruderResult> {
+    s.snapshot_rows()
+        .iter()
+        .map(|row| project::ProjectIntruderResult {
+            number: row.number,
+            payloads: row.payloads.clone(),
+            status: row.status.clone(),
+            length: row.length,
+            ms: row.ms.min(u64::MAX as u128) as u64,
+            error: row.error,
+            attempts: row.attempts,
+            request_b64: webprobe_core::util::b64_encode(&row.request),
+            response_b64: row.response.as_deref().map(webprobe_core::util::b64_encode),
+            matches: row.matches.clone(),
+            extracts: row.extracts.clone(),
+            reflected: row.reflected.clone(),
+        })
+        .collect()
+}
+
+/// A saved attack's rows as a finished attack against `target` (issue
+/// #508). A template or target that no longer parses leaves the results
+/// out with a line in the log. Rows are labeled from the attack's captured
+/// settings when the file has them, else from `editor`.
+fn restored_run(
+    shared: &webprobe_core::net::Shared,
+    p: &project::ProjectIntruder,
+    kind: webprobe_core::intruder::AttackType,
+    target: &str,
+    editor: &webprobe_core::intruder_run::AttackSettings,
+) -> Option<std::sync::Arc<webprobe_core::intruder_run::RunState>> {
+    let Some(target) = webprobe_core::intruder_run::parse_target(target) else {
+        shared.log(&format!(
+            "Saved Intruder results not restored: invalid target '{}'",
+            target
+        ));
+        return None;
+    };
+    let template = match webprobe_core::intruder::Template::parse(&p.base_request) {
+        Ok(template) => template,
+        Err(e) => {
+            shared.log(&format!("Saved Intruder results not restored: {e}"));
+            return None;
+        }
+    };
+    let b64 = |t: &str| webprobe_core::util::b64_decode(t).unwrap_or_default();
+    let rows = p
+        .results
+        .iter()
+        .map(|r| webprobe_core::intruder_run::ResultRow {
+            number: r.number,
+            payloads: r.payloads.clone(),
+            status: r.status.clone(),
+            length: r.length,
+            ms: r.ms as u128,
+            error: r.error,
+            attempts: r.attempts,
+            request: b64(&r.request_b64),
+            response: r.response_b64.as_deref().map(b64),
+            matches: r.matches.clone(),
+            extracts: r.extracts.clone(),
+            reflected: r.reflected.clone(),
+        })
+        .collect();
+    let settings = p.run_settings.clone().unwrap_or_else(|| editor.clone());
+    Some(webprobe_core::intruder_run::RunState::restored(
+        template, kind, target, settings, rows,
+    ))
+}
+
+/// #1253: an attack of the history as the project file saves it.
+fn project_attack_of(e: &crate::intruder_history::AttackEntry) -> project::ProjectIntruderAttack {
+    let s = &e.run;
+    let (host, port, https) = &s.target;
+    project::ProjectIntruderAttack {
+        number: e.number,
+        title: e.title.clone(),
+        attack: project::ProjectIntruder {
+            attack: attack_name(s.kind).into(),
+            https: *https,
+            base_request: s.template.marked_text(),
+            results: project_results_of(s),
+            settings: Some(s.settings.clone()),
+            run_settings: Some(s.settings.clone()),
+            target: crate::intruder_history::target_text(host, *port, *https),
+            ..Default::default()
+        },
+    }
+}
+
+/// #1253: a saved attack back in the history (saved, its window closed).
+fn attack_of_project(
+    shared: &webprobe_core::net::Shared,
+    a: &project::ProjectIntruderAttack,
+) -> Option<crate::intruder_history::AttackEntry> {
+    let p = &a.attack;
+    let kind = attack_of(&p.attack).unwrap_or(webprobe_core::intruder::AttackType::Sniper);
+    let editor = p.settings.clone().unwrap_or_default();
+    let run = restored_run(shared, p, kind, &p.target, &editor)?;
+    Some(crate::intruder_history::AttackEntry::new(
+        a.number,
+        a.title.clone(),
+        run,
+        true,
+    ))
 }
 
 /// A project path in `dir` that is not the default project file.
