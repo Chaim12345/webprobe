@@ -30,6 +30,5 @@ Burp saves an Infiltrator agent JAR for the user to deploy into the application 
 
 Burp AI is a PortSwigger service: Burp sends requests to `ai.portswigger.net` against the user's account and AI credits.
 
-- A clone cannot offer that service, and pointing WebProbe at another AI provider would be a new feature rather than parity.
-- The AI entries stay visible and disabled, with a tooltip that says the feature needs PortSwigger's service.
-- Revisit only if the owner wants a WebProbe-specific AI feature.
+- A clone cannot offer PortSwigger's service.
+- WebProbe already fills Burp's AI tab slot with its own feature, "WebProbe AI" (`app/src/ui/views.rs`), with "Send to WebProbe AI" in the history menu where Burp has "Send to Burp AI". That stays as it is: it is WebProbe's own feature, not a copy of Burp AI, and it is not scored as parity.
