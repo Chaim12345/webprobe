@@ -45,6 +45,13 @@ impl RepeaterRun {
         self.state.lock().busy
     }
 
+    /// How many sends have begun: `begin` raises it synchronously, so a
+    /// test can tell that a send started even when the send already finished
+    /// (a refused connection clears `busy` within microseconds).
+    pub fn generation(&self) -> u64 {
+        self.state.lock().generation
+    }
+
     /// The status line under the editors.
     pub fn result(&self) -> String {
         self.state.lock().result.clone()

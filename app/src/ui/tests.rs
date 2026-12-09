@@ -1738,6 +1738,7 @@ fn an_untargeted_send_asks_for_the_target_and_the_host_header_never_moves_it() {
     );
     assert!(!app.shared.rep.is_busy(), "nothing sent before OK");
     assert_eq!(app.shared.repeaters.lock()[0].result_line, "");
+    let sends_before = app.shared.rep.generation();
 
     // #972 review: OK sends the tab the dialog is for, even when another
     // tab was selected meanwhile.
@@ -1758,7 +1759,13 @@ fn an_untargeted_send_asks_for_the_target_and_the_host_header_never_moves_it() {
         app.repeater.target_dialog.is_none(),
         "no dialog for the other tab"
     );
-    assert!(app.shared.rep.is_busy(), "OK sent the request");
+    // The send to the closed port can fail and clear `busy` before this
+    // line runs, so check that a send began, not that it is still running.
+    assert_eq!(
+        app.shared.rep.generation(),
+        sends_before + 1,
+        "OK sent the request"
+    );
     cancel_repeater_send(&app.shared);
     assert!(
         app.shared.repeaters.lock()[1].host.is_empty(),
