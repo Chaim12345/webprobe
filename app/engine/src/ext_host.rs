@@ -2186,7 +2186,7 @@ mod tests {
             java_library_dir: lib_dir.display().to_string(),
             ..Default::default()
         };
-        assert_eq!(settings.library_jars(), [lib_jar.clone()]);
+        assert_eq!(settings.library_jars(), std::slice::from_ref(&lib_jar));
         let with_library = SidecarOptions {
             headless: true,
             library_jars: settings.library_jars(),
