@@ -331,7 +331,13 @@ fn the_capture_switch_gates_the_crawls_processed_record() {
     shared.crawl.capture.store(false, Ordering::SeqCst);
     shared.crawl.note_processed(8);
     assert_eq!(
-        shared.crawl.captured.lock().iter().copied().collect::<Vec<_>>(),
+        shared
+            .crawl
+            .captured
+            .lock()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
         vec![7],
         "a response that arrived while capturing was off is not a crawl item"
     );
@@ -354,11 +360,7 @@ fn the_crawls_record_stays_bounded_and_its_stamp_keeps_counting() {
     }
     let captured = shared.crawl.captured.lock();
     assert_eq!(captured.len(), crawl_state::CRAWL_CAPTURED_MAX);
-    assert_eq!(
-        captured.front().copied(),
-        Some(5),
-        "the oldest drops first"
-    );
+    assert_eq!(captured.front().copied(), Some(5), "the oldest drops first");
     drop(captured);
     assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), n);
 }
