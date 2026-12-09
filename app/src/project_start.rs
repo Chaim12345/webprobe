@@ -844,6 +844,21 @@ mod tests {
             waiting.is_some() && waiting != Some(crate::tasks::TaskState::Paused),
             "a waiting scan must not come back paused, got {waiting:?}"
         );
+        // Leave no crawl aimed at the dead port running past the test.
+        let waiting_id = second
+            .shared
+            .tasks
+            .lock()
+            .iter()
+            .find(|t| t.name == "waiting scan")
+            .map(|t| t.id);
+        if let Some(id) = waiting_id {
+            crate::tasks::cancel(&second.shared, id);
+        }
+        let _ = second
+            .shared
+            .scan
+            .wait_idle(Some(std::time::Duration::from_secs(10)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
