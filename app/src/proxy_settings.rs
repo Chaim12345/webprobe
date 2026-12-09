@@ -687,7 +687,7 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
 
 /// Burp's "WebSocket match and replace rules" (Zcgm): enabled, type
 /// (client to server / server to client), match, replace, regex, comment;
-/// Add / Remove / Up / Down; "Only apply to in-scope items".
+/// Add / Edit / Remove / Up / Down; "Only apply to in-scope items".
 /// The WebSocket rules table's columns, Burp's order; the last one holds
 /// the row actions.
 pub(crate) const WS_RULE_COLUMNS: [&str; 7] = [
@@ -721,6 +721,8 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     let mut rules = app.shared.ws.rules.lock().rules().to_vec();
     let before = rules.clone();
     let mut action: Option<(usize, i32)> = None;
+    let edit_id = egui::Id::unique("ws_mr_edit");
+    let mut editing: Option<(usize, WsRule)> = ui.data(|d| d.get_temp(edit_id)).flatten();
     egui::Grid::new("ws_mr_rules")
         .striped(true)
         .num_columns(7)
@@ -765,6 +767,10 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
                     });
                 ui.add(egui::TextEdit::singleline(&mut r.comment).desired_width(140.0));
                 ui.horizontal(|ui| {
+                    // #941 review: Burp's Edit opens the rule in a dialog.
+                    if ui.small_button("Edit").clicked() {
+                        editing = Some((i, r.clone()));
+                    }
                     if ui.small_button("Up").clicked() {
                         action = Some((i, -1));
                     }
@@ -785,10 +791,23 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     {
         rules.push(WsRule::new(true, "", ""));
     }
+    if let Some((i, rule)) = editing.take() {
+        match ws_rule_dialog(ui.ctx(), rule) {
+            WsEdit::Open(rule) => editing = Some((i, rule)),
+            WsEdit::Ok(rule) => {
+                if let Some(slot) = rules.get_mut(i) {
+                    *slot = rule;
+                }
+            }
+            WsEdit::Cancel => {}
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(edit_id, editing.clone()));
     if let Some((i, d)) = action {
         match d {
             0 => {
                 rules.remove(i);
+                ui.data_mut(|d| d.insert_temp::<Option<(usize, WsRule)>>(edit_id, None));
             }
             -1 if i > 0 => rules.swap(i, i - 1),
             1 if i + 1 < rules.len() => rules.swap(i, i + 1),
@@ -797,6 +816,81 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     }
     if rules != before {
         *app.shared.ws.rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
+    }
+}
+
+/// What the WebSocket rule dialog did this frame.
+pub(crate) enum WsEdit {
+    Open(webprobe_core::ws_rules::WsRule),
+    Ok(webprobe_core::ws_rules::WsRule),
+    Cancel,
+}
+
+/// #941: Burp's "Edit WebSocket match/replace rule" dialog for one rule.
+pub(crate) fn ws_rule_dialog(
+    ctx: &egui::Context,
+    mut rule: webprobe_core::ws_rules::WsRule,
+) -> WsEdit {
+    let mut out = None;
+    let mut open = true;
+    egui::Window::new("Edit WebSocket match/replace rule")
+        .id(egui::Id::unique("ws_mr_edit_window"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            egui::Grid::new("ws_mr_edit_grid")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Enabled:");
+                    ui.checkbox(&mut rule.enabled, "");
+                    ui.end_row();
+                    ui.label("Direction:");
+                    egui::ComboBox::from_id_salt("ws_mr_edit_dir")
+                        .selected_text(rule.type_label())
+                        .show_ui(ui, |ui| {
+                            for (v, l) in [
+                                ("client_to_server", "Client to server"),
+                                ("server_to_client", "Server to client"),
+                                ("both", "Both directions"),
+                            ] {
+                                ui.selectable_value(&mut rule.rule_type, v.to_string(), l);
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Match:");
+                    ui.add(egui::TextEdit::singleline(&mut rule.string_match).desired_width(260.0));
+                    ui.end_row();
+                    ui.label("Replace:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut rule.string_replace).desired_width(260.0),
+                    );
+                    ui.end_row();
+                    ui.label("Type:");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut rule.is_simple_match, true, "Literal");
+                        ui.radio_value(&mut rule.is_simple_match, false, "Regex");
+                    });
+                    ui.end_row();
+                    ui.label("Comment:");
+                    ui.add(egui::TextEdit::singleline(&mut rule.comment).desired_width(260.0));
+                    ui.end_row();
+                });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    out = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    out = Some(false);
+                }
+            });
+        });
+    match out {
+        Some(true) => WsEdit::Ok(rule),
+        Some(false) => WsEdit::Cancel,
+        None if !open => WsEdit::Cancel,
+        None => WsEdit::Open(rule),
     }
 }
 
@@ -816,6 +910,20 @@ mod ws_rule_column_tests {
                 "Comment"
             ]
         );
+    }
+
+    /// #941 review: Edit opens the rule in a dialog that keeps it until
+    /// OK or Cancel.
+    #[test]
+    fn the_edit_dialog_keeps_the_rule_until_closed() {
+        let ctx = egui::Context::default();
+        let rule = webprobe_core::ws_rules::WsRule::new(true, "a", "b");
+        let mut seen = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            seen = Some(super::ws_rule_dialog(ui.ctx(), rule.clone()));
+        })
+        .drop_without_applying_deltas();
+        assert!(matches!(seen, Some(super::WsEdit::Open(r)) if r == rule));
     }
 }
 
