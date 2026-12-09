@@ -108,7 +108,19 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
         P::UrlEncodeAll => (9, String::new(), String::new()),
         P::UrlEncodeKey => (10, String::new(), String::new()),
         P::HtmlEncode => (11, String::new(), String::new()),
+        P::UrlEncodeAllUnicode => (32, String::new(), String::new()),
+        P::HtmlEncodeAll => (33, String::new(), String::new()),
+        P::HtmlEncodeAllNumeric => (34, String::new(), String::new()),
+        P::HtmlEncodeAllHex => (35, String::new(), String::new()),
         P::HexEncode => (12, String::new(), String::new()),
+        P::Constructed(platform) => (
+            28 + intruder::Platform::ALL
+                .iter()
+                .position(|p| p == platform)
+                .unwrap_or(0),
+            String::new(),
+            String::new(),
+        ),
         P::Md5 => (13, String::new(), String::new()),
         P::Sha1 => (14, String::new(), String::new()),
         P::Sha256 => (15, String::new(), String::new()),
@@ -125,7 +137,7 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
 
 /// The rule types of Burp's "Add payload processing rule" dialog that
 /// WebProbe runs, in its order.
-pub const RULE_KINDS: [&str; 28] = [
+pub const RULE_KINDS: [&str; 36] = [
     "Add prefix",
     "Add suffix",
     "Match/replace",
@@ -154,6 +166,14 @@ pub const RULE_KINDS: [&str; 28] = [
     "Replace placeholder with Collaborator payload",
     "Replace placeholder with Collaborator payload (with server location)",
     "Invoke Burp extension",
+    "Encode: Convert to JavaScript constructed string",
+    "Encode: Convert to Microsoft SQL Server constructed string",
+    "Encode: Convert to Oracle constructed string",
+    "Encode: Convert to MySQL constructed string",
+    "Encode: URL-encode all characters (Unicode)",
+    "Encode: HTML-encode all characters",
+    "Encode: HTML-encode all characters (numeric entities)",
+    "Encode: HTML-encode all characters (hex entities)",
 ];
 
 /// The labels of the fields a rule type takes ("" for none).
@@ -231,7 +251,12 @@ pub fn draft_rule(d: &RuleDraft) -> Result<intruder::Processor, String> {
         9 => P::UrlEncodeAll,
         10 => P::UrlEncodeKey,
         11 => P::HtmlEncode,
+        32 => P::UrlEncodeAllUnicode,
+        33 => P::HtmlEncodeAll,
+        34 => P::HtmlEncodeAllNumeric,
+        35 => P::HtmlEncodeAllHex,
         12 => P::HexEncode,
+        28..=31 => P::Constructed(intruder::Platform::ALL[d.kind - 28]),
         13 => P::Md5,
         14 => P::Sha1,
         15 => P::Sha256,
