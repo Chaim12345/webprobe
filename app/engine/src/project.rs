@@ -186,7 +186,9 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// drops it on save, and the tab then sends the target host as SNI.
 /// Floor 9: Decoder stages saved as exact bytes (#958). An older build drops
 /// them on save, and a stage holding a lone non-UTF-8 byte comes back lossy.
-pub const PROJECT_VERSION_FLOOR: u32 = 9;
+/// Floor 10: a queued scan task's excluded URL prefixes (#1027). An older
+/// build drops them on save, and the resumed scan then requests them.
+pub const PROJECT_VERSION_FLOOR: u32 = 10;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0

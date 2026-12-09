@@ -149,6 +149,7 @@ impl TaskScanSettings {
         self.config.save_into(&mut s);
         // Not a scan's (see `install`).
         s.bchecks.clear();
+        s.crawl_exclude = self.config.crawl.exclude.clone();
         s
     }
 
@@ -521,6 +522,12 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
         shared.oob.want(false);
     }
     drop(stored);
+    // #1027: excluded URL prefixes belong to this scan only.
+    crate::scan_config::shared_config(shared)
+        .lock()
+        .crawl
+        .exclude
+        .clear();
     shared.scan.running_task.store(0, Ordering::SeqCst);
     shared.scan.paused.store(false, Ordering::SeqCst);
     let found = shared.issues.lock().len().saturating_sub(issues_before);
@@ -540,6 +547,24 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// #1027: a queued task keeps its excluded prefixes through a project
+    /// file; the project's own scanner settings never carry them.
+    #[test]
+    fn a_saved_task_keeps_its_excluded_prefixes() {
+        let shared = Shared::in_memory();
+        let mut s = TaskScanSettings::current(&shared);
+        s.config.crawl.exclude = vec!["/admin".into()];
+        let saved = s.to_saved();
+        assert_eq!(saved.crawl_exclude, ["/admin"]);
+        assert_eq!(
+            TaskScanSettings::from_saved(&saved).config.crawl.exclude,
+            ["/admin"]
+        );
+        let mut project = crate::scan_config::ProjectScanner::default();
+        s.config.save_into(&mut project);
+        assert!(project.crawl_exclude.is_empty());
+    }
 
     /// A local site whose requests are counted.
     fn origin() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {

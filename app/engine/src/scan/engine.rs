@@ -1250,10 +1250,10 @@ pub fn crawl_and_audit_collecting(
                     // Only the start origin is crawled and audited, whatever
                     // the browser was led to request.
                     let start = crate::crawl::origin_of(url).unwrap_or_default();
-                    for r in seen
-                        .into_iter()
-                        .filter(|r| crate::crawl::same_origin(&r.url, &start))
-                    {
+                    for r in seen.into_iter().filter(|r| {
+                        crate::crawl::same_origin(&r.url, &start)
+                            && !crate::crawl::excluded(shared, &r.url)
+                    }) {
                         let path = r
                             .url
                             .split_once("://")

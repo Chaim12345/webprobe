@@ -46,6 +46,10 @@ pub struct ProjectScanner {
     pub crawl_max_minutes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_max_requests: Option<usize>,
+    /// A queued scan task's excluded URL prefixes (#1027). Only a task's
+    /// saved settings carry them: they belong to one scan, not the project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crawl_exclude: Vec<String>,
     /// R-11: Burp's scanner.issues_reported object when the issue
     /// selection is not "everything" (absent in older projects).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,6 +96,7 @@ impl Default for ProjectScanner {
             crawl_engine: None,
             crawl_max_minutes: None,
             crawl_max_requests: None,
+            crawl_exclude: Vec::new(),
             issues_reported: None,
             library: Vec::new(),
             library_selection: Vec::new(),
@@ -211,6 +216,10 @@ pub struct CrawlLimits {
     /// Headless engine for the JavaScript crawl: "" = Chromium over CDP
     /// (the default), or "Lightpanda" / "Obscura" (headless::js_crawl).
     pub engine: String,
+    /// "Excluded URL prefixes" of a New scan's detailed scope (#1027): a URL
+    /// that starts with one of them is never requested by the crawl. A
+    /// prefix starting with "/" is matched against the path on any origin.
+    pub exclude: Vec<String>,
 }
 
 impl Default for CrawlLimits {
@@ -227,11 +236,32 @@ impl Default for CrawlLimits {
             max_minutes: 150,
             max_requests: 0,
             engine: String::new(),
+            exclude: Vec::new(),
         }
     }
 }
 
 impl CrawlLimits {
+    /// Whether `url` (absolute) falls under an excluded prefix. Compared
+    /// without regard to case, so an exclusion errs towards leaving out.
+    pub fn excluded(&self, url: &str) -> bool {
+        let url = url.to_ascii_lowercase();
+        let path = url.split_once("://").map_or(url.as_str(), |(_, rest)| {
+            rest.find('/').map_or("/", |i| &rest[i..])
+        });
+        self.exclude
+            .iter()
+            .map(|p| p.trim().to_ascii_lowercase())
+            .any(|p| {
+                !p.is_empty()
+                    && if p.starts_with('/') {
+                        path.starts_with(&p)
+                    } else {
+                        url.starts_with(&p)
+                    }
+            })
+    }
+
     /// Whether a crawl started at `started` that has made `requests`
     /// requests must stop (maximum crawl time / request count).
     pub fn exhausted(&self, started: std::time::Instant, requests: usize) -> bool {
@@ -311,6 +341,7 @@ impl ScanConfig {
                 max_minutes: s.crawl_max_minutes.unwrap_or(d.max_minutes),
                 max_requests: s.crawl_max_requests.unwrap_or(d.max_requests),
                 engine: s.crawl_engine.clone().unwrap_or_default(),
+                exclude: s.crawl_exclude.clone(),
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
                 webprobe_support::scan_filter::IssueFilter::from_tree(
@@ -432,6 +463,25 @@ mod tests {
         assert!(!http2(&shared));
     }
 
+    /// #1027: path prefixes match on any host, URL prefixes on theirs;
+    /// blank lines exclude nothing.
+    #[test]
+    fn excluded_prefixes_match_paths_and_urls() {
+        let c = CrawlLimits {
+            exclude: vec![
+                "/admin".into(),
+                "https://lab.local/private".into(),
+                "  ".into(),
+            ],
+            ..Default::default()
+        };
+        assert!(c.excluded("http://a.test/admin/x"));
+        assert!(c.excluded("https://LAB.local/Private/1"));
+        assert!(!c.excluded("http://lab.local/private/1"));
+        assert!(!c.excluded("http://a.test/"));
+        assert!(!CrawlLimits::default().excluded("http://a.test/admin"));
+    }
+
     #[test]
     fn round_trips_through_a_project_file() {
         let mut c = ScanConfig::default();
@@ -446,6 +496,7 @@ mod tests {
             max_minutes: 10,
             max_requests: 500,
             engine: "Lightpanda".into(),
+            exclude: Vec::new(),
         };
         let mut saved = ProjectScanner::default();
         c.save_into(&mut saved);
