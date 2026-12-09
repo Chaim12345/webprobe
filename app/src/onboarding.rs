@@ -203,8 +203,16 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
             ui.ctx().copy_text(app.shared.mitm.ca_pem().to_string());
             feedback::toast(feedback::Level::Info, "CA certificate copied (PEM)");
         }
+        // #1038: the export goes to the folder chosen here or in Proxy
+        // settings (one shared value), not always the working directory.
+        let dir = crate::proxy_settings::ca_folder_field(ui);
         if ui.button("Export CA certificate").clicked() {
-            export_ca(app);
+            crate::proxy_settings::export_ca(
+                app,
+                &dir,
+                "webprobe-ca.pem",
+                app.shared.mitm.ca_pem().as_bytes(),
+            );
         }
         ui.hyperlink_to(
             "Install the CA (docs)",
@@ -214,22 +222,6 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
     });
 
     hide
-}
-
-fn export_ca(app: &App) {
-    let dir = std::env::current_dir().unwrap_or_else(|_| ".".into());
-    let path = dir.join("webprobe-ca.pem");
-    match std::fs::write(&path, app.shared.mitm.ca_pem()) {
-        Ok(()) => {
-            app.shared
-                .log(&format!("CA certificate exported to {}", path.display()));
-            feedback::toast(
-                feedback::Level::Success,
-                format!("CA written to {}", path.display()),
-            );
-        }
-        Err(e) => feedback::toast(feedback::Level::Error, format!("CA export failed: {e}")),
-    }
 }
 
 /// Route one real request through our own listener, so the user can see a
