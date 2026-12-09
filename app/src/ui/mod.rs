@@ -99,36 +99,6 @@ const UTILITIES_WIDTH: f32 = 290.0;
 /// Width of the "»" button that holds the tabs that did not fit.
 const OVERFLOW_WIDTH: f32 = 34.0;
 
-/// Orange line on the left or right edge of a tab in the horizontal strip.
-fn tab_drop_line(ui: &egui::Ui, rect: egui::Rect, from: usize, to: usize) {
-    let x = if to > from { rect.right() } else { rect.left() };
-    ui.painter().vline(
-        x,
-        rect.y_range(),
-        egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
-    );
-}
-
-/// Orange line on the top or bottom edge of a row in the vertical "»" menu.
-fn tab_drop_hline(ui: &egui::Ui, rect: egui::Rect, from: usize, to: usize) {
-    let y = if to > from { rect.bottom() } else { rect.top() };
-    // The open menu fades in, which would tint this marker. The tab strip's
-    // line is solid orange, so this one is too.
-    let mut painter = ui.painter().clone();
-    painter.set_opacity(1.0);
-    painter.hline(
-        rect.x_range(),
-        y,
-        egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
-    );
-}
-
-/// Where the pointer is for a tool-tab drop. On release, `hover_pos` can be
-/// empty while `interact_pos` still holds the point.
-fn tab_drag_pointer(ui: &egui::Ui) -> Option<egui::Pos2> {
-    ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()))
-}
-
 /// How many of the tabs, with these widths, fit in `room`. When not all do,
 /// the "»" button's width comes out of the room first.
 fn tabs_that_fit(widths: &[f32], room: f32) -> usize {
@@ -447,7 +417,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if shown < ordered.len() {
                     let hidden_selected = ordered[shown..].iter().any(|(_, t)| app.tab == *t);
                     let drag_from = app.shell.tab_order.drag_from;
-                    let pointer = tab_drag_pointer(ui);
+                    let pointer = crate::widgets::tab_drag::drag_pointer(ui);
                     let more = ui
                         .add(egui::Button::new(
                             RichText::new("\u{bb}")
@@ -493,7 +463,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                         ordered.len(),
                                     )
                                 {
-                                    tab_drop_hline(ui, resp.rect, from, to);
+                                    crate::widgets::tab_drag::drop_hline(ui, resp.rect, from, to);
                                 }
                             }
                             if resp.clicked() {
@@ -525,7 +495,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // Drop on a visible tab, on the "»" button (first overflow
                 // slot), or on a row of the open "»" menu.
                 if let Some(from) = app.shell.tab_order.drag_from {
-                    let pointer = tab_drag_pointer(ui);
+                    let pointer = crate::widgets::tab_drag::drag_pointer(ui);
                     let on_row = pointer.and_then(|p| {
                         overflow_rows
                             .iter()
@@ -536,12 +506,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         pointer.is_some_and(|p| overflow_rect.is_some_and(|rect| rect.contains(p)));
                     let in_menu =
                         pointer.is_some_and(|p| menu_rect.is_some_and(|rect| rect.contains(p)));
-                    // The tab's own rect. Matching x alone also hits the tool
-                    // pane under that tab, and a release there would reorder.
+                    // The tab's own rect, not the tool pane under it.
                     let on_visible = if in_menu {
                         None
                     } else {
-                        pointer.and_then(|p| rects.iter().position(|rect| rect.contains(p)))
+                        crate::widgets::tab_drag::tab_under(&rects, pointer)
                     };
                     let drop_on = if let Some(index) = on_row {
                         Some(TabDrop::Slot(index))
@@ -561,7 +530,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             TabDrop::Slot(_) => None,
                         };
                         if let Some(rect) = rect {
-                            tab_drop_line(ui, rect, from, to);
+                            crate::widgets::tab_drag::drop_line(ui, rect, from, to);
                         }
                     }
                     if ui.input(|i| i.pointer.any_released()) {

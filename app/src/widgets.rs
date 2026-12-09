@@ -5,6 +5,7 @@
 mod severity_badge;
 mod split_button;
 mod splitter;
+pub(crate) mod tab_drag;
 mod task_card;
 mod toggle_switch;
 mod underline_tabs;
