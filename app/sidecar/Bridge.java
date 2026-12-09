@@ -1457,6 +1457,7 @@ final class Bridge {
 
     static HttpRequestResponse sendWith(HttpRequest req, ReqOpts o) {
         burp.api.montoya.http.HttpService svc = req.httpService();
+        if (svc == null) throw new IllegalArgumentException("Request has no HTTP service");
         if (o.connectionId != null) Logs.error("sendRequest: connectionId is not pinned by this sender; the pooled connection is used");
         if (o.upstreamTls) Logs.error("sendRequest: withUpstreamTLSVerification is always on in this sender");
         String[] err = { null };
