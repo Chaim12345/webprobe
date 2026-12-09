@@ -4317,6 +4317,96 @@ mod tests {
     /// round-trips Http.sendRequest through WebProbe's sender to a loopback
     /// responder, and edits responses; the annotations reach the history
     /// entry.
+    /// #629 M0 follow-up (prerequisites 1 to 4): the real ext_host dispatch
+    /// to an HTTP handler, timed from the host, at 4 KB, 10 KB and 100 KB
+    /// bodies and with one re-entrant host call from inside the handler,
+    /// plus the Java-only dispatch baseline the extension times itself. A
+    /// measurement, not a pass/fail check; run it on a quiet machine:
+    /// `cargo test -p webprobe-engine --release -- --ignored m0_dispatch --nocapture`
+    #[test]
+    #[ignore = "measurement run for #629; see the doc comment"]
+    fn m0_dispatch_latency() {
+        let Some(dir) = stage_extension("DispatchBenchExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("bench extension loads"),
+        );
+        let exts: Vec<Arc<dyn ProxyHooks>> = vec![sc.clone()];
+        let svc = HttpService::new("qa.test", 80, false);
+        const WARM: usize = 300;
+        const N: usize = 3000;
+        let mut table = String::from("| case | calls | p50 | p99 | max |\n|---|---|---|---|---|\n");
+        for (label, size, reenter) in [
+            ("4 KB", 4096usize, false),
+            ("10 KB", 10_240, false),
+            ("100 KB", 102_400, false),
+            ("4 KB, one re-entrant host call", 4096, true),
+        ] {
+            let request = format!(
+                "POST /m0 HTTP/1.1\r\nHost: qa.test\r\n{}Content-Length: {size}\r\n\r\n{}",
+                if reenter { "X-Reenter: 1\r\n" } else { "" },
+                "x".repeat(size)
+            )
+            .into_bytes();
+            let mut times = Vec::with_capacity(N);
+            for i in 0..WARM + N {
+                let mut req = request.clone();
+                let mut ann = Annotations::default();
+                let t = std::time::Instant::now();
+                run_request_hooks_annotated(&exts, &svc, "POST", "/m0", &mut req, &mut ann);
+                if i >= WARM {
+                    times.push(t.elapsed());
+                }
+                assert_eq!(
+                    req.len(),
+                    request.len(),
+                    "the handler passes the request on unchanged"
+                );
+            }
+            times.sort();
+            table.push_str(&format!(
+                "| {label} | {N} | {:.1} µs | {:.1} µs | {:.1} µs |\n",
+                times[N / 2].as_secs_f64() * 1e6,
+                times[N * 99 / 100].as_secs_f64() * 1e6,
+                times[N - 1].as_secs_f64() * 1e6,
+            ));
+        }
+        let mut req = b"GET /baseline HTTP/1.1\r\nHost: qa.test\r\nX-Baseline: 1\r\n\r\n".to_vec();
+        run_request_hooks_annotated(
+            &exts,
+            &svc,
+            "GET",
+            "/baseline",
+            &mut req,
+            &mut Annotations::default(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let baseline = loop {
+            if let Some(line) = sc.errors().into_iter().find(|l| l.contains("m0 baseline:")) {
+                break line;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no baseline line: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        eprintln!("\n{table}\n{baseline}\n");
+        drop(exts);
+        if let Ok(sc) = Arc::try_unwrap(sc) {
+            sc.unload();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn stage2_http_handler_edits_annotates_and_sends() {
         let Some(dir) = stage_extension("Stage2Extension") else {
