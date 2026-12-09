@@ -87,3 +87,277 @@ fn the_environment_opt_out_beats_a_requested_extension() {
     assert!(!err.contains("extension failed to load"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The JDK's compiler and jar tools, and the Montoya API jar, or `None`
+/// (the test is skipped unless `WEBPROBE_REQUIRE_JAVA` is set).
+fn java_tools() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let found = webprobe_core::paths::java()
+        .ok()
+        .zip(webprobe_core::paths::montoya_jar().ok());
+    if found.is_none() && std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_some() {
+        panic!("WEBPROBE_REQUIRE_JAVA is set but no JDK or Montoya API jar was found");
+    }
+    found
+}
+
+/// Compile `source` (class `class`) against `classpath` into a jar whose
+/// service file names `service` -> `class`.
+fn stage_jar(
+    java: &std::path::Path,
+    classpath: &std::path::Path,
+    dir: &std::path::Path,
+    class: &str,
+    source: &str,
+    service: Option<&str>,
+) -> std::path::PathBuf {
+    let src = dir.join(format!("{class}.java"));
+    let classes = dir.join("classes");
+    std::fs::create_dir_all(&classes).unwrap();
+    std::fs::write(&src, source).unwrap();
+    let javac = Command::new(java)
+        .args([
+            "-m",
+            "jdk.compiler/com.sun.tools.javac.Main",
+            "-proc:none",
+            "-nowarn",
+            "-cp",
+        ])
+        .arg(classpath)
+        .arg("-d")
+        .arg(&classes)
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(
+        javac.status.success(),
+        "{}",
+        String::from_utf8_lossy(&javac.stderr)
+    );
+    if let Some(service) = service {
+        let services = classes.join("META-INF/services");
+        std::fs::create_dir_all(&services).unwrap();
+        std::fs::write(services.join(service), format!("{class}\n")).unwrap();
+    }
+    let jar = dir.join(format!("{class}.jar"));
+    let packed = Command::new(java)
+        .args(["-m", "jdk.jartool/sun.tools.jar.Main", "cf"])
+        .arg(&jar)
+        .arg("-C")
+        .arg(&classes)
+        .arg(".")
+        .output()
+        .unwrap();
+    assert!(
+        packed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&packed.stderr)
+    );
+    jar
+}
+
+/// A local origin answering every request with a small HTML page.
+fn origin() -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = [0u8; 8192];
+            let _ = s.read(&mut buf);
+            let body = "<html><body>staged</body></html>";
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+/// #964: a staged Montoya scan-check jar loaded with `--extension` runs in
+/// a headless scan, and what it reports reaches the scan's report; the
+/// egress note names the jar on stderr.
+#[test]
+fn a_staged_montoya_scan_check_runs_in_a_headless_scan() {
+    let Some((java, api)) = java_tools() else {
+        eprintln!("skipping: no JDK or Montoya API jar");
+        return;
+    };
+    let dir = scratch("staged-montoya");
+    let jar = stage_jar(
+        &java,
+        &api,
+        &dir,
+        "StagedHeadlessCheck",
+        r#"import burp.api.montoya.BurpExtension;
+import burp.api.montoya.MontoyaApi;
+import burp.api.montoya.http.message.HttpRequestResponse;
+import burp.api.montoya.scanner.AuditResult;
+import burp.api.montoya.scanner.ConsolidationAction;
+import burp.api.montoya.scanner.audit.issues.AuditIssue;
+import burp.api.montoya.scanner.audit.issues.AuditIssueConfidence;
+import burp.api.montoya.scanner.audit.issues.AuditIssueSeverity;
+import burp.api.montoya.scanner.scancheck.PassiveScanCheck;
+import burp.api.montoya.scanner.scancheck.ScanCheckType;
+import java.util.List;
+
+public final class StagedHeadlessCheck implements BurpExtension {
+    @Override
+    public void initialize(MontoyaApi api) {
+        api.extension().setName("Staged headless check");
+        api.scanner().registerPassiveScanCheck(new PassiveScanCheck() {
+            @Override
+            public String checkName() { return "Staged headless check"; }
+
+            @Override
+            public AuditResult doCheck(HttpRequestResponse rr) {
+                if (rr.response() == null || !rr.response().bodyToString().contains("staged")) {
+                    return AuditResult.auditResult();
+                }
+                return AuditResult.auditResult(List.of(AuditIssue.auditIssue(
+                    "Staged headless check finding",
+                    "The staged jar saw the page.",
+                    null,
+                    rr.request().url(),
+                    AuditIssueSeverity.INFORMATION,
+                    AuditIssueConfidence.CERTAIN,
+                    null,
+                    null,
+                    AuditIssueSeverity.INFORMATION,
+                    rr)));
+            }
+
+            @Override
+            public ConsolidationAction consolidateIssues(AuditIssue a, AuditIssue b) {
+                return ConsolidationAction.KEEP_EXISTING;
+            }
+        }, ScanCheckType.PER_REQUEST);
+    }
+}
+"#,
+        Some("burp.api.montoya.BurpExtension"),
+    );
+    let port = origin();
+    let report = dir.join("report.xml");
+    let out = headless(
+        &[
+            "scan",
+            "--extension",
+            jar.to_str().unwrap(),
+            "--report",
+            report.to_str().unwrap(),
+            &format!("http://127.0.0.1:{port}/"),
+        ],
+        &dir,
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("Extension code can send requests of its own"),
+        "{err}"
+    );
+    assert!(err.contains("StagedHeadlessCheck.jar"), "{err}");
+    let xml = std::fs::read_to_string(&report).unwrap_or_default();
+    assert!(
+        xml.contains("Staged headless check finding"),
+        "the staged check's issue is in the report: {err}\n{xml}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #964: a staged legacy `IScannerCheck` jar (the `burp.*` API, built
+/// against the jar `WEBPROBE_BURP_LEGACY_JAR` names) runs in a headless scan
+/// through the legacy shim, and its issue reaches the report.
+#[test]
+fn a_staged_legacy_scanner_check_runs_in_a_headless_scan() {
+    let Some((java, _)) = java_tools() else {
+        eprintln!("skipping: no JDK or Montoya API jar");
+        return;
+    };
+    let Some(legacy_api) =
+        std::env::var_os("WEBPROBE_BURP_LEGACY_JAR").map(std::path::PathBuf::from)
+    else {
+        eprintln!("skipping: WEBPROBE_BURP_LEGACY_JAR is not set");
+        return;
+    };
+    let dir = scratch("staged-legacy");
+    let jar = stage_jar(
+        &java,
+        &legacy_api,
+        &dir,
+        "BurpExtender",
+        r#"package burp;
+
+import java.net.URL;
+import java.util.List;
+
+public class BurpExtender implements IBurpExtender {
+    @Override
+    public void registerExtenderCallbacks(IBurpExtenderCallbacks callbacks) {
+        callbacks.setExtensionName("Staged legacy check");
+        IExtensionHelpers helpers = callbacks.getHelpers();
+        callbacks.registerScannerCheck(new IScannerCheck() {
+            @Override
+            public List<IScanIssue> doPassiveScan(IHttpRequestResponse rr) {
+                byte[] response = rr.getResponse();
+                if (response == null || !new String(response).contains("staged")) {
+                    return null;
+                }
+                URL url = helpers.analyzeRequest(rr).getUrl();
+                IHttpService service = rr.getHttpService();
+                return List.of(new IScanIssue() {
+                    public URL getUrl() { return url; }
+                    public String getIssueName() { return "Staged legacy check finding"; }
+                    public int getIssueType() { return 0x08000000; }
+                    public String getSeverity() { return "Information"; }
+                    public String getConfidence() { return "Certain"; }
+                    public String getIssueBackground() { return null; }
+                    public String getRemediationBackground() { return null; }
+                    public String getIssueDetail() { return "The staged legacy jar saw the page."; }
+                    public String getRemediationDetail() { return null; }
+                    public IHttpRequestResponse[] getHttpMessages() { return new IHttpRequestResponse[] { rr }; }
+                    public IHttpService getHttpService() { return service; }
+                });
+            }
+
+            @Override
+            public List<IScanIssue> doActiveScan(IHttpRequestResponse rr, IScannerInsertionPoint point) {
+                return null;
+            }
+
+            @Override
+            public int consolidateDuplicateIssues(IScanIssue a, IScanIssue b) {
+                return -1;
+            }
+        });
+    }
+}
+"#,
+        None,
+    );
+    let port = origin();
+    let report = dir.join("report.xml");
+    let out = headless(
+        &[
+            "scan",
+            "--extension",
+            jar.to_str().unwrap(),
+            "--report",
+            report.to_str().unwrap(),
+            &format!("http://127.0.0.1:{port}/"),
+        ],
+        &dir,
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("BurpExtender.jar"), "{err}");
+    let xml = std::fs::read_to_string(&report).unwrap_or_default();
+    assert!(
+        xml.contains("Staged legacy check finding"),
+        "the legacy check's issue is in the report: {err}\n{xml}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
