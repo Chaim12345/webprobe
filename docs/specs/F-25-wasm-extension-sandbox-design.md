@@ -59,20 +59,24 @@ over stdin/stdout. Existing limits, all relevant to F-25:
 - Replies arriving after their caller left are logged as unmatched and dropped, never
   applied (the "late passive reply" tests around `tell_scan_received`).
 - stderr is read with capped lines so a chatty extension cannot grow memory.
-- Write confinement via Landlock (`webprobe_support::sandbox::confine_writes`): the
-  extension may write its preferences dir, temp dir, `/dev` and the visible home folders,
-  not dotfiles, SSH keys or WebProbe's CA. Best-effort: kernels without Landlock and non-Linux
-  systems start unconfined, and `WEBPROBE_EXT_SANDBOX=0` turns it off. Reads and the network
-  are not restricted.
+- Write confinement via Landlock (`webprobe_support::sandbox::confine_writes`,
+  `app/support/src/sandbox.rs`): the extension may write the temp dir, `/dev` and the
+  visible (non-dot) home folders — and nothing else. Dot directories (`.ssh`, `.config`),
+  files directly in home (`.bashrc`) and WebProbe's CA stay unwritable. The ruleset uses
+  Landlock ABI V3 (`AccessFs::from_write`: write, create, remove, rename, truncate) and
+  confines writes only: reads and the network are not restricted by it. Best-effort:
+  kernels without Landlock and non-Linux systems start unconfined, and
+  `WEBPROBE_EXT_SANDBOX=0` turns it off.
 - Preferences isolation (M5, ADR 0004): the sidecar reads its preferences file; WebProbe
-  writes it; the extension gets no write access to that directory.
+  writes it. The preferences directory is not in the writable set above — the extension
+  gets no write access to it.
 - Passive checks from extensions join the engine in `passive_check_filtered`
   (`app/engine/src/scan/passive_entry.rs`): for each active hook with `passive_checks > 0`
   the host sends a `ScanMessage` (request bytes, optional response bytes, service) on the
   `scan-passive` lane and extends the issue list with the reply, bounded by the hook timeout.
 
 **Path C — process extensions.** `webprobe_ext_process` (`app/ext_process/src/ext_process.rs`,
-`docs/extensions.md`): an extension is any executable speaking extension API v1 (JSON lines,
+`app/docs/extensions.md`): an extension is any executable speaking extension API v1 (JSON lines,
 base64 payloads). Every call has a deadline; a failing extension degrades to pass-through;
 stderr and protocol errors are kept (bounded, 200 lines) for the Extensions tab. The
 handshake has its own 20 s register timeout. No sandbox: the executable runs with the user's
@@ -197,18 +201,24 @@ runtime escape lands in the app process (§4), and the dependency tree is large 
 
 **C. Helper-process Wasm host (recommended for phase 2; mandatory if fs/net is ever
 granted).** The wasmtime host runs inside a small helper executable, one per extension,
-speaking a protocol shaped like extension API v1 (Path C) over pipes, confined with the
-existing `webprobe_support::sandbox` Landlock write-confinement plus cleared environment.
-A runtime escape then lands in an empty process with no env, no network by policy, and no
-writable state. This is strictly stronger than B and reuses Path C's crash/hang semantics,
-but it costs a second protocol, process management and startup complexity. The design splits
-them: B ships the acceptance criterion (the sample extension has no fs/net to confine
-beyond what Wasm already denies); C is the required shape before any capability grant
-beyond the phase-1 host surface is designed.
+speaking a protocol shaped like extension API v1 (Path C) over pipes. One honest limit of
+today's primitives: `webprobe_support::sandbox` is write-confinement only (Landlock ABI V3,
+write/create/remove/rename/truncate). It restricts neither reads nor the network, so a
+runtime escape inside a helper confined by it alone would still read the user's files and
+reach the network — stronger than in-process (crash boundary, cleared environment, bounded
+writes) but not the empty box this design wants. Phase 2 therefore has a hard prerequisite:
+read and network confinement for the helper, either with the bubblewrap profile the BApp
+registry already runs jars under (empty `/home` and `/root`, cleared environment, no
+network — `docs/BAPP-REGISTRY.md` and the `bapp-registry` workflow) or with Landlock ABI
+V4 network scoping plus seccomp. Until that lands, C is not claimed as containment for an
+escaped guest. The design splits the phases: B ships the acceptance criterion (the sample
+extension has no fs/net to confine beyond what Wasm already denies); C, with the read/net
+confinement prerequisite met, is the required shape before any capability grant beyond the
+phase-1 host surface is designed.
 
 **D. wasmer instead of wasmtime.** wasmer is MIT-licensed and embeds similarly; wasmtime
 (Bytecode Alliance, Apache-2.0 / Apache-2.0 WITH LLVM-exception crate licence — both on the
-project's `deny.toml` allow list) has the more developed public security process (disclosure
+project's `app/deny.toml` allow list) has the more developed public security process (disclosure
 policy, security runbook, documented LTS releases supported 24 months, guarantee of security
 backports to supported releases), a documented embedding-hardening story (fuel, epoch
 interruption, store limits, memory protection keys), and is continuously fuzzed. The
@@ -236,7 +246,18 @@ The extension list records a Wasm extension as an `Installed` source
 (`app/support/src/ext.rs`) with a new `Kind::Wasm` variant next to today's jar/process
 kinds; extension lists saved before the variant existed never carry it and load unchanged,
 and any new fields on the entry follow the repo rule (`#[serde(default)]` so older files
-load). Auto-reload starts it the same way (`Launch`). Enable/disable, failure state and error
+load). Auto-reload starts it the same way (`Launch`).
+
+Downgrade behaviour (a design rule, fixing a hazard the review found): `Kind` is a closed
+serde enum, and `load_ext_settings` currently maps any parse failure of
+`extension-settings.json` to `unwrap_or_default()` — so a build that predates `Kind::Wasm`
+reading a settings file that names one would silently reset the whole extension list to
+empty, losing every installed extension, not just the Wasm one. Before `Kind::Wasm` ships,
+the settings load must become per-entry tolerant: entries whose kind or fields a build does
+not know are kept aside untouched (the `not_loaded` preservation pattern) and re-saved as
+they were, with an event-log line per skipped entry — never dropped, never reset. This
+tolerance is part of the F-25 implementation contract, not optional polish, and it also
+fixes the pre-existing reset-on-unknown-content hazard for any future kind. Enable/disable, failure state and error
 surfacing reuse the Extensions tab and headless reporting exactly as Path C does.
 
 ### 6.2 Phase-1 guest ABI: core modules, no WASI
@@ -279,7 +300,7 @@ Deny by default, declared grants, visible grants:
 | Elements/tables/globals | wasmtime instance allocator defaults with limits; no shared memory | engine config |
 | Host-call arguments | request/response copies capped at 1 MiB each (the history-preview precedent, #171); larger messages skip the extension with an event-log line, not a trap | host function bounds |
 | Host-call results | one check call returns at most 32 issues, each field capped (name 256 B, detail 16 KiB, evidence 1 MiB shared with the exchange) | decode-time checks |
-| Instances | one store per extension; no instance pooling in phase 1; module compiled once per load | host lifecycle |
+| Instances | one store per extension; no instance pooling in phase 1; module compiled once per load. A store that traps on fuel or epoch exhaustion is discarded, never resumed: the next invocation instantiates a fresh store from the compiled module (phase-1 guests are stateless across exchanges, so this loses nothing) | host lifecycle |
 | Start-up | compile + instantiate under the 20 s register-timeout equivalent; failure is a load error, not a hang | load path |
 
 Fuel and epoch both, deliberately: fuel bounds work done, the epoch deadline bounds wall
@@ -392,9 +413,9 @@ These map to the merge-gate rows: malformed/oversized-input tests for the new pa
   and if the pinned wasmtime's MSRV exceeds the toolchain, that is a blocker reported back,
   not worked around.
 - Licences: wasmtime crate licence is `Apache-2.0 WITH LLVM-exception` (verified against its
-  manifest 2026-12-10); the project `deny.toml` already allows both it and plain
-  Apache-2.0. Any transitive licence outside the allow list fails `cargo deny` and comes back
-  as a documented exception decision, per the merge gates.
+  manifest 2026-12-10); the project `app/deny.toml` allow list already covers both it and
+  plain Apache-2.0. Any transitive licence outside the allow list fails `cargo deny` and
+  comes back as a documented exception decision, per the merge gates.
 - Advisories: `cargo audit` already runs in CI; the implementation PR adds a dated note to
   the dependency-review habit for wasmtime specifically (it is the security boundary).
 - The `wasm32-unknown-unknown` guest target is a rustup component; CI pins it like the
