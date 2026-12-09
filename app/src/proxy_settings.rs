@@ -688,6 +688,18 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
 /// Burp's "WebSocket match and replace rules" (Zcgm): enabled, type
 /// (client to server / server to client), match, replace, regex, comment;
 /// Add / Remove / Up / Down; "Only apply to in-scope items".
+/// The WebSocket rules table's columns, Burp's order; the last one holds
+/// the row actions.
+pub(crate) const WS_RULE_COLUMNS: [&str; 7] = [
+    "Enabled",
+    "Direction",
+    "Match",
+    "Replace",
+    "Type",
+    "Comment",
+    "",
+];
+
 pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     use webprobe_core::ws_rules::WsRule;
     heading(ui, "WebSocket match and replace rules");
@@ -714,9 +726,9 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
         .num_columns(7)
         .spacing([8.0, 3.0])
         .show(ui, |ui| {
-            for h in [
-                "Enabled", "Type", "Match", "Replace", "Regex", "Comment", "",
-            ] {
+            // #941: Burp's columns: Enabled, Direction, Match, Replace,
+            // Type (Literal / Regex), Comment. Rows edit in place.
+            for h in WS_RULE_COLUMNS {
                 ui.label(RichText::new(h).size(12.0).color(theme::ink_faint()));
             }
             ui.end_row();
@@ -741,9 +753,16 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
                 r.rule_type = kind;
                 ui.add(egui::TextEdit::singleline(&mut r.string_match).desired_width(160.0));
                 ui.add(egui::TextEdit::singleline(&mut r.string_replace).desired_width(160.0));
-                let mut regex = !r.is_simple_match;
-                ui.checkbox(&mut regex, "");
-                r.is_simple_match = !regex;
+                egui::ComboBox::from_id_salt(("ws_mr_match_type", i))
+                    .selected_text(if r.is_simple_match {
+                        "Literal"
+                    } else {
+                        "Regex"
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut r.is_simple_match, true, "Literal");
+                        ui.selectable_value(&mut r.is_simple_match, false, "Regex");
+                    });
                 ui.add(egui::TextEdit::singleline(&mut r.comment).desired_width(140.0));
                 ui.horizontal(|ui| {
                     if ui.small_button("Up").clicked() {
@@ -778,6 +797,25 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     }
     if rules != before {
         *app.shared.ws.rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
+    }
+}
+
+#[cfg(test)]
+mod ws_rule_column_tests {
+    /// #941 review: the WebSocket rules table uses Burp's column names.
+    #[test]
+    fn websocket_rule_columns_follow_burp() {
+        assert_eq!(
+            super::WS_RULE_COLUMNS[..6],
+            [
+                "Enabled",
+                "Direction",
+                "Match",
+                "Replace",
+                "Type",
+                "Comment"
+            ]
+        );
     }
 }
 
