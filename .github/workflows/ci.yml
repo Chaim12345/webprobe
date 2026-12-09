@@ -126,7 +126,7 @@ jobs:
       - name: Fetch and verify pinned legacy extender API
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
         run: |
-          bash .github/actions/montoya-api/fetch.sh \
+          bash "$GITHUB_WORKSPACE/.github/actions/montoya-api/fetch.sh" \
             https://repo1.maven.org/maven2/net/portswigger/burp/extender/burp-extender-api/2.3/burp-extender-api-2.3.jar \
             0b9b16048e1a3d10bb8f36219bb7dfa637dad2d54e116199d3506b4174518e54 \
             "$RUNNER_TEMP/burp-extender-api.jar"
