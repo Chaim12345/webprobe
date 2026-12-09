@@ -156,10 +156,14 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         );
                     }
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.comparer.load_path)
-                        .hint_text("file path")
-                        .desired_width(btn_w),
+                // #991: the typed path stays; "Select file..." opens the chooser.
+                crate::file_chooser::path_field(
+                    ui,
+                    "comparer_load",
+                    &mut app.comparer.load_path,
+                    "file path",
+                    btn_w,
+                    crate::file_chooser::Mode::Open,
                 );
                 if b(ui, "Remove")
                     && let Some(i) = app.comparer.sel1.or(app.comparer.sel2)
@@ -299,9 +303,13 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                 ),
                             }
                         }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.comparer.export_path)
-                                .desired_width(220.0),
+                        crate::file_chooser::path_field(
+                            ui,
+                            "comparer_export",
+                            &mut app.comparer.export_path,
+                            "diff.html",
+                            250.0,
+                            crate::file_chooser::Mode::Save,
                         );
                     });
                 });
@@ -567,14 +575,14 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
             app.log.sel = None;
         }
         // L-04: export the rows the table shows (filtered, newest first).
-        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
+        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(crate::file_chooser::close_behavior(ui.ctx(), &["logger_export"]))).ui(ui, |ui| {
             if app.eng.log_export_path.is_empty() {
                 app.eng.log_export_path = std::env::current_dir()
                     .map(|d| d.join("webprobe-logger.csv").display().to_string())
                     .unwrap_or_else(|_| "webprobe-logger.csv".into());
             }
             ui.label("Save to");
-            ui.add(egui::TextEdit::singleline(&mut app.eng.log_export_path).desired_width(320.0));
+            crate::file_chooser::path_field(ui, "logger_export", &mut app.eng.log_export_path, "webprobe-logger.csv", 350.0, crate::file_chooser::Mode::Save);
             if ui.button("Export as CSV").clicked() {
                 // L-04/R-16: the export writes the rows the table shows, so a
                 // Bambda filter applies here too.
@@ -1142,7 +1150,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         ui.add_space(8.0);
                         // #271: export the items shown (collection, search and
                         // status filter applied) as CSV.
-                        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
+                        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(crate::file_chooser::close_behavior(ui.ctx(), &["organizer_export"]))).ui(ui, |ui| {
                             let path_id = egui::Id::unique("org_export_path");
                             let mut path = ui.data_mut(|d| d.get_temp::<String>(path_id)).unwrap_or_else(|| {
                                 std::env::current_dir()
@@ -1150,7 +1158,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     .unwrap_or_else(|_| "webprobe-organizer.csv".into())
                             });
                             ui.label("Save to");
-                            ui.add(egui::TextEdit::singleline(&mut path).desired_width(320.0));
+                            crate::file_chooser::path_field(ui, "organizer_export", &mut path, "webprobe-organizer.csv", 350.0, crate::file_chooser::Mode::Save);
                             ui.data_mut(|d| d.insert_temp(path_id, path.clone()));
                             if ui.button("Export as CSV").clicked() {
                                 let q = app.org.search.to_ascii_lowercase();
@@ -1293,13 +1301,9 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     });
                     return;
                 }
-                let cols = [
-                    table::Column::new("#", 50.0),
-                    table::Column::new("Time", 150.0),
-                    table::Column::new("Item", 300.0),
-                    table::Column::new("Status", 100.0),
-                    table::Column::new("Notes", 300.0),
-                ];
+                // #931: Burp's Contents columns, the same in the Inbox and
+                // every collection; notes stay in the lower pane.
+                let cols = ORGANIZER_COLUMNS.map(|(name, w)| table::Column::new(name, w));
                 // Right-click move/copy targets: Inbox plus every other
                 // custom collection.
                 let targets: Vec<(u64, String)> = {
@@ -1316,14 +1320,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     .vertical(|mut col| {
                         col.cell(|ui| {
                             let mut st = app.org.table.clone();
-                            let mut items = items.clone();
-                            table::sort_rows(&mut items, &st, |it, col| match col {
-                                0 => format!("{:020}", it.id),
-                                1 => format!("{:020}", it.created),
-                                2 => it.name.clone(),
-                                3 => it.status.label().to_string(),
-                                _ => it.note.clone(),
-                            });
+                            let items = organizer_rows(&items, &st, &mut app.org.columns);
                             let mut pick = None;
                             let mut act: Option<(u64, u8, u64)> = None;
                             // #271: status and highlight set from the row menu.
@@ -1339,7 +1336,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                 &mut st,
                                 19.0,
                                 h,
-                                &mut |it, ui| {
+                                &mut |(it, ic), ui| {
                                     let rr = egui::Rect::from_min_size(
                                         ui.cursor().min,
                                         egui::vec2(ui.available_width(), 19.0),
@@ -1361,13 +1358,12 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                                 &cols,
                                                 &table::TableState::default(),
                                                 19.0,
-                                                &[
-                                                    (0, it.id.to_string(), ink),
-                                                    (1, history_time(it.created), ink),
-                                                    (2, it.name.clone(), ink),
-                                                    (3, it.status.label().to_string(), ink),
-                                                    (4, it.note.clone(), ink),
-                                                ],
+                                                &it
+                                                    .cells(ic, history_time)
+                                                    .into_iter()
+                                                    .enumerate()
+                                                    .map(|(i, text)| (i, text, ink))
+                                                    .collect::<Vec<_>>(),
                                             );
                                         })
                                         .response
@@ -1781,5 +1777,187 @@ mod logger_selection_tests {
         let tool: Option<std::sync::Arc<[u8]>> = Some(vec![1u8, 2, 3].into());
         assert_eq!(logger_response(&None, &tool), Some(&[1u8, 2, 3][..]));
         assert_eq!(logger_response(&None, &None), None);
+    }
+}
+
+/// The Organizer Contents columns, Burp's set and order (#931), with their
+/// starting widths.
+pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 10] = [
+    (crate::organizer::COLUMNS[0], 50.0),
+    (crate::organizer::COLUMNS[1], 140.0),
+    (crate::organizer::COLUMNS[2], 90.0),
+    (crate::organizer::COLUMNS[3], 80.0),
+    (crate::organizer::COLUMNS[4], 70.0),
+    (crate::organizer::COLUMNS[5], 180.0),
+    (crate::organizer::COLUMNS[6], 220.0),
+    (crate::organizer::COLUMNS[7], 160.0),
+    (crate::organizer::COLUMNS[8], 90.0),
+    (crate::organizer::COLUMNS[9], 90.0),
+];
+
+/// The Contents table's rows: each item with its parsed columns (from
+/// `cache` when it has them), sorted as `state` says.
+pub(crate) fn organizer_rows(
+    items: &[crate::organizer::OrganizerItem],
+    state: &table::TableState,
+    cache: &mut crate::organizer::ColumnCache,
+) -> Vec<(
+    crate::organizer::OrganizerItem,
+    crate::organizer::ItemColumns,
+)> {
+    if cache.len() > 100_000 {
+        cache.clear();
+    }
+    let mut rows: Vec<_> = items
+        .iter()
+        .map(|i| {
+            let key = (i.request.len(), i.response.len());
+            let cols = match cache.get(&i.id) {
+                Some((k, c)) if *k == key => c.clone(),
+                _ => {
+                    let c = i.columns();
+                    cache.insert(i.id, (key, c.clone()));
+                    c
+                }
+            };
+            (i.clone(), cols)
+        })
+        .collect();
+    table::sort_rows(&mut rows, state, |(it, ic), col| {
+        organizer_sort_key(it, ic, col)
+    });
+    rows
+}
+
+/// The sort key of an Organizer row in column `col` of [`ORGANIZER_COLUMNS`].
+pub(crate) fn organizer_sort_key(
+    it: &crate::organizer::OrganizerItem,
+    ic: &crate::organizer::ItemColumns,
+    col: usize,
+) -> String {
+    match col {
+        0 => format!("{:020}", it.id),
+        1 => format!("{:020}", it.created),
+        2 => it.status.label().to_string(),
+        3 => it.tool.clone(),
+        4 => ic.method.clone(),
+        5 => ic.host.clone(),
+        6 => ic.path.clone(),
+        7 => ic.query.clone(),
+        8 => format!("{:020}", ic.params),
+        _ => ic.status_code.clone(),
+    }
+}
+
+#[cfg(test)]
+mod organizer_column_tests {
+    use crate::organizer::{ItemColumns, Organizer};
+
+    /// #931: Burp's columns, and the parsed values behind them: method,
+    /// host, path and query from the request, URL + form body + cookie
+    /// parameters, the response's status code, and the tool it came from.
+    #[test]
+    fn organizer_rows_show_burps_parsed_columns() {
+        assert_eq!(
+            super::ORGANIZER_COLUMNS.map(|(n, _)| n),
+            [
+                "#",
+                "Time",
+                "Status",
+                "Tool",
+                "Method",
+                "Host",
+                "Path",
+                "Query",
+                "Param count",
+                "Status code"
+            ]
+        );
+        let mut org = Organizer::default();
+        let id = org.add_with_service(
+            "POST /login",
+            "",
+            "POST http://app.test/login?next=/home&x=1 HTTP/1.1\r\nHost: app.test\r\nCookie: s=1; t=2\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nuser=a&pass=b",
+            "HTTP/1.1 302 Found\r\nLocation: /home\r\n\r\n",
+            1,
+            "app.test",
+            443,
+            true,
+        );
+        org.set_tool(id, "Proxy");
+        let it = org.items.iter().find(|i| i.id == id).unwrap().clone();
+        assert_eq!(it.tool, "Proxy");
+        assert_eq!(
+            it.columns(),
+            ItemColumns {
+                method: "POST".into(),
+                host: "app.test".into(),
+                path: "/login".into(),
+                query: "next=/home&x=1".into(),
+                params: 6,
+                status_code: "302".into(),
+            }
+        );
+        let id2 = org.add("GET /", "", "GET / HTTP/1.1\r\nHost: b.test\r\n\r\n", "", 2);
+        let c = org.items.iter().find(|i| i.id == id2).unwrap().columns();
+        assert_eq!(
+            (c.params, c.status_code.as_str(), c.query.as_str()),
+            (0, "", "")
+        );
+        // The table's rows, through the same path the tab uses: sorted by
+        // Param count, numerically, and shown with these cells.
+        let mut org = Organizer::default();
+        for (n, q) in [
+            (1, "?a=1"),
+            (2, "?a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10"),
+            (3, "?a=1&b=2"),
+        ] {
+            org.add(
+                &n.to_string(),
+                "",
+                &format!("GET /x{q} HTTP/1.1\r\nHost: h\r\n\r\n"),
+                "",
+                n,
+            );
+        }
+        let state = crate::table::TableState {
+            sort_col: 8,
+            sort_asc: true,
+            ..crate::table::TableState::sorted()
+        };
+        let mut cache = crate::organizer::ColumnCache::new();
+        let rows = super::organizer_rows(&org.items, &state, &mut cache);
+        let counts: Vec<usize> = rows.iter().map(|(_, c)| c.params).collect();
+        assert_eq!(counts, [1, 2, 10]);
+        assert_eq!(cache.len(), 3);
+        let (most, most_cols) = &rows[2];
+        assert_eq!(
+            most.cells(most_cols, |t| format!("t{t}")),
+            [
+                "1",
+                "t2",
+                "New",
+                "",
+                "GET",
+                "h",
+                "/x",
+                "a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10",
+                "10",
+                ""
+            ]
+            .map(String::from)
+        );
+        // Sorting by Param count is numeric.
+        let k = |n: usize| {
+            super::organizer_sort_key(
+                &it,
+                &ItemColumns {
+                    params: n,
+                    ..Default::default()
+                },
+                8,
+            )
+        };
+        assert!(k(9) < k(10));
     }
 }

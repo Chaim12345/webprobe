@@ -306,14 +306,19 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
     });
     ui.horizontal(|ui| {
         ui.label("File");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.dash.scan_lib.path)
-                .desired_width(330.0)
-                .font(egui::TextStyle::Monospace)
-                .hint_text("/path/to/config.json"),
+        crate::file_chooser::path_field(
+            ui,
+            "scan_library_import",
+            &mut app.dash.scan_lib.path,
+            "/path/to/config.json",
+            360.0,
+            crate::file_chooser::Mode::Any,
         );
+        let existing =
+            crate::file_chooser::names_a_file(ui, "scan_library_import", &app.dash.scan_lib.path);
         if ui
-            .button("Import")
+            .add_enabled(existing, egui::Button::new("Import"))
+            .on_disabled_hover_text("Import needs an existing file")
             .on_hover_text("Import a Burp scan configuration (JSON) into your library")
             .clicked()
         {

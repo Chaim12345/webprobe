@@ -1158,7 +1158,11 @@ pub fn dispatch(
             let svc_host = args["host"].as_str().unwrap_or_default();
             let svc_port = u16::try_from(args["port"].as_u64().unwrap_or(80)).unwrap_or(80);
             let svc_secure = args["secure"].as_bool().unwrap_or(false);
-            shared.organizer.lock().add_with_service(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs(), svc_host, svc_port, svc_secure);
+            {
+                let mut org = shared.organizer.lock();
+                let id = org.add_with_service(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs(), svc_host, svc_port, svc_secure);
+                org.set_tool(id, "Extensions");
+            }
             shared.wake();
             Ok(Value::Null)
         }

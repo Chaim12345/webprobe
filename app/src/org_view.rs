@@ -23,6 +23,8 @@ pub struct OrgView {
     pub rename_modal: Option<u64>,
     pub delete_modal: Option<u64>,
     pub share_modal: Option<u64>,
+    /// Parsed Contents columns per item, kept between frames (#931).
+    pub columns: crate::organizer::ColumnCache,
 }
 
 impl Default for OrgView {
@@ -41,6 +43,7 @@ impl Default for OrgView {
             rename_modal: None,
             delete_modal: None,
             share_modal: None,
+            columns: Default::default(),
         }
     }
 }

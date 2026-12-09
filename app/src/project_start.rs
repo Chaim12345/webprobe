@@ -216,12 +216,16 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 RichText::new("New project on disk, or open an existing project file").strong(),
             );
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.proj.chooser.path)
-                        .hint_text("/path/to/project.json")
-                        .desired_width(330.0)
-                        .font(egui::TextStyle::Monospace),
+                crate::file_chooser::path_field(
+                    ui,
+                    "project_start",
+                    &mut app.proj.chooser.path,
+                    "/path/to/project.json",
+                    360.0,
+                    crate::file_chooser::Mode::Any,
                 );
+                let existing =
+                    crate::file_chooser::names_a_file(ui, "project_start", &app.proj.chooser.path);
                 let path = app.proj.chooser.path.trim().to_string();
                 if ui
                     .add_enabled(!path.is_empty(), egui::Button::new("Check"))
@@ -232,7 +236,8 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     app.proj.chooser.checked = Some((path.clone(), r));
                 }
                 if ui
-                    .add_enabled(!path.is_empty(), egui::Button::new("Open"))
+                    .add_enabled(existing, egui::Button::new("Open"))
+                    .on_disabled_hover_text("Open needs an existing project file")
                     .clicked()
                 {
                     let p = path.clone();

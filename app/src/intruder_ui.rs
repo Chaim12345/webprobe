@@ -1377,7 +1377,14 @@ pub fn results_window(app: &mut App, ctx: &egui::Context) {
                         }
                     }
                 }
-                ui.add(egui::TextEdit::singleline(&mut app.intr.x.csv_path).desired_width(220.0));
+                crate::file_chooser::path_field(
+                    ui,
+                    "intruder_csv_export",
+                    &mut app.intr.x.csv_path,
+                    "results.csv",
+                    250.0,
+                    crate::file_chooser::Mode::Save,
+                );
             });
         });
         if let Some(t) = total {
@@ -1779,7 +1786,12 @@ pub mod attack_config {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("File");
-                    ui.add(egui::TextEdit::singleline(&mut dialog.path).desired_width(360.0));
+                    let mode = if dialog.save {
+                        crate::file_chooser::Mode::Save
+                    } else {
+                        crate::file_chooser::Mode::Open
+                    };
+                    crate::file_chooser::path_field(ui, "intruder_attack_file", &mut dialog.path, "attack file", 390.0, mode);
                 });
                 ui.add_space(4.0);
                 let path = dialog.path.trim().to_string();

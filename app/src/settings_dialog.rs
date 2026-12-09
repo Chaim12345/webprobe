@@ -364,11 +364,15 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
             .size(12.0)
             .color(theme::ink_faint()),
     );
-    ui.add(
-        egui::TextEdit::singleline(&mut path)
-            .desired_width(300.0)
-            .font(egui::TextStyle::Monospace),
+    crate::file_chooser::path_field(
+        ui,
+        "settings_file",
+        &mut path,
+        "settings .json",
+        330.0,
+        crate::file_chooser::Mode::Any,
     );
+    let existing = crate::file_chooser::names_a_file(ui, "settings_file", &path);
     if ui.button("Save settings").clicked() {
         match snapshot(app).and_then(|d| {
             crate::project::save(
@@ -382,7 +386,11 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
         }
         ui.close();
     }
-    if ui.button("Load settings").clicked() {
+    if ui
+        .add_enabled(existing, egui::Button::new("Load settings"))
+        .on_disabled_hover_text("Load needs an existing settings file")
+        .clicked()
+    {
         let result = crate::project::load(std::path::Path::new(path.trim()))
             .map_err(|e| e.to_string())
             .and_then(|settings| {
@@ -723,10 +731,9 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 // Editing the path is not a menu selection. The default
                 // close-on-any-click behavior dismisses the menu on focus.
                 egui::containers::menu::MenuButton::new("Manage settings")
-                    .config(
-                        egui::containers::menu::MenuConfig::new()
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-                    )
+                    .config(egui::containers::menu::MenuConfig::new().close_behavior(
+                        crate::file_chooser::close_behavior(ui.ctx(), &["settings_file"]),
+                    ))
                     .ui(ui, |ui| manage_menu(app, ui));
             });
             ui.separator();

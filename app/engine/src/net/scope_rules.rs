@@ -127,6 +127,68 @@ impl AdvancedScopeRule {
     }
 }
 
+/// #953: the most a URL-list file may hold; a larger file is refused.
+pub const URL_LIST_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// What a URL-list import did: rules added, URLs whose rule was already
+/// there (in any state), and lines that were not URLs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UrlListImport {
+    pub added: usize,
+    pub present: usize,
+    pub bad: usize,
+}
+
+/// The rules of a URL list (Burp's Paste URL and Load): one URL per line,
+/// blank lines and lines starting with `#` skipped, a leading byte-order
+/// mark ignored. Returns the rules and the number of lines that were not
+/// URLs.
+pub fn parse_url_list(text: &str, include: bool) -> (Vec<AdvancedScopeRule>, usize) {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut out = Vec::new();
+    let mut bad = 0;
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match AdvancedScopeRule::from_url(line, include) {
+            Some(rule) => out.push(rule),
+            None => bad += 1,
+        }
+    }
+    (out, bad)
+}
+
+/// Read a URL-list file, refusing one past [`URL_LIST_MAX_BYTES`].
+pub fn read_url_list(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut text = String::new();
+    file.take(URL_LIST_MAX_BYTES + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > URL_LIST_MAX_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("larger than {} MiB", URL_LIST_MAX_BYTES / (1024 * 1024)),
+        ));
+    }
+    Ok(text)
+}
+
+impl AdvancedScopeRule {
+    /// The rule apart from Enabled: an imported URL whose rule is already
+    /// there, enabled or not, is not added again.
+    fn identity(&self) -> (bool, &'static str, &str, &str, &str) {
+        (
+            self.include,
+            self.protocol.key(),
+            &self.host,
+            &self.port,
+            &self.file,
+        )
+    }
+}
+
 /// What an advanced rule looks at in a URL.
 #[derive(Debug, PartialEq, Eq)]
 struct UrlParts {
@@ -513,6 +575,39 @@ impl ScopeRules {
 
     pub fn advanced_rules(&self) -> &[AdvancedScopeRule] {
         &self.advanced
+    }
+
+    /// #953: add the rules of a URL list to the advanced list. A URL whose
+    /// rule is already there (enabled or not) is counted, not added again,
+    /// so a disabled rule stays disabled. The mode is unchanged.
+    pub fn import_url_list(&mut self, text: &str, include: bool) -> UrlListImport {
+        let (found, bad) = parse_url_list(text, include);
+        let mut advanced = self.advanced.clone();
+        let mut seen: std::collections::HashSet<(bool, &'static str, String, String, String)> =
+            self.advanced
+                .iter()
+                .map(|r| {
+                    let (i, p, h, po, f) = r.identity();
+                    (i, p, h.to_string(), po.to_string(), f.to_string())
+                })
+                .collect();
+        let mut out = UrlListImport {
+            bad,
+            ..Default::default()
+        };
+        for rule in found {
+            let (i, p, h, po, f) = rule.identity();
+            if seen.insert((i, p, h.to_string(), po.to_string(), f.to_string())) {
+                advanced.push(rule);
+                out.added += 1;
+            } else {
+                out.present += 1;
+            }
+        }
+        if out.added > 0 {
+            *self = Self::with_advanced(self.rules.clone(), advanced, self.advanced_mode);
+        }
+        out
     }
 
     pub fn push_advanced(&mut self, rule: AdvancedScopeRule) {
