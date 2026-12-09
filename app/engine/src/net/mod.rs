@@ -63,6 +63,8 @@ mod hist;
 pub use hist::*;
 mod live_audit;
 pub use live_audit::*;
+mod live_tasks;
+pub use live_tasks::*;
 
 mod scan_hooks;
 mod send;
