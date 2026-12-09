@@ -1676,6 +1676,7 @@ fn apply_project_intruder(
     v.x.settings = p.settings.clone().unwrap_or_default();
     v.ext_proc = p.extension_processors.clone();
     v.rules = p.processing_rules.clone();
+    webprobe_core::intruder::fold_extension_processors(&mut v.rules, &mut v.ext_proc);
     v.update_host = p.update_host.unwrap_or(true);
     // Issue #508: the saved attack's rows come back as a finished attack,
     // shown in the results window. An attack already running keeps its own.
