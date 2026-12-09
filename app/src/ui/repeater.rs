@@ -433,7 +433,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                 });
             });
     });
-    vsplit_handle(
+    crate::widgets::vsplit_handle(
         ui,
         "rep_split",
         panes_top.x + req_w,
