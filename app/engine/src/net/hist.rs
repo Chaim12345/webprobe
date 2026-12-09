@@ -300,6 +300,11 @@ pub fn record_entry_verbatim(
         for path in hooks.crawl_links(&origin, &e.path, resp) {
             links.insert((origin.clone(), path));
         }
+        drop(links);
+        // #1329: the crawl's "Items added to site map" panel lists the
+        // responses the crawl processed, so a response that arrived while
+        // capturing was off never shows as a crawl item.
+        shared.crawl.note_processed(e.id);
     }
     // live passive audit (AuditDefaults.json: scan_type_passive enabled),
     // bounded by the crawler's unique-location cap (CrawlDefaults.json: 1500)

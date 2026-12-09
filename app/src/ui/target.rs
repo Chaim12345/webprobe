@@ -597,8 +597,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    // The live crawl card adds "Live crawl view" (UI-DB-03);
-                    // another task falls back to Summary.
+                    // #1324: Burp's live crawl task has one sub-tab
+                    // (Summary); a stale index falls back to Summary.
                     app.dash.sub = crate::dash_view::task_sub(app.dash.task, app.dash.sub);
                     if let Some(v) = crate::msgpane::underline_tabs(
                         ui,
@@ -618,12 +618,18 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(10.0);
                 match app.dash.sub {
                     0 => {
-                        let own: Vec<_> = all_issues
-                            .iter()
-                            .filter(|i| card_owns(app.dash.task, i.id))
-                            .cloned()
-                            .collect();
-                        dashboard_summary(app, ui, &own)
+                        // #1324: Burp's live passive crawl task has one
+                        // sub-tab, its Summary with the crawl's panels.
+                        if app.dash.task == 0 {
+                            crawl_summary(app, ui);
+                        } else {
+                            let own: Vec<_> = all_issues
+                                .iter()
+                                .filter(|i| card_owns(app.dash.task, i.id))
+                                .cloned()
+                                .collect();
+                            dashboard_summary(app, ui, &own)
+                        }
                     }
                     1 => {
                         // #578: Audit items are the selected task's items:
@@ -779,7 +785,6 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 }
                             });
                     }
-                    crate::dash_view::LIVE_CRAWL_TAB => live_crawl_view(app, ui),
                     _ => logger_view(app, ui),
                 }
             });
@@ -925,138 +930,50 @@ pub(crate) fn exclude_prefixes(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Dashboard > live crawl task > "Live crawl view" (UI-DB-03): the
-/// locations the live passive crawl found in proxied responses, and which
-/// of them have been requested since.
-fn live_crawl_view(app: &mut App, ui: &mut Ui) {
-    // The rows are rebuilt only when the history or the links changed: a
-    // frame does not walk the history (and hold its lock) for nothing.
-    type Cache = (
-        crate::dash_view::LiveCrawlStamp,
-        std::sync::Arc<Vec<crate::dash_view::LiveCrawlRow>>,
-    );
-    let cache_id = egui::Id::unique("dash_live_crawl_rows");
-    let stamp = crate::dash_view::LiveCrawlStamp {
-        history_rows: app.shared.history.len(),
-        history_last: app.shared.history.max_id(),
-        links: app.shared.crawl.links.lock().len(),
-    };
-    let cached: Option<Cache> = ui.data_mut(|d| d.get_temp(cache_id));
-    let rows = match cached {
-        Some((at, rows)) if at == stamp => rows,
-        _ => {
-            let links = app.shared.crawl.links.lock().clone();
-            // No links: nothing to look up in the history.
-            let requested: std::collections::HashSet<(String, String)> = if links.is_empty() {
-                Default::default()
-            } else {
-                app.shared.history.with_rows(|h| {
-                    h.iter()
-                        .map(|e| (history_host(e), e.path.clone()))
-                        .filter(|key| links.contains(key))
-                        .collect()
-                })
-            };
-            let rows = std::sync::Arc::new(crate::dash_view::live_crawl_rows(&links, &requested));
-            ui.data_mut(|d| d.insert_temp::<Cache>(cache_id, (stamp, rows.clone())));
-            rows
-        }
-    };
-    let capturing = app.shared.crawl.capture.load(Ordering::SeqCst);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.label(
-            RichText::new(format!(
-                "{} location(s) found by the live crawl, {} requested since. Capturing is {}.",
-                rows.len(),
-                rows.iter().filter(|r| r.requested).count(),
-                if capturing { "on" } else { "off" }
-            ))
-            .size(12.5)
-            .color(theme::ink_dim()),
-        );
-    });
-    ui.add_space(6.0);
-    let cols = [
-        table::Column::new("Host", 260.0),
-        table::Column::new("URL", 460.0),
-        table::Column::new("Requested", 90.0),
-    ];
-    let mut st = table::TableState::default();
-    let h = ui.available_height();
-    table::table_body(
-        ui,
-        "dash_live_crawl",
-        &cols,
-        &rows,
-        &mut st,
-        19.0,
-        h,
-        &mut |r, ui| {
-            table::cells(
-                ui,
-                &cols,
-                &table::TableState::default(),
-                19.0,
-                &[
-                    (0, r.origin.clone(), None),
-                    (1, r.path.clone(), None),
-                    (
-                        2,
-                        if r.requested {
-                            theme::icon::CHECK.to_string()
-                        } else {
-                            String::new()
-                        },
-                        None,
-                    ),
-                ],
-            );
-        },
-    );
+/// A Dashboard Summary card. A card header may carry Burp's right-hand
+/// link ("View all", "View configuration", #1207); the call returns
+/// whether it was clicked.
+fn summary_card(
+    ui: &mut Ui,
+    title: &str,
+    glyph: &str,
+    link: Option<&str>,
+    add: &mut dyn FnMut(&mut Ui),
+) -> bool {
+    let mut clicked = false;
+    egui::Frame::NONE
+        .fill(theme::chrome())
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::same(14))
+        .outer_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(glyph).size(14.0).color(theme::ink_dim()));
+                ui.label(RichText::new(title).strong().size(13.0).color(theme::ink()));
+                if let Some(link) = link {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        clicked = ui
+                            .link(RichText::new(link).size(12.5).underline())
+                            .clicked();
+                    });
+                }
+            });
+            ui.add_space(6.0);
+            add(ui);
+        });
+    clicked
 }
 
 /// Dashboard > Summary: "Most serious vulnerabilities found" plus the Task
 /// configuration / progress / log cards.
 pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::scan::ScanIssue]) {
-    // A card header may carry Burp's right-hand link ("View all", "View
-    // configuration", #1207); the call returns whether it was clicked.
-    let card = |ui: &mut Ui,
-                title: &str,
-                glyph: &str,
-                link: Option<&str>,
-                add: &mut dyn FnMut(&mut Ui)|
-     -> bool {
-        let mut clicked = false;
-        egui::Frame::NONE
-            .fill(theme::chrome())
-            .corner_radius(4.0)
-            .inner_margin(egui::Margin::same(14))
-            .outer_margin(egui::Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(glyph).size(14.0).color(theme::ink_dim()));
-                    ui.label(RichText::new(title).strong().size(13.0).color(theme::ink()));
-                    if let Some(link) = link {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            clicked = ui
-                                .link(RichText::new(link).size(12.5).underline())
-                                .clicked();
-                        });
-                    }
-                });
-                ui.add_space(6.0);
-                add(ui);
-            });
-        clicked
-    };
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::relative(0.5))
         .size(egui_extras::Size::remainder())
         .horizontal(|mut strip| {
             strip.cell(|ui| {
-                let view_all = card(ui, "Most serious vulnerabilities found (live)", theme::icon::WARNING, Some("View all"), &mut |ui| {
+                let view_all = summary_card(ui, "Most serious vulnerabilities found (live)", theme::icon::WARNING, Some("View all"), &mut |ui| {
                     let mut v: Vec<&crate::scan::ScanIssue> = issues.iter().filter(|i| !i.false_positive).collect();
                     let rank = |s: &str| match s { "high" => 0, "medium" => 1, "low" => 2, _ => 3 };
                     v.sort_by_key(|i| (rank(&i.sev), std::cmp::Reverse(i.ts)));
@@ -1093,140 +1010,280 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                     app.dash.sub = 2;
                 }
             });
+            strip.cell(|ui| task_side_cards(app, ui));
+        });
+}
+
+/// The Summary's right-hand cards: Task configuration, Task progress
+/// and Task log for the selected task.
+fn task_side_cards(app: &mut App, ui: &mut Ui) {
+    let selected = {
+        let id = app.dash.task;
+        if id >= 1000 {
+            app.shared
+                .tasks
+                .lock()
+                .iter()
+                .find(|t| t.id as usize + 1000 == id)
+                .cloned()
+        } else {
+            None
+        }
+    };
+    let cfg = crate::dash_view::task_configuration(
+        app.dash.task,
+        selected.as_ref(),
+        selected.as_ref().and_then(|t| t.config_name.as_deref()),
+    );
+    let view_cfg = summary_card(
+        ui,
+        "Task configuration",
+        theme::icon::GEAR,
+        Some("View configuration"),
+        &mut |ui| {
+            egui::Grid::new("dash_cfg")
+                .num_columns(2)
+                .spacing([40.0, 8.0])
+                .show(ui, |ui| {
+                    for (k, v) in [
+                        ("Task type:", cfg.task_type),
+                        ("Scope:", cfg.scope.as_str()),
+                        ("Configuration:", cfg.configuration.as_str()),
+                    ] {
+                        ui.label(RichText::new(k).strong().size(12.5).color(theme::ink()));
+                        ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
+                        ui.end_row();
+                    }
+                    if cfg.show_capturing {
+                        ui.label(
+                            RichText::new("Capturing")
+                                .strong()
+                                .size(12.5)
+                                .color(theme::ink()),
+                        );
+                        let flag = if app.dash.task == 0 {
+                            &app.shared.crawl.capture
+                        } else {
+                            &app.shared.scan_cfg.enabled
+                        };
+                        let mut on = flag.load(Ordering::SeqCst);
+                        if ui.add(crate::history_filter::toggle(&mut on)).changed() {
+                            flag.store(on, Ordering::SeqCst);
+                        }
+                        ui.end_row();
+                    }
+                });
+        },
+    );
+    let total = app.shared.history.len();
+    let (done, all, busy) = (
+        app.shared.scan.done.load(Ordering::SeqCst),
+        app.shared.scan.total.load(Ordering::SeqCst),
+        app.shared.scan.is_busy(),
+    );
+    let msgs = app.shared.messages.load(Ordering::SeqCst);
+    let (audited, net_errors) = {
+        app.shared.history.with_rows(|h| {
+            (
+                h.iter().filter(|e| e.audited).count(),
+                h.iter().filter(|e| e.resp_raw.is_none()).count(),
+            )
+        })
+    };
+    // #578: progress belongs to the selected card. A queued
+    // scan task carries its own counters; the crawl card
+    // counts captured history; the live audit (and the
+    // direct scan, card 2) keep the shared scan-engine
+    // counters, which are theirs alone either way.
+    let queued = if app.dash.task >= 1000 {
+        let id = (app.dash.task - 1000) as u64;
+        app.shared.tasks.lock().iter().find(|t| t.id == id).cloned()
+    } else {
+        None
+    };
+    let (prog_total, prog_completed, prog_pending, prog_in_progress, prog_requests, prog_errors) =
+        if let Some(t) = &queued {
+            let total = t.total.unwrap_or(t.done);
+            (
+                total,
+                t.done,
+                total.saturating_sub(t.done),
+                usize::from(t.state == crate::tasks::TaskState::Running),
+                t.done,
+                "\u{2013}".to_string(),
+            )
+        } else if app.dash.task == 0 {
+            (
+                total,
+                audited,
+                total.saturating_sub(audited),
+                usize::from(busy),
+                msgs + done,
+                net_errors.to_string(),
+            )
+        } else if busy {
+            (
+                all,
+                done,
+                all.saturating_sub(done),
+                1,
+                msgs + done,
+                net_errors.to_string(),
+            )
+        } else {
+            (audited, audited, 0, 0, msgs + done, net_errors.to_string())
+        };
+    if view_cfg {
+        // Burp's "View configuration" shows the configuration the
+        // task runs with (#1207): the configuration library, where
+        // a recorded library configuration is listed by name.
+        app.shell.settings_help = crate::ui::SettingsPane::ConfigurationLibrary;
+        app.shell.settings_open = true;
+    }
+    summary_card(ui, "Task progress", theme::icon::CLOCK, None, &mut |ui| {
+        egui::Grid::new("dash_prog")
+            .num_columns(4)
+            .spacing([30.0, 8.0])
+            .show(ui, |ui| {
+                let row = |ui: &mut Ui, a: &str, av: String, b: &str, bv: String| {
+                    ui.label(RichText::new(a).strong().size(12.5).color(theme::ink()));
+                    ui.label(RichText::new(av).size(12.5).color(theme::ink_dim()));
+                    ui.label(RichText::new(b).strong().size(12.5).color(theme::ink()));
+                    ui.label(RichText::new(bv).size(12.5).color(theme::ink_dim()));
+                    ui.end_row();
+                };
+                row(
+                    ui,
+                    "Total audit items:",
+                    prog_total.to_string(),
+                    "Requests:",
+                    prog_requests.to_string(),
+                );
+                row(
+                    ui,
+                    "Audit items pending:",
+                    prog_pending.to_string(),
+                    "Network errors:",
+                    prog_errors.clone(),
+                );
+                row(
+                    ui,
+                    "Audit items in progress:",
+                    prog_in_progress.to_string(),
+                    "",
+                    String::new(),
+                );
+                row(
+                    ui,
+                    "Audit items completed:",
+                    prog_completed.to_string(),
+                    "",
+                    String::new(),
+                );
+            });
+    });
+    summary_card(ui, "Task log", theme::icon::CLOCK, None, &mut |ui| {
+        let events: Vec<String> = app
+            .shared
+            .events
+            .lock()
+            .iter()
+            .rev()
+            .take(8)
+            .cloned()
+            .collect();
+        for ev in events {
+            let msg = ev.split_once("] ").map(|x| x.1.to_string()).unwrap_or(ev);
+            ui.label(RichText::new(msg).size(12.0).color(theme::ink_dim()));
+        }
+    });
+}
+
+/// Dashboard > live passive crawl task > Summary (live Burp 2026.7.3,
+/// 2026-12-09; #1324): "Items added to site map" beside the Task
+/// configuration / progress / log cards. Burp's crawl task has no issues
+/// card; its one sub-tab is Summary.
+fn crawl_summary(app: &mut App, ui: &mut Ui) {
+    egui_extras::StripBuilder::new(ui)
+        .size(egui_extras::Size::relative(0.5))
+        .size(egui_extras::Size::remainder())
+        .horizontal(|mut strip| {
             strip.cell(|ui| {
-                let selected = {
-                    let id = app.dash.task;
-                    if id >= 1000 {
-                        app.shared
-                            .tasks
-                            .lock()
-                            .iter()
-                            .find(|t| t.id as usize + 1000 == id)
-                            .cloned()
-                    } else {
-                        None
+                // #1329: the panel lists the responses the crawl processed
+                // (its own record, so a row captured while Capturing was
+                // off never shows), oldest first the way Burp appends. The
+                // rows rebuild only when the history or the crawl's record
+                // changed: a frame does not walk the history (and hold its
+                // lock) for nothing.
+                type Cache = ((usize, u64, u64), std::sync::Arc<Vec<net::HistEntry>>);
+                let cache_id = egui::Id::unique("dash_crawl_items_rows");
+                // #1329 r3: the record's stamp is its monotonic counter
+                // (its length saturates at the bound).
+                let stamp = (
+                    app.shared.history.len(),
+                    app.shared.history.max_id(),
+                    app.shared.crawl.captured_seq.load(Ordering::SeqCst),
+                );
+                let cached: Option<Cache> = ui.data_mut(|d| d.get_temp(cache_id));
+                let items = match cached {
+                    Some((at, rows)) if at == stamp => rows,
+                    _ => {
+                        let captured: std::collections::HashSet<u64> =
+                            app.shared.crawl.captured.lock().iter().cloned().collect();
+                        // #1329 r3: newest first, filter, stop after 200 - a
+                        // full history no longer walks from the front.
+                        let rows = std::sync::Arc::new(app.shared.history.with_rows(|h| {
+                            h.iter()
+                                .rev()
+                                .filter(|e| captured.contains(&e.id))
+                                .take(200)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<Vec<_>>()
+                        }));
+                        ui.data_mut(|d| d.insert_temp::<Cache>(cache_id, (stamp, rows.clone())));
+                        rows
                     }
                 };
-                let cfg = crate::dash_view::task_configuration(
-                    app.dash.task,
-                    selected.as_ref(),
-                    selected.as_ref().and_then(|t| t.config_name.as_deref()),
-                );
-                let view_cfg = card(ui, "Task configuration", theme::icon::GEAR, Some("View configuration"), &mut |ui| {
-                    egui::Grid::new("dash_cfg").num_columns(2).spacing([40.0, 8.0]).show(ui, |ui| {
-                        for (k, v) in [
-                            ("Task type:", cfg.task_type),
-                            ("Scope:", cfg.scope.as_str()),
-                            ("Configuration:", cfg.configuration.as_str()),
-                        ] {
-                            ui.label(RichText::new(k).strong().size(12.5).color(theme::ink()));
-                            ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
-                            ui.end_row();
-                        }
-                        if cfg.show_capturing {
-                            ui.label(RichText::new("Capturing").strong().size(12.5).color(theme::ink()));
-                            let flag = if app.dash.task == 0 {
-                                &app.shared.crawl.capture
-                            } else {
-                                &app.shared.scan_cfg.enabled
-                            };
-                            let mut on = flag.load(Ordering::SeqCst);
-                            if ui.add(crate::history_filter::toggle(&mut on)).changed() {
-                                flag.store(on, Ordering::SeqCst);
+                let view_map = summary_card(ui, "Items added to site map", theme::icon::GLOBE, Some("View site map"), &mut |ui| {
+                    egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height((ui.available_height() - 20.0).max(200.0));
+                        egui::Grid::new("dash_crawl_items").num_columns(5).striped(true).min_col_width(60.0).show(ui, |ui| {
+                            for h in ["Host", "Method", "URL", "Status code", "MIME type"] {
+                                ui.label(RichText::new(h).size(12.5).color(theme::ink()));
                             }
                             ui.end_row();
+                            for e in items.iter() {
+                                // Burp's Host cell is the bare host
+                                // ("127.0.0.1 GET /rand 200 JSON").
+                                ui.label(RichText::new(&e.host).size(12.5).color(theme::ink_dim()));
+                                ui.label(RichText::new(&e.method).size(12.5).color(theme::ink_dim()));
+                                ui.label(RichText::new(&e.path).size(12.5).color(theme::ink_dim()));
+                                ui.label(RichText::new(&e.status).size(12.5).color(theme::ink_dim()));
+                                ui.label(RichText::new(crate::history_filter::HistoryFilter::burp_mime_of(e)).size(12.5).color(theme::ink_dim()));
+                                ui.end_row();
+                            }
+                        });
+                        if items.is_empty() {
+                            ui.add_space(60.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new("No items to show").strong().size(16.0).color(theme::ink()));
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Items found in the crawl will display here.").size(12.5).color(theme::ink_dim()));
+                            });
                         }
                     });
                 });
-                let total = app.shared.history.len();
-                let (done, all, busy) = (
-                    app.shared.scan.done.load(Ordering::SeqCst),
-                    app.shared.scan.total.load(Ordering::SeqCst),
-                    app.shared.scan.is_busy(),
-                );
-                let msgs = app.shared.messages.load(Ordering::SeqCst);
-                let (audited, net_errors) = {
-                    app.shared.history.with_rows(|h| (h.iter().filter(|e| e.audited).count(), h.iter().filter(|e| e.resp_raw.is_none()).count()))
-                };
-                // #578: progress belongs to the selected card. A queued
-                // scan task carries its own counters; the crawl card
-                // counts captured history; the live audit (and the
-                // direct scan, card 2) keep the shared scan-engine
-                // counters, which are theirs alone either way.
-                let queued = if app.dash.task >= 1000 {
-                    let id = (app.dash.task - 1000) as u64;
-                    app.shared
-                        .tasks
-                        .lock()
-                        .iter()
-                        .find(|t| t.id == id)
-                        .cloned()
-                } else {
-                    None
-                };
-                let (prog_total, prog_completed, prog_pending, prog_in_progress, prog_requests, prog_errors) =
-                    if let Some(t) = &queued {
-                        let total = t.total.unwrap_or(t.done);
-                        (
-                            total,
-                            t.done,
-                            total.saturating_sub(t.done),
-                            usize::from(t.state == crate::tasks::TaskState::Running),
-                            t.done,
-                            "\u{2013}".to_string(),
-                        )
-                    } else if app.dash.task == 0 {
-                        (
-                            total,
-                            audited,
-                            total.saturating_sub(audited),
-                            usize::from(busy),
-                            msgs + done,
-                            net_errors.to_string(),
-                        )
-                    } else if busy {
-                        (
-                            all,
-                            done,
-                            all.saturating_sub(done),
-                            1,
-                            msgs + done,
-                            net_errors.to_string(),
-                        )
-                    } else {
-                        (audited, audited, 0, 0, msgs + done, net_errors.to_string())
-                    };
-                if view_cfg {
-                    // Burp's "View configuration" shows the configuration the
-                    // task runs with (#1207): the configuration library, where
-                    // a recorded library configuration is listed by name.
-                    app.shell.settings_help = crate::ui::SettingsPane::ConfigurationLibrary;
-                    app.shell.settings_open = true;
+                if view_map {
+                    // Burp's "View site map" opens Target > Site map.
+                    app.tab = Tab::Target;
+                    app.target.sub = 0;
                 }
-                card(ui, "Task progress", theme::icon::CLOCK, None, &mut |ui| {
-                    egui::Grid::new("dash_prog").num_columns(4).spacing([30.0, 8.0]).show(ui, |ui| {
-                        let row = |ui: &mut Ui, a: &str, av: String, b: &str, bv: String| {
-                            ui.label(RichText::new(a).strong().size(12.5).color(theme::ink()));
-                            ui.label(RichText::new(av).size(12.5).color(theme::ink_dim()));
-                            ui.label(RichText::new(b).strong().size(12.5).color(theme::ink()));
-                            ui.label(RichText::new(bv).size(12.5).color(theme::ink_dim()));
-                            ui.end_row();
-                        };
-                        row(ui, "Total audit items:", prog_total.to_string(), "Requests:", prog_requests.to_string());
-                        row(ui, "Audit items pending:", prog_pending.to_string(), "Network errors:", prog_errors.clone());
-                        row(ui, "Audit items in progress:", prog_in_progress.to_string(), "", String::new());
-                        row(ui, "Audit items completed:", prog_completed.to_string(), "", String::new());
-                    });
-                });
-                card(ui, "Task log", theme::icon::CLOCK, None, &mut |ui| {
-                    let events: Vec<String> =
-                        app.shared.events.lock().iter().rev().take(8).cloned().collect();
-                    for ev in events {
-                        let msg = ev.split_once("] ").map(|x| x.1.to_string()).unwrap_or(ev);
-                        ui.label(RichText::new(msg).size(12.0).color(theme::ink_dim()));
-                    }
-                });
             });
+            strip.cell(|ui| task_side_cards(app, ui));
         });
 }
 
