@@ -37,7 +37,30 @@ Extensions run in a sidecar JVM against the user-supplied Montoya API jar. WebPr
 3. Measure re-entrancy: a host call made from inside a handler call.
 4. Measure a Java-only dispatch baseline.
 5. Do one run on a quiet machine.
-6. M5 names the Persistence operations that stay cached on the Java side.
+6. M5 names the Persistence operations that stay cached on the Java side. Decided 2026-12-09: see "Persistence under M5" below.
+
+## Persistence under M5 (prerequisite 6, decided 2026-12-09)
+
+**How it works today (`sidecar/Persist.java`):**
+- `extensionData()` is a store in the sidecar. Every `get*` and `*Keys` call reads it with no host call.
+- Every change sends the whole store to the host as `{"type":"persist","data":{..}}` (`MontoyaBridge.java`). The host saves it with the project and hands it back at load.
+- `preferences()` is a JSON file that the sidecar itself writes under WebProbe's config directory.
+
+**Decision:** Persistence never makes a synchronous host round trip. Measured under load, one round trip costs p50 419 µs, with a fixed 340 to 370 µs per call (#1172, #1174). Extensions read their settings on the handler path, often once per message, so a read must stay a local lookup.
+
+| Operation | Under M5 |
+|---|---|
+| `PersistedObject` / `Preferences` `get*`, `*Keys`, child-object navigation | **Stays cached in Java.** These are reads from the local store, as today. |
+| `PersistedList` operations | **Stays cached in Java.** The list is a Java collection the extension mutates in place. |
+| `set*`, `delete*` on extension data | **Write-through, asynchronous.** The Java cache changes first. Then one fire-and-forget delta frame (`persist.put` / `persist.delete`: path, kind, key, value) goes to the host, which never replies, so the extension never waits. This replaces today's whole-store message, which costs O(store size) on every write. Order is kept on the existing line. |
+| `set*`, `delete*` on preferences | **Write-through, asynchronous**, as above (`prefs.put` / `prefs.delete`). The host owns the preferences file: the sidecar stops writing files. |
+| Load (extension start, project open) | The host seeds the Java cache once, with one snapshot, as today. |
+
+**What moves to Rust:** the canonical copy of extension data and preferences, its encoding in the project file and the preferences file, and applying deltas.
+
+**Golden test for this step:** fixed sequences of `set`/`delete` calls on nested objects, lists, byte arrays and HTTP values. The state the host rebuilds from the deltas must equal the decoded form of today's `Persist.toJson` snapshot for the same sequence. A real BApp that saves on unload, Reshaper (#881), must still keep its rules across a restart.
+
+**Consequences:** values stay Java copies (decision 2). A crash of the sidecar loses only deltas not yet written to the line; a crash of the host loses unsaved project changes, as for any other project data.
 
 ## Consequences
 
