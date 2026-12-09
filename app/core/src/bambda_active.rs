@@ -268,7 +268,7 @@ pub fn test_run(
         .map_err(ActiveError::Start)?;
         let request = String::from_utf8_lossy(&entry.req_raw).into_owned();
         // The points a scan would audit, by the current scan configuration.
-        let config = crate::scan_config::shared_config(shared).lock().clone();
+        let config = crate::scan_config::run_config(shared).lock().clone();
         let points = crate::scan::audit_points(&request, &config);
 
         struct Target<'a> {

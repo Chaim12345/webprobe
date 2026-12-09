@@ -68,7 +68,7 @@ pub fn start_active_scan_collecting(
         return;
     }
     let (host, port) = net::split_h_p(&host_header, entry.port);
-    let config = crate::scan_config::shared_config(&shared).lock().clone();
+    let config = crate::scan_config::run_config(&shared).lock().clone();
     let points: Vec<InsertionPoint> = crate::scan::audit_ranges::restrict_running(
         &shared,
         &entry.req_raw,
@@ -135,10 +135,8 @@ pub fn start_active_scan_collecting(
     );
 
     let settings = checks::Settings {
-        speed: ScanSpeed::from_u8(shared.scan_cfg.speed.load(Ordering::SeqCst)),
-        accuracy: webprobe_variations::Accuracy::from_u8(
-            shared.scan_cfg.accuracy.load(Ordering::SeqCst),
-        ),
+        speed: ScanSpeed::from_u8(crate::scan_config::run_speed(&shared)),
+        accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(&shared)),
     };
     let (oob, smtp) = (oob.to_vec(), smtp.to_vec());
     // Async Phase 1 (issue #42): the scan body is one engine task on the
@@ -413,13 +411,13 @@ impl ExperimentalEngine {
         };
         let _tool = net::tool_scope("Scanner");
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let config = crate::scan_config::shared_config(shared).lock().clone();
+            let config = crate::scan_config::run_config(shared).lock().clone();
             let points = audit_points(&req, &config);
             let settings = checks::Settings {
-                speed: ScanSpeed::from_u8(shared.scan_cfg.speed.load(Ordering::SeqCst)),
-                accuracy: webprobe_variations::Accuracy::from_u8(
-                    shared.scan_cfg.accuracy.load(Ordering::SeqCst),
-                ),
+                speed: ScanSpeed::from_u8(crate::scan_config::run_speed(shared)),
+                accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(
+                    shared,
+                )),
             };
             let cx = checks::ScanCtx::start(
                 shared.clone(),
@@ -1070,7 +1068,7 @@ fn missing_scripts(
     e: &HistEntry,
     seen: &mut std::collections::HashSet<(String, u16, String)>,
 ) -> Vec<HistEntry> {
-    if !crate::scan_config::shared_config(shared).lock().static_js {
+    if !crate::scan_config::run_config(shared).lock().static_js {
         return Vec::new();
     }
     let Some(response) = e.resp_raw.as_ref() else {
@@ -1182,7 +1180,7 @@ pub fn crawl_and_audit_collecting(
         // Browser-driven crawl (Burp's crawler drives Chromium): picks up
         // client-side routes and the API calls pages make; each observed
         // same-origin request is re-issued as a crawl item.
-        let engine = crate::scan_config::shared_config(shared)
+        let engine = crate::scan_config::run_config(shared)
             .lock()
             .crawl
             .engine
@@ -1416,7 +1414,7 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         }
         passive.extend(passive_check_for(shared, &e));
         // The same visibility rule add_passive_issues applies.
-        if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
+        if !crate::scan_config::run_extra_checks(shared) {
             passive.retain(burp_visible);
         }
         shared.scan.collect(collect_gen, &passive);
