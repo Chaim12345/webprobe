@@ -1432,8 +1432,21 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if ui.button("Save user options").clicked() {
             let api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
-            let json = webprobe_core::burp_config::export_user_options(&api);
-            // The file holds the REST API keys: private from the first write.
+            let mut json = webprobe_core::burp_config::export_user_options(&api);
+            let mut conn_notes = Vec::new();
+            let connections = webprobe_core::burp_config::export_connections(
+                &app.shared.egress.rules.lock(),
+                &app.shared.egress.upstream.lock(),
+                &mut conn_notes,
+            );
+            if let Some(user) = json.get_mut("user_options").and_then(serde_json::Value::as_object_mut) {
+                user.insert("connections".to_string(), connections);
+            }
+            for n in conn_notes {
+                app.shared.log(&format!("Save user options: {n}"));
+            }
+            // The file holds the REST API keys and upstream proxy passwords:
+            // private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
                 serde_json::to_string_pretty(&json)
@@ -1466,6 +1479,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     let mut notes = Vec::new();
                     webprobe_core::burp_config::apply_user_options(&json, &mut api, &mut notes);
                     *webprobe_core::burp_config::api_state(&app.shared).config.lock() = api.clone();
+                    webprobe_core::burp_config::apply_user_connections(&json, &app.shared, &mut notes);
                     // Apply a freshly enabled API at once; the server has no
                     // shutdown, so disabling takes effect on the next start.
                     if api.enabled && !webprobe_core::burp_config::api_state(&app.shared).started.swap(true, Ordering::SeqCst) {

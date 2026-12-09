@@ -982,6 +982,16 @@ fn main() {
     // the browser crawl driver.
     webprobe_core::register_runtime();
     let shared = net::Shared::new();
+    // Upstream and SOCKS proxies from `--user-config-file` need `shared`.
+    for f in &user_config_files {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
     // #690: built with the `keychain` feature, the desktop keeps
     // client-certificate keys in the OS keychain (project files carry the
     // reference). Default builds and the headless binary keep the
