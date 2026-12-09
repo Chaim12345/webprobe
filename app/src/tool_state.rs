@@ -193,9 +193,11 @@ pub struct SequencerState {
     pub samples: Vec<Vec<u8>>,
     pub stats: Option<analysis::TokenStats>,
     pub report: Option<analysis::SequencerReport>,
-    /// Bit-level analysis of `seq_samples` (None below 100 tokens) and the
-    /// file its export buttons write to.
-    pub bits: Option<seq_bits::BitReport>,
+    /// The analysis of `samples` (or why it was refused) and the file its
+    /// export buttons write to.
+    pub bits: Option<Result<seq_bits::Report, seq_bits::Refusal>>,
+    /// Burp's token handling and analysis options.
+    pub settings: seq_bits::Settings,
     pub export_path: String,
     pub status: String,
 }
@@ -226,6 +228,7 @@ impl Default for SequencerState {
             stats: None,
             report: None,
             bits: None,
+            settings: seq_bits::Settings::default(),
             export_path: std::env::temp_dir()
                 .join("sequencer-analysis.csv")
                 .display()

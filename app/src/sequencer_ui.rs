@@ -114,14 +114,14 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
         for t in got {
             add_sequencer_sample(app, t);
         }
-        // Burp's "Auto analyze": refresh the results every 100 tokens while
-        // the capture runs (from the 100 the bit-level tests need).
+        // Burp's "Auto analyze": refresh the results each time the count
+        // reaches a size of Burp's sample grid (100, 200, ..., 20,000).
         let after = app.sequencer.samples.len();
-        if app.sequencer.auto_analyze
-            && after >= crate::seq_bits::MIN_SAMPLES
-            && after / 100 != before / 100
-        {
-            app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
+        if app.sequencer.auto_analyze && crate::seq_bits::auto_analyze_due(before, after) {
+            app.sequencer.bits = Some(crate::seq_bits::analyze(
+                &app.sequencer.samples,
+                &app.sequencer.settings,
+            ));
             app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
             let tokens: Vec<String> = app
                 .sequencer
@@ -315,7 +315,10 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         ))
                         .clicked()
                     {
-                        app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
+                        app.sequencer.bits = Some(crate::seq_bits::analyze(
+                            &app.sequencer.samples,
+                            &app.sequencer.settings,
+                        ));
                         app.sequencer.stats =
                             Some(analysis::analyze_tokens(&app.sequencer.samples));
                         let tokens: Vec<String> = app
@@ -561,7 +564,10 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                     {
                         add_sequencer_sample(app, line.trim().as_bytes().to_vec());
                     }
-                    app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
+                    app.sequencer.bits = Some(crate::seq_bits::analyze(
+                        &app.sequencer.samples,
+                        &app.sequencer.settings,
+                    ));
                     app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
                     let tokens: Vec<String> = app
                         .sequencer
@@ -594,6 +600,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                     "Ignore tokens whose length deviates by more than 5 characters",
                 );
             });
+            analysis_settings(ui, &mut app.sequencer.settings);
         }
     }
     if let Some(stats) = &app.sequencer.stats {
@@ -632,30 +639,76 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         crate::analysis_ui::show_sequencer_report(ui, report);
     }
-    // Each Analyze action computes bit-level results from its exact samples;
-    // two unrelated manual batches may have the same sample count.
+    // Each Analyze action computes the results from its exact samples; two
+    // unrelated manual batches may have the same sample count.
     match &app.sequencer.stats {
         Some(_) => match &app.sequencer.bits {
-            Some(bits) => crate::analysis_ui::show_bit_report(
+            Some(Ok(bits)) => crate::analysis_ui::show_bit_report(
                 ui,
                 bits,
                 &app.sequencer.samples,
                 &mut app.sequencer.export_path,
             ),
-            None => {
+            Some(Err(refusal)) => {
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(format!(
-                        "Bit-level analysis needs at least {} tokens of non-zero length.",
-                        crate::seq_bits::MIN_SAMPLES
-                    ))
-                    .size(12.5)
-                    .color(theme::ink_dim()),
+                    RichText::new(refusal.to_string())
+                        .size(12.5)
+                        .color(theme::ink_dim()),
                 );
             }
+            None => {}
         },
         None => app.sequencer.bits = None,
     }
+}
+
+/// Burp's analysis options: token handling (padding, base64) and the tests
+/// to run.
+fn analysis_settings(ui: &mut Ui, s: &mut crate::seq_bits::Settings) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        ui.label("Pad short tokens at:");
+        ui.radio_value(&mut s.pad_at_end, false, "Start");
+        ui.radio_value(&mut s.pad_at_end, true, "End");
+        ui.add_space(12.0);
+        ui.label("Pad with:");
+        let mut pad = char::from(s.pad_byte).to_string();
+        if ui
+            .add(egui::TextEdit::singleline(&mut pad).desired_width(24.0))
+            .changed()
+            && let Some(b) = pad.bytes().last()
+        {
+            s.pad_byte = b;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        ui.checkbox(&mut s.base64_decode, "Base64-decode before analyzing");
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        ui.label(RichText::new("Token analysis").strong().color(theme::ink()));
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        ui.label("Character-level analysis:");
+        ui.checkbox(&mut s.count, "Count");
+        ui.checkbox(&mut s.transitions, "Transitions");
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(28.0);
+        ui.label("Bit-level analysis:");
+        ui.checkbox(&mut s.monobit, "FIPS monobit");
+        ui.checkbox(&mut s.poker, "FIPS poker");
+        ui.checkbox(&mut s.runs, "FIPS runs");
+        ui.checkbox(&mut s.long_run, "FIPS long runs");
+        ui.checkbox(&mut s.spectral, "Spectral");
+        ui.checkbox(&mut s.correlation, "Correlation");
+        ui.checkbox(&mut s.compression, "Compression");
+    });
 }
 
 /// Burp's live capture: re-issue the request in the background and collect

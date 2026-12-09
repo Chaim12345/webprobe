@@ -1,375 +1,809 @@
-// Sequencer bit-level analysis.
-//
-// Burp's Sequencer judges a token by its bits: every bit position of the
-// token is treated as a sequence across the samples and put through
-// randomness tests; the positions that pass at a significance level are the
-// token's "effective entropy" at that level, and the figure at 1% gives the
-// overall rating (thresholds from build 52685, burp.Zr8b.ZF: under 16 bits
-// "extremely poor", 24 "very poor", 32 "poor", 40 "reasonable", 60 "good",
-// 80 "very good", otherwise "excellent").
-//
-// Each bit position goes through seven tests, each giving a p-value: the
-// four FIPS 140-2 style tests (monobit, poker, runs, long runs) and, as Burp
-// also runs, a spectral, a correlation and a compression test. The last
-// three are written from published statistics, not from Burp's code:
-// - spectral: the discrete Fourier transform test of NIST SP 800-22 (2.6),
-//   on the longest power-of-two prefix of the sequence;
-// - correlation: each position against every other one, agreements counted
-//   as in the NIST autocorrelation statistic, the smallest p-value corrected
-//   for the number of comparisons (Sidak);
-// - compression: the sequence packed into bytes and deflated (zlib, level
-//   9, as Burp's compression test uses); a random sequence of n bits can be
-//   shortened by k bits with probability at most 2^-k, so k saved bits give
-//   a p-value of at most 2^-k.
+//! Sequencer token analysis, as Burp Suite Professional computes it.
+//!
+//! The analysis follows Burp Suite Professional 2026.7.1 (build 51467) step
+//! for step, so every figure matches Burp's own result: the token handling
+//! (base64 decoding, padding), the character-level count and transition
+//! tests, the conversion of each token to bits, the bit-level FIPS monobit,
+//! poker, runs and long-run tests, Burp's spectral, correlation and
+//! compression tests, and the effective entropy at Burp's five significance
+//! levels. The behaviour is described in SEQUENCER-SPEC (recovered from
+//! burp.Zpix and verified against it on five samples); the FIPS tests read
+//! Burp's measured significance tables (`support/data/`).
+//!
+//! Burp's quirks are kept on purpose, because they change the numbers:
+//! - a position whose character significance is exactly 1.0 adds nothing to
+//!   the character-level entropy (level 5 is skipped), while a bit with
+//!   significance 1.0 counts at every level;
+//! - level k is `(int)(5 + log10 p)`, so anything above 1e-6 reaches the
+//!   ">0.001%" level;
+//! - the spectral test labels a cell "sparse" when its count is below the
+//!   number of cells, not below the expected count;
+//! - the runs test does not count the final run and counts a leading run
+//!   of zeros one length too long;
+//! - the compression ratio is shown but takes no part in the significance.
 
+mod bits;
+mod chars;
+mod stats;
+mod tables;
+#[cfg(test)]
+mod tests;
+mod text;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+
+use base64::Engine as _;
 use serde::Serialize;
 
-use crate::math::regularized_gamma_q;
+pub use text::decimal;
 
-/// Burp will not analyse fewer tokens than this.
+/// Burp analyses from 100 tokens (its tables start there) ...
 pub const MIN_SAMPLES: usize = 100;
+/// ... and at most the first 20,000.
+pub const MAX_SAMPLES: usize = 20_000;
+/// Each anomaly list keeps this many entries; the totals keep counting.
+pub const ANOMALY_LIMIT: usize = 100;
 
-/// Significance levels Burp reports effective entropy at.
-pub const LEVELS: [f64; 5] = [0.00001, 0.0001, 0.001, 0.01, 0.1];
+/// Burp's sample-size grid: its tables exist for these sizes, and a live
+/// capture is re-analysed each time the count reaches one of them.
+pub const SAMPLE_SIZES: [usize; 28] = [
+    100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500,
+    5000, 6000, 7000, 8000, 9000, 10_000, 12_000, 14_000, 16_000, 18_000, 20_000,
+];
+
+/// Whether a live capture that grew from `before` to `after` tokens has
+/// reached a new grid size (Burp's "Auto analyze").
+pub fn auto_analyze_due(before: usize, after: usize) -> bool {
+    SAMPLE_SIZES.iter().any(|&s| before < s && s <= after)
+}
+
+/// The five significance levels, as Burp labels them.
 pub const LEVEL_LABELS: [&str; 5] = [">0.001%", ">0.01%", ">0.1%", ">1%", ">10%"];
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct BitResult {
-    /// Bit position in the token, 0 = most significant bit of the first
-    /// character that varies.
-    pub position: usize,
-    pub monobit: f64,
-    /// `None` below 320 samples (fewer than 80 four-bit blocks).
-    pub poker: Option<f64>,
-    pub runs: f64,
-    pub long_runs: f64,
-    /// `None` below 64 samples.
-    pub spectral: Option<f64>,
-    /// `None` when this is the only variable position.
-    pub correlation: Option<f64>,
-    pub compression: f64,
-    /// The smallest of the test p-values: the position passes a level when
-    /// this is at or above it.
-    pub combined: f64,
+/// Burp's Sequencer analysis options (Token handling and Token analysis).
+/// The defaults are Burp's: every test on, short tokens padded at the start
+/// with "0", no base64 decoding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Settings {
+    /// Pad short tokens at the end (false: at the start).
+    pub pad_at_end: bool,
+    pub pad_byte: u8,
+    pub base64_decode: bool,
+    pub count: bool,
+    pub transitions: bool,
+    pub monobit: bool,
+    pub poker: bool,
+    pub runs: bool,
+    pub long_run: bool,
+    pub spectral: bool,
+    pub correlation: bool,
+    pub compression: bool,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            pad_at_end: false,
+            pad_byte: b'0',
+            base64_decode: false,
+            count: true,
+            transitions: true,
+            monobit: true,
+            poker: true,
+            runs: true,
+            long_run: true,
+            spectral: true,
+            correlation: true,
+            compression: true,
+        }
+    }
+}
+
+impl Settings {
+    fn char_tests(&self) -> bool {
+        self.count || self.transitions
+    }
+
+    fn bit_tests(&self) -> bool {
+        self.monobit
+            || self.poker
+            || self.runs
+            || self.long_run
+            || self.spectral
+            || self.correlation
+            || self.compression
+    }
+}
+
+/// Why an analysis was not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Fewer than [`MIN_SAMPLES`] tokens (the number there were).
+    TooFewTokens(usize),
+    /// Every test is switched off.
+    NoTestEnabled,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooFewTokens(n) => write!(
+                f,
+                "The analysis needs at least {MIN_SAMPLES} tokens ({n} collected)."
+            ),
+            Self::NoTestEnabled => f.write_str("No analysis tests are selected."),
+        }
+    }
+}
+
+/// Anomalies of one test: the first [`ANOMALY_LIMIT`] texts and the total.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Anomalies {
+    pub total: usize,
+    pub items: Vec<String>,
+}
+
+impl Anomalies {
+    fn note(&mut self, text: impl FnOnce() -> String) {
+        self.total += 1;
+        if self.total <= ANOMALY_LIMIT {
+            self.items.push(text());
+        }
+    }
+}
+
+/// A character-level test: significance per position.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct BitReport {
+pub struct CharTest {
+    pub significance: Vec<f64>,
+    pub anomalies: Anomalies,
+}
+
+/// A bit-level test: significance per bit and, for the four FIPS tests,
+/// whether each bit passes FIPS 140-2.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BitTest {
+    pub significance: Vec<f64>,
+    pub fips_pass: Option<Vec<bool>>,
+    pub anomalies: Anomalies,
+}
+
+/// The compression test: (length - deflated) / length per bit, with a note
+/// for each bit that compresses by 10% or more. Informational only.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Compression {
+    pub ratio: Vec<f64>,
+    pub notes: Anomalies,
+}
+
+/// The full result of an analysis (the fields of Burp's result object).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Report {
     pub samples: usize,
-    /// Bits analysed per token: over the length all tokens share, the sum of
-    /// the bits each character position needs for its character set.
-    pub token_bits: usize,
-    pub bits: Vec<BitResult>,
-    /// Passing bit positions at each of [`LEVELS`].
-    pub effective_entropy: [usize; 5],
-    pub rating: &'static str,
+    pub min_length: usize,
+    pub max_length: usize,
+    /// Tokens shorter than the longest, which were padded.
+    pub padded: usize,
+    /// Distinct characters at each position.
+    pub charset_sizes: Vec<usize>,
+    /// log2 of each character set size.
+    pub max_entropy: Vec<f64>,
+    pub total_max_entropy: f64,
+    /// The character-level tests were selected but skipped: fewer than 250
+    /// tokens per character of the largest character set.
+    pub char_tests_skipped: bool,
+    pub count: Option<CharTest>,
+    pub transitions: Option<CharTest>,
+    /// Smallest character-level significance at each position.
+    pub char_significance: Option<Vec<f64>>,
+    /// Character-level entropy at each of the five levels.
+    pub char_entropy: Option<[f64; 5]>,
+    pub bits_per_position: Vec<u8>,
+    pub total_bits: usize,
+    /// Entropy weight of a bit that stands for a character set which is
+    /// not a power of two (bit -> log2(N) / bits).
+    pub bit_weights: BTreeMap<usize, f64>,
+    pub monobit: Option<BitTest>,
+    pub poker: Option<BitTest>,
+    pub runs: Option<BitTest>,
+    pub long_run: Option<BitTest>,
+    pub spectral: Option<BitTest>,
+    pub correlation: Option<BitTest>,
+    pub compression: Option<Compression>,
+    /// Smallest bit-level significance of each bit, after correlation.
+    pub bit_significance: Vec<f64>,
+    /// Bit-level entropy at each of the five levels.
+    pub bit_entropy: [f64; 5],
+    /// Effective entropy at each of the five levels: the smaller of the
+    /// character-level and bit-level figures.
+    pub overall: [f64; 5],
 }
 
-/// erfc(x) for x >= 0, through the regularised incomplete gamma function.
-fn erfc(x: f64) -> f64 {
-    if x <= 0.0 {
-        1.0
-    } else {
-        regularized_gamma_q(0.5, x * x)
-    }
-}
+/// Base64 as java.util.Base64's basic decoder reads it: standard alphabet,
+/// padding optional (but complete when present), trailing bits ignored.
+const BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::GeneralPurposeConfig::new()
+        .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true),
+);
 
-/// Burp's wording for an amount of effective entropy at the 1% level.
-pub fn rating(effective_bits: usize) -> &'static str {
-    match effective_bits {
-        0..=15 => "extremely poor",
-        16..=23 => "very poor",
-        24..=31 => "poor",
-        32..=39 => "reasonable",
-        40..=59 => "good",
-        60..=79 => "very good",
-        _ => "excellent",
-    }
-}
-
-/// One sequence per bit position, over the length all samples share.
-///
-/// As in Burp, each character position is converted to bits according to the
-/// size of the character set seen at that position: a hex digit carries four
-/// bits, a base64 character six, and a position that never changes none. The
-/// character's index in the position's sorted alphabet is what is tested, so
-/// a token's encoding does not hide (or invent) entropy the way raw ASCII
-/// bits would.
-pub fn bit_columns(samples: &[Vec<u8>]) -> Vec<Vec<bool>> {
-    let len = samples.iter().map(Vec::len).min().unwrap_or(0);
-    let mut columns = Vec::new();
-    for pos in 0..len {
-        let mut index_of = [0u16; 256];
-        let mut seen = [false; 256];
-        for s in samples {
-            seen[s[pos] as usize] = true;
-        }
-        let mut size = 0u16;
-        for (byte, present) in seen.iter().enumerate() {
-            if *present {
-                index_of[byte] = size;
-                size += 1;
-            }
-        }
-        if size < 2 {
-            continue;
-        }
-        // Bits needed for the largest index, most significant first.
-        let width = 16 - (size - 1).leading_zeros();
-        for bit in (0..width).rev() {
-            columns.push(
-                samples
-                    .iter()
-                    .map(|s| index_of[s[pos] as usize] >> bit & 1 == 1)
-                    .collect(),
-            );
-        }
-    }
-    columns
-}
-
-/// Proportion-of-ones test.
-pub fn monobit(bits: &[bool]) -> f64 {
-    let n = bits.len() as f64;
-    let ones = bits.iter().filter(|b| **b).count() as f64;
-    erfc((2.0 * ones - n).abs() / n.sqrt() / std::f64::consts::SQRT_2)
-}
-
-/// Number-of-runs test (too many or too few alternations).
-pub fn runs(bits: &[bool]) -> f64 {
-    let n = bits.len() as f64;
-    let pi = bits.iter().filter(|b| **b).count() as f64 / n;
-    if (pi - 0.5).abs() >= 2.0 / n.sqrt() {
-        return 0.0;
-    }
-    let v = 1.0 + bits.windows(2).filter(|w| w[0] != w[1]).count() as f64;
-    erfc((v - 2.0 * n * pi * (1.0 - pi)).abs() / (2.0 * (2.0 * n).sqrt() * pi * (1.0 - pi)))
-}
-
-/// Poker test: the sixteen four-bit patterns should be equally common.
-pub fn poker(bits: &[bool]) -> Option<f64> {
-    let k = bits.len() / 4;
-    if k < 80 {
-        return None;
-    }
-    let mut counts = [0f64; 16];
-    for block in bits.as_chunks::<4>().0 {
-        let v = block
-            .iter()
-            .fold(0usize, |acc, b| acc << 1 | usize::from(*b));
-        counts[v] += 1.0;
-    }
-    let k = k as f64;
-    let x = 16.0 / k * counts.iter().map(|c| c * c).sum::<f64>() - k;
-    Some(regularized_gamma_q(7.5, x.max(0.0) / 2.0))
-}
-
-/// Longest run of equal bits: the chance of one at least this long in a
-/// random sequence (first-order approximation 1 - exp(-n / 2^r)).
-pub fn long_runs(bits: &[bool]) -> f64 {
-    let mut longest = 0usize;
-    let mut current = 0usize;
-    let mut last = None;
-    for b in bits {
-        current = if last == Some(*b) { current + 1 } else { 1 };
-        last = Some(*b);
-        longest = longest.max(current);
-    }
-    1.0 - (-(bits.len() as f64) / 2f64.powi(longest as i32)).exp()
-}
-
-/// Discrete Fourier transform (spectral) test, NIST SP 800-22 section 2.6:
-/// too many or too few frequency peaks above the 95% threshold reveal a
-/// periodic pattern. Run on the longest power-of-two prefix; `None` below
-/// 64 bits.
-pub fn spectral(bits: &[bool]) -> Option<f64> {
-    if bits.len() < 64 {
-        return None;
-    }
-    let n = 1usize << (usize::BITS - 1 - bits.len().leading_zeros());
-    let mut re: Vec<f64> = bits[..n]
+/// A token base64-decoded after removing tabs, line breaks and spaces; a
+/// token that does not decode stays as it is.
+fn base64_decoded(token: &[u8]) -> Vec<u8> {
+    let compact: Vec<u8> = token
         .iter()
-        .map(|b| if *b { 1.0 } else { -1.0 })
+        .copied()
+        .filter(|b| !matches!(b, b'\t' | b'\n' | b'\r' | b' '))
         .collect();
-    let mut im = vec![0.0f64; n];
-    fft(&mut re, &mut im);
-    let nf = n as f64;
-    let threshold = ((1.0f64 / 0.05).ln() * nf).sqrt();
-    let below = (0..n / 2)
-        .filter(|&k| (re[k] * re[k] + im[k] * im[k]).sqrt() < threshold)
-        .count() as f64;
-    let expected = 0.95 * nf / 2.0;
-    let d = (below - expected) / (nf * 0.95 * 0.05 / 4.0).sqrt();
-    Some(erfc(d.abs() / std::f64::consts::SQRT_2))
+    BASE64.decode(&compact).unwrap_or_else(|_| token.to_vec())
 }
 
-/// In-place radix-2 FFT; `re.len()` must be a power of two.
-fn fft(re: &mut [f64], im: &mut [f64]) {
-    let n = re.len();
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut len = 2;
-    while len <= n {
-        let angle = -2.0 * std::f64::consts::PI / len as f64;
-        for start in (0..n).step_by(len) {
-            for k in 0..len / 2 {
-                let (s, c) = (angle * k as f64).sin_cos();
-                let (a, b) = (start + k, start + k + len / 2);
-                let tr = re[b] * c - im[b] * s;
-                let ti = re[b] * s + im[b] * c;
-                re[b] = re[a] - tr;
-                im[b] = im[a] - ti;
-                re[a] += tr;
-                im[a] += ti;
-            }
-        }
-        len <<= 1;
-    }
+/// Burp's level of a significance: `(int)(5 + log10 p)`, truncated toward
+/// zero.
+fn level(p: f64) -> i32 {
+    (5.0 + p.log10()) as i32
 }
 
-/// Agreement between two equally long bit sequences: the two-sided p-value
-/// of the count of equal bits under independence (normal approximation, as
-/// the NIST autocorrelation statistic).
-pub fn pair_correlation(a: &[bool], b: &[bool]) -> f64 {
-    let n = a.len().min(b.len()) as f64;
-    let agree = a.iter().zip(b).filter(|(x, y)| x == y).count() as f64;
-    let z = (2.0 * agree - n) / n.sqrt();
-    erfc(z.abs() / std::f64::consts::SQRT_2)
+fn clamp(p: f64) -> f64 {
+    p.clamp(1.0e-6, 1.0)
 }
 
-/// Correlation test of each position against every other one: the smallest
-/// pairwise p-value, corrected for the number of comparisons (Sidak), so a
-/// random token fails as often as any single test does. `None` for a
-/// position with no other to compare.
-pub fn correlation(columns: &[Vec<bool>]) -> Vec<Option<f64>> {
-    let k = columns.len();
-    let mut worst = vec![1.0f64; k];
-    for i in 0..k {
-        for j in i + 1..k {
-            let p = pair_correlation(&columns[i], &columns[j]);
-            worst[i] = worst[i].min(p);
-            worst[j] = worst[j].min(p);
-        }
+/// Analyse the tokens (at most the first [`MAX_SAMPLES`] are used).
+pub fn analyze(samples: &[Vec<u8>], settings: &Settings) -> Result<Report, Refusal> {
+    if !settings.char_tests() && !settings.bit_tests() {
+        return Err(Refusal::NoTestEnabled);
     }
-    worst
-        .into_iter()
-        .map(|p| (k > 1).then(|| 1.0 - (1.0 - p).powi(k as i32 - 1)))
-        .collect()
+    let tokens = &samples[..samples.len().min(MAX_SAMPLES)];
+    if tokens.len() < MIN_SAMPLES {
+        return Err(Refusal::TooFewTokens(tokens.len()));
+    }
+    Ok(run(tokens, settings))
 }
 
-/// Compression test: the sequence packed eight bits to a byte and deflated
-/// with zlib at level 9. Burp's ratio is (length - deflated) / length; for a
-/// p-value, a random sequence can be shortened by k bits with probability at
-/// most 2^-k, so k bits saved give at most 2^-k (1.0 when nothing is saved).
-pub fn compression(bits: &[bool]) -> f64 {
-    use std::io::Write;
-    let packed: Vec<u8> = bits
-        .chunks(8)
-        .map(|c| c.iter().fold(0u8, |acc, b| acc << 1 | u8::from(*b)))
-        .collect();
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(9));
-    let deflated = z
-        .write_all(&packed)
-        .and_then(|()| z.finish())
-        .map_or(packed.len(), |v| v.len());
-    let saved_bits = 8 * packed.len().saturating_sub(deflated);
-    if saved_bits == 0 {
-        1.0
-    } else {
-        2f64.powi(-(saved_bits.min(1074) as i32))
-    }
-}
-
-/// The bit-level report for these token samples, or `None` with fewer than
-/// [`MIN_SAMPLES`] of them or when the shortest token is empty.
-pub fn analyze(samples: &[Vec<u8>]) -> Option<BitReport> {
-    if samples.len() < MIN_SAMPLES || samples.iter().any(Vec::is_empty) {
-        return None;
-    }
-    let columns = bit_columns(samples);
-    // No variable positions is a valid result: the observed tokens are
-    // constant and have zero effective bits, not insufficient samples.
-    let corr = correlation(&columns);
-    let bits: Vec<BitResult> = columns
+/// The analysis itself. `tokens` holds 1 to 20,000 tokens.
+fn run(samples: &[Vec<u8>], settings: &Settings) -> Report {
+    let n = samples.len();
+    let decoded: Vec<Vec<u8>> = samples
         .iter()
-        .enumerate()
-        .map(|(position, col)| {
-            let (m, p, r, l) = (monobit(col), poker(col), runs(col), long_runs(col));
-            let (sp, co, cz) = (spectral(col), corr[position], compression(col));
-            let combined = [Some(m), p, Some(r), Some(l), sp, co, Some(cz)]
-                .into_iter()
-                .flatten()
-                .fold(1.0f64, f64::min);
-            BitResult {
-                position,
-                monobit: m,
-                poker: p,
-                runs: r,
-                long_runs: l,
-                spectral: sp,
-                correlation: co,
-                compression: cz,
-                combined,
+        .map(|t| {
+            if settings.base64_decode {
+                base64_decoded(t)
+            } else {
+                t.clone()
             }
         })
         .collect();
-    let mut effective_entropy = [0usize; 5];
-    for (i, level) in LEVELS.iter().enumerate() {
-        effective_entropy[i] = bits.iter().filter(|b| b.combined >= *level).count();
+    let min_length = decoded.iter().map(Vec::len).min().unwrap_or(0);
+    let max_length = decoded.iter().map(Vec::len).max().unwrap_or(0);
+    let len = max_length;
+    let mut padded = 0;
+    let tokens: Vec<Vec<u8>> = decoded
+        .into_iter()
+        .map(|t| {
+            if t.len() == len {
+                return t;
+            }
+            padded += 1;
+            let fill = std::iter::repeat_n(settings.pad_byte, len - t.len());
+            if settings.pad_at_end {
+                t.into_iter().chain(fill).collect()
+            } else {
+                fill.chain(t).collect()
+            }
+        })
+        .collect();
+
+    // Character sets: the distinct bytes at each position, in byte order.
+    let mut ranks = vec![[0u16; 256]; len];
+    let mut by_rank: Vec<Vec<u8>> = vec![Vec::new(); len];
+    for j in 0..len {
+        let mut present = [false; 256];
+        for t in &tokens {
+            present[usize::from(t[j])] = true;
+        }
+        for (c, _) in present.iter().enumerate().filter(|(_, p)| **p) {
+            ranks[j][c] = by_rank[j].len() as u16;
+            by_rank[j].push(c as u8);
+        }
     }
-    Some(BitReport {
-        samples: samples.len(),
-        token_bits: columns.len(),
-        rating: rating(effective_entropy[3]),
-        bits,
-        effective_entropy,
-    })
+    let charset_sizes: Vec<usize> = by_rank.iter().map(Vec::len).collect();
+    let largest = charset_sizes.iter().copied().max().unwrap_or(0);
+    // Too few tokens for the character set: the character tests are off.
+    let small = n < largest * 250;
+    let (count_on, transitions_on) = if small {
+        (false, false)
+    } else {
+        (settings.count, settings.transitions)
+    };
+    let char_on = count_on || transitions_on;
+    let max_entropy: Vec<f64> = charset_sizes
+        .iter()
+        .map(|&s| (s as f64).ln() / 2f64.ln())
+        .collect();
+    let total_max_entropy = max_entropy.iter().sum();
+
+    let mut report = Report {
+        samples: n,
+        min_length,
+        max_length,
+        padded,
+        charset_sizes,
+        max_entropy,
+        total_max_entropy,
+        char_tests_skipped: small && settings.char_tests(),
+        count: None,
+        transitions: None,
+        char_significance: None,
+        char_entropy: None,
+        bits_per_position: Vec::new(),
+        total_bits: 0,
+        bit_weights: BTreeMap::new(),
+        monobit: None,
+        poker: None,
+        runs: None,
+        long_run: None,
+        spectral: None,
+        correlation: None,
+        compression: None,
+        bit_significance: Vec::new(),
+        bit_entropy: [0.0; 5],
+        overall: [0.0; 5],
+    };
+    if char_on {
+        character_level(
+            &mut report,
+            &tokens,
+            &ranks,
+            &by_rank,
+            count_on,
+            transitions_on,
+        );
+    }
+    bit_level(&mut report, &tokens, &ranks, settings);
+
+    let bit_on = settings.bit_tests();
+    let char_entropy = report.char_entropy.unwrap_or_default();
+    for k in 0..5 {
+        report.overall[k] = match (char_on, bit_on) {
+            (true, true) => char_entropy[k].min(report.bit_entropy[k]),
+            (false, true) => report.bit_entropy[k],
+            (true, false) => char_entropy[k],
+            (false, false) => 0.0,
+        };
+    }
+    report
 }
 
-/// Summary of the implemented tests, not a claim of cryptographic security.
-pub fn summary(report: &BitReport) -> String {
+fn character_level(
+    report: &mut Report,
+    tokens: &[Vec<u8>],
+    ranks: &[[u16; 256]],
+    by_rank: &[Vec<u8>],
+    count_on: bool,
+    transitions_on: bool,
+) {
+    let len = by_rank.len();
+    let positions = chars::Positions {
+        tokens,
+        ranks,
+        by_rank,
+    };
+    let mut cache = chars::MapCache::new();
+    // Positions with a single character are never computed: 0.0, which
+    // the clamp below turns into 1e-6.
+    let mut count = vec![0.0f64; len];
+    let mut trans = vec![0.0f64; len];
+    let (mut count_anomalies, mut trans_anomalies) = (Anomalies::default(), Anomalies::default());
+    for j in 0..len {
+        if by_rank[j].len() <= 1 {
+            continue;
+        }
+        let counts = positions.counts(j);
+        if count_on {
+            count[j] = positions.count_test(j, &counts, &mut cache, |a| {
+                count_anomalies.note(|| {
+                    format!(
+                        "character {} is too {} at position {} (count: {}, probability in a random sample: {})",
+                        text::character(a.chars.0),
+                        if a.rare { "rare" } else { "common" },
+                        a.position,
+                        a.count,
+                        text::probability(a.probability)
+                    )
+                });
+            });
+        }
+        if transitions_on {
+            trans[j] = positions.transition_test(j, &counts, &mut cache, |a| {
+                trans_anomalies.note(|| {
+                    format!(
+                        "transition from {} to {} is too {} at position {} (count: {}, probability in a random sample: {})",
+                        text::character(a.chars.0),
+                        text::character(a.chars.1.unwrap_or_default()),
+                        if a.rare { "rare" } else { "common" },
+                        a.position,
+                        a.count,
+                        text::probability(a.probability)
+                    )
+                });
+            });
+        }
+    }
+    let mut significance = vec![1.0f64; len];
+    let mut entropy = [0.0f64; 5];
+    for j in 0..len {
+        if count_on {
+            count[j] = clamp(count[j]);
+            significance[j] = significance[j].min(count[j]);
+        }
+        if transitions_on {
+            trans[j] = clamp(trans[j]);
+            significance[j] = significance[j].min(trans[j]);
+        }
+        // Level 5 (significance 1.0) adds nothing here, unlike the bits.
+        if let Ok(lv) = usize::try_from(level(significance[j]))
+            && lv <= 4
+        {
+            for e in &mut entropy[..=lv] {
+                *e += report.max_entropy[j];
+            }
+        }
+    }
+    report.count = count_on.then_some(CharTest {
+        significance: count,
+        anomalies: count_anomalies,
+    });
+    report.transitions = transitions_on.then_some(CharTest {
+        significance: trans,
+        anomalies: trans_anomalies,
+    });
+    report.char_significance = Some(significance);
+    report.char_entropy = Some(entropy);
+}
+
+/// FIPS 140-2 bounds on the runs-array counts at 20,000 tokens (index 1..6).
+const RUNS_BOUNDS: [(i64, i64); 6] = [
+    (2315, 2685),
+    (1114, 1386),
+    (527, 723),
+    (240, 384),
+    (103, 209),
+    (103, 209),
+];
+
+fn bit_test(bits: usize, fips: bool) -> BitTest {
+    BitTest {
+        significance: vec![1.0; bits],
+        fips_pass: fips.then(|| vec![true; bits]),
+        anomalies: Anomalies::default(),
+    }
+}
+
+fn bit_level(report: &mut Report, tokens: &[Vec<u8>], ranks: &[[u16; 256]], settings: &Settings) {
+    let matrix = bits::BitMatrix::new(tokens, ranks, &report.charset_sizes);
+    let n = matrix.n;
+    let ni = n as i64;
+    let total = matrix.rows.len();
+    let fips = n == MAX_SAMPLES;
+    let table = tables::tables();
+    let lookup = |t: tables::Table, count: i64| table.lookup(t, ni, count);
+    report.bits_per_position = matrix.bits_per_position.clone();
+    report.total_bits = total;
+    report.bit_weights = matrix.weights.clone();
+
+    if settings.monobit {
+        let mut t = bit_test(total, true);
+        for (b, row) in matrix.rows.iter().enumerate() {
+            let ones = bits::ones(row, n);
+            let p = lookup(tables::Table::Monobit, ones);
+            t.significance[b] = p;
+            if p < 1.0e-4 {
+                t.anomalies.note(|| {
+                    format!(
+                        "too {} ones at bit {b} (count: {ones}, probability in a random sample: {})",
+                        if ones < ni / 2 { "few" } else { "many" },
+                        text::probability(p)
+                    )
+                });
+            }
+            if let Some(pass) = &mut t.fips_pass {
+                pass[b] = if fips {
+                    9725 < ones && ones < 10275
+                } else {
+                    p > 1.0e-4
+                };
+            }
+        }
+        report.monobit = Some(t);
+    }
+    if settings.poker {
+        let mut t = bit_test(total, true);
+        for (b, row) in matrix.rows.iter().enumerate() {
+            let chi = bits::poker_statistic(row, n);
+            let p = stats::poker_significance(chi);
+            t.significance[b] = p;
+            if p < 1.0e-4 {
+                t.anomalies.note(|| {
+                    format!(
+                        "chi-square value is too {} at bit {b} (chi-square: {}, probability in a random sample: {})",
+                        if chi < 10.0 { "low" } else { "high" },
+                        text::decimal(chi),
+                        text::probability(p)
+                    )
+                });
+            }
+            if let Some(pass) = &mut t.fips_pass {
+                pass[b] = if fips {
+                    2.16 < chi && chi < 46.17
+                } else {
+                    p > 1.0e-4
+                };
+            }
+        }
+        report.poker = Some(t);
+    }
+    if settings.runs || settings.long_run {
+        let mut runs_test = bit_test(total, true);
+        let mut long_test = bit_test(total, true);
+        for (b, row) in matrix.rows.iter().enumerate() {
+            let (counts, longest) = bits::runs(row, n);
+            if settings.runs {
+                let mut pass = true;
+                for (l, &(lo, hi)) in (1..=6).zip(&RUNS_BOUNDS) {
+                    let c = counts[l];
+                    let p = lookup(tables::Table::Runs(l), c);
+                    if p < 1.0e-4 {
+                        runs_test.anomalies.note(|| {
+                            format!(
+                                "number of {l}-bit runs is too {} at bit {b} (count: {c}, probability in a random sample: {})",
+                                if c < bits::runs_small_bound(n, l) { "small" } else { "large" },
+                                text::probability(p)
+                            )
+                        });
+                    }
+                    pass &= if fips { lo <= c && c <= hi } else { p > 1.8e-5 };
+                    if p < runs_test.significance[b] {
+                        runs_test.significance[b] = p;
+                    }
+                }
+                if let Some(v) = &mut runs_test.fips_pass {
+                    v[b] = pass;
+                }
+            }
+            if settings.long_run {
+                let p = lookup(tables::Table::LongRun, longest);
+                long_test.significance[b] = p;
+                if p < 1.0e-4 {
+                    long_test.anomalies.note(|| {
+                        format!(
+                            "longest run is too {} at bit {b} (length: {longest}, probability in a random sample: {})",
+                            if longest < 12 { "short" } else { "long" },
+                            text::probability(p)
+                        )
+                    });
+                }
+                if let Some(v) = &mut long_test.fips_pass {
+                    // FIPS only fails runs that are too long.
+                    v[b] = longest < 12 || if fips { longest < 26 } else { p > 2.98e-4 };
+                }
+            }
+        }
+        report.runs = settings.runs.then_some(runs_test);
+        report.long_run = settings.long_run.then_some(long_test);
+    }
+    if settings.spectral {
+        let mut t = bit_test(total, false);
+        let mut maps = HashMap::new();
+        for (b, row) in matrix.rows.iter().enumerate() {
+            let anomalies = &mut t.anomalies;
+            t.significance[b] = bits::spectral(row, n, &mut maps, |a| {
+                anomalies.note(|| {
+                    let point: Vec<String> = a.point.iter().map(usize::to_string).collect();
+                    format!(
+                        "bit {b}: {}-D test with {}-bit numbers, point ({}) is too {} (count: {}, probability in a random sample: {})",
+                        a.dims,
+                        a.width,
+                        point.join(","),
+                        if a.sparse { "sparse" } else { "dense" },
+                        a.count,
+                        text::probability(a.probability)
+                    )
+                });
+            });
+        }
+        report.spectral = Some(t);
+    }
+    if settings.compression {
+        let mut c = Compression {
+            ratio: Vec::with_capacity(total),
+            notes: Anomalies::default(),
+        };
+        for (b, row) in matrix.rows.iter().enumerate() {
+            let ratio = bits::compression_ratio(row);
+            c.ratio.push(ratio);
+            if ratio >= 0.1 {
+                c.notes.note(|| {
+                    format!(
+                        "bit {b}: compressed to {}% of original size",
+                        text::decimal((1.0 - ratio) * 100.0)
+                    )
+                });
+            }
+        }
+        report.compression = Some(c);
+    }
+
+    // Each bit's significance: the smallest of its (clamped) tests.
+    let mut sig = vec![1.0f64; total];
+    for test in [
+        &mut report.monobit,
+        &mut report.poker,
+        &mut report.runs,
+        &mut report.long_run,
+        &mut report.spectral,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for (s, p) in sig.iter_mut().zip(&mut test.significance) {
+            *p = clamp(*p);
+            *s = s.min(*p);
+        }
+    }
+    if settings.correlation {
+        let mut t = bit_test(total, false);
+        for a in 0..total {
+            for c in a + 1..total {
+                let m = bits::matches(&matrix.rows[a], &matrix.rows[c], n);
+                let adjusted = (m - ni / 2) / 2 + ni / 2;
+                let p = lookup(tables::Table::Monobit, adjusted);
+                if p < t.significance[a] || p < t.significance[c] {
+                    // The bit that is already the weaker one takes the blame.
+                    let target = if sig[c] < sig[a] { c } else { a };
+                    t.significance[target] = t.significance[target].min(p);
+                    sig[target] = sig[target].min(p);
+                }
+                if p <= 1.0e-4 {
+                    t.anomalies.note(|| {
+                        format!(
+                            "bit {a} is {} correlated with bit {c} (matches: {m}, probability in a random sample: {})",
+                            if m > ni / 2 { "positively" } else { "negatively" },
+                            text::probability(p)
+                        )
+                    });
+                }
+            }
+        }
+        report.correlation = Some(t);
+    }
+    for (b, &s) in sig.iter().enumerate() {
+        let weight = report.bit_weights.get(&b).copied().unwrap_or(1.0);
+        if let Ok(lv) = usize::try_from(level(s)) {
+            for e in &mut report.bit_entropy[..=lv.min(4)] {
+                *e += weight;
+            }
+        }
+    }
+    report.bit_significance = sig;
+}
+
+impl Report {
+    /// Effective entropy at the 1% level, which the overall result uses.
+    pub fn effective_entropy(&self) -> f64 {
+        self.overall[3]
+    }
+
+    /// Burp's verdict for the effective entropy at 1%.
+    pub fn rating(&self) -> &'static str {
+        rating(self.effective_entropy())
+    }
+
+    /// Burp's reliability wording for the sample size.
+    pub fn reliability(&self) -> &'static str {
+        match self.samples {
+            0..200 => "very poor",
+            200..1000 => "poor",
+            1000..5000 => "reasonable",
+            5000..10000 => "good",
+            10000..20000 => "very good",
+            _ => "FIPS-compliant",
+        }
+    }
+}
+
+/// Burp's verdict for an amount of effective entropy (bits at 1%).
+pub fn rating(bits: f64) -> &'static str {
+    if bits < 16.0 {
+        "extremely poor"
+    } else if bits < 24.0 {
+        "very poor"
+    } else if bits < 32.0 {
+        "poor"
+    } else if bits < 40.0 {
+        "reasonable"
+    } else if bits < 60.0 {
+        "good"
+    } else if bits < 80.0 {
+        "very good"
+    } else {
+        "excellent"
+    }
+}
+
+/// Java's Math.round for the non-negative figures shown here.
+fn java_round(x: f64) -> i64 {
+    (x + 0.5).floor() as i64
+}
+
+/// Burp's overall result text.
+pub fn summary(report: &Report) -> String {
     format!(
-        "The overall quality of randomness within the sample is estimated to be: {}. At a significance level of 1%, the amount of effective entropy is estimated to be: {} bits. This is a test-pass estimate from monobit, poker (320+ samples), runs, approximate long-run, spectral, correlation and compression tests; passing does not prove unpredictability. Only the common token prefix is analyzed.",
-        report.rating, report.effective_entropy[3]
+        "The overall quality of randomness within the sample is estimated to be: {}.\nAt a significance level of 1%, the amount of effective entropy is estimated to be: {} bits.",
+        report.rating(),
+        java_round(report.effective_entropy())
     )
 }
 
-/// The per-bit results as CSV (one row per bit position).
-pub fn report_csv(report: &BitReport) -> String {
-    let mut out = String::from(
-        "Bit,Monobit,Poker,Runs,Long runs,Spectral,Correlation,Compression,Combined\r\n",
-    );
-    let opt = |v: Option<f64>| v.map(|p| format!("{p:.6}")).unwrap_or_default();
-    for b in &report.bits {
-        out.push_str(&format!(
-            "{},{:.6},{},{:.6},{:.6},{},{},{:.6},{:.6}\r\n",
-            b.position,
-            b.monobit,
-            opt(b.poker),
-            b.runs,
-            b.long_runs,
-            opt(b.spectral),
-            opt(b.correlation),
-            b.compression,
-            b.combined
+/// The reliability text for the sample size.
+pub fn reliability_text(report: &Report) -> String {
+    format!(
+        "The analysis is based on a sample of {} tokens. Based on the sample size, the reliability of the results is: {}.",
+        decimal(report.samples as f64),
+        report.reliability()
+    )
+}
+
+/// Notes shown under the result: skipped character tests, bits that stand
+/// for more than one bit of data.
+pub fn notes(report: &Report) -> Vec<String> {
+    let mut out = Vec::new();
+    if report.char_tests_skipped {
+        out.push("Note: Character-level analysis was not performed because the sample size is too small relative to the size of the character set used in the sampled tokens.".to_string());
+    }
+    let compressed = report.total_max_entropy - report.total_bits as f64;
+    if compressed > 0.0 {
+        out.push(format!(
+            "Note: {} bits of data were compressed into other bits, because some character positions have a character set whose size is not a power of two.",
+            decimal(compressed)
         ));
     }
     out
 }
 
-/// The report as JSON (summary figures and every bit position).
-pub fn report_json(report: &BitReport) -> String {
+/// The per-bit results as CSV (one row per bit; empty cells for tests that
+/// were not run).
+pub fn report_csv(report: &Report) -> String {
+    let mut out = String::from(
+        "Bit,Monobit,Poker,Runs,Long run,Spectral,Correlation,Compression ratio,Significance\r\n",
+    );
+    let cell = |t: &Option<BitTest>, b: usize| {
+        t.as_ref()
+            .map(|t| format!("{}", t.significance[b]))
+            .unwrap_or_default()
+    };
+    for b in 0..report.total_bits {
+        out.push_str(&format!(
+            "{b},{},{},{},{},{},{},{},{}\r\n",
+            cell(&report.monobit, b),
+            cell(&report.poker, b),
+            cell(&report.runs, b),
+            cell(&report.long_run, b),
+            cell(&report.spectral, b),
+            cell(&report.correlation, b),
+            report
+                .compression
+                .as_ref()
+                .map(|c| format!("{}", c.ratio[b]))
+                .unwrap_or_default(),
+            report.bit_significance[b]
+        ));
+    }
+    out
+}
+
+/// The whole report as JSON.
+pub fn report_json(report: &Report) -> String {
     serde_json::to_string_pretty(report).unwrap_or_default()
 }
 
@@ -381,248 +815,4 @@ pub fn tokens_text(samples: &[Vec<u8>]) -> Vec<u8> {
         out.push(b'\n');
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Deterministic 64-bit generator (splitmix64), so tests need no clock.
-    fn random_tokens(count: usize, len: usize, mut seed: u64) -> Vec<Vec<u8>> {
-        let mut next = move || {
-            seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = seed;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        };
-        (0..count)
-            .map(|_| (0..len).map(|_| (next() >> 24) as u8).collect())
-            .collect()
-    }
-
-    #[test]
-    fn constant_manual_load_fixture_has_zero_effective_bits_at_every_level() {
-        // PR #112: the real Burp fixture contains 1,024 identical lines.
-        let text = "ABCD0123456789abcdef\n".repeat(1024);
-        let samples: Vec<Vec<u8>> = text.lines().map(|line| line.as_bytes().to_vec()).collect();
-        let report = analyze(&samples).expect("constant non-empty tokens must be analyzed");
-        assert_eq!(report.samples, 1024);
-        assert_eq!(report.token_bits, 0);
-        assert!(report.bits.is_empty());
-        assert_eq!(report.effective_entropy, [0; 5]);
-        assert_eq!(report.rating, "extremely poor");
-        assert!(
-            summary(&report)
-                .contains("1%, the amount of effective entropy is estimated to be: 0 bits.")
-        );
-        println!(
-            "constant manual load: {} samples, {:?} effective bits, {}",
-            report.samples, report.effective_entropy, report.rating
-        );
-        let json: serde_json::Value = serde_json::from_str(&report_json(&report)).unwrap();
-        assert_eq!(
-            json["effective_entropy"],
-            serde_json::json!([0, 0, 0, 0, 0])
-        );
-    }
-
-    #[test]
-    fn constant_tokens_at_minimum_sample_boundary_are_valid() {
-        assert!(analyze(&vec![b"fixed".to_vec(); MIN_SAMPLES - 1]).is_none());
-        let report = analyze(&vec![b"fixed".to_vec(); MIN_SAMPLES]).unwrap();
-        assert_eq!(report.effective_entropy, [0; 5]);
-        assert!(analyze(&vec![Vec::new(); MIN_SAMPLES]).is_none());
-    }
-
-    #[test]
-    fn replacing_batch_with_same_count_recomputes_zero_entropy() {
-        let samples = random_tokens(1024, 16, 42);
-        let random = analyze(&samples).unwrap();
-        assert!(random.effective_entropy[3] > 80);
-        let constant = analyze(&vec![b"ABCD0123456789abcdef".to_vec(); samples.len()]).unwrap();
-        assert_eq!(random.samples, constant.samples);
-        assert_eq!(constant.effective_entropy, [0; 5]);
-        assert_ne!(random, constant);
-    }
-
-    #[test]
-    fn rating_uses_burps_thresholds() {
-        let at = |n| rating(n);
-        assert_eq!(
-            [at(0), at(15), at(16), at(23), at(24), at(31)],
-            [
-                "extremely poor",
-                "extremely poor",
-                "very poor",
-                "very poor",
-                "poor",
-                "poor"
-            ]
-        );
-        assert_eq!(
-            [
-                at(32),
-                at(39),
-                at(40),
-                at(59),
-                at(60),
-                at(79),
-                at(80),
-                at(512)
-            ],
-            [
-                "reasonable",
-                "reasonable",
-                "good",
-                "good",
-                "very good",
-                "very good",
-                "excellent",
-                "excellent"
-            ]
-        );
-    }
-
-    #[test]
-    fn single_tests_reject_the_patterns_they_are_for() {
-        let constant = vec![true; 2000];
-        assert!(monobit(&constant) < 1e-9);
-        assert!(long_runs(&constant) < 1e-9);
-        // Perfect alternation is balanced but has far too many runs.
-        let alternating: Vec<bool> = (0..2000).map(|i| i % 2 == 0).collect();
-        assert!(monobit(&alternating) > 0.99);
-        assert!(runs(&alternating) < 1e-9);
-        // 0011 repeated: balanced, run count as expected, but only two of the
-        // sixteen four-bit patterns ever occur... here just one.
-        let blocks: Vec<bool> = (0..2000).map(|i| i % 4 >= 2).collect();
-        assert!(poker(&blocks).unwrap() < 1e-9);
-        // Too few samples for the poker test.
-        assert_eq!(poker(&[true; 300]), None);
-    }
-
-    #[test]
-    fn random_tokens_rate_excellent_and_fixed_parts_do_not_count() {
-        let random = random_tokens(4000, 16, 7);
-        let r = analyze(&random).unwrap();
-        assert_eq!((r.samples, r.token_bits, r.bits.len()), (4000, 128, 128));
-        assert!(r.effective_entropy[3] >= 110, "{:?}", r.effective_entropy);
-        assert_eq!(r.rating, "excellent");
-        // Stricter levels pass at least as many bits as looser ones.
-        assert!(
-            r.effective_entropy.windows(2).all(|w| w[0] >= w[1]),
-            "{:?}",
-            r.effective_entropy
-        );
-        assert!(summary(&r).starts_with(
-            "The overall quality of randomness within the sample is estimated to be: excellent."
-        ));
-
-        // An 8-byte constant prefix contributes no bits at all: 64 remain.
-        let half: Vec<Vec<u8>> = random
-            .iter()
-            .map(|t| [b"SESSION-".as_slice(), &t[..8]].concat())
-            .collect();
-        let h = analyze(&half).unwrap();
-        assert_eq!(h.token_bits, 64);
-        assert!(
-            (52..=64).contains(&h.effective_entropy[3]),
-            "{:?}",
-            h.effective_entropy
-        );
-        assert!(matches!(h.rating, "good" | "very good"));
-
-        // The same 8 random bytes written as 16 hex digits are still 64 bits:
-        // four per digit, not eight bits of ASCII.
-        let hex: Vec<Vec<u8>> = random
-            .iter()
-            .map(|t| {
-                t[..8]
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-                    .into_bytes()
-            })
-            .collect();
-        let x = analyze(&hex).unwrap();
-        assert_eq!(x.token_bits, 64);
-        assert!(
-            (52..=64).contains(&x.effective_entropy[3]),
-            "{:?}",
-            x.effective_entropy
-        );
-    }
-
-    #[test]
-    fn counters_rate_extremely_poor_and_small_samples_are_refused() {
-        let counter: Vec<Vec<u8>> = (0..3000u32)
-            .map(|i| format!("{i:08}").into_bytes())
-            .collect();
-        let c = analyze(&counter).unwrap();
-        assert!(c.effective_entropy[3] < 16, "{:?}", c.effective_entropy);
-        assert_eq!(c.rating, "extremely poor");
-        assert_eq!(analyze(&random_tokens(99, 16, 1)), None);
-        assert_eq!(analyze(&vec![Vec::new(); 200]), None);
-    }
-
-    #[test]
-    fn exports_list_every_bit_and_tokens_round_trip() {
-        // Hex digits: every one of the 16 symbols turns up, so 4 bits each.
-        let tokens: Vec<Vec<u8>> = random_tokens(400, 2, 3)
-            .iter()
-            .map(|t| format!("{:02x}{:02x}", t[0], t[1]).into_bytes())
-            .collect();
-        let r = analyze(&tokens).unwrap();
-        let csv = report_csv(&r);
-        assert!(csv.starts_with(
-            "Bit,Monobit,Poker,Runs,Long runs,Spectral,Correlation,Compression,Combined\r\n"
-        ));
-        assert_eq!(csv.lines().count(), 1 + 16);
-        let json: serde_json::Value = serde_json::from_str(&report_json(&r)).unwrap();
-        assert_eq!(json["samples"], 400);
-        assert_eq!(json["bits"].as_array().unwrap().len(), 16);
-        assert_eq!(json["rating"], r.rating);
-        let text = tokens_text(&[b"abc".to_vec(), b"de".to_vec()]);
-        assert_eq!(text, b"abc\nde\n");
-    }
-
-    #[test]
-    fn new_tests_pass_random_bits_and_reject_their_patterns() {
-        let toks = random_tokens(4096, 2, 7);
-        let cols = bit_columns(&toks);
-        let col = &cols[0];
-        assert!(spectral(col).unwrap() > 0.001, "{:?}", spectral(col));
-        assert_eq!(compression(col), 1.0);
-        let periodic: Vec<bool> = (0..4096).map(|i| i % 8 < 4).collect();
-        assert!(spectral(&periodic).unwrap() < 1e-6);
-        assert!(compression(&periodic) < 1e-9);
-        assert_eq!(spectral(&[true; 40]), None);
-        // Two copies of one random column correlate completely.
-        let corr = correlation(&[col.clone(), col.clone(), cols[1].clone()]);
-        assert!(corr[0].unwrap() < 1e-9 && corr[1].unwrap() < 1e-9);
-        assert!(corr[2].unwrap() > 0.001, "{corr:?}");
-        assert_eq!(correlation(std::slice::from_ref(col)), vec![None]);
-    }
-
-    #[test]
-    fn a_bit_copied_into_another_position_loses_both() {
-        let mut toks = random_tokens(2000, 4, 11);
-        for t in &mut toks {
-            t[3] = t[0];
-        }
-        let r = analyze(&toks).unwrap();
-        let failing: Vec<usize> = r
-            .bits
-            .iter()
-            .filter(|b| b.combined < 0.01)
-            .map(|b| b.position)
-            .collect();
-        assert!(
-            failing.len() >= 8,
-            "copied positions should fail correlation: {failing:?}"
-        );
-        assert!(report_csv(&r).starts_with(
-            "Bit,Monobit,Poker,Runs,Long runs,Spectral,Correlation,Compression,Combined"
-        ));
-    }
 }
