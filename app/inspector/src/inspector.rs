@@ -140,15 +140,21 @@ fn decode_pairs(q: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Encode a name or value for a query string or form body: the characters
-/// that would change its meaning there, controls and non-ASCII.
+/// Encode a name or value for a query string or form body as Burp's
+/// Inspector does when a decoded value is applied (#894, Burp Suite
+/// Professional 2026.7.3, 2026-12-09, query and body parameters alike):
+/// `A-Z a-z 0-9 - _ . ! ~ * ' ( )` and non-ASCII bytes stay as they are,
+/// every other byte becomes lowercase `%xx` (a space is `%20`).
 pub fn encode_param(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_graphic() && !matches!(b, b'&' | b'=' | b'+' | b'#' | b'%' | b';' | b'?') {
-            out.push(b as char);
+    for ch in s.chars() {
+        let kept = !ch.is_ascii()
+            || ch.is_ascii_alphanumeric()
+            || matches!(ch, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')');
+        if kept {
+            out.push(ch);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            out.push_str(&format!("%{:02x}", ch as u32));
         }
     }
     out
@@ -517,5 +523,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r, b"GET /?a=1 HTTP/1.1\nHost: x\n\n");
+    }
+
+    /// Burp Suite Professional 2026.7.3, Repeater > Inspector, 2026-12-09
+    /// (#894): the decoded value below applied to a query parameter and to
+    /// a form body parameter gave the same encoding.
+    #[test]
+    fn encode_param_matches_burps_inspector() {
+        assert_eq!(
+            encode_param("!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~ a b"),
+            "!%22%23%24%25%26'()*%2b%2c-.%2f09%3a%3b%3c%3d%3e%3f%40AZ%5b%5c%5d%5e_%60az%7b%7c%7d~%20a%20b"
+        );
+        assert_eq!(encode_param("é"), "é");
     }
 }
