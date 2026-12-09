@@ -62,11 +62,8 @@ final class Bridge {
      *  bounded worker pool per engine (#713 j) an inline handler can starve
      *  every worker. Daemon threads; the pool only grows while handlers
      *  themselves wait. */
-    private static final java.util.concurrent.ExecutorService HANDLERS = java.util.concurrent.Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "webprobe-handlers");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final java.util.concurrent.ExecutorService HANDLERS =
+            java.util.concurrent.Executors.newCachedThreadPool(r -> MontoyaBridge.daemon(r, "webprobe-handlers"));
     /** Set on a HANDLERS thread while a completion handler runs: inside
      *  onComplete, awaitCompletion waits only for the run to finish, never
      *  for the handler batch the caller itself belongs to - it would wait
@@ -78,11 +75,7 @@ final class Bridge {
      *  deadline even when every worker of its engine is busy on another
      *  run's send (#713 j review). */
     private static final java.util.concurrent.ScheduledExecutorService DEADLINES =
-            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "webprobe-deadlines");
-                t.setDaemon(true);
-                return t;
-            });
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> MontoyaBridge.daemon(r, "webprobe-deadlines"));
 
     static Annotations currentAnnotations() {
         Annotations a = CURRENT.get();
@@ -599,9 +592,7 @@ final class Bridge {
                 pool = java.util.concurrent.Executors.newFixedThreadPool(Math.max(workers, ENGINE_WORKERS), new java.util.concurrent.ThreadFactory() {
                     private final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
                     @Override public Thread newThread(Runnable r) {
-                        Thread t = new Thread(r, "webprobe-" + prefix + "-worker-" + n.incrementAndGet());
-                        t.setDaemon(true);
-                        return t;
+                        return MontoyaBridge.daemon(r, "webprobe-" + prefix + "-worker-" + n.incrementAndGet());
                     }
                 });
             }

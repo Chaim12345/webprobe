@@ -367,6 +367,20 @@ pub struct JavaSidecar {
     data: Arc<Mutex<Option<serde_json::Value>>>,
 }
 
+/// Where extension preferences live when the caller names no folder:
+/// `extension-preferences` in `WEBPROBE_CONFIG_DIR` when it is set, as the
+/// extension store and the BCheck library read it, else in WebProbe's
+/// configuration folder. A QA run that sets `WEBPROBE_CONFIG_DIR` therefore
+/// keeps extension preferences out of the user's own (before, they went to
+/// `~/.config/webprobe` whatever the variable said).
+fn default_prefs_home(config_override: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    config_override
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(webprobe_support::paths::config_dir)
+        .map(|c| c.join("extension-preferences"))
+}
+
 /// M5 (#635, ADR 0004): one `preferences()` change from the bridge, written
 /// to the extension's preferences file in `dir`. `file` is the file name the
 /// bridge chose (the extension's name, made safe); anything that could leave
@@ -559,9 +573,10 @@ impl JavaSidecar {
                 .map_err(|e| SidecarError::ExtensionData(e.to_string()))?;
             cmd.arg("--data").arg(f);
         }
-        let prefs_home = opts.prefs_dir.clone().or_else(|| {
-            webprobe_support::paths::config_dir().map(|c| c.join("extension-preferences"))
-        });
+        let prefs_home = opts
+            .prefs_dir
+            .clone()
+            .or_else(|| default_prefs_home(std::env::var_os("WEBPROBE_CONFIG_DIR")));
         if let Some(p) = &prefs_home {
             // M5 (#635, ADR 0004): the sidecar reads its preferences file
             // here, and WebProbe writes it from the bridge's delta frames, so
@@ -5074,6 +5089,25 @@ mod tests {
 
     /// A preferences frame cannot name a file outside the preferences dir.
     #[test]
+    fn extension_preferences_follow_webprobe_config_dir() {
+        assert_eq!(
+            default_prefs_home(Some("/tmp/qa-config".into())),
+            Some(std::path::PathBuf::from(
+                "/tmp/qa-config/extension-preferences"
+            ))
+        );
+        // Unset or empty: WebProbe's own configuration folder.
+        assert_eq!(
+            default_prefs_home(Some("".into())),
+            webprobe_support::paths::config_dir().map(|c| c.join("extension-preferences"))
+        );
+        assert_eq!(
+            default_prefs_home(None),
+            webprobe_support::paths::config_dir().map(|c| c.join("extension-preferences"))
+        );
+    }
+
+    #[test]
     fn a_prefs_frame_cannot_leave_the_preferences_directory() {
         let dir = std::env::temp_dir().join(format!("wp-prefs-guard-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -5087,6 +5121,37 @@ mod tests {
             std::fs::read_to_string(dir.join("My Ext.json")).unwrap(),
             "{}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The thread context class loader is the extension's in initialize()
+    /// and in a handler on a bridge lane, as on Burp's threads. With the
+    /// bridge's own loader there, Jackson inside Reshaper could not resolve
+    /// the rule classes it had saved, and Reshaper failed to start once it
+    /// had any saved rule (#881).
+    #[test]
+    fn extension_code_runs_with_the_extension_class_loader() {
+        let Some(dir) = stage_extension("ContextLoaderExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("loads");
+        let mut req = b"GET / HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
+        let _ = sc.handle_request(
+            &HttpService::new("qa.test", 80, false),
+            "GET",
+            "/",
+            &mut req,
+            &mut Annotations::default(),
+        );
+        sc.unload();
+        let log = sc.errors();
+        for place in ["initialize", "handler"] {
+            assert!(
+                log.iter().any(|l| l.contains(&format!("tccl {place} ok"))),
+                "{place}: {log:#?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

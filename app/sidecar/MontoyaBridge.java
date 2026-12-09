@@ -148,6 +148,9 @@ public class MontoyaBridge {
         // 47134): one instance, registerExtenderCallbacks first, then
         // initialize(MontoyaApi). A failure of one entry does not stop the
         // other; the bridge exits only when no entry loaded.
+        // initialize() runs here: give this thread the extension's loader, and
+        // every thread it starts inherits it.
+        Thread.currentThread().setContextClassLoader(extensionLoader());
         int loaded = 0;
         for (Object ext : entries) {
             Logs.output("[bridge] initializing " + ext.getClass().getName());
@@ -240,11 +243,26 @@ public class MontoyaBridge {
     }
 
     static ExecutorService newLane(String name) {
-        return Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "bridge-" + name);
-            t.setDaemon(true);
-            return t;
-        });
+        return Executors.newSingleThreadExecutor(r -> daemon(r, "bridge-" + name));
+    }
+
+    /** The loader that defined the extension's classes, once discovery has
+     *  run (else the bridge's own). */
+    static ClassLoader extensionLoader() {
+        ClassLoader l = Legacy.loader;
+        return l != null ? l : MontoyaBridge.class.getClassLoader();
+    }
+
+    /** A daemon thread that runs extension code. Its context class loader is
+     *  the extension's, as on Burp's threads: libraries the extension bundles
+     *  resolve its classes by name through it (Jackson's polymorphic types,
+     *  ServiceLoader). With the bridge's loader instead, Reshaper could not
+     *  read back its own saved rules and failed to start (#881). */
+    static Thread daemon(Runnable r, String name) {
+        Thread t = new Thread(r, name);
+        t.setDaemon(true);
+        t.setContextClassLoader(extensionLoader());
+        return t;
     }
 
     /** One message on its lane; a failure is reported and answered with

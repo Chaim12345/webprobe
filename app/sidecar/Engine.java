@@ -1103,6 +1103,7 @@ final class Engine {
                 }
             }, "audit-issue-watch");
             issueWatch.setDaemon(true);
+            issueWatch.setContextClassLoader(MontoyaBridge.extensionLoader());
             issueWatch.start();
         }
         return registration;
