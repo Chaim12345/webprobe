@@ -1187,6 +1187,9 @@ fn crawl_run(
     // Origins whose robots.txt and sitemap.xml an earlier crawl of this run
     // already fetched (#763), keyed as the crawler keys them (#827 review).
     let mut extras_done = std::collections::BTreeSet::new();
+    // Pages the run's crawls fetched and expanded, so a later crawl does not
+    // fetch what an earlier one covered (#828).
+    let mut memory = crate::crawl::CrawlMemory::default();
     // #1154: a login's landing page joins the start URLs.
     let mut starts: Vec<String> = start_urls.to_vec();
     let mut next = 0;
@@ -1217,7 +1220,8 @@ fn crawl_run(
             crate::crawl::crawl_single(shared, url)
         } else {
             let first_of_origin = extras_done.insert(crate::crawl::origin_key(url));
-            let (items, pages) = crate::crawl::crawl_expanding_with(shared, url, first_of_origin);
+            let (items, pages) =
+                crate::crawl::crawl_expanding_in(shared, url, first_of_origin, &mut memory);
             expanded.extend(pages);
             items
         };
