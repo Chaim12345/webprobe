@@ -13,6 +13,8 @@ use webprobe_core::{
 const FILTER: &str = "if (!requestResponse.hasResponse()) return false;\nreturn requestResponse.response().statusCode() >= 400;";
 const CHECK: &str = "if (!requestResponse.hasResponse()) return null;\nif (!requestResponse.response().hasHeader(\"X-Debug\")) return null;\nreturn AuditResult.auditResult(AuditIssue.auditIssue(\"Debug header in response\", \"The response carries an X-Debug header.\", null, requestResponse.request().url(), AuditIssueSeverity.LOW, AuditIssueConfidence.CERTAIN, null, null, AuditIssueSeverity.LOW));";
 const ACTIVE_CHECK: &str = "HttpRequest probe = insertionPoint.buildHttpRequestWithPayload(ByteArray.byteArray(\"wp'\\\"<probe>\"));\nHttpRequestResponse got = http.sendRequest(probe);\nif (got.response() == null || !got.response().bodyToString().contains(\"wp'\\\"<probe>\")) return null;\nreturn AuditResult.auditResult(AuditIssue.auditIssue(\"Input reflected unencoded\", \"The \" + insertionPoint.name() + \" insertion point returns quotes and angle brackets unencoded.\", null, requestResponse.request().url(), AuditIssueSeverity.LOW, AuditIssueConfidence.TENTATIVE, null, null, AuditIssueSeverity.LOW, got));";
+/// #1205: a custom action's starting code: what it logs is its output.
+const ACTION: &str = "var request = requestResponse.request();\napi.logging().logToOutput(request.method() + \" \" + request.url());\napi.logging().logToOutput(\"Parameters: \" + request.parameters().size());\nif (requestResponse.hasResponse()) {\n    api.logging().logToOutput(\"Status: \" + requestResponse.response().statusCode());\n}\nreturn null;";
 const COLUMN: &str = "if (!requestResponse.hasResponse()) return \"\";\nreturn requestResponse.response().headerValue(\"Server\");";
 
 /// The public result-state seam: failed jobs never replace a good snapshot.
@@ -109,6 +111,27 @@ impl State {
             Err(error) => self.load_errors = vec![error.to_string()],
         }
     }
+    /// #1205: the saved custom actions, in library order.
+    pub fn custom_actions(&mut self) -> Vec<Script> {
+        self.ensure_loaded();
+        self.scripts
+            .iter()
+            .filter(|s| s.function == Function::CustomAction)
+            .cloned()
+            .collect()
+    }
+
+    /// #1205: open the editor on a new custom action.
+    pub fn new_action(&mut self) {
+        self.ensure_loaded();
+        self.select(new_script(Function::CustomAction));
+    }
+
+    /// Re-read the library from disk (after an action was saved elsewhere).
+    pub fn refresh(&mut self) {
+        self.reload();
+    }
+
     fn select(&mut self, script: Script) {
         self.editor = Some(script);
         self.confirm_replace = false;
@@ -314,6 +337,7 @@ const NEW_SCRIPTS: &[(&str, Function)] = &[
     ("Custom column", Function::CustomColumn),
     ("Passive scan check", Function::ScanCheckPassive),
     ("Active scan check", Function::ScanCheckActive),
+    ("Custom action", Function::CustomAction),
 ];
 
 /// A new script of `function` with its starting code.
@@ -322,12 +346,11 @@ fn new_script(function: Function) -> Script {
         Function::ViewFilter => ("Untitled filter", FILTER),
         Function::CustomColumn => ("Untitled column", COLUMN),
         Function::ScanCheckPassive => ("Untitled scan check", CHECK),
+        Function::CustomAction => ("Untitled action", ACTION),
         _ => ("Untitled active check", ACTIVE_CHECK),
     };
     let mut script = Script::new(name.into(), function, source.into());
-    if function.is_scan_check() {
-        script.location = webprobe_core::bambda_library::Location::Scanner;
-    }
+    script.location = function.location();
     script
 }
 
@@ -457,12 +480,9 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                         ui.selectable_value(&mut script.function, Function::ScanCheckPassive, "Passive scan check");
                         ui.selectable_value(&mut script.function, Function::ScanCheckActive, "Active scan check (per insertion point)");
                         ui.selectable_value(&mut script.function, Function::ScanCheckActivePerRequest, "Active scan check (per request)");
+                        ui.selectable_value(&mut script.function, Function::CustomAction, "Custom action");
                         // The location follows the function, as in Burp's files.
-                        script.location = if script.function.is_scan_check() {
-                            webprobe_core::bambda_library::Location::Scanner
-                        } else {
-                            webprobe_core::bambda_library::Location::ProxyHttpHistory
-                        };
+                        script.location = script.function.location();
                     });
                 });
                 ui.label(RichText::new(format!("ID: {}   Location: {}", script.id, script.location.label())).small());
@@ -599,18 +619,15 @@ mod tests {
 mod library_table_tests {
     use webprobe_core::bambda_library::{Function, Script};
 
-    /// #1008: the New menu offers Burp's four script types, and Search
-    /// narrows the table by name, function or location.
+    /// #1008: the New menu offers Burp's script types (#1205 adds Custom
+    /// action), and Search narrows the table by name, function or location.
     #[test]
-    fn new_offers_four_types_and_search_filters_rows() {
-        assert_eq!(super::NEW_SCRIPTS.len(), 4);
+    fn new_offers_burps_types_and_search_filters_rows() {
+        assert_eq!(super::NEW_SCRIPTS.len(), 5);
         for (_, f) in super::NEW_SCRIPTS {
             let s = super::new_script(*f);
             assert_eq!(s.function, *f);
-            assert_eq!(
-                s.function.is_scan_check(),
-                s.location == webprobe_core::bambda_library::Location::Scanner
-            );
+            assert_eq!(s.location, s.function.location());
         }
         let scripts = vec![
             Script::new(
