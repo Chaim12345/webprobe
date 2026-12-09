@@ -265,6 +265,10 @@ pub trait ProxyHooks: Send + Sync {
     }
     /// Replace the extension's saved data (a project was loaded).
     fn restore_data(&self, _data: &serde_json::Value) {}
+    /// Unload now: the extension's unloading handlers run and it stops
+    /// (#881: at app exit, while WebProbe is still running). Calling it
+    /// again does nothing.
+    fn unload(&self) {}
 }
 
 /// When a proxied WebSocket message meets extension handlers, as in Burp:

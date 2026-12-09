@@ -227,6 +227,23 @@ pub fn start_with(
     Ok(loaded)
 }
 
+/// App exit (#881): every loaded extension unloads while WebProbe is still
+/// running, so its unloading handlers run, as when Burp exits. Reshaper,
+/// for one, saves its rules only from its unloading handler; before this,
+/// the sidecars were never dropped at exit and the handlers ran, if at all,
+/// in an orphaned JVM after the window was gone. Each extension unloads on
+/// its own thread (a sidecar waits up to 5 s for its JVM), all joined here.
+pub fn unload_all(shared: &Shared) {
+    let all: Vec<_> = crate::ext_host::with_host(shared, |h| {
+        h.extensions.iter().map(|e| e.hooks.clone()).collect()
+    });
+    std::thread::scope(|s| {
+        for hooks in &all {
+            s.spawn(move || hooks.unload());
+        }
+    });
+}
+
 /// #1002: the tap that copies an extension's lines where its routing
 /// says: appended to a file, or to WebProbe's standard error ("system
 /// console"). None when both streams stay in the UI. A file that cannot be
@@ -957,6 +974,37 @@ mod tests {
     }
 
     use super::*;
+
+    /// #881: a fake extension that counts how often it was unloaded.
+    struct CountsUnloads(std::sync::atomic::AtomicUsize);
+
+    impl webprobe_support::ext::ProxyHooks for CountsUnloads {
+        fn extension_name(&self) -> &str {
+            "counts unloads"
+        }
+        fn unload(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn unload_all_unloads_every_extension_and_keeps_the_list() {
+        let shared = Shared::in_memory();
+        let a = Arc::new(CountsUnloads(Default::default()));
+        let b = Arc::new(CountsUnloads(Default::default()));
+        crate::ext_host::with_host(&shared, |h| {
+            for x in [&a, &b] {
+                let mut e = LoadedExtension::new(CountsUnloads(Default::default()));
+                e.hooks = x.clone();
+                h.extensions.push(e);
+            }
+        });
+        unload_all(&shared);
+        let n = |x: &CountsUnloads| x.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!((n(&a), n(&b)), (1, 1));
+        // The list stays, so the extension list saved after this is whole.
+        crate::ext_host::with_host(&shared, |h| assert_eq!(h.extensions.len(), 2));
+    }
 
     fn jar_request(jars: &[&str]) -> HeadlessExtensions {
         HeadlessExtensions {

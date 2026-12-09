@@ -438,6 +438,10 @@ impl eframe::App for App {
         if should_save_on_exit(autosave_enabled(), self) {
             let _ = project_io::save_project(self, true);
         }
+        // #881: extensions unload while the app is still up (after the save
+        // above, which collects their data), so their unloading handlers
+        // run, as when Burp exits.
+        webprobe_core::ext_store::unload_all(&self.shared);
         recovery::shutdown(self);
     }
 
