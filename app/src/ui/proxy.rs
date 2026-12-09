@@ -157,7 +157,18 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.add_space(10.0);
-    crate::proxy_settings::ws_match_replace(app, ui);
+    // #941: the WebSocket rules live on Proxy > Match and replace, as in Burp.
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("WebSocket match and replace rules are on the Match and replace tab.")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        if ui.link("Open it").clicked() {
+            app.proxy_sub = 3;
+            app.shell.settings_open = false;
+        }
+    });
     ui.add_space(10.0);
     crate::proxy_settings::http2_setting(app, ui);
     crate::proxy_settings::streaming_responses(app, ui);
@@ -255,6 +266,10 @@ pub(crate) fn proxy_match_replace(app: &mut App, ui: &mut Ui) {
     mr_table(ui, app, true);
     ui.add_space(6.0);
     mr_table(ui, app, false);
+    // #941: the WebSocket rules table under the HTTP rules, with its own
+    // "Only apply to in-scope items", as Burp shows the tab.
+    ui.add_space(12.0);
+    crate::proxy_settings::ws_match_replace(app, ui);
 }
 
 pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
