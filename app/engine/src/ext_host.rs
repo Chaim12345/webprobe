@@ -4246,13 +4246,20 @@ mod tests {
                 .file_name()
                 .map_or_else(|| jar.to_string(), |n| n.to_string_lossy().into_owned());
             let shared = crate::net::Shared::new();
+            // A legacy-only BApp needs the burp.* interfaces on the class
+            // path, as the app's Java library folder provides them (#1009):
+            // the survey takes that jar from WEBPROBE_BURP_LEGACY_JAR.
+            let library_jars = std::env::var_os("WEBPROBE_BURP_LEGACY_JAR")
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .collect();
             let opts = SidecarOptions {
                 headless: true,
                 startup: true,
                 data: None,
                 prefs_dir: Some(std::env::temp_dir().join("wp-prefs-bapp-survey")),
                 tap: None,
-                library_jars: Vec::new(),
+                library_jars,
             };
             let sc = match JavaSidecar::spawn_opts(
                 jar,

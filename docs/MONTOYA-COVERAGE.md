@@ -9,6 +9,9 @@ Requirements: a JDK 17 or later, and the Montoya API jar, which the user supplie
 a Burp install, or `WEBPROBE_BURP_JAR`). Its POM names the Burp Suite Professional Licence Agreement,
 so WebProbe does not ship it.
 
+The nightly store load test (the four verified BApps plus ten more, pinned and sandboxed) is
+`docs/BAPP-REGISTRY.md` (roadmap F-23).
+
 | `MontoyaApi` accessor | State | Missing |
 |---|---|---|
 | ai | partial | `isEnabled` returns false. `prompt().execute(..)` throws `PromptException("AI is not available in WebProbe")` for every overload (not planned: WebProbe has no Burp AI service). `PromptOptions` and `Message` can be built |
