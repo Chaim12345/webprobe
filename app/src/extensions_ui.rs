@@ -1174,6 +1174,17 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("BChecks are PortSwigger's definition language for custom scan checks (v2-beta). Loaded checks run in every audit: passive checks on the traffic, active checks per request, host, path and insertion point.").size(12.5).color(theme::ink_dim()));
     });
     ui.add_space(6.0);
+    bcheck_library_table(app, ui);
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Loaded in this project")
+                .strong()
+                .size(13.0)
+                .color(theme::ink()),
+        );
+    });
     // Copy the sources out and drop the lock immediately: the scanner
     // threads take the same mutex, and parsing must never happen under it.
     let sources = webprobe_core::scan_config::shared_config(&app.shared)
@@ -1271,6 +1282,156 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
         }
     });
     bambda_checks(app, ui);
+}
+
+/// #1007: the BCheck library (per user): Search, Import, New, the table
+/// (Name, Author, Tags, Enabled) and an editor for the selected check.
+fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
+    let Some(dir) = webprobe_core::bcheck_library::library_dir() else {
+        ui.label(
+            RichText::new("No configuration folder: the BCheck library is unavailable.").size(12.5),
+        );
+        return;
+    };
+    let id = egui::Id::unique("bcheck_library_ui");
+    let mut st: BcheckLibraryUi = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    let mut changed = false;
+    let report = |r: Result<String, String>| match r {
+        Ok(m) => crate::feedback::toast(crate::feedback::Level::Success, m),
+        Err(m) => crate::feedback::toast(crate::feedback::Level::Error, m),
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new("Search").size(12.5));
+        ui.add(egui::TextEdit::singleline(&mut st.search).desired_width(180.0));
+        ui.add_space(12.0);
+        crate::file_chooser::path_field(
+            ui,
+            "bcheck_import",
+            &mut st.import_path,
+            "/path/to/check.bcheck",
+            280.0,
+            crate::file_chooser::Mode::Open,
+        );
+        if ui.button("Import").clicked() {
+            let r = webprobe_core::bcheck_library::import(
+                &dir,
+                std::path::Path::new(st.import_path.trim()),
+            );
+            changed |= r.is_ok();
+            report(
+                r.map(|f| format!("Imported {f} into the BCheck library"))
+                    .map_err(|e| format!("BCheck not imported: {e}")),
+            );
+        }
+        if ui.button("New").clicked() {
+            match webprobe_core::bcheck_library::write_new(
+                &dir,
+                "New check",
+                webprobe_core::bcheck_library::TEMPLATE,
+            ) {
+                Ok(f) => {
+                    st.editing = Some((f, webprobe_core::bcheck_library::TEMPLATE.to_string()));
+                    changed = true;
+                }
+                Err(e) => report(Err(format!("Could not create a BCheck: {e}"))),
+            }
+        }
+    });
+    let rows = webprobe_core::bcheck_library::list(&dir);
+    let shown: Vec<&webprobe_core::bcheck_library::LibraryEntry> = rows
+        .iter()
+        .filter(|r| webprobe_core::bcheck_library::matches(r, &st.search))
+        .collect();
+    egui::Grid::new("bcheck_library_grid")
+        .striped(true)
+        .num_columns(5)
+        .show(ui, |g| {
+            for h in ["Enabled", "Name", "Author", "Tags", ""] {
+                g.label(RichText::new(h).size(11.5).color(theme::ink_faint()));
+            }
+            g.end_row();
+            for r in &shown {
+                let mut on = r.enabled;
+                if g.checkbox(&mut on, "").changed() {
+                    if let Err(e) = webprobe_core::bcheck_library::set_enabled(&dir, &r.file, on) {
+                        report(Err(format!("Could not switch {}: {e}", r.file)));
+                    }
+                    changed = true;
+                }
+                let name = RichText::new(&r.name).size(12.5);
+                match &r.error {
+                    Some(e) => g
+                        .label(name.color(c(theme::BAD)))
+                        .on_hover_text(format!("Invalid; it does not run: {e}")),
+                    None => g.label(name),
+                };
+                g.label(RichText::new(&r.author).size(12.5));
+                g.label(RichText::new(r.tags.join(", ")).size(12.5));
+                g.horizontal(|ui| {
+                    if ui.small_button("Edit").clicked()
+                        && let Ok(src) = webprobe_core::bcheck_library::source(&dir, &r.file)
+                    {
+                        st.editing = Some((r.file.clone(), src));
+                    }
+                    if ui.small_button("Delete").clicked() {
+                        let res = webprobe_core::bcheck_library::remove(&dir, &r.file);
+                        changed |= res.is_ok();
+                        if let Err(e) = res {
+                            report(Err(format!("Could not delete {}: {e}", r.file)));
+                        }
+                    }
+                });
+                g.end_row();
+            }
+        });
+    if rows.is_empty() {
+        ui.label(
+            RichText::new("The library is empty: Import a .bcheck file or create one with New.")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+    }
+    let mut close = false;
+    if let Some((file, src)) = &mut st.editing {
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Editing {file}")).strong().size(12.5));
+        ui.add(
+            egui::TextEdit::multiline(src)
+                .code_editor()
+                .desired_rows(14)
+                .desired_width(f32::INFINITY),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                let r = webprobe_core::bcheck_library::save(&dir, file, src);
+                changed |= r.is_ok();
+                report(
+                    r.map(|()| format!("Saved {file}"))
+                        .map_err(|e| format!("Not saved: {e}")),
+                );
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+    }
+    if close {
+        st.editing = None;
+    }
+    if changed {
+        webprobe_core::bcheck_library::install(&app.shared, Some(&dir));
+    }
+    ui.data_mut(|d| d.insert_temp(id, st));
+}
+
+/// The BCheck library panel's own state (egui temp memory).
+#[derive(Clone, Default)]
+struct BcheckLibraryUi {
+    search: String,
+    import_path: String,
+    /// The check open in the editor: its file and the edited text.
+    editing: Option<(String, String)>,
 }
 
 /// Extensions > Custom scan checks, second half (S-03): the saved Bambda

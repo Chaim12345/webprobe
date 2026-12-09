@@ -1107,6 +1107,12 @@ fn main() {
                 std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(list));
         }
     }
+    // #1007: the enabled checks of the user's BCheck library run in every
+    // audit.
+    webprobe_core::bcheck_library::install(
+        &shared,
+        webprobe_core::bcheck_library::library_dir().as_deref(),
+    );
     webprobe_core::ext_store::load_startup_extensions(&shared, disable_extensions, |k| {
         std::env::var(k).ok()
     });
