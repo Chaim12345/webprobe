@@ -50,7 +50,7 @@ final class Factory {
                     for (int i = 0; i < b.length; i++) b[i] = (byte) ints[i];
                     return Messages.bytes(b);
                 }
-                return Messages.bytes(raw(a[0]));
+                return Messages.bytes(a[0] instanceof String s ? Messages.lowBytes(s) : raw(a[0]));
             case "byteArrayOfLength": return Messages.bytes(new byte[((Number) a[0]).intValue()]);
             case "httpService":
                 if (a.length == 1) return Messages.service(Messages.svcFromUrl(String.valueOf(a[0])));

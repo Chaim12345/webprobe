@@ -5232,6 +5232,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Every Montoya utility (html, base64, compression, crypto, string,
+    /// number, byte) gives what Burp's own implementation gives on the same
+    /// 624 calls, exceptions included. The golden file was produced by
+    /// running the same corpus against Burp 2026.7.1's utility classes
+    /// (qa/burp-captures-2026-12-09/montoya-utils, BurpUtilsProbe.java).
+    #[test]
+    fn montoya_utilities_match_burp() {
+        let Some(dir) = stage_extension("UtilsCorpusExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("corpus done"))
+                .then_some(())
+        });
+        sc.unload();
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("corpus ").map(|i| l[i + 7..].to_string()))
+            .filter(|l| !l.starts_with("done"))
+            .flat_map(|l| l.split('\u{1}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-utils/burp-2026.7.1-corpus.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ (got {} lines):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
     /// The thread context class loader is the extension's in initialize()
     /// and in a handler on a bridge lane, as on Burp's threads. With the
     /// bridge's own loader there, Jackson inside Reshaper could not resolve

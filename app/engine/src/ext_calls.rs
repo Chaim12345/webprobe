@@ -1092,6 +1092,39 @@ pub fn dispatch(
         // M5 (#635): Montoya keyword counts as Burp counts them
         // (webprobe_variations::keyword_counts), one list of counts per
         // response in `responses` (base64), in `keywords` order.
+        // M5 (#635): Montoya CryptoUtils digests the JDK lacks (Burp takes
+        // them from BouncyCastle), from the Decoder's hash list. `alg` is the
+        // DigestAlgorithm name; letters and digits must match a list label
+        // (SHA_512_224 = SHA-512/224). A Haraka input of the wrong size is
+        // an `error`, which the bridge throws as IllegalStateException.
+        "crypto.digest" => {
+            let norm = |s: &str| -> String {
+                s.chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .map(|c| c.to_ascii_uppercase())
+                    .collect()
+            };
+            let want = norm(args["alg"].as_str().unwrap_or_default());
+            let data = util::b64_decode(args["data"].as_str().unwrap_or_default()).unwrap_or_default();
+            Ok(
+                match webprobe_support::hash_list::MENU
+                    .iter()
+                    .find(|s| norm(s.label) == want)
+                {
+                    Some(spec) => match webprobe_support::hash_list::digest(spec, &data) {
+                        Ok(d) => json!({ "digest": util::b64_encode(&d) }),
+                        Err(e) => json!({ "error": e }),
+                    },
+                    None => json!({ "error": format!("unsupported digest {want}") }),
+                },
+            )
+        }
+        // M5 (#635): CompressionUtils.decompress(.., BROTLI); the JDK has no
+        // brotli decoder.
+        "compression.brotli" => {
+            let data = util::b64_decode(args["data"].as_str().unwrap_or_default()).unwrap_or_default();
+            Ok(json!({ "data": util::b64_encode(&webprobe_codec::codec::brotli_decompress_lenient(&data)) }))
+        }
         "response.keywords" => {
             let keywords: Vec<String> = args["keywords"]
                 .as_array()

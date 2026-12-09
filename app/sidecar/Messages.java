@@ -86,13 +86,7 @@ final class Messages {
              return bytes(Arrays.copyOfRange(d[0], r.startIndexInclusive(), r.endIndexExclusive()));
          })
          .on("indexOf", a -> indexOf(d[0], a))
-         .on("countMatches", a -> {
-             byte[] n = needle(a[0]);
-             boolean cs = a.length < 2 || !(a[1] instanceof Boolean b) || b;
-             int count = 0, from = 0, at;
-             while (n.length > 0 && (at = find(d[0], n, cs, from, d[0].length)) >= 0) { count++; from = at + n.length; }
-             return count;
-         })
+         .on("countMatches", a -> countMatches(d[0], a))
          .on("withAppended", a -> {
              byte[] more = a[0] instanceof ByteArray b ? b.getBytes() : a[0] instanceof String s ? s.getBytes(L1) : (byte[]) a[0];
              byte[] out = Arrays.copyOf(d[0], d[0].length + more.length);
@@ -108,22 +102,73 @@ final class Messages {
         return o.as(ByteArray.class);
     }
 
-    private static byte[] needle(Object o) {
-        return o instanceof ByteArray b ? b.getBytes() : String.valueOf(o).getBytes(L1);
+    /** A string as Burp turns it into bytes (ByteArray.byteArray(String),
+     *  ByteUtils.convertFromString): the low byte of each char, so U+4E2D is
+     *  0x2D, not '?' (burp.Zg_d.Zm, checked against Burp 2026.7.1). */
+    static byte[] lowBytes(String s) {
+        byte[] b = new byte[s.length()];
+        for (int i = 0; i < b.length; i++) b[i] = (byte) s.charAt(i);
+        return b;
     }
 
-    private static Object indexOf(byte[] hay, Object[] a) {
+    private static byte[] needle(Object o) {
+        if (o == null) throw new IllegalArgumentException("Search term cannot be null");
+        return o instanceof ByteArray b ? b.getBytes() : lowBytes(String.valueOf(o));
+    }
+
+    /** Burp's ByteArray.indexOf with a range: a from offset below 0, or a
+     *  to offset below from or past the end, is an IllegalArgumentException. */
+    static int search(byte[] hay, byte[] n, boolean cs, int from, int to) {
+        if (from < 0) throw new IllegalArgumentException("Invalid from offset");
+        if (to < from || to > hay.length) throw new IllegalArgumentException("Invalid to offset");
+        return find(hay, n, cs, from, to);
+    }
+
+    /** ByteArray.indexOf, every overload, as burp.Zg_d answers it. */
+    static int indexOf(byte[] hay, Object[] a) {
         if (a[0] instanceof Pattern p) {
-            String s = new String(hay, L1);
-            java.util.regex.Matcher m = p.matcher(s);
-            if (a.length == 3) m.region(((Number) a[1]).intValue(), ((Number) a[2]).intValue());
-            return m.find() ? m.start() : -1;
+            if (a.length == 1) {
+                java.util.regex.Matcher m = p.matcher(new String(hay, L1));
+                return m.find() ? search(hay, lowBytes(m.group()), true, m.start(), hay.length) : -1;
+            }
+            int from = ((Number) a[1]).intValue(), to = ((Number) a[2]).intValue();
+            // Burp passes the to offset as the substring's length here, so a
+            // range that does not start at 0 throws once from + to passes the
+            // end (StringIndexOutOfBoundsException, as in Burp).
+            java.util.regex.Matcher m = p.matcher(new String(hay, from, to, L1));
+            return m.find() ? search(hay, lowBytes(m.group()), true, from + m.start(), to) : -1;
         }
         byte[] n = needle(a[0]);
-        boolean cs = a.length < 2 || !(a[1] instanceof Boolean) || (Boolean) a[1];
+        boolean cs = a.length < 2 || (Boolean) a[1];
+        if (a.length >= 4) return search(hay, n, cs, ((Number) a[2]).intValue(), ((Number) a[3]).intValue());
+        return search(hay, n, cs, 0, hay.length);
+    }
+
+    /** ByteArray.countMatches, every overload: matches do not overlap. */
+    static int countMatches(byte[] hay, Object[] a) {
+        if (a[0] instanceof Pattern p) {
+            String s = a.length == 3
+                    ? new String(hay, ((Number) a[1]).intValue(), ((Number) a[2]).intValue() - ((Number) a[1]).intValue(), L1)
+                    : new String(hay, L1);
+            return (int) p.matcher(s).results().count();
+        }
+        byte[] n = needle(a[0]);
+        boolean cs = a.length < 2 || (Boolean) a[1];
         int from = a.length >= 4 ? ((Number) a[2]).intValue() : 0;
         int to = a.length >= 4 ? ((Number) a[3]).intValue() : hay.length;
-        return find(hay, n, cs, from, to);
+        int count = 0;
+        // Burp loops forever on an empty search term; WebProbe counts none.
+        while (n.length > 0 && from < to) {
+            int at = search(hay, n, cs, from, to);
+            if (at < 0) break;
+            from = at + n.length;
+            count++;
+        }
+        return count;
+    }
+
+    private static byte asciiLower(byte b) {
+        return b >= 'A' && b <= 'Z' ? (byte) (b + 32) : b;
     }
 
     static int find(byte[] hay, byte[] n, boolean caseSensitive, int from, int to) {
@@ -131,7 +176,8 @@ final class Messages {
         for (int i = Math.max(0, from); i + n.length <= Math.min(to, hay.length); i++) {
             for (int k = 0; k < n.length; k++) {
                 byte x = hay[i + k], y = n[k];
-                if (x != y && (caseSensitive || Character.toLowerCase((char) (x & 0xff)) != Character.toLowerCase((char) (y & 0xff)))) continue outer;
+                // Case-insensitive search folds ASCII letters only, as Burp's does.
+                if (x != y && (caseSensitive || asciiLower(x) != asciiLower(y))) continue outer;
             }
             return i;
         }
