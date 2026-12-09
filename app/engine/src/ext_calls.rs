@@ -1371,8 +1371,13 @@ pub fn dispatch(
                     strip_ws_extensions: Some(shared.ws.strip_extensions.load(Ordering::SeqCst)),
                 },
             );
-            // #633: which tools' traffic updates the cookie jar.
+            // #633: which tools' traffic updates the cookie jar, and the
+            // session macros (shape from a Burp 2026.7.3 export).
             crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
+            if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
+                let macros = shared.session.macros.lock().clone();
+                s.insert("macros".into(), crate::burp_config::export_macros(&macros));
+            }
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
@@ -1489,6 +1494,16 @@ pub fn dispatch(
             if let Some(v) = switches.strip_ws_extensions {
                 shared.ws.strip_extensions.store(v, Ordering::SeqCst);
                 switch_parts.push(format!("strip Sec-WebSocket-Extensions {}", if v { "on" } else { "off" }));
+            }
+            // #633: session macros, merged as WebProbe's own project-options
+            // load does (a macro of the same name is replaced, others added).
+            if let Some(m) = tree.pointer("/sessions/macros").or_else(|| tree.pointer("/project_options/sessions/macros")) {
+                let mut macros = shared.session.macros.lock().clone();
+                let before = macros.len();
+                crate::burp_config::apply_macros(m, &mut macros, &mut notes);
+                let (total, added) = (macros.len(), macros.len().saturating_sub(before));
+                *shared.session.macros.lock() = macros;
+                switch_parts.push(format!("macros: {total} ({added} added)"));
             }
             if let Some(monitors) = crate::burp_config::cookie_jar_monitors_from_options(&tree, &mut notes) {
                 let mut jar = shared.session.cookie_jar.lock();
@@ -2700,7 +2715,7 @@ mod tests {
                 &json!({ "json": text }),
             )
         };
-        import(r#"{"sessions":{"cookie_jar":{"monitor_repeater":true,"monitor_proxy":false,"monitor_extender":true,"monitor_scanner":"yes","made_up":true},"macros":{"macros":[]}}}"#).unwrap();
+        import(r#"{"sessions":{"cookie_jar":{"monitor_repeater":true,"monitor_proxy":false,"monitor_extender":true,"monitor_scanner":"yes","made_up":true},"session_handling_rules":{"rules":[]}}}"#).unwrap();
         let from = shared.session.cookie_jar.lock().update_from.clone();
         assert_eq!(
             from,
@@ -2719,8 +2734,59 @@ mod tests {
                 )
                 && log.contains("sessions.cookie_jar.monitor_scanner is not true or false")
                 && log.contains("unsupported setting `sessions.cookie_jar.made_up` ignored")
-                && log.contains("unsupported setting `sessions.macros` ignored")
+                && log.contains("unsupported setting `sessions.session_handling_rules` ignored")
                 && !log.contains("unsupported section `sessions`"),
+            "{log}"
+        );
+    }
+
+    /// #633: session macros through the extension export and import, in the
+    /// shape of a real Burp 2026.7.3 export.
+    #[test]
+    fn project_options_carry_session_macros() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        assert_eq!(export(&shared)["sessions"]["macros"]["macros"], json!([]));
+        let burp = include_str!(
+            "../../../qa/burp-captures-2026-12-09/macro/project-options-with-macro.json"
+        );
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": burp }),
+        )
+        .unwrap();
+        let n = shared.session.macros.lock().len();
+        assert!(n >= 1, "the Burp export's macro is read");
+        let again = export(&shared);
+        let burp_v: Value = serde_json::from_str(burp).unwrap();
+        let want = burp_v
+            .pointer("/project_options/sessions/macros/macros/0/description")
+            .or_else(|| burp_v.pointer("/sessions/macros/macros/0/description"))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            again["sessions"]["macros"]["macros"][0]["description"],
+            want
+        );
+        // Importing the export again replaces the same-named macro.
+        let text = serde_json::to_string(&again).unwrap();
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": text }),
+        )
+        .unwrap();
+        assert_eq!(shared.session.macros.lock().len(), n);
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains(&format!("macros: {n} ({n} added)"))
+                && log.contains(&format!("macros: {n} (0 added)")),
             "{log}"
         );
     }
