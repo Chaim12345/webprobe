@@ -364,14 +364,13 @@ fn run(samples: &[Vec<u8>], settings: &Settings) -> Report {
 
     let bit_on = settings.bit_tests();
     let char_entropy = report.char_entropy.unwrap_or_default();
-    for k in 0..5 {
-        report.overall[k] = match (char_on, bit_on) {
-            (true, true) => char_entropy[k].min(report.bit_entropy[k]),
-            (false, true) => report.bit_entropy[k],
-            (true, false) => char_entropy[k],
-            (false, false) => 0.0,
-        };
-    }
+    let bit_entropy = report.bit_entropy;
+    report.overall = std::array::from_fn(|k| match (char_on, bit_on) {
+        (true, true) => char_entropy[k].min(bit_entropy[k]),
+        (false, true) => bit_entropy[k],
+        (true, false) => char_entropy[k],
+        (false, false) => 0.0,
+    });
     report
 }
 
