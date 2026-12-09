@@ -38,6 +38,8 @@
 //   <= {"type":"persist.put","path":[..],"kind":K,"key":k,"value":v}
 //   <= {"type":"persist.delete","path":[..],"kind":K,"key":k}  (extensionData() changed)
 //   <= {"type":"persist","data":{..}}                 (whole snapshot, after unload)
+//   <= {"type":"prefs.put"|"prefs.delete","file":F,"path":[..],"kind":K,"key":k[,"value":v]}
+//                                                      (preferences() changed; WebProbe writes F)
 //   -> {"type":"show"}                                (open / raise the window)
 //   -> {"type":"restore","data":{..}}                 (a project was loaded)
 //   -> {"type":"menu","id":N,"tool","invocation","messages":[{request,response,host,port,secure}],

@@ -367,6 +367,37 @@ pub struct JavaSidecar {
     data: Arc<Mutex<Option<serde_json::Value>>>,
 }
 
+/// M5 (#635, ADR 0004): one `preferences()` change from the bridge, written
+/// to the extension's preferences file in `dir`. `file` is the file name the
+/// bridge chose (the extension's name, made safe); anything that could leave
+/// `dir` is refused.
+fn apply_prefs_delta(
+    dir: &std::path::Path,
+    put: bool,
+    msg: &serde_json::Value,
+) -> std::io::Result<()> {
+    let name = msg["file"].as_str().unwrap_or_default();
+    let safe = name.ends_with(".json")
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'));
+    if !safe {
+        return Err(std::io::Error::other(format!(
+            "refused preferences file name {name:?}"
+        )));
+    }
+    let path = dir.join(name);
+    let mut prefs = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    apply_persist_delta(&mut prefs, put, msg);
+    let text = prefs.unwrap_or_else(|| serde_json::json!({})).to_string();
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, &path)
+}
+
 /// M5 (#635, ADR 0004): one `extensionData()` change from the bridge,
 /// applied to the host's copy. `path` names the `ChildObject` keys from the
 /// root down to the object that changed; `kind` and `key` name the value, as
@@ -501,7 +532,7 @@ impl JavaSidecar {
         let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
             .map_err(SidecarError::Resource)?;
         let mut cmd = Command::new(&java);
-        let mut writable = webprobe_support::sandbox::default_writable();
+        let writable = webprobe_support::sandbox::default_writable();
         if opts.headless {
             cmd.arg("-Djava.awt.headless=true");
         }
@@ -528,12 +559,14 @@ impl JavaSidecar {
                 .map_err(|e| SidecarError::ExtensionData(e.to_string()))?;
             cmd.arg("--data").arg(f);
         }
-        if let Some(p) = opts.prefs_dir.clone().or_else(|| {
+        let prefs_home = opts.prefs_dir.clone().or_else(|| {
             webprobe_support::paths::config_dir().map(|c| c.join("extension-preferences"))
-        }) {
-            // Created here so the write rule below can name it.
-            let _ = std::fs::create_dir_all(&p);
-            writable.push(p.clone());
+        });
+        if let Some(p) = &prefs_home {
+            // M5 (#635, ADR 0004): the sidecar reads its preferences file
+            // here, and WebProbe writes it from the bridge's delta frames, so
+            // the extension gets no write access to this directory.
+            let _ = std::fs::create_dir_all(p);
             cmd.arg("--prefs").arg(p);
         }
         // The extension is third-party code. It may write its preferences,
@@ -587,6 +620,7 @@ impl JavaSidecar {
             ..Default::default()
         }));
         let data = Arc::new(Mutex::new(opts.data.clone()));
+        let prefs_home = prefs_home.clone();
         let file_label = std::path::Path::new(ext_jar)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -678,6 +712,13 @@ impl JavaSidecar {
                         Some("persist") => *data.lock() = Some(msg["data"].clone()),
                         Some(op @ ("persist.put" | "persist.delete")) => {
                             apply_persist_delta(&mut data.lock(), op == "persist.put", &msg);
+                        }
+                        Some(op @ ("prefs.put" | "prefs.delete")) => {
+                            if let Some(dir) = &prefs_home
+                                && let Err(e) = apply_prefs_delta(dir, op == "prefs.put", &msg)
+                            {
+                                push_line(&errors, format!("[error] [bridge] preferences: {e}"));
+                            }
                         }
                         Some("event") => {
                             let (level, text) = (
@@ -5031,6 +5072,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(prefs);
     }
 
+    /// A preferences frame cannot name a file outside the preferences dir.
+    #[test]
+    fn a_prefs_frame_cannot_leave_the_preferences_directory() {
+        let dir = std::env::temp_dir().join(format!("wp-prefs-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frame = |file: &str| serde_json::json!({"file": file, "path": [], "kind": "String", "key": "k", "value": "v"});
+        for bad in ["../x.json", "a/b.json", ".hidden.json", "x.txt", ""] {
+            assert!(apply_prefs_delta(&dir, true, &frame(bad)).is_err(), "{bad}");
+        }
+        apply_prefs_delta(&dir, true, &frame("My Ext.json")).unwrap();
+        apply_prefs_delta(&dir, false, &frame("My Ext.json")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("My Ext.json")).unwrap(),
+            "{}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// M5 (#635) golden test, ADR 0004: the store the host rebuilds from the
     /// bridge's delta frames equals the bridge's own snapshot (`Persist.toJson`,
     /// sent once after the unloading handlers) for a fixed sequence of sets
@@ -5041,13 +5100,16 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar");
             return;
         };
+        let prefs_dir = std::env::temp_dir().join(format!(
+            "wp-prefs-delta-{}-{}",
+            std::process::id(),
+            webprobe_support::util::now_secs()
+        ));
         let opts = SidecarOptions {
             headless: true,
             startup: false,
             data: None,
-            prefs_dir: Some(
-                std::env::temp_dir().join(format!("wp-prefs-delta-{}", std::process::id())),
-            ),
+            prefs_dir: Some(prefs_dir.clone()),
             tap: None,
             library_jars: Vec::new(),
         };
@@ -5080,7 +5142,17 @@ mod tests {
         assert_eq!(snapshot["ChildObject"]["swapped"]["String"]["v"], "new");
         assert!(snapshot["HttpRequest"]["req"]["request"].is_string());
         assert!(snapshot["ByteArray"]["raw"].is_string());
+        // Preferences: the host wrote the file from the delta frames.
+        let prefs: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(prefs_dir.join("Persist Delta.json")).expect("host wrote it"),
+        )
+        .unwrap();
+        assert_eq!(
+            prefs,
+            serde_json::json!({"Boolean": {"flag": true}, "Integer": {"n": 2}, "String": {"theme": "dark"}})
+        );
         let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(prefs_dir);
     }
 
     /// extensionData() goes into the project file and comes back: a second
