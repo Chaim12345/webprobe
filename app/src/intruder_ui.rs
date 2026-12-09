@@ -90,6 +90,16 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
         P::UrlDecode => (21, String::new(), String::new()),
         P::HtmlDecode => (22, String::new(), String::new()),
         P::HexDecode => (23, String::new(), String::new()),
+        P::ReplaceBase => (24, String::new(), String::new()),
+        P::ReplaceCollaborator {
+            regex,
+            include_location,
+        } => (
+            if *include_location { 26 } else { 25 },
+            regex.clone(),
+            String::new(),
+        ),
+        P::InvokeExtension { processor } => (27, processor.clone(), String::new()),
         P::Reverse => (4, String::new(), String::new()),
         P::Lowercase => (5, String::new(), String::new()),
         P::Uppercase => (6, String::new(), String::new()),
@@ -115,7 +125,7 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
 
 /// The rule types of Burp's "Add payload processing rule" dialog that
 /// WebProbe runs, in its order.
-pub const RULE_KINDS: [&str; 24] = [
+pub const RULE_KINDS: [&str; 28] = [
     "Add prefix",
     "Add suffix",
     "Match/replace",
@@ -140,6 +150,10 @@ pub const RULE_KINDS: [&str; 24] = [
     "Decode: URL-decode",
     "Decode: HTML-decode",
     "Decode: ASCII hex",
+    "Replace placeholder with base value",
+    "Replace placeholder with Collaborator payload",
+    "Replace placeholder with Collaborator payload (with server location)",
+    "Invoke Burp extension",
 ];
 
 /// The labels of the fields a rule type takes ("" for none).
@@ -148,6 +162,8 @@ fn rule_fields(kind: usize) -> (&'static str, &'static str) {
         0 | 1 => ("Text", ""),
         2 => ("Match regex", "Replace with"),
         3 | 18 => ("Offset", "Length"),
+        25 | 26 => ("Placeholder regex", ""),
+        27 => ("Payload processor", ""),
         16 => ("Regex", ""),
         17 => ("At most (0: no limit)", ""),
         _ => ("", ""),
@@ -193,6 +209,20 @@ pub fn draft_rule(d: &RuleDraft) -> Result<intruder::Processor, String> {
         21 => P::UrlDecode,
         22 => P::HtmlDecode,
         23 => P::HexDecode,
+        24 => P::ReplaceBase,
+        25 | 26 => P::ReplaceCollaborator {
+            regex: regex(&d.a)?,
+            include_location: d.kind == 26,
+        },
+        27 => {
+            let processor = d.a.trim();
+            if processor.is_empty() {
+                return Err("Name the extension's payload processor".into());
+            }
+            P::InvokeExtension {
+                processor: processor.to_string(),
+            }
+        }
         4 => P::Reverse,
         5 => P::Lowercase,
         6 => P::Uppercase,
@@ -946,11 +976,29 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         // #891: each set's own processing rules first, then its extension
         // processor (an "Invoke Burp extension" rule placed last); copies
         // after their sources are final.
-        intruder::apply_processing_rules(&mut specs, &rules).map_err(|e| e.to_string())?;
+        // #1118: rules that reach outside the payload ({base}, Collaborator,
+        // Invoke Burp extension) get the positions' base values, the
+        // Collaborator pool and the extensions here.
+        let bases = template.position_values().to_vec();
+        let mint = |n: usize| -> Result<Vec<(String, String)>, intruder::RuleError> {
+            shared.wake();
+            Ok(shared.oob.take(n, std::time::Duration::from_millis(1500)))
+        };
+        let extension = |name: &str, payloads: &[String], base: &str| {
+            webprobe_core::ext_calls::run_payload_processor(&shared, name, payloads, base)
+                .map_err(|e| intruder::RuleError(e.to_string()))
+        };
+        let env = intruder::RuleEnv {
+            base: "",
+            mint: Some(&mint),
+            extension: Some(&extension),
+        };
+        intruder::apply_processing_rules_in(&mut specs, &rules, &bases, kind, &env)
+            .map_err(|e| e.to_string())?;
         webprobe_core::ext_calls::apply_extension_list_processors(
             &shared, &template, &mut specs, &procs,
         )?;
-        intruder::apply_copy_rules(&mut specs, &rules);
+        intruder::apply_copy_rules_in(&mut specs, &rules, &bases, &env);
         webprobe_core::ext_calls::apply_extension_copy_processors(
             &shared, &template, &mut specs, &procs,
         )?;
@@ -1722,6 +1770,10 @@ pub mod attack_config {
         app.intr.x.settings = cfg.settings.clone().unwrap_or_default();
         app.intr.ext_proc = cfg.extension_processors.clone();
         app.intr.rules = cfg.processing_rules.clone();
+        webprobe_core::intruder::fold_extension_processors(
+            &mut app.intr.rules,
+            &mut app.intr.ext_proc,
+        );
         app.intr.update_host = cfg.update_host.unwrap_or(true);
     }
 
@@ -2007,6 +2059,7 @@ mod processing_rule_tests {
             let (a, b) = match kind {
                 3 | 18 => ("0", "1"),
                 17 => ("2", ""),
+                25 | 26 => ("\\{collab\\}", ""),
                 _ => ("x", "y"),
             };
             assert!(draft_rule(&draft(kind, a, b)).is_ok(), "{name}");
@@ -2021,6 +2074,7 @@ mod processing_rule_tests {
             let (a, b) = match kind {
                 3 | 18 => ("2", "3"),
                 17 => ("5", ""),
+                25 | 26 => ("x+", ""),
                 _ => ("a+", "z"),
             };
             let rule = draft_rule(&RuleDraft {

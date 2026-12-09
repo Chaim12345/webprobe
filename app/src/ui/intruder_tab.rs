@@ -329,22 +329,6 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                 ui.label(RichText::new("Request count:").size(12.5).color(theme::ink()));
                                 ui.label(RichText::new(reqs).size(12.5).color(theme::ink_dim()));
                                 ui.end_row();
-                                let procs: Vec<String> = webprobe_core::ext_host::active_hooks(&app.shared).iter().filter_map(|e| e.ui()).flat_map(|u| u.processors).collect();
-                                if app.intr.ext_proc.len() <= set_n {
-                                    app.intr.ext_proc.resize(set_n + 1, String::new());
-                                }
-                                if !procs.is_empty() || !app.intr.ext_proc[set_n].is_empty() {
-                                    ui.label(RichText::new("Extension processor:").size(12.5).color(theme::ink()));
-                                    let chosen = &mut app.intr.ext_proc[set_n];
-                                    let shown = if chosen.is_empty() { "(none)".to_string() } else { chosen.clone() };
-                                    egui::ComboBox::from_id_salt("intr_ext_proc").selected_text(shown).show_ui(ui, |ui| {
-                                        ui.selectable_value(chosen, String::new(), "(none)");
-                                        for n in &procs {
-                                            ui.selectable_value(chosen, n.clone(), n);
-                                        }
-                                    });
-                                    ui.end_row();
-                                }
                             });
                             ui.add_space(10.0);
                             ui.label(RichText::new("Payload configuration").strong().size(13.0).color(theme::ink()));

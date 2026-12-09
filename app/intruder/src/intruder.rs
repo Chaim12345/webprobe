@@ -2347,6 +2347,21 @@ pub enum Processor {
     HtmlDecode,
     /// ASCII hex to bytes, read as UTF-8 (lossy).
     HexDecode,
+    /// Burp's Replace placeholder with base value: `{base}` becomes the
+    /// base value of the position the payload is placed in.
+    ReplaceBase,
+    /// Burp's Replace placeholder with Collaborator payload: each match of
+    /// `regex` becomes a fresh Collaborator payload, its full server address
+    /// with `include_location`, otherwise only the identifier.
+    ReplaceCollaborator {
+        regex: String,
+        include_location: bool,
+    },
+    /// Burp's Invoke Burp extension, at its place in the list: the named
+    /// payload processor an extension registered.
+    InvokeExtension {
+        processor: String,
+    },
 }
 
 /// Whether `pattern` can be saved as a match/replace or skip rule: Burp's rule
@@ -2506,7 +2521,10 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
                     return None;
                 }
             }
-            Processor::MakeUnique { .. } => {}
+            Processor::ReplaceBase => current = current.replace("{base}", ""),
+            Processor::MakeUnique { .. }
+            | Processor::ReplaceCollaborator { .. }
+            | Processor::InvokeExtension { .. } => {}
         }
     }
     Some(current)
@@ -2521,6 +2539,27 @@ pub fn process_set(set: &[String], rules: &[Processor]) -> Vec<String> {
     CompiledRules::lenient(rules).run_set(set)
 }
 
+/// What the processing rules that reach outside the payload need (#1118):
+/// the base value of the position the set feeds, the Collaborator pool and
+/// the extensions' payload processors. [`RuleEnv::default`] has none: a
+/// `{base}` placeholder then becomes empty, and Collaborator and extension
+/// rules leave the payload unchanged (the Payloads panel's count preview).
+/// Mints `n` unique `(identifier, full_address)` Collaborator payloads.
+pub type MintFn<'a> = &'a dyn Fn(usize) -> Result<Vec<(String, String)>, RuleError>;
+
+/// Runs a named extension payload processor over a batch with a base value.
+pub type ExtensionFn<'a> = &'a dyn Fn(&str, &[String], &str) -> Result<Vec<String>, RuleError>;
+
+#[derive(Default, Clone, Copy)]
+pub struct RuleEnv<'a> {
+    pub base: &'a str,
+    /// Mints `n` unique `(identifier, full_address)` Collaborator payloads.
+    pub mint: Option<MintFn<'a>>,
+    /// Runs the named extension payload processor over a batch, with the
+    /// position's base value; a payload it skips is left out.
+    pub extension: Option<ExtensionFn<'a>>,
+}
+
 /// One step of a compiled pipeline: regexes compiled once per set, not once
 /// per payload.
 enum Step {
@@ -2530,8 +2569,25 @@ enum Step {
     Unique(usize),
     /// Add raw payload: needs the payload as it was before any rule.
     Raw(bool),
+    /// Replace placeholder with base value.
+    Base,
+    /// Replace placeholder with Collaborator payload: a batch step (the
+    /// payloads are minted for the whole set at once).
+    Collaborator(regex::Regex, bool),
+    /// Invoke Burp extension: a batch step at its place in the list.
+    Extension(String),
     /// A rule whose regex did not compile (lenient mode): no effect.
     Nothing,
+}
+
+impl Step {
+    /// A step that works on the whole set, not one payload at a time.
+    fn is_batch(&self) -> bool {
+        matches!(
+            self,
+            Step::Unique(_) | Step::Collaborator(..) | Step::Extension(_)
+        )
+    }
 }
 
 /// A processing pipeline ready to run over a set.
@@ -2552,6 +2608,15 @@ impl CompiledRules {
                 }
                 Processor::MakeUnique { max } => Step::Unique(*max),
                 Processor::AddRaw { before } => Step::Raw(*before),
+                Processor::ReplaceBase => Step::Base,
+                Processor::ReplaceCollaborator {
+                    regex,
+                    include_location,
+                } => Step::Collaborator(
+                    regex::Regex::new(regex).map_err(|e| (i, e))?,
+                    *include_location,
+                ),
+                Processor::InvokeExtension { processor } => Step::Extension(processor.clone()),
                 other => Step::Map(other.clone()),
             });
         }
@@ -2574,15 +2639,24 @@ impl CompiledRules {
         )
     }
 
-    /// One payload through `steps` (no `Unique` among them), `current`
+    /// True when a rule needs the position's base value, so a Sniper set
+    /// is processed once per position.
+    pub fn uses_base(&self) -> bool {
+        self.0
+            .iter()
+            .any(|s| matches!(s, Step::Base | Step::Extension(_)))
+    }
+
+    /// One payload through `steps` (no batch step among them), `current`
     /// being what earlier steps made of `raw`; `None` when a skip rule
     /// matched.
-    fn one(steps: &[Step], raw: &str, current: &str) -> Option<String> {
+    fn one(steps: &[Step], raw: &str, current: &str, base: &str) -> Option<String> {
         let mut current = current.to_string();
         for step in steps {
             match step {
                 Step::Raw(true) => current = format!("{raw}{current}"),
                 Step::Raw(false) => current.push_str(raw),
+                Step::Base => current = current.replace("{base}", base),
                 Step::Map(rule) => current = process(&current, std::slice::from_ref(rule))?,
                 Step::Replace(re, replacement) => {
                     if let Some(replaced) = java_replace_all(re, &current, replacement) {
@@ -2594,48 +2668,138 @@ impl CompiledRules {
                         return None;
                     }
                 }
-                Step::Unique(_) | Step::Nothing => {}
+                Step::Unique(_) | Step::Collaborator(..) | Step::Extension(_) | Step::Nothing => {}
             }
         }
         Some(current)
     }
 
-    /// The whole set through the pipeline, Make unique at its place.
+    /// A batch step over `(raw, processed)` pairs.
+    fn batch(
+        step: &Step,
+        current: Vec<(String, String)>,
+        env: &RuleEnv,
+    ) -> Result<Vec<(String, String)>, RuleError> {
+        Ok(match step {
+            Step::Unique(max) => {
+                let mut seen = HashSet::new();
+                let mut out: Vec<_> = current
+                    .into_iter()
+                    .filter(|(_, p)| seen.insert(p.clone()))
+                    .collect();
+                if *max > 0 {
+                    out.truncate(*max);
+                }
+                out
+            }
+            Step::Collaborator(re, include_location) => {
+                let Some(mint) = env.mint else {
+                    return Ok(current);
+                };
+                let wanted: usize = current.iter().map(|(_, p)| re.find_iter(p).count()).sum();
+                if wanted == 0 {
+                    return Ok(current);
+                }
+                let minted = mint(wanted)?;
+                if minted.len() < wanted {
+                    return Err(RuleError(format!(
+                        "Replace placeholder with Collaborator payload: the Collaborator pool gave {} of {wanted} payloads",
+                        minted.len()
+                    )));
+                }
+                let mut next = minted.into_iter();
+                current
+                    .into_iter()
+                    .map(|(raw, p)| {
+                        let replaced = re
+                            .replace_all(&p, |_: &regex::Captures| {
+                                let (id, full) = next.next().unwrap_or_default();
+                                if *include_location { full } else { id }
+                            })
+                            .into_owned();
+                        (raw, replaced)
+                    })
+                    .collect()
+            }
+            Step::Extension(name) => {
+                let Some(extension) = env.extension else {
+                    return Ok(current);
+                };
+                let values: Vec<String> = current.iter().map(|(_, p)| p.clone()).collect();
+                let out = extension(name, &values, env.base)
+                    .map_err(|e| RuleError(format!("Invoke Burp extension \"{name}\": {}", e.0)))?;
+                if out.len() == values.len() {
+                    current
+                        .into_iter()
+                        .zip(out)
+                        .map(|((raw, _), p)| (raw, p))
+                        .collect()
+                } else {
+                    // Some were skipped: which raw value goes with which
+                    // result is unknown, so later Add raw rules see the
+                    // extension's value.
+                    out.into_iter().map(|p| (p.clone(), p)).collect()
+                }
+            }
+            _ => current,
+        })
+    }
+
+    /// The whole set through the pipeline, each batch step at its place.
     pub fn run_set(&self, set: &[String]) -> Vec<String> {
+        self.run_set_in(set, &RuleEnv::default())
+            .unwrap_or_default()
+    }
+
+    /// As [`CompiledRules::run_set`], with what the rules need from outside.
+    pub fn run_set_in(&self, set: &[String], env: &RuleEnv) -> Result<Vec<String>, RuleError> {
         // (raw, processed so far): Add raw payload needs the raw value.
         let mut current: Vec<(String, String)> =
             set.iter().map(|p| (p.clone(), p.clone())).collect();
         let mut start = 0;
         for (i, step) in self.0.iter().enumerate() {
-            let Step::Unique(max) = step else { continue };
+            if !step.is_batch() {
+                continue;
+            }
             let stage = &self.0[start..i];
             current = current
                 .into_iter()
-                .filter_map(|(raw, p)| Self::one(stage, &raw, &p).map(|p| (raw, p)))
+                .filter_map(|(raw, p)| Self::one(stage, &raw, &p, env.base).map(|p| (raw, p)))
                 .collect();
-            let mut seen = HashSet::new();
-            current.retain(|(_, p)| seen.insert(p.clone()));
-            if *max > 0 {
-                current.truncate(*max);
-            }
+            current = Self::batch(step, current, env)?;
             start = i + 1;
         }
         let stage = &self.0[start..];
-        current
+        Ok(current
             .iter()
-            .filter_map(|(raw, p)| Self::one(stage, raw, p))
-            .collect()
+            .filter_map(|(raw, p)| Self::one(stage, raw, p, env.base))
+            .collect())
     }
 
     /// One payload that has to stay one payload: skip rules and Make
     /// unique do not apply.
     pub fn run_one(&self, payload: &str) -> String {
+        self.run_one_in(payload, &RuleEnv::default())
+    }
+
+    /// As [`CompiledRules::run_one`], with what the rules need from outside.
+    /// An extension that skips the payload, or a step that fails, leaves it
+    /// as it was.
+    pub fn run_one_in(&self, payload: &str, env: &RuleEnv) -> String {
         let mut current = payload.to_string();
         for step in &self.0 {
-            if !matches!(step, Step::Skip(_)) {
-                current =
-                    Self::one(std::slice::from_ref(step), payload, &current).unwrap_or(current);
+            if matches!(step, Step::Skip(_) | Step::Unique(_)) {
+                continue;
             }
+            current = if step.is_batch() {
+                Self::batch(step, vec![(payload.to_string(), current.clone())], env)
+                    .ok()
+                    .and_then(|mut v| v.pop())
+                    .map_or(current, |(_, p)| p)
+            } else {
+                Self::one(std::slice::from_ref(step), payload, &current, env.base)
+                    .unwrap_or(current)
+            };
         }
         current
     }
@@ -2660,6 +2824,23 @@ impl ProcessingRule {
             enabled: true,
             rule,
         }
+    }
+}
+
+/// #1118: a set's separate "Extension processor" (saved before Invoke Burp
+/// extension became a rule) becomes that rule at the end of the set's list,
+/// where it ran, and the separate field is cleared.
+pub fn fold_extension_processors(rules: &mut Vec<Vec<ProcessingRule>>, processors: &mut [String]) {
+    for (set, name) in processors.iter_mut().enumerate() {
+        if name.trim().is_empty() {
+            continue;
+        }
+        if rules.len() <= set {
+            rules.resize(set + 1, Vec::new());
+        }
+        rules[set].push(ProcessingRule::new(Processor::InvokeExtension {
+            processor: std::mem::take(name),
+        }));
     }
 }
 
@@ -2708,6 +2889,21 @@ impl Processor {
             Processor::UrlDecode => "Decode: URL-decode".into(),
             Processor::HtmlDecode => "Decode: HTML-decode".into(),
             Processor::HexDecode => "Decode: ASCII hex".into(),
+            Processor::ReplaceBase => "Replace placeholder with base value".into(),
+            Processor::ReplaceCollaborator {
+                regex,
+                include_location,
+            } => format!(
+                "Replace placeholder with Collaborator payload: {regex}{}",
+                if *include_location {
+                    " (with server location)"
+                } else {
+                    ""
+                }
+            ),
+            Processor::InvokeExtension { processor } => {
+                format!("Invoke Burp extension: {processor}")
+            }
         }
     }
 }
@@ -2724,6 +2920,22 @@ impl Processor {
 pub fn apply_processing_rules(
     specs: &mut [SetSpec],
     rules: &[Vec<ProcessingRule>],
+) -> Result<(), RuleError> {
+    apply_processing_rules_in(specs, rules, &[], AttackType::Sniper, &RuleEnv::default())
+}
+
+/// As [`apply_processing_rules`], with what the rules need from outside
+/// (#1118): `bases` are the template's position values, `kind` decides
+/// which position a set feeds, and `env` mints Collaborator payloads and
+/// runs extension processors (its `base` is ignored: each set gets its
+/// position's). A Sniper list whose rules use the base value becomes one
+/// list per position, as a base-value generator does.
+pub fn apply_processing_rules_in(
+    specs: &mut [SetSpec],
+    rules: &[Vec<ProcessingRule>],
+    bases: &[String],
+    kind: AttackType,
+    env: &RuleEnv,
 ) -> Result<(), RuleError> {
     let mut compiled = Vec::with_capacity(specs.len());
     for (i, set_rules) in rules.iter().enumerate().take(specs.len()) {
@@ -2761,13 +2973,34 @@ pub fn apply_processing_rules(
             )));
         }
     }
-    for (spec, c) in specs.iter_mut().zip(&compiled) {
+    let base_of = |position: usize| bases.get(position).map_or("", String::as_str);
+    let run = |c: &CompiledRules, list: &[String], set: usize, base: &str| {
+        c.run_set_in(list, &RuleEnv { base, ..*env })
+            .map_err(|e| RuleError(format!("Payload set {}: {}", set + 1, e.0)))
+    };
+    for (i, (spec, c)) in specs.iter_mut().zip(&compiled).enumerate() {
         let Some(c) = c else { continue };
+        // The position set i feeds: every position in turn for Sniper,
+        // position i otherwise (Battering ram puts one value everywhere:
+        // the first position's base).
+        let base = if kind == AttackType::BatteringRam {
+            base_of(0)
+        } else {
+            base_of(i)
+        };
         match spec {
-            SetSpec::List(list) => *list = c.run_set(list),
+            SetSpec::List(list)
+                if kind == AttackType::Sniper && c.uses_base() && bases.len() > 1 =>
+            {
+                let lists = (0..bases.len())
+                    .map(|k| run(c, list, i, base_of(k)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                *spec = SetSpec::PerPosition(lists);
+            }
+            SetSpec::List(list) => *list = run(c, list, i, base)?,
             SetSpec::PerPosition(lists) => {
-                for list in lists.iter_mut() {
-                    *list = c.run_set(list);
+                for (k, list) in lists.iter_mut().enumerate() {
+                    *list = run(c, list, i, base_of(k))?;
                 }
             }
             SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
@@ -2783,6 +3016,17 @@ pub fn apply_processing_rules(
 /// copy's extension processor runs after this, on the copy's values.
 /// [`apply_processing_rules`] has checked the rules.
 pub fn apply_copy_rules(specs: &mut [SetSpec], rules: &[Vec<ProcessingRule>]) {
+    apply_copy_rules_in(specs, rules, &[], &RuleEnv::default());
+}
+
+/// As [`apply_copy_rules`], with what the rules need from outside (#1118):
+/// a copy's base value is the base of the position it feeds.
+pub fn apply_copy_rules_in(
+    specs: &mut [SetSpec],
+    rules: &[Vec<ProcessingRule>],
+    bases: &[String],
+    env: &RuleEnv,
+) {
     for position in 0..specs.len() {
         let on = rules
             .get(position)
@@ -2800,7 +3044,11 @@ pub fn apply_copy_rules(specs: &mut [SetSpec], rules: &[Vec<ProcessingRule>]) {
         let Ok(c) = CompiledRules::new(&on) else {
             continue;
         };
-        let done: Vec<String> = source.iter().map(|p| c.run_one(p)).collect();
+        let env = RuleEnv {
+            base: bases.get(position).map_or("", String::as_str),
+            ..*env
+        };
+        let done: Vec<String> = source.iter().map(|p| c.run_one_in(p, &env)).collect();
         if let SetSpec::Copy { processed, .. } = &mut specs[position] {
             *processed = Some(done);
         }
@@ -4816,5 +5064,123 @@ mod tests {
             Processor::AddRaw { before: true }.label(),
             "Add raw payload: before"
         );
+    }
+
+    /// #1118 part 2: {base}, Collaborator placeholders and Invoke Burp
+    /// extension at its place in the list.
+    #[test]
+    fn rules_that_reach_outside_the_payload() {
+        let template =
+            Template::parse("GET /?a=§one§&b=§two§ HTTP/1.1\r\nHost: t\r\n\r\n").unwrap();
+        let bases = template.position_values().to_vec();
+        let rule = |p| ProcessingRule::new(p);
+        // Sniper: one list per position, each with its own base value.
+        let mut specs = vec![SetSpec::List(vec!["x-{base}".into()])];
+        apply_processing_rules_in(
+            &mut specs,
+            &[vec![
+                rule(Processor::ReplaceBase),
+                rule(Processor::Uppercase),
+            ]],
+            &bases,
+            AttackType::Sniper,
+            &RuleEnv::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            specs[0],
+            SetSpec::PerPosition(vec![vec!["X-ONE".into()], vec!["X-TWO".into()]])
+        );
+        // Pitchfork: set i takes position i's base.
+        let mut specs = vec![
+            SetSpec::List(vec!["{base}1".into()]),
+            SetSpec::List(vec!["{base}2".into()]),
+        ];
+        let base_rules = vec![vec![rule(Processor::ReplaceBase)]; 2];
+        apply_processing_rules_in(
+            &mut specs,
+            &base_rules,
+            &bases,
+            AttackType::Pitchfork,
+            &RuleEnv::default(),
+        )
+        .unwrap();
+        assert_eq!(specs[1], SetSpec::List(vec!["two2".into()]));
+        // Collaborator: every match gets its own payload, minted in one batch.
+        let calls = std::cell::Cell::new(0);
+        let mint = |n: usize| -> Result<Vec<(String, String)>, RuleError> {
+            calls.set(calls.get() + 1);
+            Ok((0..n)
+                .map(|i| (format!("id{i}"), format!("id{i}.oast.test")))
+                .collect())
+        };
+        let env = RuleEnv {
+            mint: Some(&mint),
+            ..RuleEnv::default()
+        };
+        let collab = |include_location| {
+            CompiledRules::new(&[Processor::ReplaceCollaborator {
+                regex: "COLLAB".into(),
+                include_location,
+            }])
+            .unwrap()
+        };
+        let set = vec!["a=COLLAB&b=COLLAB".to_string(), "none".into()];
+        assert_eq!(
+            collab(false).run_set_in(&set, &env).unwrap(),
+            vec!["a=id0&b=id1", "none"]
+        );
+        assert_eq!(calls.get(), 1, "one batch");
+        assert_eq!(
+            collab(true).run_set_in(&set[1..], &env).unwrap(),
+            vec!["none"]
+        );
+        let short = |_: usize| -> Result<Vec<(String, String)>, RuleError> { Ok(Vec::new()) };
+        let dry = RuleEnv {
+            mint: Some(&short),
+            ..RuleEnv::default()
+        };
+        assert!(
+            collab(true).run_set_in(&set, &dry).is_err(),
+            "a dry pool fails the attack"
+        );
+        // Invoke Burp extension runs at its place: after Uppercase, before
+        // Add suffix, with the base value; it may skip payloads.
+        let ext = |name: &str, p: &[String], base: &str| -> Result<Vec<String>, RuleError> {
+            assert_eq!(name, "rev");
+            Ok(p.iter()
+                .filter(|v| v.as_str() != "SKIP")
+                .map(|v| format!("{}@{base}", v.chars().rev().collect::<String>()))
+                .collect())
+        };
+        let env = RuleEnv {
+            base: "B",
+            extension: Some(&ext),
+            ..RuleEnv::default()
+        };
+        let c = CompiledRules::new(&[
+            Processor::Uppercase,
+            Processor::InvokeExtension {
+                processor: "rev".into(),
+            },
+            Processor::AddSuffix("!".into()),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.run_set_in(&["ab".into(), "skip".into()], &env).unwrap(),
+            vec!["BA@B!"]
+        );
+        // A saved separate extension processor becomes the last rule.
+        let mut rules = vec![vec![rule(Processor::Reverse)]];
+        let mut procs = vec![String::new(), "p".into()];
+        fold_extension_processors(&mut rules, &mut procs);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(
+            rules[1][0].rule,
+            Processor::InvokeExtension {
+                processor: "p".into()
+            }
+        );
+        assert!(procs.iter().all(String::is_empty));
     }
 }

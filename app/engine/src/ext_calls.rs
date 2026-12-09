@@ -253,6 +253,27 @@ pub fn apply_extension_processors(
     apply_extension_copy_processors(shared, template, specs, processors)
 }
 
+/// #1118: run the payload processor `name` an extension registered over a
+/// batch, with the base value of the position the batch feeds ("Invoke
+/// Burp extension" at its place in a set's processing rules).
+pub fn run_payload_processor(
+    shared: &Shared,
+    name: &str,
+    payloads: &[String],
+    base: &str,
+) -> Result<Vec<String>, PayloadError> {
+    let exts = crate::ext_host::active_hooks(shared);
+    let ext = exts
+        .iter()
+        .find(|e| {
+            e.ui()
+                .is_some_and(|u| u.processors.iter().any(|p| p == name))
+        })
+        .ok_or_else(|| PayloadError::NoProcessor(name.to_string()))?;
+    ext.process_payloads(name, payloads, base)
+        .map_err(PayloadError::Extension)
+}
+
 /// The list half of [`apply_extension_processors`]: lists and per-position
 /// lists.
 pub fn apply_extension_list_processors(
