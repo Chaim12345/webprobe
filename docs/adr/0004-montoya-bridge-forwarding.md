@@ -62,6 +62,8 @@ Extensions run in a sidecar JVM against the user-supplied Montoya API jar. WebPr
 
 **Progress:** extension data moved to delta frames on 2026-12-09 (#635). The golden test `persist_deltas_rebuild_the_bridge_snapshot` passes. One whole snapshot is still sent after the unloading handlers, because in-place edits of a `PersistedList` produce no delta. Preferences followed on 2026-12-09: `prefs.put` / `prefs.delete` frames name the file, WebProbe applies them to the preferences file and writes it, and the sidecar no longer has write access to the preferences directory. Reads still come from the file, read once by the sidecar at first use.
 
+**Step 3, response attributes (2026-12-09):** `HttpResponse.attributes`, `createResponseVariationsAnalyzer` and `rankingUtils` read Burp's attribute engine in Rust (`app/variations`) over one `response.attributes` call per batch; the Java approximation (`VariationAnalysis` tag scan, about 300 lines) is deleted. The oracle is the Rust engine itself, already checked against Burp's scanner behaviour: `montoya_attributes_come_from_the_rust_engine` and `montoya_response_variation_analysis` compare what an extension sees with the engine's values on the same bytes.
+
 **Consequences:** values stay Java copies (decision 2). A crash of the sidecar loses only deltas not yet written to the line; a crash of the host loses unsaved project changes, as for any other project data.
 
 ## Consequences

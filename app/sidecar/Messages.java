@@ -541,6 +541,7 @@ final class Messages {
          .on("withRemovedHeaders", a -> editResp(r, x -> { for (Object h : many(a)) x.remove(h instanceof HttpHeader hh ? hh.name() : String.valueOf(h)); }))
          .on("withBody", a -> editResp(r, x -> x.setBody(bodyArg(a[0]))))
          .on("withMarkers", a -> response(raw, null, HttpResponse.class))
+         .onP("attributes", (self, proxy, a) -> VariationAnalysis.attributes((HttpResponse) proxy, a))
          .text(new String(raw, L1));
         if (extra != null) o.impl.putAll(extra.impl);
         return Api.make(new Class<?>[] { iface }, o);

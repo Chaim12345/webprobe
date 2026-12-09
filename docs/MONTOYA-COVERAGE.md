@@ -91,19 +91,17 @@ length + 1 positions, so it tracks response length changes.
 
 `http().createResponseVariationsAnalyzer` returns an analyzer over every
 Montoya `AttributeType` (the factory previously threw
-UnsupportedOperationException; real Burp 2026.11.2 returns an object). The
-first response seeds each attribute's extracted value; a later difference
-marks the attribute variant permanently. Header, status and body metrics are
-direct; HTML-derived attributes come from a small deterministic tag scan.
-INITIAL_CONTENT (256 chars) and LIMITED_BODY_CONTENT (4096 chars) prefixes
-are WebProbe's documented choices, not measured Burp constants. Body-derived
-analysis is limited to the first 1 MiB (1,048,576 bytes), decoded as ISO-8859-1.
-Changes beyond that prefix are ignored by body-derived attributes.
-CONTENT_LENGTH still compares the complete body byte length. HTML/comment
-extraction uses forward-only scans to avoid repeated suffix searches on
-hostile bodies. Regression cases include roughly one MiB of repeated comment
-openers, malformed quoted tags, and unterminated scripts, each required to
-finish within five seconds.
+UnsupportedOperationException; real Burp 2026.11.2 returns an object), and
+`HttpResponse.attributes(...)` returns the values. Since M5 step 3 (#635,
+2026-12-09) both read WebProbe's Rust port of Burp's attribute engine
+(`app/variations`, burp.Zx33, the same numbers Burp's scanner compares) over
+the `response.attributes` host call; the Java tag scan is gone. Montoya names
+map onto the engine as Burp's own table does (burp.Zb6a): `OUTBOUND_EDGE_COUNT`
+and `OUTBOUND_EDGE_TAG_NAMES` are the engine's potential-action attributes. An
+attribute the engine does not record for a response (no ETag, no cookies) is
+0. The analyzer follows Burp's (burp.Zm7a): every type invariant before the
+first response, and a type is variant once a later value differs from the
+first. `rankingUtils` asks for all of its responses in one host call.
 
 Purpose-built extensions exercise both analyzers through the public Montoya
 API, loaded by the real sidecar JVM with JDK 21 and the published Montoya
