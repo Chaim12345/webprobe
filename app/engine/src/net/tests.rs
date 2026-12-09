@@ -5356,3 +5356,168 @@ fn an_incomplete_changed_response_keeps_the_received_bytes_as_the_evidence() {
     assert!(e.orig_resp.is_none());
     assert!(e.orig_req.is_none());
 }
+
+/// A WebSocket origin for the handshake tests: answers the upgrade with
+/// `X-Origin: before`, then holds the socket until the proxy closes it.
+fn ws_handshake_origin() -> (u16, std::thread::JoinHandle<String>) {
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let t = std::thread::spawn(move || {
+        let (mut s, _) = origin.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let head = String::from_utf8_lossy(&read_request_head(&mut s)).into_owned();
+        s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\nX-Origin: before\r\n\r\n").unwrap();
+        let mut sink = [0u8; 256];
+        while matches!(s.read(&mut sink), Ok(n) if n > 0) {}
+        head
+    });
+    (port, t)
+}
+
+fn ws_upgrade_request(target: &str, host: &str) -> String {
+    format!(
+        "GET {target} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )
+}
+
+fn read_head_from(client: &mut TcpStream) -> String {
+    let mut got = Vec::new();
+    let mut b = [0u8; 1];
+    while !got.ends_with(b"\r\n\r\n") {
+        match client.read(&mut b) {
+            Ok(1) => got.push(b[0]),
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+/// #1101: a WebSocket handshake on a listener with a redirect goes to the
+/// redirect target, as HTTP requests on that listener do.
+#[test]
+fn ws_handshake_follows_the_listener_redirect() {
+    let shared = Shared::in_memory();
+    let (origin_port, origin) = ws_handshake_origin();
+    let spec = ListenerSpec::new("127.0.0.1", free_port());
+    let state = Arc::new(ListenerState::new(spec.clone()));
+    shared
+        .listen
+        .redirects
+        .lock()
+        .insert(spec.port, ("127.0.0.1".to_string(), origin_port));
+    let r#gen = shared.listen.generation.load(Ordering::SeqCst);
+    let (sh, st) = (shared.clone(), state.clone());
+    let worker = std::thread::spawn(move || listener_worker(sh, st, r#gen));
+    let addr = format!("127.0.0.1:{}", spec.port);
+    let mut client = (0..50)
+        .find_map(|_| {
+            TcpStream::connect(&addr).ok().or_else(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                None
+            })
+        })
+        .expect("listener should accept connections");
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    client
+        .write_all(
+            ws_upgrade_request("http://no-such-host.invalid/ws", "no-such-host.invalid").as_bytes(),
+        )
+        .unwrap();
+    let head = read_head_from(&mut client);
+    assert!(
+        head.starts_with("HTTP/1.1 101"),
+        "the redirect target answered: {head}"
+    );
+    drop(client);
+    let seen = origin.join().unwrap();
+    assert!(
+        seen.contains("Host: no-such-host.invalid"),
+        "Host header kept: {seen}"
+    );
+    shared.listen.generation.fetch_add(1, Ordering::SeqCst);
+    worker.join().unwrap();
+}
+
+/// #904: the upgrade response passes the response match-and-replace rules
+/// and the extension response hooks before the client sees it; history
+/// keeps the server's original.
+#[test]
+fn ws_handshake_response_passes_response_rules_and_hooks() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
+    use webprobe_support::ext::{Annotations, HttpService, ProxyAction, ProxyHooks};
+    struct Stamp(Arc<std::sync::atomic::AtomicUsize>);
+    impl ProxyHooks for Stamp {
+        fn extension_name(&self) -> &str {
+            "Stamp"
+        }
+        fn handle_response(
+            &self,
+            _svc: &HttpService,
+            _method: &str,
+            _path: &str,
+            _req: &[u8],
+            resp: &mut Vec<u8>,
+            _ann: &mut Annotations,
+        ) -> ProxyAction {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            *resp = webprobe_support::util::replace_or_add_header(resp, "X-Hook", "seen");
+            ProxyAction::Continue
+        }
+    }
+    let shared = Shared::in_memory();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    crate::ext_host::with_host(&shared, |h| {
+        h.extensions
+            .push(crate::ext_host::LoadedExtension::new(Stamp(calls.clone())));
+    });
+    let mut rule = MrRule::new(MrScope::ResponseHeader);
+    rule.match_ = "X-Origin: before".into();
+    rule.replacement = "X-Origin: after".into();
+    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    let (origin_port, origin) = ws_handshake_origin();
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        let (s, _) = proxy.accept().unwrap();
+        handle_conn(sh, s);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let host = format!("127.0.0.1:{origin_port}");
+    client
+        .write_all(ws_upgrade_request(&format!("http://{host}/ws"), &host).as_bytes())
+        .unwrap();
+    let head = read_head_from(&mut client);
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    assert!(
+        head.contains("X-Origin: after"),
+        "the response rule ran: {head}"
+    );
+    assert!(
+        head.contains("X-Hook: seen"),
+        "the response hook ran: {head}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "one hook call per handshake"
+    );
+    drop(client);
+    origin.join().unwrap();
+    let row = shared
+        .history
+        .snapshot()
+        .last()
+        .cloned()
+        .expect("handshake recorded");
+    let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
+    assert!(text(row.resp_raw.as_ref().unwrap()).contains("X-Hook: seen"));
+    assert!(
+        text(row.orig_resp.as_ref().expect("server's response kept")).contains("X-Origin: before")
+    );
+}
