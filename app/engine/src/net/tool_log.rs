@@ -330,6 +330,12 @@ pub fn log_tool_exchange(
     let Some(tool) = ctx.tool else {
         return;
     };
+    // #1028: live tasks the user added for Repeater or Intruder traffic.
+    if matches!(tool, "Repeater" | "Intruder")
+        && let Some(resp) = &up.resp
+    {
+        observe_exchange(shared, ctx, tool, host, port, https, request, resp);
+    }
     if tool == "Scanner" && up.resp.is_none() && up.error.is_some() {
         shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
     }

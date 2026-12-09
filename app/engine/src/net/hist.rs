@@ -336,6 +336,10 @@ pub fn record_entry_verbatim(
             hooks.add_passive_issues(shared, issues);
         }
     }
+    // #1028: live tasks the user added that take Proxy traffic.
+    if scan {
+        observe(shared, "Proxy", &e, &SendContext::capture());
+    }
     e.id
 }
 
