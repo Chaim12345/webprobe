@@ -31,6 +31,10 @@
 //!         read from CERT. A .p12 or .pfx file needs its password, which may
 //!         be blank.
 //!
+//!         --export-ca DIR (proxy and scan): write the CA certificate as
+//!         webprobe-ca.pem and webprobe-ca.der into DIR before the run, as
+//!         Discover and Proxy settings do (#1038).
+//!
 //!     webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH]
 //!         The Decoder without a window: run the named operations in order
 //!         over the input (standard input when neither --input nor --file is
@@ -79,7 +83,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -490,6 +494,25 @@ fn take_client_certs(args: &mut Vec<String>) -> Vec<net::ClientCertRule> {
     rules
 }
 
+/// `--export-ca DIR` (#1038): write the CA certificate as PEM and DER into
+/// DIR, as Discover and Proxy settings do, and say where. A folder that
+/// cannot be written ends the run.
+fn export_ca(shared: &net::Shared, dir: &str) {
+    use webprobe_core::ca_export::{DER_NAME, PEM_NAME, write_ca};
+    for (name, bytes) in [
+        (PEM_NAME, shared.mitm.ca_pem().as_bytes().to_vec()),
+        (DER_NAME, shared.mitm.ca_der().to_vec()),
+    ] {
+        match write_ca(dir, name, &bytes) {
+            Ok(path) => eprintln!("CA certificate written to {}", path.display()),
+            Err(e) => {
+                eprintln!("--export-ca {dir}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
 /// Command-line certificates go before the project's: the first match wins.
 fn add_client_certs(shared: &net::Shared, rules: Vec<net::ClientCertRule>) {
     if !rules.is_empty() {
@@ -782,6 +805,7 @@ fn proxy(mut args: Vec<String>) {
     let scan_concurrency = take_scan_concurrency(&mut args);
     let static_js = take_static_js(&mut args);
     let client_certs = take_client_certs(&mut args);
+    let export_ca_dir = take_opt(&mut args, "--export-ca");
     let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
@@ -796,6 +820,9 @@ fn proxy(mut args: Vec<String>) {
     add_config_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
     print_client_cert_notes(&shared, cert_load.as_ref());
+    if let Some(dir) = export_ca_dir.as_deref() {
+        export_ca(&shared, dir);
+    }
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
@@ -1118,6 +1145,7 @@ fn scan_urls(mut args: Vec<String>) {
     }
     let request_https = take_flag(&mut args, "--https");
     let client_certs = take_client_certs(&mut args);
+    let export_ca_dir = take_opt(&mut args, "--export-ca");
     let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
     if let Some(problem) = leftover_problem(&args, request_files.is_empty()) {
         usage_because(&problem);
@@ -1141,6 +1169,9 @@ fn scan_urls(mut args: Vec<String>) {
     add_config_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
     print_client_cert_notes(&shared, cert_load.as_ref());
+    if let Some(dir) = export_ca_dir.as_deref() {
+        export_ca(&shared, dir);
+    }
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }

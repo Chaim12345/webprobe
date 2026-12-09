@@ -175,27 +175,6 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
             ),
         ],
     );
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if ui.button("Export CA certificate").clicked() {
-            match std::env::current_dir() {
-                Ok(dir) => {
-                    let path = dir.join("webprobe-ca.pem");
-                    match std::fs::write(&path, app.shared.mitm.ca_pem()) {
-                        Ok(()) => app
-                            .shared
-                            .log(&format!("CA certificate exported to {}", path.display())),
-                        Err(e) => app
-                            .shared
-                            .log(&format!("CA certificate export failed: {e}")),
-                    }
-                }
-                Err(e) => app
-                    .shared
-                    .log(&format!("CA certificate export failed: {e}")),
-            }
-        }
-    });
     hint(
         ui,
         "For HTTPS without browser warnings, export and trust this CA in your browser or test profile. Its private key stays in memory and is never written to disk.",

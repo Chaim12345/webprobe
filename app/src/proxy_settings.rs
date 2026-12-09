@@ -267,44 +267,74 @@ pub fn parse_target(text: &str) -> Option<(String, u16)> {
     (!host.is_empty()).then(|| (host.to_string(), port))
 }
 
-/// Burp's "Import / export CA certificate" and "Regenerate CA certificate".
-pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
-    heading(ui, "CA certificate");
-    ui.label(RichText::new("Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.").size(12.5).color(theme::ink_dim()));
-    let dir_id = egui::Id::unique("proxy_ca_export_dir");
+/// #1038: where the CA export folder is kept, one value for Proxy settings
+/// and Discover alike.
+pub(crate) fn ca_export_dir_id() -> egui::Id {
+    egui::Id::unique("proxy_ca_export_dir")
+}
+
+/// #1038: the folder CA exports go to, one value shared by Proxy settings
+/// and Discover; the working directory until the user types another.
+pub(crate) fn ca_folder_field(ui: &mut Ui) -> String {
+    let dir_id = ca_export_dir_id();
     let mut dir: String = ui.data_mut(|d| d.get_temp(dir_id)).unwrap_or_else(|| {
         std::env::current_dir()
             .map(|d| d.display().to_string())
             .unwrap_or_else(|_| ".".into())
     });
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Folder").size(12.0).color(theme::ink_faint()));
-        ui.add(
-            egui::TextEdit::singleline(&mut dir)
-                .desired_width(300.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        let save = |name: &str, bytes: &[u8]| {
-            let path = std::path::Path::new(dir.trim()).join(name);
-            match std::fs::write(&path, bytes) {
-                Ok(()) => feedback::toast(
+    ui.label(RichText::new("Folder").size(12.0).color(theme::ink_faint()));
+    ui.add(
+        egui::TextEdit::singleline(&mut dir)
+            .desired_width(300.0)
+            .font(egui::TextStyle::Monospace),
+    );
+    ui.data_mut(|d| d.insert_temp(dir_id, dir.clone()));
+    dir
+}
+
+/// Write one CA export off the UI thread (a stalled network folder must not
+/// freeze the window), then toast and log the outcome.
+pub(crate) fn export_ca(app: &App, dir: &str, name: &'static str, bytes: Vec<u8>) {
+    let shared = app.shared.clone();
+    let dir = dir.to_string();
+    webprobe_core::util::spawn_contained("ca-export", move || {
+        match webprobe_core::ca_export::write_ca(&dir, name, &bytes) {
+            Ok(path) => {
+                shared.log(&format!("CA certificate exported to {}", path.display()));
+                feedback::toast(
                     Level::Success,
                     format!("CA certificate written to {}", path.display()),
-                ),
-                Err(e) => feedback::toast(
-                    Level::Error,
-                    format!("Could not write {}: {e}", path.display()),
-                ),
+                );
             }
-        };
+            Err(e) => feedback::toast(Level::Error, e.to_string()),
+        }
+        shared.wake();
+    });
+}
+
+/// Burp's "Import / export CA certificate" and "Regenerate CA certificate".
+pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
+    heading(ui, "CA certificate");
+    ui.label(RichText::new("Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.").size(12.5).color(theme::ink_dim()));
+    ui.horizontal(|ui| {
+        let dir = ca_folder_field(ui);
         if ui.button("Export certificate (PEM)").clicked() {
-            save("webprobe-ca.pem", app.shared.mitm.ca_pem().as_bytes());
+            export_ca(
+                app,
+                &dir,
+                webprobe_core::ca_export::PEM_NAME,
+                app.shared.mitm.ca_pem().as_bytes().to_vec(),
+            );
         }
         if ui.button("Export certificate (DER)").clicked() {
-            save("webprobe-ca.der", app.shared.mitm.ca_der().as_ref());
+            export_ca(
+                app,
+                &dir,
+                webprobe_core::ca_export::DER_NAME,
+                app.shared.mitm.ca_der().to_vec(),
+            );
         }
     });
-    ui.data_mut(|d| d.insert_temp(dir_id, dir));
     ui.horizontal(|ui| {
         if ui.button("Regenerate CA certificate").clicked() {
             match crate::tls::default_ca_dir() {
@@ -796,5 +826,26 @@ mod tests {
         for bad in ["app.test", ":80", "app.test:0", "app.test:port", ""] {
             assert_eq!(super::parse_target(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ca_export_tests {
+    use super::*;
+
+    /// #1038 review: the folder typed on one screen is the one the other
+    /// reads: both go through `ca_folder_field` and its one id.
+    #[test]
+    fn the_ca_folder_is_one_value_for_both_screens() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(ca_export_dir_id(), "/chosen".to_string()));
+        let mut seen = Vec::new();
+        ctx.run_ui(Default::default(), |ui| {
+            // Discover's row, then the Proxy settings row, in one frame.
+            ui.horizontal(|ui| seen.push(ca_folder_field(ui)));
+            ui.horizontal(|ui| seen.push(ca_folder_field(ui)));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(seen, ["/chosen", "/chosen"]);
     }
 }
