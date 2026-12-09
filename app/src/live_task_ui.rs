@@ -23,6 +23,24 @@ pub fn draft() -> LiveTask {
     }
 }
 
+/// Burp's predefined live tasks: the task-type dropdown fills the dialog
+/// from one of these (#1028 review).
+pub const PREDEFINED: [(&str, LiveKind); 2] = [
+    (
+        "Live passive crawl from Proxy (all traffic)",
+        LiveKind::PassiveCrawl,
+    ),
+    ("Live audit from Proxy (all traffic)", LiveKind::Audit),
+];
+
+/// The draft a predefined task gives: its kind, Proxy only, every URL.
+pub fn predefined(kind: LiveKind) -> LiveTask {
+    LiveTask { kind, ..draft() }
+}
+
+/// The wizard's steps, in order (#1028 review).
+pub const STEPS: [&str; 3] = ["Task details", "Scan configuration", "Resource pool"];
+
 /// The task the dialog's fields describe; None while no tool is chosen.
 pub fn task_of(draft: &LiveTask, scope: usize, custom: &str) -> Option<LiveTask> {
     if !(draft.proxy || draft.repeater || draft.intruder) {
@@ -110,11 +128,15 @@ pub fn cards(app: &mut App, ui: &mut Ui, width: f32) {
     }
 }
 
-/// The "New live task" window.
+/// The "New live task" window: Burp's wizard, Task details, Scan
+/// configuration and Resource pool; OK on any step makes the task.
 pub fn dialog(app: &mut App, ctx: &egui::Context) {
+    let step_id = egui::Id::unique("new_live_step");
     if !app.dash.new_live_open {
+        ctx.data_mut(|d| d.remove::<usize>(step_id));
         return;
     }
+    let mut step: usize = ctx.data(|d| d.get_temp(step_id)).unwrap_or(0);
     let mut open = true;
     let mut done = false;
     egui::Window::new("New live task")
@@ -123,43 +145,23 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
         .collapsible(false)
         .default_width(520.0)
         .show(ctx, |ui| {
-            let d = &mut app.dash.new_live;
-            ui.label(RichText::new("Task type").strong().size(13.5));
-            ui.radio_value(&mut d.kind, LiveKind::Audit, "Live audit");
-            ui.radio_value(&mut d.kind, LiveKind::PassiveCrawl, "Live passive crawl");
-            ui.add_space(6.0);
-            ui.label(RichText::new("Tools scope").strong().size(13.5));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut d.proxy, "Proxy");
-                ui.checkbox(&mut d.repeater, "Repeater");
-                ui.checkbox(&mut d.intruder, "Intruder");
+                for (i, name) in STEPS.iter().enumerate() {
+                    let text = RichText::new(format!("{}. {name}", i + 1)).size(12.5);
+                    if ui
+                        .selectable_label(step == i, if step == i { text.strong() } else { text })
+                        .clicked()
+                    {
+                        step = i;
+                    }
+                }
             });
-            ui.add_space(6.0);
-            ui.label(RichText::new("URL scope").strong().size(13.5));
-            ui.radio_value(&mut app.dash.new_live_scope, 0, "Everything");
-            ui.radio_value(
-                &mut app.dash.new_live_scope,
-                1,
-                "Suite scope (defined in Target > Scope)",
-            );
-            ui.radio_value(
-                &mut app.dash.new_live_scope,
-                2,
-                "Custom scope (one URL prefix per line)",
-            );
-            if app.dash.new_live_scope == 2 {
-                ui.add(
-                    egui::TextEdit::multiline(&mut app.dash.new_live_custom)
-                        .desired_rows(3)
-                        .desired_width(480.0)
-                        .hint_text("https://example.com/app/"),
-                );
+            ui.separator();
+            match step {
+                0 => details_step(app, ui),
+                1 => config_step(app, ui),
+                _ => pool_step(app, ui),
             }
-            ui.add_space(6.0);
-            ui.checkbox(
-                &mut app.dash.new_live.skip_duplicates,
-                "Ignore duplicate items based on URL and parameter names",
-            );
             ui.add_space(8.0);
             let task = task_of(
                 &app.dash.new_live,
@@ -167,6 +169,18 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                 &app.dash.new_live_custom,
             );
             ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(step > 0, egui::Button::new("Back"))
+                    .clicked()
+                {
+                    step -= 1;
+                }
+                if ui
+                    .add_enabled(step + 1 < STEPS.len(), egui::Button::new("Next"))
+                    .clicked()
+                {
+                    step += 1;
+                }
                 let ok =
                     egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE))
                         .fill(c(theme::ORANGE_1))
@@ -192,7 +206,103 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
         });
     if !open || done {
         app.dash.new_live_open = false;
+        step = 0;
     }
+    ctx.data_mut(|d| d.insert_temp(step_id, step));
+}
+
+/// Step 1: the predefined-task dropdown, task type, tools scope, URL scope
+/// and duplicate items.
+fn details_step(app: &mut App, ui: &mut Ui) {
+    let d = &mut app.dash.new_live;
+    ui.label(RichText::new("Task type").strong().size(13.5));
+    egui::ComboBox::from_id_salt("new_live_predefined")
+        .selected_text("Predefined task ...")
+        .width(320.0)
+        .show_ui(ui, |ui| {
+            for (name, kind) in PREDEFINED {
+                if ui.selectable_label(false, name).clicked() {
+                    *d = predefined(kind);
+                    app.dash.new_live_scope = 0;
+                }
+            }
+        });
+    let d = &mut app.dash.new_live;
+    ui.radio_value(&mut d.kind, LiveKind::Audit, "Live audit");
+    ui.radio_value(&mut d.kind, LiveKind::PassiveCrawl, "Live passive crawl");
+    ui.add_space(6.0);
+    ui.label(RichText::new("Tools scope").strong().size(13.5));
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut d.proxy, "Proxy");
+        ui.checkbox(&mut d.repeater, "Repeater");
+        ui.checkbox(&mut d.intruder, "Intruder");
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new("URL scope").strong().size(13.5));
+    ui.radio_value(&mut app.dash.new_live_scope, 0, "Everything");
+    ui.radio_value(
+        &mut app.dash.new_live_scope,
+        1,
+        "Suite scope (defined in Target > Scope)",
+    );
+    ui.radio_value(
+        &mut app.dash.new_live_scope,
+        2,
+        "Custom scope (one URL prefix per line)",
+    );
+    if app.dash.new_live_scope == 2 {
+        ui.add(
+            egui::TextEdit::multiline(&mut app.dash.new_live_custom)
+                .desired_rows(3)
+                .desired_width(480.0)
+                .hint_text("https://example.com/app/"),
+        );
+    }
+    ui.add_space(6.0);
+    ui.checkbox(
+        &mut app.dash.new_live.skip_duplicates,
+        "Ignore duplicate items based on URL and parameter names",
+    );
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.add(
+        egui::Label::new(RichText::new(text).size(12.0).color(theme::ink_faint()))
+            .wrap_mode(egui::TextWrapMode::Wrap),
+    );
+}
+
+/// Step 2: the scan configuration. A live task runs its type's built-in
+/// configuration (passive checks, or adding links and the item itself);
+/// WebProbe has no other configuration for live tasks yet, so the step
+/// shows the one that runs.
+fn config_step(app: &mut App, ui: &mut Ui) {
+    ui.label(RichText::new("Scan configuration").strong().size(13.5));
+    let kind = app.dash.new_live.kind;
+    ui.add(egui::RadioButton::new(true, subtitle(kind)));
+    hint(
+        ui,
+        match kind {
+            LiveKind::Audit => {
+                "Runs the passive audit checks on each response the task takes. It sends no requests of its own."
+            }
+            LiveKind::PassiveCrawl => {
+                "Adds each item the task takes, and the links in its response, to the site map. It sends no requests of its own."
+            }
+        },
+    );
+}
+
+/// Step 3: the resource pool. Live passive tasks send no requests, so they
+/// use the default pool and take nothing from it.
+fn pool_step(app: &mut App, ui: &mut Ui) {
+    ui.label(RichText::new("Resource pool").strong().size(13.5));
+    let _ = app;
+    ui.add(egui::RadioButton::new(true, "Default resource pool"));
+    hint(
+        ui,
+        "Live passive tasks send no requests of their own, so the pool's request limits do not slow them down.",
+    );
 }
 
 #[cfg(test)]
@@ -215,5 +325,22 @@ mod tests {
         d.proxy = false;
         d.repeater = false;
         assert!(task_of(&d, 0, "").is_none());
+    }
+
+    /// #1028 review: the predefined tasks are Burp's two built-in live
+    /// tasks, Proxy only and every URL; the wizard has Burp's three steps.
+    #[test]
+    fn predefined_tasks_fill_the_dialog() {
+        for (name, kind) in PREDEFINED {
+            let t = task_of(&predefined(kind), 0, "").unwrap();
+            assert_eq!(t.kind, kind);
+            assert!(t.proxy && !t.repeater && !t.intruder, "{name}");
+            assert_eq!(t.url_scope, LiveUrlScope::Everything);
+            assert!(name.ends_with("from Proxy (all traffic)"));
+        }
+        assert_eq!(
+            STEPS,
+            ["Task details", "Scan configuration", "Resource pool"]
+        );
     }
 }
