@@ -5396,7 +5396,7 @@ fn read_head_from(client: &mut TcpStream) -> String {
 /// redirect target, as HTTP requests on that listener do.
 #[test]
 fn ws_handshake_follows_the_listener_redirect() {
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (origin_port, origin) = ws_handshake_origin();
     let spec = ListenerSpec::new("127.0.0.1", free_port());
     let state = Arc::new(ListenerState::new(spec.clone()));
@@ -5466,7 +5466,7 @@ fn ws_handshake_response_passes_response_rules_and_hooks() {
             ProxyAction::Continue
         }
     }
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     crate::ext_host::with_host(&shared, |h| {
         h.extensions
