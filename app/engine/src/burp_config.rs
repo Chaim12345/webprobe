@@ -697,6 +697,76 @@ pub fn add_out_of_scope_options(options: &mut Value, setting: &crate::net::OutOf
     }
 }
 
+/// `proxy.intercept_web_sockets_messages` in Burp's key names (#633 row 2;
+/// names and defaults as in a Burp 2026 project options export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+pub fn add_ws_intercept_options(
+    options: &mut Value,
+    client_to_server: bool,
+    server_to_client: bool,
+    in_scope_only: bool,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(p) = proxy.as_object_mut() {
+        p.insert(
+            "intercept_web_sockets_messages".into(),
+            json!({
+                "client_to_server_messages": client_to_server,
+                "intercept_in_scope_only": in_scope_only,
+                "server_to_client_messages": server_to_client,
+            }),
+        );
+    }
+}
+
+/// The WebSocket intercept switches an options tree names.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WsInterceptOptions {
+    pub client_to_server: Option<bool>,
+    pub server_to_client: Option<bool>,
+    pub in_scope_only: Option<bool>,
+}
+
+/// `proxy.intercept_web_sockets_messages` (top level, or under
+/// `project_options`), or None when the tree has no such section. Only the
+/// keys present are set; a key of the wrong type and a key WebProbe does
+/// not model are reported in `notes` and left alone.
+pub fn ws_intercept_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<WsInterceptOptions> {
+    const KEY: &str = "proxy.intercept_web_sockets_messages";
+    let section = json
+        .pointer("/proxy/intercept_web_sockets_messages")
+        .or_else(|| json.pointer("/project_options/proxy/intercept_web_sockets_messages"))?;
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return None;
+    };
+    let mut out = WsInterceptOptions::default();
+    for (key, value) in section {
+        let slot = match key.as_str() {
+            "client_to_server_messages" => &mut out.client_to_server,
+            "server_to_client_messages" => &mut out.server_to_client,
+            "intercept_in_scope_only" => &mut out.in_scope_only,
+            other => {
+                notes.push(format!("unsupported setting `{KEY}.{other}` ignored"));
+                continue;
+            }
+        };
+        match value {
+            Value::Bool(b) => *slot = Some(*b),
+            _ => notes.push(format!("{KEY}.{key} is not true or false; ignored")),
+        }
+    }
+    Some(out)
+}
+
 /// The out-of-scope request setting in an options file
 /// (`connections.out_of_scope_requests`, top level or under
 /// `project_options`), or None when the file has none. An unreadable
