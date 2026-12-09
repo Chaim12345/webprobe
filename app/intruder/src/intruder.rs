@@ -3291,13 +3291,17 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
         match rule {
             Processor::AddRaw { before: true } => current = format!("{payload}{current}"),
             Processor::AddRaw { before: false } => current.push_str(payload),
+            // burp.Zu_r / burp.Zwt4: cut on Burp's byte view.
             Processor::SubstringLen { offset, length } => {
-                current = current.chars().skip(*offset).take(*length).collect();
+                let bytes = burp_bytes(&current);
+                let start = (*offset).min(bytes.len());
+                let end = start.saturating_add(*length).min(bytes.len());
+                current = latin1_string(&bytes[start..end]);
             }
             Processor::ReverseSubstring { offset, length } => {
-                let chars: Vec<char> = current.chars().collect();
-                let end = chars.len().saturating_sub(*offset);
-                current = chars[end.saturating_sub(*length)..end].iter().collect();
+                let bytes = burp_bytes(&current);
+                let end = bytes.len().saturating_sub(*offset);
+                current = latin1_string(&bytes[end.saturating_sub(*length)..end]);
             }
             Processor::UrlDecode => {
                 current = latin1_string(&burp_url_decode(&burp_bytes(&current)))
@@ -5083,6 +5087,40 @@ mod tests {
     }
 
     #[test]
+    fn substrings_cut_burps_byte_view() {
+        // burp.Zu_r / Zwt4 on bytes: U+20AC is the single byte 0xAC to Burp.
+        let cut = |rule| process("a\u{20ac}bc", &[rule]).unwrap();
+        assert_eq!(
+            cut(Processor::SubstringLen {
+                offset: 1,
+                length: 2
+            }),
+            "\u{ac}b"
+        );
+        assert_eq!(
+            cut(Processor::SubstringLen {
+                offset: 9,
+                length: 2
+            }),
+            ""
+        );
+        assert_eq!(
+            cut(Processor::ReverseSubstring {
+                offset: 1,
+                length: 2
+            }),
+            "\u{ac}b"
+        );
+        assert_eq!(
+            cut(Processor::ReverseSubstring {
+                offset: 0,
+                length: 9
+            }),
+            "a\u{ac}bc"
+        );
+    }
+
+    #[test]
     fn frobber_and_null_follow_burp() {
         // Bytes, not characters: 0xff wraps to 0x00 (burp.Zcc0 byte++).
         let f = PayloadSource::CharacterFrobber {
@@ -6619,7 +6657,13 @@ mod tests {
         assert_eq!(p("abcdef", &[rev(0, 2)]), "ef");
         assert_eq!(p("abcdef", &[rev(2, 10)]), "abcd", "clamped");
         assert_eq!(p("abcdef", &[rev(9, 2)]), "");
-        assert_eq!(p("日本語", &[sub(1, 1)]), "本", "characters, not bytes");
+        // Burp works on bytes: net.portswigger.Zhs.Zq("日本語") is e5 2c 9e and
+        // Substring(1, 1) is 0x2c (reflection, qa/.../reflection/SubProbe.java).
+        assert_eq!(
+            p("日本語", &[sub(1, 1)]),
+            ",",
+            "Burp's bytes, not characters"
+        );
         let raw_after = [Processor::Md5, Processor::AddRaw { before: false }];
         assert_eq!(p("a", &raw_after), "0cc175b9c0f1b6a831c399e269772661a");
         assert_eq!(
