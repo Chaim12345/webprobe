@@ -166,8 +166,12 @@ with real helpers, then `initialize`, matching real Burp 2026.3.3
 `registerIntruderPayloadProcessor` and `addSuiteTab` are logged as
 unsupported and do not stop it, #656). InQL got past the legacy entry and
 stopped on `HttpRequest.withDefaultHeaders`; that call is now implemented (#657,
-the build 51467 default set, unit-tested) and InQL has not been re-measured
-since, so it is not claimed to work. The
+the build 51467 default set, unit-tested); after the editor component names
+(#1209) InQL loads in the desktop app: Loaded yes, status Running, its suite
+tab opens, and its message editor and scan checks register
+(`qa/bapps/evidence-606/`). As of 2026-12-09 all ten BApps above load
+unmodified, and the eight the harness drives pass their exercise checks
+(table below). The
 shim does not change what the bridge reports as its Burp version; that claim
 belongs to #637. Legacy scan checks (slice 2, #625) now run in real passive and active
 scans, with insertion points; legacy proxy listeners are still logged as "not
