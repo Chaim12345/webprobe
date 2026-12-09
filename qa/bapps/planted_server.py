@@ -7,7 +7,9 @@ as its server-side pass/fail signal.
 
   HTTP plant  127.0.0.1:17668
     /                 small HTML page (links to the other endpoints)
-    /pm               800-byte body only when GET param debug=1 is present,
+    /pm               800-byte body when GET param debug is present (any
+                      value: Param Miner guesses with random values, so a
+                      param that only answers to debug=1 is undiscoverable),
                       else a 12-byte "normal page" (Param Miner guess target)
     /pmheader         800-byte body only when header X-Debug: 1 is present
     /reflect?input=X  reflects X into HTML (Backslash Powered Scanner target)
@@ -73,7 +75,7 @@ class Plant(BaseHTTPRequestHandler):
             headers={k.lower(): v for k, v in self.headers.items()},
             body=body[:400].decode("utf-8", "replace"))
         if u.path == "/pm":
-            if q.get("debug") == ["1"]:
+            if "debug" in q:
                 out = b"debug panel: " + b"x" * 787
             else:
                 out = b"normal page"

@@ -25,6 +25,22 @@ Environment notes:
   sidecar (`WEBPROBE_JAVA`). A missing `xwd` fails the capture with a
   HARNESS message.
 
+Running third-party jars (#634): `run-sandboxed.sh RESULTS_DIR [bapp ...]`
+runs `verify.py` under bubblewrap with `/root` and `/home` empty, a
+cleared environment and a loopback-only network namespace, so no repo
+credentials (gh token, SSH keys, agent settings) are in reach of the jars.
+It starts its own Xvfb inside the sandbox; see the script for the binary,
+JDK and jar paths it takes from the environment.
+
+Targeting (2026-12-09): drivers find rows, menu items and buttons by their
+accessible label through egui-mcp (`mcp_click`), not by screen
+coordinates. The project persists between runs, so a fixed row position
+can hold a stale row whose port is dead. Menu items are picked by their
+full flattened label (`Param Miner > Guess query params`), not by
+keyboard counts. Extensions built on albinowax's utilities (Smuggler, Param
+Miner) open an "Attack Config" Swing dialog before attacking;
+`accept_swing_dialog` captures it and accepts the defaults.
+
 Harness properties that keep a PASS honest (see #666):
 
 - Driver isolation is by plant-log offset: each driver records the log
