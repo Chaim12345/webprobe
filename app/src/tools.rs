@@ -2705,6 +2705,66 @@ mod save_restore_tests {
         );
     }
 
+    /// #690: a PKCS#12 archive's key moves to the key store, so the project
+    /// opens again with the archive gone and no password asked: the saved
+    /// file carries the certificate and the reference, never the key or the
+    /// archive password.
+    #[test]
+    fn a_pkcs12_key_in_the_store_reopens_without_the_archive_or_its_password() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let dir = std::env::temp_dir().join(format!("wp-690-p12-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cert.pem"), &cert_pem).unwrap();
+        std::fs::write(dir.join("key.pem"), &key_pem).unwrap();
+        let out = std::process::Command::new("openssl")
+            .current_dir(&dir)
+            .args([
+                "pkcs12",
+                "-export",
+                "-inkey",
+                "key.pem",
+                "-in",
+                "cert.pem",
+                "-out",
+                "client.p12",
+                "-passout",
+                "pass:p12-archive-pass",
+            ])
+            .output()
+            .expect("openssl runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let p12 = dir.join("client.p12");
+        let mut rule = net::ClientCertRule::from_files(
+            "p12.test",
+            p12.to_str().unwrap(),
+            "",
+            "p12-archive-pass",
+        )
+        .unwrap();
+        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
+        app.shared.egress.client_certs.lock().push(rule);
+        let text = serde_json::to_string(&project_snapshot(&mut app)).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "key in the project text");
+        assert!(
+            !text.contains("p12-archive-pass"),
+            "password in the project text"
+        );
+        // The archive is gone; the store still has the key.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let reparsed: project::ProjectData = serde_json::from_str(&text).unwrap();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &reparsed, false);
+        let back = fresh.shared.egress.client_certs.lock()[0].clone();
+        assert_eq!(back.host_pattern, "p12.test");
+        assert!(crate::tls::client_identity(&back.cert_pem, &back.key_pem).is_ok());
+    }
+
     /// #886 items 5 and 7: a reset that left the rules in place (another
     /// page's) adds no copy of a kept rule, and a key the user picked stays
     /// user-picked after the reset re-read it.
