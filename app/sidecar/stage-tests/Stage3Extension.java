@@ -111,6 +111,22 @@ public class Stage3Extension implements BurpExtension {
         api.logging().logToOutput("url=" + u.urlUtils().encode("a b&c") + " html=" + u.htmlUtils().encode("<x>") + " hex=" + u.numberUtils().convertDecimalToHex("255"));
         api.logging().logToOutput("json=" + u.jsonUtils().read("{\"a\":{\"b\":[1,2]}}", "a.b[1]") + " " + u.jsonUtils().update("{\"a\":1}", "a", "2"));
         api.logging().logToOutput("headless window=" + safe(() -> api.userInterface().swingUtils().suiteFrame()));
+        // #606: extensions (InQL) find the editor's text area by Burp's component names.
+        api.logging().logToOutput("editor area=" + area(api.userInterface().createRawEditor().uiComponent())
+                + "," + area(api.userInterface().createHttpRequestEditor().uiComponent())
+                + "," + area(api.userInterface().createHttpResponseEditor().uiComponent()));
+    }
+
+    /** "syntaxTextArea in messageEditor" when the tree under `c` has Burp's named text area. */
+    private static String area(java.awt.Component c) {
+        if ("syntaxTextArea".equals(c.getName()) && c instanceof javax.swing.JTextArea) {
+            for (java.awt.Component p = c.getParent(); p != null; p = p.getParent())
+                if (p.getName() != null) return "syntaxTextArea in " + p.getName();
+            return "syntaxTextArea";
+        }
+        if (c instanceof java.awt.Container k)
+            for (java.awt.Component ch : k.getComponents()) { String s = area(ch); if (!s.equals("none")) return s; }
+        return "none";
     }
 
     private static String safe(java.util.concurrent.Callable<Object> c) {
