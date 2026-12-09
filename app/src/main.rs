@@ -482,6 +482,8 @@ impl eframe::App for App {
         // #1253: the attack history's results windows and the close dialog,
         // over whichever tab is shown.
         intruder_history::show(self, ctx);
+        // F-21: an unanswered AI consent question, over whichever tab is shown.
+        extensions_ui::show_ai_consent(self, ctx);
         self.shell.toasts.show(ctx);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
@@ -1341,6 +1343,20 @@ fn main() {
             tab: members[0],
             name: "login".into(),
             colour: 5,
+        });
+    }
+
+    // F-21: an extension's first ai().prompt() asks before it sends (per
+    // extension, per session; the frame loop shows the question). The
+    // bridge's AI connection is the AI tab's session configuration.
+    {
+        let shared = Arc::clone(&app.shared);
+        webprobe_core::ext_ai::ext_ai()
+            .set_consent_hook(app.ext.ai_consent.hook(move || shared.wake()));
+        webprobe_core::ext_ai::ext_ai().set_config(webprobe_core::ext_ai::ExtAiConfig {
+            endpoint: app.ai.endpoint.clone(),
+            model: app.ai.model.clone(),
+            key: app.ai.api_key.clone(),
         });
     }
 

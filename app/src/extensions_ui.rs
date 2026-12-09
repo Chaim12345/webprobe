@@ -5,6 +5,74 @@ use eframe::egui::{self, RichText, Ui};
 use crate::App;
 use crate::theme::{self, c};
 
+/// F-21: the "may this extension use WebProbe AI?" queue. The engine's
+/// consent hook (installed in `main`) pushes one entry and blocks the
+/// extension's call until the frame loop answers; consent is per extension
+/// per session and is never persisted. An app that exits with a question
+/// open answers it Deny: the dropped receiver makes the hook return false.
+/// One unanswered question: the extension's id and its answer channel.
+pub type AiConsentQueue = std::sync::Arc<
+    std::sync::Mutex<std::collections::VecDeque<(String, std::sync::mpsc::Sender<bool>)>>,
+>;
+
+#[derive(Default)]
+pub struct AiConsent {
+    pub pending: AiConsentQueue,
+}
+
+impl AiConsent {
+    /// The engine's consent question: enqueue, wake the UI, wait for the
+    /// answer. `wake` repaints the window (`Shared::wake` in the app).
+    pub fn hook(
+        &self,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> webprobe_core::ext_ai::ConsentHook {
+        let pending = std::sync::Arc::clone(&self.pending);
+        Box::new(move |ext| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            pending.lock().unwrap().push_back((ext.to_string(), tx));
+            wake();
+            rx.recv().unwrap_or(false)
+        })
+    }
+}
+
+/// The oldest unanswered AI consent question, as a modal over whichever
+/// tab is shown (called from the frame loop).
+pub fn show_ai_consent(app: &mut App, ctx: &egui::Context) {
+    let ext = {
+        let p = app.ext.ai_consent.pending.lock().unwrap();
+        match p.front() {
+            Some((e, _)) => e.clone(),
+            None => return,
+        }
+    };
+    let mut answer = None;
+    egui::Window::new("WebProbe AI")
+        .default_pos(theme::window_pos(ctx))
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.label(format!("The extension \"{ext}\" wants to use WebProbe AI."));
+            ui.label("The prompt content it sends goes to the configured AI endpoint.");
+            ui.label("Allow it for this session?");
+            ui.horizontal(|ui| {
+                if ui.button("Allow").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Deny").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    if let Some(allow) = answer {
+        let q = app.ext.ai_consent.pending.lock().unwrap().pop_front();
+        if let Some((_, tx)) = q {
+            let _ = tx.send(allow);
+        }
+    }
+}
+
 pub fn extensions(app: &mut App, ui: &mut Ui) {
     // Burp's Extensions (live 52685): Installed | BApp Store | APIs | Custom
     // scan checks | Bambda library | Extensions settings. Installed shows the
