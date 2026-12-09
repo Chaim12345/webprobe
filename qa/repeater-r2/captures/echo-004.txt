@@ -1,0 +1,10 @@
+POST /r2/rep/one HTTP/1.1
+Host: 127.0.0.1:18767
+User-Agent: curl/8.23.0
+Accept: */*
+X-R2: burp
+Content-Length: 8
+Content-Type: application/x-www-form-urlencoded
+Connection: keep-alive
+
+seed=one
