@@ -2850,11 +2850,29 @@ pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f3
                     })
                     .response
                     .interact(egui::Sense::click());
+                painted_row_a11y(&resp, sel, cols.iter().map(|&k| row.cells[k].as_str()));
                 if resp.clicked() {
                     st.intercept_sel = Some(row.id);
                 }
             }
         });
+}
+
+/// A row whose cells are painted, not widgets, has no accessibility node of
+/// its own: screen readers and AT-SPI clients (egui-mcp) see an empty table
+/// (#626). The row's response carries one, labelled with its visible cells.
+fn painted_row_a11y<'a>(
+    resp: &egui::Response,
+    selected: bool,
+    cells: impl Iterator<Item = &'a str>,
+) {
+    let label = cells
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::accesskit::Role::Row, true, selected, &label)
+    });
 }
 
 // ====================== B-09 WebSockets history ======================
@@ -3231,6 +3249,15 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     })
                     .response
                     .interact(egui::Sense::click());
+                painted_row_a11y(
+                    &resp,
+                    sel,
+                    cells
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| shown[*i])
+                        .map(|(_, t)| t.as_str()),
+                );
                 if resp.clicked() {
                     st.ws_sel = Some(e.id);
                 }
@@ -4594,6 +4621,57 @@ mod tests {
         );
         assert!(ws_handshake_text(&both[..1]).starts_with("(no upgrade request recorded)"));
         assert!(ws_handshake_text(&[]).contains("no longer in the history"));
+    }
+
+    /// #626: WebSockets history rows are painted, so without their own node
+    /// an AT-SPI client (egui-mcp, a screen reader) sees an empty table and
+    /// cannot target a row for its context menu.
+    #[test]
+    fn ws_history_rows_carry_an_accessible_row_node() {
+        let shared = net::Shared::in_memory();
+        shared.ws.history.push(net::WsEntry {
+            id: 1,
+            ts: 0,
+            host: "http://127.0.0.1:9/chat".into(),
+            direction: "client -> server".into(),
+            opcode: "text".into(),
+            payload: b"hello".as_slice().into(),
+            socket: 0,
+        });
+        let mut app = crate::App::new(shared);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut rows = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| ws_history_view(&mut app, ui));
+                },
+            );
+            let update = out.platform_output.accesskit_update.take();
+            out.drop_without_applying_deltas();
+            rows = update
+                .map(|u| {
+                    u.nodes
+                        .iter()
+                        .filter(|(_, n)| n.role() == egui::accesskit::Role::Row)
+                        .map(|(_, n)| n.label().unwrap_or_default().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+        }
+        assert_eq!(rows.len(), 1, "one row node per message: {rows:?}");
+        assert!(
+            rows[0].contains("http://127.0.0.1:9/chat") && rows[0].contains("text"),
+            "the row's label reads its visible cells: {rows:?}"
+        );
     }
 
     #[test]
