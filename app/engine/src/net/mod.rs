@@ -119,7 +119,12 @@ pub use ws_state::WsState;
 mod tls_client;
 pub use tls_client::*;
 
+mod out_of_scope;
 mod sni;
+pub use out_of_scope::{
+    OutOfScopeRequests, OutOfScopeScope, out_of_scope_drop, out_of_scope_requests,
+    set_out_of_scope_requests,
+};
 #[cfg(test)]
 pub use sni::tls_sni_lab;
 pub use sni::{SniScope, effective_server_name_with, sni_name_ok, sni_scope, sni_scope_opt};

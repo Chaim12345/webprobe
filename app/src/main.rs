@@ -405,6 +405,10 @@ fn settings_signature(app: &App) -> u64 {
     format!("{:?}", app.shared.mr_request.lock().rules()).hash(&mut h);
     format!("{:?}", app.shared.mr_response.lock().rules()).hash(&mut h);
     webprobe_core::net::mr_in_scope_only(&app.shared).hash(&mut h);
+    {
+        let oos = webprobe_core::net::out_of_scope_requests(&app.shared);
+        (oos.drop_all, oos.scope.key(), oos.custom.cache_key()).hash(&mut h);
+    }
     app.shared
         .ws
         .rules_in_scope_only
@@ -898,6 +902,7 @@ fn main() {
     let mut http_explicit = false;
     // `target.scope` of the last --config-file that has one.
     let mut config_scope: Option<net::ScopeRules> = None;
+    let mut config_oos: Option<net::OutOfScopeRequests> = None;
     // --config-file's client TLS certificates, resolved now (a file that
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
@@ -913,6 +918,9 @@ fn main() {
         burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
         if let Some(scope) = burp_config::scope_from_options(&json, &mut notes) {
             config_scope = Some(scope);
+        }
+        if let Some(oos) = burp_config::out_of_scope_from_options(&json, &mut notes) {
+            config_oos = Some(oos);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -987,6 +995,9 @@ fn main() {
         webprobe_core::scan_config::apply_http_options(&shared, &http);
         if let Some(scope) = config_scope.clone() {
             *shared.scope.lock() = scope;
+        }
+        if let Some(oos) = config_oos.clone() {
+            net::set_out_of_scope_requests(&shared, oos);
         }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
@@ -1231,6 +1242,9 @@ fn main() {
         }
         if let Some(scope) = config_scope.clone() {
             *app.shared.scope.lock() = scope;
+        }
+        if let Some(oos) = config_oos.clone() {
+            net::set_out_of_scope_requests(&app.shared, oos);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }

@@ -466,6 +466,9 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         scope: locked_scope,
         scope_advanced_mode: locked_scope_advanced_mode,
         scope_advanced: locked_scope_advanced,
+        out_of_scope_requests: project::ProjectOutOfScope::from_setting(
+            &webprobe_core::net::out_of_scope_requests(&app.shared),
+        ),
         cookie_jar: locked_cookie_jar,
         intercept_rules: locked_intercept_rules,
         session_rules: locked_session_rules,

@@ -1252,6 +1252,13 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         shared.log("Request dropped by an extension hook");
         return true;
     }
+    // #831: "Drop all out-of-scope requests": nothing is sent and the
+    // browser's connection is closed (until what Burp answers is checked
+    // in live Burp); the event log says why.
+    if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
+        shared.log(&why);
+        return true;
+    }
     let url = history_host(&HistEntry {
         host: host.clone(),
         port,
