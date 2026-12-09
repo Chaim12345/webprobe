@@ -845,6 +845,11 @@ pub(crate) fn split_streams(lines: Vec<String>) -> (Vec<String>, Vec<String>) {
     for line in lines {
         if let Some(rest) = line.strip_prefix("[out] ") {
             output.push(rest.to_string());
+        } else if line.starts_with("[event ") {
+            // #1210: an event the extension raised (raiseInfoEvent and the
+            // like) goes to the Event log, as in Burp, not to Errors; Errors
+            // holds what the extension wrote to its error stream.
+            continue;
         } else {
             errors.push(
                 line.strip_prefix("[error] ")
@@ -1861,5 +1866,19 @@ mod installed_table_tests {
                 .push(LoadedExtension::new(Named("built-in".into())))
         });
         assert!(!super::set_auto_reload(&shared, 5, true));
+    }
+
+    /// #1210: a raised event is not an error. InQL's "InQL Started" info
+    /// event left a clean load with a non-empty Errors tab.
+    #[test]
+    fn raised_events_stay_out_of_output_and_errors() {
+        let (output, errors) = super::split_streams(vec![
+            "[out] loaded".into(),
+            "[event info] InQL Started".into(),
+            "[event error] raised, not written".into(),
+            "[error] real stderr".into(),
+        ]);
+        assert_eq!(output, vec!["loaded".to_string()]);
+        assert_eq!(errors, vec!["real stderr".to_string()]);
     }
 }
