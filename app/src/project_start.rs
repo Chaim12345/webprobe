@@ -16,7 +16,53 @@ pub struct Chooser {
     /// Shown at launch (adds "Continue with the current project").
     pub at_start: bool,
     path: String,
+    /// Burp's "Name" for a new project on disk (`newProjectNameTextBox`):
+    /// with no file chosen, the file is named from it.
+    name: String,
     checked: Option<(String, Result<project_files::Summary, String>)>,
+}
+
+/// Burp's file name for a new project called `name` (burp.Zb4p / Ziqt):
+/// each of `/ \ ? % * : | " < >` and each run of ASCII whitespace becomes
+/// `-`, and the date is put in front unless the name already starts with
+/// one: "My scan" on 2026-12-09 is `2026-12-09-My-scan.burp`. WebProbe keeps
+/// times in UTC, so the date is UTC.
+pub fn project_file_name(name: &str, today: time::Date) -> String {
+    let mut clean = String::with_capacity(name.len());
+    let mut in_space = false;
+    for ch in name.chars() {
+        // Java's `\s`: space, tab, newline, vertical tab, form feed, return.
+        if matches!(ch, ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r') {
+            if !in_space {
+                clean.push('-');
+            }
+            in_space = true;
+            continue;
+        }
+        in_space = false;
+        clean.push(if "/\\?%*:|\"<>".contains(ch) { '-' } else { ch });
+    }
+    let b = name.as_bytes();
+    // Burp's `^\d\d\d\d-\d\d-\d\d.*$`: Java's `.` stops at line breaks.
+    let dated = b.len() >= 10
+        && b[..10].iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+        && !name[10..].contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']);
+    if dated {
+        format!("{clean}.burp")
+    } else {
+        format!(
+            "{:04}-{:02}-{:02}-{clean}.burp",
+            today.year(),
+            u8::from(today.month()),
+            today.day()
+        )
+    }
 }
 
 fn after_switch(app: &mut App, path: &str, what: &str) {
@@ -251,12 +297,41 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     let p = path.clone();
                     action = Some(Box::new(move |app| open(app, &p)));
                 }
+                let name = app.proj.chooser.name.trim().to_string();
                 if ui
-                    .add_enabled(!path.is_empty(), egui::Button::new("New"))
+                    .add_enabled(
+                        !path.is_empty() || !name.is_empty(),
+                        egui::Button::new("New"),
+                    )
+                    .on_disabled_hover_text("Enter a name or choose a file for the new project")
                     .clicked()
                 {
-                    let p = path.clone();
+                    // Burp: with no file chosen, the name gives the file.
+                    let p = if path.is_empty() {
+                        project_file_name(&name, time::OffsetDateTime::now_utc().date())
+                    } else {
+                        path.clone()
+                    };
                     action = Some(Box::new(move |app| new_project(app, Some(&p))));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.proj.chooser.name)
+                        .desired_width(240.0)
+                        .hint_text("name of the new project"),
+                );
+                let name = app.proj.chooser.name.trim();
+                if !name.is_empty() && app.proj.chooser.path.trim().is_empty() {
+                    ui.label(
+                        RichText::new(format!(
+                            "File: {}",
+                            project_file_name(name, time::OffsetDateTime::now_utc().date())
+                        ))
+                        .size(12.0)
+                        .color(theme::ink_dim()),
+                    );
                 }
             });
             if let Some((p, r)) = &app.proj.chooser.checked {
@@ -307,6 +382,29 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    /// Outputs of burp.Zb4p.Zn / Ziqt.Ze from Burp 2026.7.1 (reflection, 2026-12-09).
+    #[test]
+    fn new_project_files_are_named_as_burp_names_them() {
+        let today = time::Date::from_calendar_date(2026, time::Month::December, 9).unwrap();
+        for (name, file) in [
+            ("My scan", "2026-12-09-My-scan.burp"),
+            ("2026-12-09-x", "2026-12-09-x.burp"),
+            (
+                "a/b\\c:d*e?f\"g<h>i|j",
+                "2026-12-09-a-b-c-d-e-f-g-h-i-j.burp",
+            ),
+            ("  lead trail  ", "2026-12-09--lead-trail-.burp"),
+            ("a--b  c", "2026-12-09-a--b-c.burp"),
+            ("a /\\ b", "2026-12-09-a----b.burp"),
+            ("tab\there", "2026-12-09-tab-here.burp"),
+            ("x\u{a0}y", "2026-12-09-x\u{a0}y.burp"),
+            ("dots.and,commas;x", "2026-12-09-dots.and,commas;x.burp"),
+            ("a.burp", "2026-12-09-a.burp.burp"),
+        ] {
+            assert_eq!(super::project_file_name(name, today), file, "{name:?}");
+        }
+    }
+
     use super::*;
     use crate::{logger, net, project, scan};
 
