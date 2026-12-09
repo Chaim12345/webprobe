@@ -27,7 +27,8 @@
         "status": "load_failed",
         "unsupported": [],
         "note": "headless: its own Config.loadConfig NPEs on an IOException with a null cause during initialize()",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
+        "failure_signature": "Config.loadConfig"
       }
     },
     {
@@ -42,7 +43,8 @@
         "status": "load_failed",
         "unsupported": [],
         "note": "headless: calls suiteFrame() at initialize; the headless bridge frame NPEs through the proxy (JWTEditorExtension.java:55)",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
+        "failure_signature": "suiteFrame"
       }
     },
     {
@@ -83,7 +85,8 @@
         "status": "load_failed",
         "unsupported": [],
         "note": "headless: builds Swing components in UI init (HeadlessException); loads in the GUI",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
+        "failure_signature": "ReshaperComponent"
       }
     },
     {
@@ -167,7 +170,8 @@
         "status": "load_failed",
         "unsupported": [],
         "note": "headless: walks Burp's root tabbed pane at startup and NPEs when the bridge frame has none; loads in the GUI since #637",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
+        "failure_signature": "get_rootTabbedPaneUsingMontoya"
       }
     },
     {
