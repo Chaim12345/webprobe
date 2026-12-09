@@ -706,7 +706,6 @@ fn random_seed() -> u64 {
     h.finish() | 1
 }
 
-#[allow(clippy::too_many_arguments)]
 fn numbers_payloads(
     random: bool,
     from: &NumText,
@@ -847,12 +846,25 @@ pub enum PayloadSource {
         min_len: usize,
         max_len: usize,
     },
-    /// Unix timestamps rendered with a strftime subset, UTC only.
+    /// Burp's Dates payloads (burp.Zccj, settings burp.Zbtv, panel
+    /// burp.Zrvf, 2026.7.1): each date from `from` to `to` inclusive,
+    /// stepping `step` `unit`s, written with one of Burp's six preset
+    /// formats or a java.time DateTimeFormatter pattern.
     Dates {
-        from: u64,
-        to: u64,
-        step_secs: u64,
+        from: DateText,
+        to: DateText,
+        #[serde(default = "one_step")]
+        step: u32,
+        #[serde(default)]
+        unit: DateUnit,
+        /// Index into `DATE_PRESETS`; None uses the custom `format`.
+        #[serde(default)]
+        preset: Option<u8>,
+        #[serde(deserialize_with = "legacy_date_format")]
         format: String,
+        /// Older projects stepped in seconds; read once, never written.
+        #[serde(default, skip_serializing)]
+        step_secs: Option<u64>,
     },
     /// The base string repeated and truncated to each length in the range.
     CharacterBlocks {
@@ -1587,11 +1599,15 @@ impl PayloadSource {
                 fraction_digits: 0,
                 max_fraction_digits: 0,
             },
+            // burp.Zrvf: From and To today, Step 1 Days, the first preset.
             PayloadSource::Dates {
-                from: 1_700_000_000,
-                to: 1_700_000_000 + 6 * 86_400,
-                step_secs: 86_400,
-                format: "%Y-%m-%d".into(),
+                from: DateText::of(local_today()),
+                to: DateText::of(local_today()),
+                step: 1,
+                unit: DateUnit::Days,
+                preset: Some(0),
+                format: DATE_CUSTOM_DEFAULT.into(),
+                step_secs: None,
             },
             PayloadSource::BruteForcer {
                 charset: "abcdefghijklmnopqrstuvwxyz0123456789".into(),
@@ -1802,13 +1818,17 @@ impl PayloadSource {
             PayloadSource::Dates {
                 from,
                 to,
-                step_secs,
+                step,
+                unit,
+                preset,
                 format,
+                step_secs,
             } => {
-                let step = if *step_secs == 0 { 1 } else { *step_secs };
-                date_run(*from, *to, step)
-                    .map(|t| format_date(t, format))
-                    .collect()
+                let (step, unit) = match step_secs {
+                    Some(secs) => (((secs / 86_400).max(1)) as u32, DateUnit::Days),
+                    None => (*step, *unit),
+                };
+                dates_payloads(from, to, step, unit, *preset, format)
             }
             PayloadSource::CharacterBlocks {
                 base,
@@ -1940,12 +1960,7 @@ impl PayloadSource {
                 }
                 total
             }
-            PayloadSource::Dates {
-                from,
-                to,
-                step_secs,
-                ..
-            } => date_run(*from, *to, if *step_secs == 0 { 1 } else { *step_secs }).count(),
+            PayloadSource::Dates { .. } => self.generate().len(),
             PayloadSource::CharacterBlocks {
                 base,
                 min_len,
@@ -2567,52 +2582,418 @@ fn read_payload_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The numbers of a run, capped at `MAX_PAYLOADS`; an empty or inverted range
-/// yields nothing. Iterates without materialising, so `len` stays cheap.
-fn date_run(from: u64, to: u64, step: u64) -> impl Iterator<Item = u64> {
-    let mut current = from;
-    std::iter::from_fn(move || {
-        if current > to {
-            return None;
-        }
-        let value = current;
-        current = current.saturating_add(step);
-        Some(value)
-    })
-    .take(MAX_PAYLOADS)
+/// A calendar date as "YYYY-MM-DD". Older projects stored Unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DateText(pub String);
+
+impl DateText {
+    pub fn of(date: time::Date) -> Self {
+        DateText(format!(
+            "{:04}-{:02}-{:02}",
+            date.year(),
+            u8::from(date.month()),
+            date.day()
+        ))
+    }
+
+    pub fn date(&self) -> Option<time::Date> {
+        let mut it = self.0.trim().splitn(3, '-');
+        let y: i32 = it.next()?.parse().ok()?;
+        let m: u8 = it.next()?.parse().ok()?;
+        let d: u8 = it.next()?.parse().ok()?;
+        let month = time::Month::try_from(m).ok()?;
+        time::Date::from_calendar_date(y, month, d.min(month.length(y))).ok()
+    }
 }
 
-/// strftime subset for Intruder dates: `%Y %m %d %H %M %S %s`, plus `%%`.
-/// Anything else is copied through untouched.
-fn format_date(secs: u64, format: &str) -> String {
-    // The calendar comes from the `time` crate, which stops at the year
-    // 9999; a later value is shown as its last second.
-    const LAST_SECOND: u64 = 253_402_300_799;
-    let at = time::OffsetDateTime::from_unix_timestamp(secs.min(LAST_SECOND) as i64)
-        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-    let (year, month, day) = (at.year(), u8::from(at.month()), at.day());
-    let (hour, minute, second) = (at.hour(), at.minute(), at.second());
-    let mut out = String::with_capacity(format.len() + 8);
-    let mut chars = format.chars();
+impl serde::Serialize for DateText {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DateText {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Secs(u64),
+            Text(String),
+        }
+        Ok(match Any::deserialize(d)? {
+            Any::Secs(s) => DateText::of(
+                time::OffsetDateTime::from_unix_timestamp(s.min(253_402_300_799) as i64)
+                    .map(|t| t.date())
+                    .unwrap_or(time::Date::MIN),
+            ),
+            Any::Text(t) => DateText(t),
+        })
+    }
+}
+
+/// Burp's step units (Days, Weeks, Months, Years).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum DateUnit {
+    #[default]
+    Days,
+    Weeks,
+    Months,
+    Years,
+}
+
+impl DateUnit {
+    pub const ALL: [DateUnit; 4] = [
+        DateUnit::Days,
+        DateUnit::Weeks,
+        DateUnit::Months,
+        DateUnit::Years,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DateUnit::Days => "Days",
+            DateUnit::Weeks => "Weeks",
+            DateUnit::Months => "Months",
+            DateUnit::Years => "Years",
+        }
+    }
+}
+
+/// Burp's six preset date formats (burp.Ze78, en_US): SHORT, MEDIUM and
+/// LONG localized dates, then three fixed patterns.
+pub const DATE_PRESETS: [&str; 6] = [
+    "M/d/yy",
+    "MMM d, y",
+    "MMMM d, y",
+    "E d/M/y",
+    "MM/yy",
+    "MM/yyyy",
+];
+
+/// The custom format Burp's panel starts with.
+pub const DATE_CUSTOM_DEFAULT: &str = "E dd.MM.yyyy";
+
+fn one_step() -> u32 {
+    1
+}
+
+/// Older projects held a strftime subset; turn it into the same java.time
+/// pattern. A pattern without % codes is read as it is.
+fn legacy_date_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = <String as serde::Deserialize>::deserialize(d)?;
+    if !text.contains('%') {
+        return Ok(text);
+    }
+    let mut out = String::new();
+    let mut literal = String::new();
+    let flush = |out: &mut String, literal: &mut String| {
+        if !literal.is_empty() {
+            out.push('\'');
+            out.push_str(&literal.replace('\'', "''"));
+            out.push('\'');
+            literal.clear();
+        }
+    };
+    let mut chars = text.chars();
     while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
+        let code = if c == '%' { chars.next() } else { None };
+        let field = match code {
+            Some('Y') => "yyyy",
+            Some('m') => "MM",
+            Some('d') => "dd",
+            Some('H') => "HH",
+            Some('M') => "mm",
+            Some('S') => "ss",
+            Some(other) => {
+                if other != '%' {
+                    literal.push('%');
+                }
+                literal.push(other);
+                continue;
+            }
+            None if c == '%' => {
+                literal.push('%');
+                continue;
+            }
+            None => {
+                if c.is_ascii_alphabetic() || c == '\'' {
+                    literal.push(c);
+                } else {
+                    flush(&mut out, &mut literal);
+                    out.push(c);
+                }
+                continue;
+            }
+        };
+        flush(&mut out, &mut literal);
+        out.push_str(field);
+    }
+    flush(&mut out, &mut literal);
+    Ok(out)
+}
+
+/// The offset the zone fields (X, Z, O, z) are written for. Burp uses the
+/// system zone; WebProbe carries no time-zone data and writes UTC.
+fn local_offset() -> time::UtcOffset {
+    time::UtcOffset::UTC
+}
+
+/// Today in the local zone, for a new Dates set (Burp fills in today).
+pub fn local_today() -> time::Date {
+    time::OffsetDateTime::now_utc()
+        .to_offset(local_offset())
+        .date()
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// java.time.format.DateTimeFormatter.ofPattern(pattern) in en_US, applied
+/// to a local date-time at `offset`. None for a pattern Java refuses.
+/// Zone names need a time-zone database WebProbe does not carry, so z and
+/// V write the offset as GMT+hh:mm.
+pub fn java_date_format(
+    pattern: &str,
+    at: time::PrimitiveDateTime,
+    offset: time::UtcOffset,
+) -> Option<String> {
+    let date = at.date();
+    let (year, month, day) = (date.year(), u8::from(date.month()), date.day());
+    let sun0 = date.weekday().number_days_from_sunday() as i64;
+    let hour = at.hour();
+    let pad = |v: i64, n: usize| {
+        if v < 0 {
+            format!("-{:0>n$}", -v)
+        } else {
+            format!("{v:0>n$}")
+        }
+    };
+    // Week-based year and week (US: weeks start Sunday, week 1 holds 1 Jan).
+    let week_start = date - time::Duration::days(sun0);
+    let week_end = week_start + time::Duration::days(6);
+    let (wb_year, wb_week) = if week_end.year() > year {
+        (year + 1, 1)
+    } else {
+        let jan1 = time::Date::from_calendar_date(year, time::Month::January, 1).ok()?;
+        let off = jan1.weekday().number_days_from_sunday() as i64;
+        (year, (date.ordinal() as i64 - 1 + off) / 7 + 1)
+    };
+    let first = date.replace_day(1).ok()?;
+    let week_of_month = (day as i64 - 1 + first.weekday().number_days_from_sunday() as i64) / 7 + 1;
+    let secs = offset.whole_seconds();
+    let (oh, om) = (
+        (secs.abs() / 3600) as i64,
+        ((secs.abs() % 3600) / 60) as i64,
+    );
+    let sign = if secs < 0 { '-' } else { '+' };
+    let nano = at.nanosecond() as i64;
+    let year_text = |y: i64, n: usize| match n {
+        2 => format!("{:02}", y.rem_euclid(100)),
+        1 => y.to_string(),
+        _ => pad(y, n),
+    };
+    let mut out = String::new();
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            // 'literal', '' is one quote.
+            if chars.get(i + 1) == Some(&'\'') {
+                out.push('\'');
+                i += 2;
+                continue;
+            }
+            let mut j = i + 1;
+            loop {
+                match chars.get(j) {
+                    None => return None,
+                    Some('\'') if chars.get(j + 1) == Some(&'\'') => {
+                        out.push('\'');
+                        j += 2;
+                    }
+                    Some('\'') => break,
+                    Some(&ch) => {
+                        out.push(ch);
+                        j += 1;
+                    }
+                }
+            }
+            i = j + 1;
             continue;
         }
-        match chars.next() {
-            Some('Y') => out.push_str(&format!("{year:04}")),
-            Some('m') => out.push_str(&format!("{month:02}")),
-            Some('d') => out.push_str(&format!("{day:02}")),
-            Some('H') => out.push_str(&format!("{hour:02}")),
-            Some('M') => out.push_str(&format!("{minute:02}")),
-            Some('S') => out.push_str(&format!("{second:02}")),
-            Some('s') => out.push_str(&secs.to_string()),
-            Some('%') => out.push('%'),
-            Some(other) => {
-                out.push('%');
-                out.push(other);
+        if matches!(c, '{' | '}' | '#') {
+            return None;
+        }
+        if c == '[' || c == ']' {
+            i += 1;
+            continue;
+        }
+        if !c.is_ascii_alphabetic() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let mut n = 1;
+        while chars.get(i + n) == Some(&c) {
+            n += 1;
+        }
+        i += n;
+        let m = month as usize;
+        let text = match (c, n) {
+            ('G', 1..=3) => "AD".to_string(),
+            ('G', 4) => "Anno Domini".into(),
+            ('G', 5) => "A".into(),
+            ('y' | 'u', _) => year_text(year as i64, n),
+            ('Y', _) => year_text(wb_year as i64, n),
+            ('M' | 'L', 1) => month.to_string(),
+            ('M' | 'L', 2) => pad(month as i64, 2),
+            ('M' | 'L', 3) => MONTHS[m - 1][..3].to_string(),
+            ('M' | 'L', 4) => MONTHS[m - 1].to_string(),
+            ('M' | 'L', 5) => MONTHS[m - 1][..1].to_string(),
+            ('d', 1..=2) => pad(day as i64, n),
+            ('D', 1..=3) => pad(date.ordinal() as i64, n),
+            ('Q' | 'q', 1..=2) => pad((m as i64 - 1) / 3 + 1, n),
+            ('Q' | 'q', 3) => format!("Q{}", (m - 1) / 3 + 1),
+            ('Q' | 'q', 4) => ["1st", "2nd", "3rd", "4th"][(m - 1) / 3].to_string() + " quarter",
+            ('Q' | 'q', 5) => ((m - 1) / 3 + 1).to_string(),
+            ('E', 1..=3) | ('e' | 'c', 3) => DAYS[sun0 as usize][..3].to_string(),
+            ('E' | 'e' | 'c', 4) => DAYS[sun0 as usize].to_string(),
+            ('E' | 'e' | 'c', 5) => DAYS[sun0 as usize][..1].to_string(),
+            ('e', 1..=2) => pad(sun0 + 1, n),
+            ('c', 1) => (sun0 + 1).to_string(),
+            ('w', 1..=2) => pad(wb_week, n),
+            ('W', 1) => week_of_month.to_string(),
+            ('F', 1) => ((day as i64 - 1) / 7 + 1).to_string(),
+            ('a', 1) => if hour < 12 { "AM" } else { "PM" }.to_string(),
+            ('h', 1..=2) => pad(
+                if hour.is_multiple_of(12) {
+                    12
+                } else {
+                    hour as i64 % 12
+                },
+                n,
+            ),
+            ('K', 1..=2) => pad(hour as i64 % 12, n),
+            ('k', 1..=2) => pad(if hour == 0 { 24 } else { hour as i64 }, n),
+            ('H', 1..=2) => pad(hour as i64, n),
+            ('m', 1..=2) => pad(at.minute() as i64, n),
+            ('s', 1..=2) => pad(at.second() as i64, n),
+            ('S', 1..=9) => format!("{nano:09}")[..n].to_string(),
+            ('n', _) => pad(nano, n),
+            ('A', _) => pad(
+                ((hour as i64 * 60 + at.minute() as i64) * 60 + at.second() as i64) * 1000
+                    + nano / 1_000_000,
+                n,
+            ),
+            ('N', _) => pad(
+                ((hour as i64 * 60 + at.minute() as i64) * 60 + at.second() as i64) * 1_000_000_000
+                    + nano,
+                n,
+            ),
+            ('X', 1..=5) if secs == 0 => "Z".into(),
+            ('X' | 'x', 1) => {
+                if om == 0 {
+                    format!("{sign}{oh:02}")
+                } else {
+                    format!("{sign}{oh:02}{om:02}")
+                }
             }
-            None => out.push('%'),
+            ('X' | 'x', 2 | 4) | ('Z', 1..=3) => format!("{sign}{oh:02}{om:02}"),
+            ('X' | 'x', 3 | 5) => format!("{sign}{oh:02}:{om:02}"),
+            ('Z', 5) if secs == 0 => "Z".into(),
+            ('Z', 5) => format!("{sign}{oh:02}:{om:02}"),
+            ('O' | 'Z', 4) | ('z', 4) | ('V', 2) if secs == 0 => "GMT".into(),
+            ('O', 1) if secs == 0 => "GMT".into(),
+            ('O', 1) => {
+                if om == 0 {
+                    format!("GMT{sign}{oh}")
+                } else {
+                    format!("GMT{sign}{oh}:{om:02}")
+                }
+            }
+            ('O' | 'Z', 4) | ('z', 1..=4) | ('V', 2) => format!("GMT{sign}{oh:02}:{om:02}"),
+            _ => return None,
+        };
+        out.push_str(&text);
+    }
+    Some(out)
+}
+
+/// One step of Burp's date run (ZonedDateTime.plus): months and years keep
+/// the day where the month allows it, as java.time does.
+fn date_plus(date: time::Date, step: u32, unit: DateUnit) -> Option<time::Date> {
+    let add_months = |date: time::Date, months: i64| {
+        let total = date.year() as i64 * 12 + u8::from(date.month()) as i64 - 1 + months;
+        let (y, m) = (
+            total.div_euclid(12) as i32,
+            (total.rem_euclid(12) + 1) as u8,
+        );
+        let month = time::Month::try_from(m).ok()?;
+        time::Date::from_calendar_date(y, month, date.day().min(month.length(y))).ok()
+    };
+    match unit {
+        DateUnit::Days => date.checked_add(time::Duration::days(step as i64)),
+        DateUnit::Weeks => date.checked_add(time::Duration::weeks(step as i64)),
+        DateUnit::Months => add_months(date, step as i64),
+        DateUnit::Years => add_months(date, step as i64 * 12),
+    }
+}
+
+fn dates_payloads(
+    from: &DateText,
+    to: &DateText,
+    step: u32,
+    unit: DateUnit,
+    preset: Option<u8>,
+    format: &str,
+) -> Vec<String> {
+    let pattern = match preset {
+        Some(p) => DATE_PRESETS
+            .get(p as usize)
+            .copied()
+            .unwrap_or(DATE_PRESETS[0]),
+        None => format,
+    };
+    let (Some(mut date), Some(last)) = (from.date(), to.date()) else {
+        return Vec::new();
+    };
+    let offset = local_offset();
+    let mut out = Vec::new();
+    // Burp's From is midnight and its To noon, so the To day is included.
+    while step > 0 && date <= last && out.len() < MAX_PAYLOADS {
+        match java_date_format(
+            pattern,
+            time::PrimitiveDateTime::new(date, time::Time::MIDNIGHT),
+            offset,
+        ) {
+            Some(text) => out.push(text),
+            None => return Vec::new(),
+        }
+        match date_plus(date, step, unit) {
+            Some(next) => date = next,
+            None => break,
         }
     }
     out
@@ -4230,7 +4611,8 @@ mod tests {
     fn numbers_write_like_java_number_format() {
         // JDK NumberFormat, grouping off, HALF_EVEN (qa/.../reflection/numfmt.txt):
         // (min int, max int, min frac, max frac), value, text.
-        let cases: &[((usize, usize, usize, usize), &str, &str)] = &[
+        type Case = ((usize, usize, usize, usize), &'static str, &'static str);
+        let cases: &[Case] = &[
             ((0, 0, 0, 0), "5", "0"),
             ((0, 0, 0, 0), "-5", "-0"),
             ((0, 127, 0, 0), "1.5", "2"),
@@ -4421,45 +4803,209 @@ mod tests {
         assert_eq!(source.generate().len(), MAX_PAYLOADS);
     }
 
+    fn dt(y: i32, m: u8, d: u8, h: u8) -> time::PrimitiveDateTime {
+        time::PrimitiveDateTime::new(
+            time::Date::from_calendar_date(y, time::Month::try_from(m).unwrap(), d).unwrap(),
+            time::Time::from_hms(h, 0, 0).unwrap(),
+        )
+    }
+
     #[test]
-    fn dates_use_the_strftime_subset_in_utc() {
-        let source = PayloadSource::Dates {
-            from: 0,
-            to: 86_400,
-            step_secs: 86_400,
-            format: "%Y-%m-%d %H:%M:%S %s".into(),
+    fn dates_format_like_java_date_time_formatter() {
+        // JDK DateTimeFormatter.ofPattern, en_US (qa/.../reflection/datepat.txt).
+        let at = [
+            dt(2026, 1, 5, 0),
+            dt(1999, 12, 31, 12),
+            dt(2024, 2, 29, 0),
+            dt(2026, 12, 27, 0),
+        ];
+        let cases: &[(&str, [&str; 4])] = &[
+            ("M/d/yy", ["1/5/26", "12/31/99", "2/29/24", "12/27/26"]),
+            (
+                "MMM d, y",
+                [
+                    "Jan 5, 2026",
+                    "Dec 31, 1999",
+                    "Feb 29, 2024",
+                    "Dec 27, 2026",
+                ],
+            ),
+            (
+                "E d/M/y",
+                [
+                    "Mon 5/1/2026",
+                    "Fri 31/12/1999",
+                    "Thu 29/2/2024",
+                    "Sun 27/12/2026",
+                ],
+            ),
+            (
+                "E dd.MM.yyyy",
+                [
+                    "Mon 05.01.2026",
+                    "Fri 31.12.1999",
+                    "Thu 29.02.2024",
+                    "Sun 27.12.2026",
+                ],
+            ),
+            (
+                "EEEE, MMMM d, uuuu",
+                [
+                    "Monday, January 5, 2026",
+                    "Friday, December 31, 1999",
+                    "Thursday, February 29, 2024",
+                    "Sunday, December 27, 2026",
+                ],
+            ),
+            (
+                "D DD DDD",
+                ["5 05 005", "365 365 365", "60 60 060", "361 361 361"],
+            ),
+            (
+                "Q QQ QQQ QQQQ",
+                [
+                    "1 01 Q1 1st quarter",
+                    "4 04 Q4 4th quarter",
+                    "1 01 Q1 1st quarter",
+                    "4 04 Q4 4th quarter",
+                ],
+            ),
+            ("h:mm a", ["12:00 AM", "12:00 PM", "12:00 AM", "12:00 AM"]),
+            ("K k", ["0 24", "0 12", "0 24", "0 24"]),
+            (
+                "'at' H 'o''clock'",
+                [
+                    "at 0 o'clock",
+                    "at 12 o'clock",
+                    "at 0 o'clock",
+                    "at 0 o'clock",
+                ],
+            ),
+            ("G GGGG GGGGG", ["AD Anno Domini A"; 4]),
+            (
+                "y yy yyy yyyy yyyyy",
+                [
+                    "2026 26 2026 2026 02026",
+                    "1999 99 1999 1999 01999",
+                    "2024 24 2024 2024 02024",
+                    "2026 26 2026 2026 02026",
+                ],
+            ),
+            (
+                "M MM MMM MMMM MMMMM",
+                [
+                    "1 01 Jan January J",
+                    "12 12 Dec December D",
+                    "2 02 Feb February F",
+                    "12 12 Dec December D",
+                ],
+            ),
+            (
+                "E EE EEE EEEE EEEEE",
+                [
+                    "Mon Mon Mon Monday M",
+                    "Fri Fri Fri Friday F",
+                    "Thu Thu Thu Thursday T",
+                    "Sun Sun Sun Sunday S",
+                ],
+            ),
+            (
+                "e ee eee eeee",
+                [
+                    "2 02 Mon Monday",
+                    "6 06 Fri Friday",
+                    "5 05 Thu Thursday",
+                    "1 01 Sun Sunday",
+                ],
+            ),
+            ("w ww", ["2 02", "1 01", "9 09", "1 01"]),
+            ("W", ["2", "5", "5", "5"]),
+            ("F", ["1", "5", "5", "4"]),
+            ("S SS SSS", ["0 00 000"; 4]),
+            ("A", ["0", "43200000", "0", "0"]),
+            ("[yyyy]", ["2026", "1999", "2024", "2026"]),
+            ("''", ["'"; 4]),
+            (
+                "Y YYYY",
+                ["2026 2026", "2000 2000", "2024 2024", "2027 2027"],
+            ),
+        ];
+        for (pattern, want) in cases {
+            for (a, w) in at.iter().zip(want) {
+                assert_eq!(
+                    java_date_format(pattern, *a, time::UtcOffset::UTC).as_deref(),
+                    Some(*w),
+                    "{pattern} at {a}"
+                );
+            }
+        }
+        for bad in ["{", "#", "b", "ddd", "'open"] {
+            assert_eq!(
+                java_date_format(bad, at[0], time::UtcOffset::UTC),
+                None,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn dates_step_like_java_time() {
+        let run = |from: &str, to: &str, step, unit, preset, format: &str| {
+            PayloadSource::Dates {
+                from: DateText(from.into()),
+                to: DateText(to.into()),
+                step,
+                unit,
+                preset,
+                format: format.into(),
+                step_secs: None,
+            }
+            .generate()
         };
+        // Inclusive of the To day.
+        assert_eq!(
+            run("2026-01-30", "2026-02-01", 1, DateUnit::Days, Some(5), ""),
+            ["01/2026", "01/2026", "02/2026"]
+        );
+        // Months keep the day where they can, as plusMonths does (31 Jan -> 29 Feb -> 29 Mar).
+        assert_eq!(
+            run(
+                "2024-01-31",
+                "2024-04-30",
+                1,
+                DateUnit::Months,
+                None,
+                "yyyy-MM-dd"
+            ),
+            ["2024-01-31", "2024-02-29", "2024-03-29", "2024-04-29"]
+        );
+        assert_eq!(
+            run(
+                "2024-02-29",
+                "2026-03-01",
+                1,
+                DateUnit::Years,
+                None,
+                "yyyy-MM-dd"
+            ),
+            ["2024-02-29", "2025-02-28", "2026-02-28"]
+        );
+        assert_eq!(
+            run("2026-01-01", "2026-01-15", 1, DateUnit::Weeks, None, "d"),
+            ["1", "8", "15"]
+        );
+        // A bad pattern or a zero step gives nothing.
+        assert!(run("2026-01-01", "2026-01-02", 1, DateUnit::Days, None, "{").is_empty());
+        assert!(run("2026-01-01", "2026-01-02", 0, DateUnit::Days, None, "d").is_empty());
+    }
+
+    #[test]
+    fn dates_load_old_projects() {
+        let old = r#"{"Dates":{"from":0,"to":172800,"step_secs":86400,"format":"%Y/%m/%d at %H"}}"#;
+        let source: PayloadSource = serde_json::from_str(old).unwrap();
         assert_eq!(
             source.generate(),
-            ["1970-01-01 00:00:00 0", "1970-01-02 00:00:00 86400"]
-        );
-        assert_eq!(source.len(), 2);
-
-        assert_eq!(
-            format_date(1_700_000_000, "%Y/%m/%d %H:%M"),
-            "2023/11/14 22:13"
-        );
-        assert_eq!(format_date(1_700_000_000, "%d%%%q"), "14%%q");
-        // Leap day, the epoch, and a value past the calendar's last year.
-        assert_eq!(
-            format_date(951_782_400, "%Y-%m-%d %H:%M:%S"),
-            "2000-02-29 00:00:00"
-        );
-        assert_eq!(format_date(0, "%Y-%m-%d %s"), "1970-01-01 0");
-        assert_eq!(
-            format_date(u64::MAX, "%Y-%m-%d %H:%M:%S"),
-            "9999-12-31 23:59:59"
-        );
-        // A zero step still advances one second instead of looping forever.
-        assert_eq!(
-            PayloadSource::Dates {
-                from: 5,
-                to: 6,
-                step_secs: 0,
-                format: "%s".into()
-            }
-            .generate(),
-            ["5", "6"]
+            ["1970/01/01 at 00", "1970/01/02 at 00", "1970/01/03 at 00"]
         );
     }
 

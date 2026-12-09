@@ -600,24 +600,107 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
         P::Dates {
             from,
             to,
-            step_secs,
+            step,
+            unit,
+            preset,
             format,
+            step_secs,
         } => {
+            // Burp's Dates panel (burp.Zrvf, 2026.7.1).
             note(
                 ui,
-                "This payload type generates date payloads within a given range and in a specified format (UTC).",
+                "This payload type generates date payloads within a given range and in a specified format.",
             );
-            row(ui, "From (Unix time):", |ui| {
-                ui.add(egui::DragValue::new(from));
+            let today = intruder::local_today();
+            let mut edited = false;
+            for (label, value, id) in [("From:", &mut *from, "from"), ("To:", &mut *to, "to")] {
+                row(ui, label, |ui| {
+                    let current = value.date().unwrap_or(today);
+                    let (mut day, mut month, mut year) =
+                        (current.day(), u8::from(current.month()), current.year());
+                    let mut changed = ui
+                        .add(egui::DragValue::new(&mut day).range(1..=31))
+                        .changed();
+                    egui::ComboBox::from_id_salt(("intruder-dates-month", id))
+                        .selected_text(MONTH_NAMES[month as usize - 1])
+                        .show_ui(ui, |ui| {
+                            for (i, name) in MONTH_NAMES.iter().enumerate() {
+                                changed |= ui
+                                    .selectable_value(&mut month, i as u8 + 1, *name)
+                                    .changed();
+                            }
+                        });
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut year).range(1..=9999))
+                        .changed();
+                    if changed
+                        && let Ok(m) = time::Month::try_from(month)
+                        && let Ok(d) =
+                            time::Date::from_calendar_date(year, m, day.min(m.length(year)))
+                    {
+                        *value = intruder::DateText::of(d);
+                        edited = true;
+                    }
+                });
+            }
+            row(ui, "Step:", |ui| {
+                edited |= ui
+                    .add(egui::DragValue::new(step).range(1..=u32::MAX))
+                    .changed();
+                egui::ComboBox::from_id_salt("intruder-dates-unit")
+                    .selected_text(unit.label())
+                    .show_ui(ui, |ui| {
+                        for u in intruder::DateUnit::ALL {
+                            edited |= ui.selectable_value(unit, u, u.label()).changed();
+                        }
+                    });
             });
-            row(ui, "To (Unix time):", |ui| {
-                ui.add(egui::DragValue::new(to));
-            });
-            row(ui, "Step (seconds):", |ui| {
-                ui.add(egui::DragValue::new(step_secs).range(1..=u64::MAX));
-            });
+            if edited {
+                // The seconds step of an older project gives way to Burp's.
+                *step_secs = None;
+            }
+            let sample =
+                time::PrimitiveDateTime::new(from.date().unwrap_or(today), time::Time::MIDNIGHT);
+            let render = |pattern: &str| {
+                intruder::java_date_format(pattern, sample, time::UtcOffset::UTC)
+                    .unwrap_or_else(|| "invalid format".into())
+            };
             row(ui, "Format:", |ui| {
-                ui.add(egui::TextEdit::singleline(format).desired_width(160.0));
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        if ui.radio(preset.is_some(), "").clicked() && preset.is_none() {
+                            *preset = Some(0);
+                        }
+                        let chosen = preset.unwrap_or(0) as usize;
+                        ui.add_enabled_ui(preset.is_some(), |ui| {
+                            egui::ComboBox::from_id_salt("intruder-dates-preset")
+                                .selected_text(render(intruder::DATE_PRESETS[chosen]))
+                                .show_ui(ui, |ui| {
+                                    for (i, p) in intruder::DATE_PRESETS.iter().enumerate() {
+                                        if ui.selectable_label(chosen == i, render(p)).clicked() {
+                                            *preset = Some(i as u8);
+                                        }
+                                    }
+                                });
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.radio(preset.is_none(), "").clicked() {
+                            *preset = None;
+                        }
+                        ui.add_enabled(
+                            preset.is_none(),
+                            egui::TextEdit::singleline(format).desired_width(160.0),
+                        );
+                    });
+                });
+            });
+            let pattern = match preset {
+                Some(p) => intruder::DATE_PRESETS[*p as usize % 6].to_string(),
+                None => format.clone(),
+            };
+            row(ui, "Example:", |ui| {
+                ui.label(render(&pattern));
             });
         }
         P::BruteForcer {
@@ -732,3 +815,19 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
             .color(theme::ink_hint()),
     );
 }
+
+/// The month names in Burp's Dates combo boxes.
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
