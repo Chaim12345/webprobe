@@ -505,32 +505,96 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
             });
         }
         P::Numbers {
+            random,
             from,
             to,
             step,
+            how_many,
             base,
             min_digits,
-            ..
+            max_int_digits,
+            fraction_digits,
+            max_fraction_digits,
         } => {
+            // Burp's Numbers panel (burp.Zrvd, 2026.7.1).
             note(
                 ui,
                 "This payload type generates numeric payloads within a given range and in a specified format.",
             );
+            ui.strong("Number range");
+            row(ui, "Type:", |ui| {
+                ui.radio_value(random, false, "Sequential");
+                ui.radio_value(random, true, "Random");
+            });
+            let hex = *base == intruder::NumberBase::Hex;
+            let mut bounds_changed = false;
             row(ui, "From:", |ui| {
-                ui.add(egui::DragValue::new(from));
+                bounds_changed |= ui
+                    .add(egui::TextEdit::singleline(&mut from.0).desired_width(120.0))
+                    .changed();
             });
             row(ui, "To:", |ui| {
-                ui.add(egui::DragValue::new(to));
+                bounds_changed |= ui
+                    .add(egui::TextEdit::singleline(&mut to.0).desired_width(120.0))
+                    .changed();
             });
             row(ui, "Step:", |ui| {
-                ui.add(egui::DragValue::new(step).range(1..=i64::MAX));
+                ui.add_enabled(
+                    !*random,
+                    egui::TextEdit::singleline(&mut step.0).desired_width(120.0),
+                );
             });
+            row(ui, "How many:", |ui| {
+                ui.add_enabled(*random, egui::DragValue::new(how_many));
+            });
+            if bounds_changed {
+                // Burp sets Max integer digits from the longer bound as typed.
+                if let Some(n) = intruder::bound_digits(&from.0, &to.0, hex) {
+                    *max_int_digits = n;
+                    *min_digits = (*min_digits).min(n);
+                }
+            }
+            ui.strong("Number format");
             row(ui, "Base:", |ui| {
                 ui.radio_value(base, intruder::NumberBase::Decimal, "Decimal");
                 ui.radio_value(base, intruder::NumberBase::Hex, "Hex");
             });
+            // Raising a minimum above its maximum raises the maximum, and the
+            // other way round, as Burp's fields do.
             row(ui, "Min integer digits:", |ui| {
-                ui.add(egui::DragValue::new(min_digits).range(0..=64));
+                if ui
+                    .add(egui::DragValue::new(min_digits).range(0..=127))
+                    .changed()
+                {
+                    *max_int_digits = (*max_int_digits).max(*min_digits);
+                }
+            });
+            row(ui, "Max integer digits:", |ui| {
+                if ui
+                    .add(egui::DragValue::new(max_int_digits).range(0..=127))
+                    .changed()
+                {
+                    *min_digits = (*min_digits).min(*max_int_digits);
+                }
+            });
+            row(ui, "Min fraction digits:", |ui| {
+                if ui
+                    .add_enabled(!hex, egui::DragValue::new(fraction_digits).range(0..=127))
+                    .changed()
+                {
+                    *max_fraction_digits = (*max_fraction_digits).max(*fraction_digits);
+                }
+            });
+            row(ui, "Max fraction digits:", |ui| {
+                if ui
+                    .add_enabled(
+                        !hex,
+                        egui::DragValue::new(max_fraction_digits).range(0..=127),
+                    )
+                    .changed()
+                {
+                    *fraction_digits = (*fraction_digits).min(*max_fraction_digits);
+                }
             });
         }
         P::Dates {

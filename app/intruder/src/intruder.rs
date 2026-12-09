@@ -463,13 +463,343 @@ pub enum NumberBase {
     Hex,
 }
 
-impl NumberBase {
-    fn render(self, magnitude: u64) -> String {
-        match self {
-            NumberBase::Decimal => magnitude.to_string(),
-            NumberBase::Hex => format!("{magnitude:x}"),
+/// A number as typed in one of Numbers' fields. Older projects stored the
+/// bounds as integers, so both forms load.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NumText(pub String);
+
+impl From<i64> for NumText {
+    fn from(v: i64) -> Self {
+        NumText(v.to_string())
+    }
+}
+
+impl From<&str> for NumText {
+    fn from(v: &str) -> Self {
+        NumText(v.to_string())
+    }
+}
+
+impl serde::Serialize for NumText {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for NumText {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Int(i64),
+            Text(String),
+        }
+        Ok(match Any::deserialize(d)? {
+            Any::Int(v) => NumText(v.to_string()),
+            Any::Text(t) => NumText(t),
+        })
+    }
+}
+
+/// Burp's automatic Max integer digits (burp.Zrvd.ZA): the length of each
+/// bound written in decimal (a minus sign counts), the longer of the two.
+/// None when either bound cannot be read, and Burp leaves the field alone.
+pub fn bound_digits(from: &str, to: &str, hex: bool) -> Option<usize> {
+    let len = |t: &str| -> Option<usize> {
+        let v = if hex {
+            i32::from_str_radix(t.trim(), 16).ok()?
+        } else {
+            t.trim().parse::<i32>().ok()?
+        };
+        Some(v.to_string().len())
+    };
+    Some(len(from)?.max(len(to)?))
+}
+
+fn max_digits_default() -> usize {
+    127
+}
+
+/// An exact decimal: `mant` x 10^-`scale`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dec {
+    mant: i128,
+    scale: u32,
+}
+
+impl Dec {
+    const ZERO: Dec = Dec { mant: 0, scale: 0 };
+
+    /// Plain decimal text ("-12", "0.25", ".5"); anything else is None.
+    fn parse(text: &str) -> Option<Dec> {
+        let t = text.trim();
+        let (neg, body) = match t.strip_prefix('-') {
+            Some(b) => (true, b),
+            None => (false, t.strip_prefix('+').unwrap_or(t)),
+        };
+        let (int, frac) = body.split_once('.').unwrap_or((body, ""));
+        if int.is_empty() && frac.is_empty()
+            || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
+            || int.len() + frac.len() > 36
+        {
+            return None;
+        }
+        let mant: i128 = format!("{int}{frac}").parse().ok()?;
+        Some(Dec {
+            mant: if neg { -mant } else { mant },
+            scale: frac.len() as u32,
+        })
+    }
+
+    /// Hex text as Burp reads it in hex mode (BigInteger(text, 16)).
+    fn parse_hex(text: &str) -> Option<Dec> {
+        let t = text.trim();
+        let (neg, body) = match t.strip_prefix('-') {
+            Some(b) => (true, b),
+            None => (false, t.strip_prefix('+').unwrap_or(t)),
+        };
+        let v = i128::from_str_radix(body, 16).ok()?;
+        if body.is_empty() || body.starts_with(['+', '-']) {
+            return None;
+        }
+        Some(Dec {
+            mant: if neg { -v } else { v },
+            scale: 0,
+        })
+    }
+
+    fn rescale(self, scale: u32) -> Option<i128> {
+        self.mant
+            .checked_mul(10i128.checked_pow(scale.checked_sub(self.scale)?)?)
+    }
+
+    fn align(a: Dec, b: Dec) -> Option<(i128, i128, u32)> {
+        let s = a.scale.max(b.scale);
+        Some((a.rescale(s)?, b.rescale(s)?, s))
+    }
+
+    fn add(self, o: Dec) -> Option<Dec> {
+        let (a, b, s) = Dec::align(self, o)?;
+        Some(Dec {
+            mant: a.checked_add(b)?,
+            scale: s,
+        })
+    }
+
+    fn cmp(self, o: Dec) -> std::cmp::Ordering {
+        match Dec::align(self, o) {
+            Some((a, b, _)) => a.cmp(&b),
+            None => self.to_f64().total_cmp(&o.to_f64()),
         }
     }
+
+    fn signum(self) -> i128 {
+        self.mant.signum()
+    }
+
+    fn to_f64(self) -> f64 {
+        self.mant as f64 / 10f64.powi(self.scale as i32)
+    }
+
+    /// Integer part, cut toward zero (BigDecimal.toBigInteger).
+    fn trunc(self) -> i128 {
+        self.mant / 10i128.pow(self.scale.min(38))
+    }
+
+    fn is_integer(self) -> bool {
+        self.mant % 10i128.pow(self.scale.min(38)) == 0
+    }
+
+    fn from_f64(v: f64) -> Dec {
+        // Shortest text that reads back as v, like BigDecimal.valueOf.
+        let text = format!("{v:?}");
+        Dec::parse(&text).unwrap_or(Dec::ZERO)
+    }
+}
+
+/// java.text.NumberFormat with grouping off and the given digit limits,
+/// rounding HALF_EVEN (the JDK default Burp keeps).
+fn java_number_format(
+    v: Dec,
+    min_int: usize,
+    max_int: usize,
+    min_frac: usize,
+    max_frac: usize,
+) -> String {
+    // NumberFormat raises a maximum to a larger minimum set after it.
+    let max_int = max_int.max(min_int);
+    let max_frac = max_frac.max(min_frac);
+    let neg = v.mant < 0;
+    let mag = v.mant.unsigned_abs();
+    let max_frac = max_frac.min(38) as u32;
+    // Round to max_frac fraction digits.
+    let (digits, scale) = if v.scale > max_frac {
+        let cut = 10u128.pow(v.scale - max_frac);
+        let (q, r) = (mag / cut, mag % cut);
+        let half = cut / 2;
+        let up = r > half || (r == half && q % 2 == 1);
+        (q + up as u128, max_frac)
+    } else {
+        (mag, v.scale)
+    };
+    let mut text = digits.to_string();
+    if text.len() <= scale as usize {
+        text = format!("{}{text}", "0".repeat(scale as usize + 1 - text.len()));
+    }
+    let (int_part, frac_part) = text.split_at(text.len() - scale as usize);
+    let mut frac = frac_part.trim_end_matches('0').to_string();
+    while frac.len() < min_frac {
+        frac.push('0');
+    }
+    let mut int = int_part.trim_start_matches('0').to_string();
+    if int.len() > max_int {
+        int = int[int.len() - max_int..].to_string();
+    }
+    while int.len() < min_int {
+        int.insert(0, '0');
+    }
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    if int.is_empty() && frac.is_empty() {
+        out.push('0');
+        return out;
+    }
+    out.push_str(&int);
+    if !frac.is_empty() {
+        out.push('.');
+        out.push_str(&frac);
+    }
+    out
+}
+
+/// Burp's hex payload text (burp.Zccg.ZrC): lowercase BigInteger hex, zeros
+/// inserted at the very front up to `min`, then cut to its first `max`
+/// characters.
+fn burp_hex(v: i128, min: usize, max: usize) -> String {
+    let mut s = if v < 0 {
+        format!("-{:x}", v.unsigned_abs())
+    } else {
+        format!("{v:x}")
+    };
+    while s.len() < min {
+        s.insert(0, '0');
+    }
+    s.truncate(max);
+    s
+}
+
+/// A small random source for Numbers' random mode: Burp draws from
+/// Math.random, so no seed is kept.
+fn random_unit(state: &mut u64) -> f64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 11) as f64 / (1u64 << 53) as f64
+}
+
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(0x9e37_79b9_7f4a_7c15);
+    h.finish() | 1
+}
+
+#[allow(clippy::too_many_arguments)]
+fn numbers_payloads(
+    random: bool,
+    from: &NumText,
+    to: &NumText,
+    step: &NumText,
+    how_many: u32,
+    base: NumberBase,
+    digits: (usize, usize, usize, usize),
+) -> Vec<String> {
+    let hex = base == NumberBase::Hex;
+    // Burp's panel stores "0" for a field it cannot read.
+    let read = |t: &NumText| {
+        if hex {
+            Dec::parse_hex(&t.0)
+        } else {
+            Dec::parse(&t.0)
+        }
+        .unwrap_or(Dec::ZERO)
+    };
+    let (from, to, step) = (read(from), read(to), read(step));
+    let (min_i, max_i, min_f, max_f) = digits;
+    let write = |v: Dec| {
+        if hex {
+            burp_hex(v.trunc(), min_i, max_i)
+        } else {
+            java_number_format(v, min_i, max_i, min_f, max_f)
+        }
+    };
+    let mut out = Vec::new();
+    if random {
+        let mut seed = random_seed();
+        let (lo, span) = (from.to_f64(), to.to_f64() - from.to_f64());
+        for _ in 0..(how_many as usize).min(MAX_PAYLOADS) {
+            let v = Dec::from_f64(lo + random_unit(&mut seed) * span);
+            out.push(write(if hex {
+                Dec {
+                    mant: v.trunc(),
+                    scale: 0,
+                }
+            } else {
+                v
+            }));
+        }
+        return out;
+    }
+    // burp.Zemz.Zl: no payloads for a zero step, a fractional hex step or a
+    // step pointing away from `to`.
+    let rising = to.cmp(from) != std::cmp::Ordering::Less;
+    if step.signum() == 0
+        || (hex && !step.is_integer())
+        || (from.cmp(to) == std::cmp::Ordering::Greater && step.signum() > 0)
+        || (to.cmp(from) == std::cmp::Ordering::Greater && step.signum() < 0)
+    {
+        return out;
+    }
+    let (mut v, step) = if hex {
+        (
+            Dec {
+                mant: from.trunc(),
+                scale: 0,
+            },
+            Dec {
+                mant: step.trunc(),
+                scale: 0,
+            },
+        )
+    } else {
+        (from, step)
+    };
+    let to = if hex {
+        Dec {
+            mant: to.trunc(),
+            scale: 0,
+        }
+    } else {
+        to
+    };
+    while out.len() < MAX_PAYLOADS {
+        let past = if rising {
+            v.cmp(to) == std::cmp::Ordering::Greater
+        } else {
+            v.cmp(to) == std::cmp::Ordering::Less
+        };
+        if past {
+            break;
+        }
+        out.push(write(v));
+        match v.add(step) {
+            Some(next) => v = next,
+            None => break,
+        }
+    }
+    out
 }
 
 /// Where a payload set comes from. `generate` is deterministic: the same source
@@ -487,14 +817,29 @@ pub enum PayloadSource {
     SimpleList { items: Vec<String> },
     /// Lines of a file, read when the set is generated (not when it is edited).
     RuntimeFile { path: String },
-    /// An arithmetic run in base 10 or 16, zero-padded to `min_digits`.
+    /// Burp's Numbers payloads (burp.Zccg, settings burp.Zht4, 2026.7.1):
+    /// a sequential run from `from` towards `to` by `step`, or `how_many`
+    /// random values between them; decimal values are written the way
+    /// java.text.NumberFormat writes them with the four digit limits, hex
+    /// values as lowercase hex padded to `min_digits` and cut to
+    /// `max_int_digits`. Bounds are decimal text, as in Burp's fields.
     Numbers {
-        from: i64,
-        to: i64,
-        step: i64,
+        #[serde(default)]
+        random: bool,
+        from: NumText,
+        to: NumText,
+        step: NumText,
+        #[serde(default)]
+        how_many: u32,
         base: NumberBase,
+        /// Minimum integer digits.
         min_digits: usize,
+        #[serde(default = "max_digits_default")]
+        max_int_digits: usize,
+        /// Minimum fraction digits.
         fraction_digits: usize,
+        #[serde(default = "max_digits_default")]
+        max_fraction_digits: usize,
     },
     /// Every combination over `charset`, shortest first, charset order preserved.
     BruteForcer {
@@ -1228,13 +1573,19 @@ impl PayloadSource {
                 min_len: 10,
                 max_len: 100,
             },
+            // burp.Zrvd: From and To blank, Step 1, Sequential, Decimal and
+            // every digit field 0 until From or To is typed.
             PayloadSource::Numbers {
-                from: 1,
-                to: 10,
-                step: 1,
+                random: false,
+                from: NumText::default(),
+                to: NumText::default(),
+                step: "1".into(),
+                how_many: 0,
                 base: NumberBase::Decimal,
-                min_digits: 1,
+                min_digits: 0,
+                max_int_digits: 0,
                 fraction_digits: 0,
+                max_fraction_digits: 0,
             },
             PayloadSource::Dates {
                 from: 1_700_000_000,
@@ -1419,18 +1770,30 @@ impl PayloadSource {
                 }
             }
             PayloadSource::Numbers {
+                random,
                 from,
                 to,
                 step,
+                how_many,
                 base,
                 min_digits,
+                max_int_digits,
                 fraction_digits,
-            } => {
-                let step = if *step == 0 { 1 } else { *step };
-                number_run(*from, *to, step)
-                    .map(|v| format_number(v, *base, *min_digits, *fraction_digits))
-                    .collect()
-            }
+                max_fraction_digits,
+            } => numbers_payloads(
+                *random,
+                from,
+                to,
+                step,
+                *how_many,
+                *base,
+                (
+                    *min_digits,
+                    *max_int_digits,
+                    *fraction_digits,
+                    *max_fraction_digits,
+                ),
+            ),
             PayloadSource::BruteForcer {
                 charset,
                 min_len,
@@ -1554,9 +1917,12 @@ impl PayloadSource {
             )
             .map(|text| read_payload_lines(&text).len())
             .unwrap_or(0),
-            PayloadSource::Numbers { from, to, step, .. } => {
-                number_run(*from, *to, if *step == 0 { 1 } else { *step }).count()
-            }
+            PayloadSource::Numbers {
+                random: true,
+                how_many,
+                ..
+            } => (*how_many as usize).min(MAX_PAYLOADS),
+            PayloadSource::Numbers { .. } => self.generate().len(),
             PayloadSource::BruteForcer {
                 charset,
                 min_len,
@@ -2203,41 +2569,6 @@ fn read_payload_lines(text: &str) -> Vec<String> {
 
 /// The numbers of a run, capped at `MAX_PAYLOADS`; an empty or inverted range
 /// yields nothing. Iterates without materialising, so `len` stays cheap.
-fn number_run(from: i64, to: i64, step: i64) -> impl Iterator<Item = i64> {
-    let step = step.abs();
-    let mut current = from;
-    std::iter::from_fn(move || {
-        if (step > 0 && current > to) || (step == 0) {
-            return None;
-        }
-        let value = current;
-        current = current.saturating_add(step);
-        Some(value)
-    })
-    .take(MAX_PAYLOADS)
-}
-
-fn format_number(
-    value: i64,
-    base: NumberBase,
-    min_digits: usize,
-    fraction_digits: usize,
-) -> String {
-    let magnitude = value.unsigned_abs();
-    let digits = base.render(magnitude);
-    let padded = format!("{digits:0>min_digits$}");
-    let mut out = String::new();
-    if value < 0 {
-        out.push('-');
-    }
-    out.push_str(&padded);
-    if fraction_digits > 0 {
-        out.push('.');
-        out.extend(std::iter::repeat_n('0', fraction_digits));
-    }
-    out
-}
-
 fn date_run(from: u64, to: u64, step: u64) -> impl Iterator<Item = u64> {
     let mut current = from;
     std::iter::from_fn(move || {
@@ -3874,61 +4205,157 @@ mod tests {
         assert_eq!(source.len(), 0);
     }
 
-    #[test]
-    fn numbers_pad_in_decimal_and_hex() {
-        let decimal = PayloadSource::Numbers {
-            from: 8,
-            to: 10,
-            step: 1,
-            base: NumberBase::Decimal,
-            min_digits: 3,
-            fraction_digits: 0,
-        };
-        assert_eq!(decimal.generate(), ["008", "009", "010"]);
-        assert_eq!(decimal.len(), 3);
-
-        let hex = PayloadSource::Numbers {
-            from: 10,
-            to: 12,
-            step: 1,
-            base: NumberBase::Hex,
-            min_digits: 2,
-            fraction_digits: 0,
-        };
-        assert_eq!(hex.generate(), ["0a", "0b", "0c"]);
+    fn numbers(
+        from: &str,
+        to: &str,
+        step: &str,
+        base: NumberBase,
+        digits: (usize, usize, usize, usize),
+    ) -> PayloadSource {
+        PayloadSource::Numbers {
+            random: false,
+            from: from.into(),
+            to: to.into(),
+            step: step.into(),
+            how_many: 0,
+            base,
+            min_digits: digits.0,
+            max_int_digits: digits.1,
+            fraction_digits: digits.2,
+            max_fraction_digits: digits.3,
+        }
     }
 
     #[test]
-    fn numbers_handle_fractions_negatives_and_zero_step() {
-        let fractional = PayloadSource::Numbers {
-            from: 1,
-            to: 2,
-            step: 0, // rejected, treated as 1
-            base: NumberBase::Decimal,
-            min_digits: 3,
-            fraction_digits: 2,
-        };
-        assert_eq!(fractional.generate(), ["001.00", "002.00"]);
+    fn numbers_write_like_java_number_format() {
+        // JDK NumberFormat, grouping off, HALF_EVEN (qa/.../reflection/numfmt.txt):
+        // (min int, max int, min frac, max frac), value, text.
+        let cases: &[((usize, usize, usize, usize), &str, &str)] = &[
+            ((0, 0, 0, 0), "5", "0"),
+            ((0, 0, 0, 0), "-5", "-0"),
+            ((0, 127, 0, 0), "1.5", "2"),
+            ((0, 127, 0, 0), "2.5", "2"),
+            ((0, 127, 0, 0), "-0.4", "-0"),
+            ((0, 127, 0, 0), "-100.75", "-101"),
+            ((0, 127, 0, 127), "0.5", ".5"),
+            ((0, 127, 0, 127), "-0.4", "-.4"),
+            ((1, 127, 0, 2), "0.125", "0.12"),
+            ((1, 127, 0, 2), "0.0001", "0"),
+            ((3, 127, 2, 2), "0", "000.00"),
+            ((3, 127, 2, 2), "-0.4", "-000.40"),
+            ((0, 2, 0, 3), "12345", "45"),
+            ((0, 2, 0, 3), "100", "00"),
+            ((0, 2, 0, 3), "-100.75", "-00.75"),
+            ((0, 2, 0, 3), "3.14159", "3.142"),
+            ((4, 3, 1, 1), "12345", "2345.0"),
+            ((4, 3, 1, 1), "-100.75", "-0100.8"),
+            ((0, 1, 0, 0), "100", "0"),
+            ((2, 2, 0, 0), "-100.75", "-01"),
+        ];
+        for ((min_i, max_i, min_f, max_f), value, want) in cases {
+            let v = Dec::parse(value).unwrap();
+            assert_eq!(
+                java_number_format(v, *min_i, *max_i, *min_f, *max_f),
+                *want,
+                "{value} with {min_i},{max_i},{min_f},{max_f}"
+            );
+        }
+    }
 
-        let negative = PayloadSource::Numbers {
-            from: -2,
-            to: 0,
-            step: 1,
-            base: NumberBase::Decimal,
-            min_digits: 1,
-            fraction_digits: 0,
-        };
-        assert_eq!(negative.generate(), ["-2", "-1", "0"]);
+    #[test]
+    fn numbers_run_like_burp() {
+        let d = NumberBase::Decimal;
+        assert_eq!(
+            numbers("8", "10", "1", d, (3, 127, 0, 0)).generate(),
+            ["008", "009", "010"]
+        );
+        // Decimal steps are exact.
+        assert_eq!(
+            numbers("0", "1", "0.25", d, (1, 127, 0, 2)).generate(),
+            ["0", "0.25", "0.5", "0.75", "1"]
+        );
+        // Counting down needs a negative step; a step away from To gives nothing.
+        assert_eq!(
+            numbers("3", "1", "-1", d, (0, 127, 0, 0)).generate(),
+            ["3", "2", "1"]
+        );
+        assert!(
+            numbers("3", "1", "1", d, (0, 127, 0, 0))
+                .generate()
+                .is_empty()
+        );
+        assert!(
+            numbers("1", "3", "0", d, (0, 127, 0, 0))
+                .generate()
+                .is_empty()
+        );
+        // Burp's fresh panel: blank From/To read as 0, max integer digits 0.
+        let fresh = PayloadSource::defaults()
+            .into_iter()
+            .find(|s| matches!(s, PayloadSource::Numbers { .. }))
+            .unwrap();
+        assert_eq!(fresh.generate(), ["0"]);
+        // Unreadable text counts as 0, as Burp's panel stores it.
+        assert_eq!(
+            numbers("x", "1", "1", d, (0, 127, 0, 0)).generate(),
+            ["0", "1"]
+        );
+    }
 
-        let inverted = PayloadSource::Numbers {
-            from: 5,
-            to: 1,
-            step: 1,
+    #[test]
+    fn numbers_hex_like_burp() {
+        let h = NumberBase::Hex;
+        // Fields are hex text; output is lowercase, padded at the front.
+        assert_eq!(
+            numbers("a", "c", "1", h, (2, 127, 0, 0)).generate(),
+            ["0a", "0b", "0c"]
+        );
+        // Burp cuts the hex text to its FIRST max digits (burp.Zccg.ZrC).
+        assert_eq!(
+            numbers("1ff", "1ff", "1", h, (0, 2, 0, 0)).generate(),
+            ["1f"]
+        );
+        // A negative value is padded before its sign, as Burp's StringBuilder does.
+        assert_eq!(
+            numbers("-a", "-a", "1", h, (4, 127, 0, 0)).generate(),
+            ["00-a"]
+        );
+        // A fractional step is refused in hex mode.
+        assert!(
+            numbers("1", "5", "0.5", h, (0, 127, 0, 0))
+                .generate()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn numbers_random_stay_in_range() {
+        let source = PayloadSource::Numbers {
+            random: true,
+            from: "10".into(),
+            to: "20".into(),
+            step: "1".into(),
+            how_many: 50,
             base: NumberBase::Decimal,
-            min_digits: 1,
+            min_digits: 0,
+            max_int_digits: 127,
             fraction_digits: 0,
+            max_fraction_digits: 0,
         };
-        assert!(inverted.generate().is_empty());
+        let out = source.generate();
+        assert_eq!(out.len(), 50);
+        assert_eq!(source.len(), 50);
+        assert!(
+            out.iter()
+                .all(|v| (10..=20).contains(&v.parse::<i64>().unwrap()))
+        );
+    }
+
+    #[test]
+    fn numbers_load_old_integer_projects() {
+        let old = r#"{"Numbers":{"from":1,"to":3,"step":1,"base":"Decimal","min_digits":2,"fraction_digits":0}}"#;
+        let source: PayloadSource = serde_json::from_str(old).unwrap();
+        assert_eq!(source.generate(), ["01", "02", "03"]);
     }
 
     #[test]
@@ -4063,12 +4490,16 @@ mod tests {
                 items: set(&["x", "y"]),
             },
             PayloadSource::Numbers {
-                from: 1,
-                to: 2,
-                step: 1,
+                random: false,
+                from: NumText::from(1),
+                to: NumText::from(2),
+                step: NumText::from(1),
+                how_many: 0,
                 base: NumberBase::Decimal,
                 min_digits: 1,
                 fraction_digits: 0,
+                max_int_digits: 127,
+                max_fraction_digits: 127,
             },
         ];
         assert_eq!(
@@ -4620,12 +5051,16 @@ mod tests {
     #[test]
     fn open_ended_number_ranges_stop_at_the_cap() {
         let source = PayloadSource::Numbers {
-            from: 0,
-            to: i64::MAX,
-            step: 1,
+            random: false,
+            from: NumText::from(0),
+            to: NumText::from(i64::MAX),
+            step: NumText::from(1),
+            how_many: 0,
             base: NumberBase::Decimal,
             min_digits: 1,
             fraction_digits: 0,
+            max_int_digits: 127,
+            max_fraction_digits: 127,
         };
         assert_eq!(source.len(), MAX_PAYLOADS);
     }
@@ -4660,12 +5095,16 @@ mod tests {
         let template = Template::parse("u=§a§&p=§b§").unwrap();
         let sources = [
             PayloadSource::Numbers {
-                from: 1,
-                to: 3,
-                step: 1,
+                random: false,
+                from: NumText::from(1),
+                to: NumText::from(3),
+                step: NumText::from(1),
+                how_many: 0,
                 base: NumberBase::Decimal,
                 min_digits: 2,
                 fraction_digits: 0,
+                max_int_digits: 127,
+                max_fraction_digits: 127,
             },
             PayloadSource::SimpleList {
                 items: set(&["x", "y"]),
