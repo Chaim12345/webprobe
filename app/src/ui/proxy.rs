@@ -3,65 +3,6 @@
 
 use super::*;
 
-/// A draggable horizontal divider: `split` is the height of the pane below it.
-/// Dragging it down shrinks the table, dragging it up grows the message pane.
-/// A draggable vertical divider at `x` between two side-by-side panes;
-/// `frac` is the left pane's share of `total` width (kept 0.15..0.85).
-pub(crate) fn vsplit_handle(
-    ui: &mut Ui,
-    id: &str,
-    x: f32,
-    y: std::ops::RangeInclusive<f32>,
-    frac: &mut f32,
-    total: f32,
-) {
-    let rect = egui::Rect::from_x_y_ranges((x - 3.0)..=(x + 3.0), y);
-    let drag = ui.interact(rect, egui::Id::unique(("vsplit", id)), egui::Sense::drag());
-    if drag.dragged() && total > 0.0 {
-        *frac = (*frac + drag.drag_delta().x / total).clamp(0.15, 0.85);
-    }
-    if drag.hovered() || drag.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        ui.painter()
-            .vline(x, rect.y_range(), egui::Stroke::new(2.0, c(theme::ORANGE)));
-    }
-    drag.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Splitter, true, id));
-}
-
-pub(crate) fn splitter(ui: &mut Ui, split: &mut f32, total: f32) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 7.0), egui::Sense::hover());
-    let drag = ui.interact(rect, ui.scope_id().with("splitter"), egui::Sense::drag());
-    if drag.dragged() {
-        let next = *split - drag.drag_delta().y;
-        *split = next.clamp(90.0, (total - 140.0).max(90.0));
-    }
-    let active = drag.dragged() || drag.hovered();
-    let y = rect.center().y;
-    ui.painter().rect_filled(
-        egui::Rect::from_min_size(
-            egui::pos2(rect.left(), y - 0.5),
-            egui::vec2(rect.width(), 1.0),
-        ),
-        egui::CornerRadius::ZERO,
-        if active {
-            c(theme::ORANGE)
-        } else {
-            theme::line()
-        },
-    );
-    if active {
-        ui.painter().rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(rect.center().x - 14.0, y - 1.5),
-                egui::vec2(28.0, 3.0),
-            ),
-            egui::CornerRadius::same(2),
-            c(theme::ORANGE),
-        );
-    }
-}
-
 pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
     // Burp: the gear tab opens Settings > Tools > Proxy (listeners, interception
     // rules, WebSockets, response modification).

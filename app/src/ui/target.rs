@@ -1738,7 +1738,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                     });
             });
         });
-    vsplit_handle(
+    crate::widgets::vsplit_handle(
         ui,
         "map_split",
         map_top.x + tree_w,

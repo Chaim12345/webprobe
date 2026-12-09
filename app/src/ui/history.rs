@@ -1259,7 +1259,7 @@ fn proxy_history_with_browser_launcher(
         });
     }
     ui.add_space(2.0);
-    splitter(ui, &mut app.detail.split, pane_h);
+    crate::widgets::hsplitter(ui, "message pane divider", &mut app.detail.split, pane_h);
     detail(app, ui);
 }
 
