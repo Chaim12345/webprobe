@@ -2629,11 +2629,7 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
         return;
     };
     app.rops.paste_url_pending = None;
-    let keep_alive = app
-        .shared
-        .conn
-        .keep_alive
-        .load(std::sync::atomic::Ordering::SeqCst);
+    let keep_alive = webprobe_core::scan_config::keep_alive(&app.shared);
     match paste_url_as_request(&text, keep_alive) {
         Ok((svc, req)) => {
             let mut reps = app.shared.repeaters.lock();

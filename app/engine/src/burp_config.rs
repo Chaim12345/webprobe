@@ -2162,12 +2162,7 @@ mod keep_alive_setting_tests {
         );
         assert!(http.keep_alive && http.http2_enabled);
         crate::scan_config::apply_http_options(&shared, &http);
-        assert!(
-            shared
-                .conn
-                .keep_alive
-                .load(std::sync::atomic::Ordering::SeqCst)
-        );
+        assert!(crate::scan_config::keep_alive(&shared));
         assert_eq!(crate::scan_config::http_options(&shared), http);
         let mut other = HttpOptions::default();
         apply_project_options(
