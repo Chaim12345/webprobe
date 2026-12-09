@@ -5521,3 +5521,36 @@ fn ws_handshake_response_passes_response_rules_and_hooks() {
         text(row.orig_resp.as_ref().expect("server's response kept")).contains("X-Origin: before")
     );
 }
+
+/// AR-06: a non-blocking write larger than the socket buffers, to a peer
+/// that reads slowly, waits for the socket to drain (no sleep-and-retry)
+/// and delivers every byte in order.
+#[test]
+fn write_nonblocking_waits_for_a_slow_reader_and_delivers_everything() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let payload: Vec<u8> = (0..8_000_000u32).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+    let reader = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 65536];
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            match s.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        got
+    });
+    let mut w = std::net::TcpStream::connect(addr).unwrap();
+    w.set_nonblocking(true).unwrap();
+    super::ws::write_nonblocking(&mut w, &payload).unwrap();
+    w.shutdown(std::net::Shutdown::Write).unwrap();
+    let got = reader.join().unwrap();
+    assert_eq!(got.len(), expected.len());
+    assert!(got == expected, "bytes arrive in order");
+}

@@ -927,11 +927,15 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
     relay_ws_tls(&shared, &mut client, &mut upstream, host, setup);
 }
 
-pub fn write_nonblocking<W: Write>(stream: &mut W, mut bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_nonblocking<W: ProxyIo + ?Sized>(
+    stream: &mut W,
+    mut bytes: &[u8],
+) -> std::io::Result<()> {
     // A peer that stops reading ends the relay after the normal timeout.
     let deadline = std::time::Instant::now() + Duration::from_millis(READ_TIMEOUT_MS);
-    // WouldBlock starts at 2 ms and backs off to 30 ms. A write that moves
-    // bytes resets it, so a busy peer stays responsive.
+    // A stream with a socket waits for the kernel to say it can take more
+    // (AR-06). One without (an HTTP/2 stream) backs off from 2 ms to 30 ms;
+    // a write that moves bytes resets it, so a busy peer stays responsive.
     let mut backoff = IdleBackoff::standard();
     while !bytes.is_empty() {
         match stream.write(bytes) {
@@ -952,7 +956,16 @@ pub fn write_nonblocking<W: Write>(stream: &mut W, mut bytes: &[u8]) -> std::io:
                         "the peer stopped reading",
                     ));
                 }
-                std::thread::sleep(backoff.idle_for())
+                match stream.socket() {
+                    Some(socket) => {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        webprobe_support::io_traits::wait_writable(
+                            socket,
+                            left.min(Duration::from_millis(250)),
+                        )
+                    }
+                    None => std::thread::sleep(backoff.idle_for()),
+                }
             }
             Err(e) => return Err(e),
         }
@@ -1280,6 +1293,18 @@ impl Write for WsClientConn {
         match self {
             WsClientConn::Plain(s) => s.flush(),
             WsClientConn::Tls(s) => s.flush(),
+        }
+    }
+}
+
+impl ProxyIo for WsClientConn {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.set_nonblocking(nonblocking)
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        match self {
+            WsClientConn::Plain(s) => Some(s),
+            WsClientConn::Tls(s) => Some(s.get_ref()),
         }
     }
 }
