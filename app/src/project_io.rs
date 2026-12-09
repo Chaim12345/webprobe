@@ -929,8 +929,17 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                 if let Some(body) = webprobe_core::util::binary_body_of(r.request.as_bytes()) {
                     bodies.insert(id, body);
                 }
-                if let Some(name) = &r.sni {
-                    sni.insert(id, name.clone());
+                // #972 review: a saved name that is not a valid server
+                // name is dropped and said, not sent as the host instead.
+                match r.sni.as_deref().map(str::trim) {
+                    Some(name) if net::sni_name_ok(name) => {
+                        sni.insert(id, name.to_string());
+                    }
+                    Some(name) => app.shared.log(&format!(
+                        "Repeater tab \"{}\": the saved Override SNI {name:?} is not a valid server name and was dropped",
+                        r.name
+                    )),
+                    None => {}
                 }
                 (id, r)
             })

@@ -122,7 +122,7 @@ pub use tls_client::*;
 mod sni;
 #[cfg(test)]
 pub use sni::tls_sni_lab;
-pub use sni::{SniScope, sni_name_ok, sni_scope, sni_scope_opt};
+pub use sni::{SniScope, effective_server_name_with, sni_name_ok, sni_scope, sni_scope_opt};
 
 #[cfg(test)]
 mod intercept_all_tests;

@@ -430,6 +430,8 @@ pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
                     app.rops.normalize_line_endings && r.ws.is_none(),
                 ),
                 http2: crate::repeater_ops::is_http2(&r.request),
+                // #972: the tab's "Override SNI", given to the connection.
+                sni: app.repeater.sni.get(&r.id).cloned(),
                 websocket: r.ws.is_some(),
             }
         })
@@ -472,24 +474,21 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
         );
         return;
     }
+    // #972: every tab sends to its own target, so one with none is named
+    // and nothing goes (and nothing is edited); the tabs' "Override SNI"
+    // must agree (one ClientHello name per group send).
+    if let Err(problem) = group_sni(app, group) {
+        feedback::toast(
+            feedback::Level::Error,
+            format!("Send group refused: {problem}"),
+        );
+        return;
+    }
     // #971 review: "Update Content-Length" applies to each grouped request,
     // as Send does for a single tab.
     if app.repeater.update_cl {
         update_group_lengths(app, group);
     }
-    // #972: every tab sends to its own target, so one with none is named
-    // and nothing goes; the tabs' "Override SNI" must agree (one ClientHello
-    // name per group send).
-    let sni = match group_sni(app, group) {
-        Ok(sni) => sni,
-        Err(problem) => {
-            feedback::toast(
-                feedback::Level::Error,
-                format!("Send group refused: {problem}"),
-            );
-            return;
-        }
-    };
     let keep_alive = app.shared.conn.keep_alive.load(Ordering::SeqCst);
     let items = group_items(app, group);
     let problems = send_group::validate(mode, &items, keep_alive);
@@ -522,7 +521,6 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     );
     webprobe_core::util::spawn_named("send-group", move || {
         let _tool = net::tool_scope("Repeater");
-        let _sni = net::sni_scope_opt(sni);
         let sh_report = sh.clone();
         let report = move |n: usize, r: send_group::GroupResult| {
             {

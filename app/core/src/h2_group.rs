@@ -26,7 +26,14 @@ pub fn run_single_connection(
         return SequenceEnd::Cancelled(0);
     }
     let _tool = crate::net::tool_scope("Repeater");
-    let conn = match group_exchange::open_conn(shared, &first.host, first.port, first.https, true) {
+    let conn = match group_exchange::open_conn(
+        shared,
+        &first.host,
+        first.port,
+        first.https,
+        true,
+        first.sni.as_deref(),
+    ) {
         Ok(c) => c,
         Err(e) => {
             on_result(
@@ -155,23 +162,30 @@ pub fn run_parallel_single_packet(
             return SequenceEnd::Completed;
         }
     };
-    let run = group_exchange::open_conn(shared, &first.host, first.port, first.https, true)
-        .map_err(String::from)
-        .and_then(|conn| {
-            let mut conn = Conn::new(conn);
-            let burst = conn.burst_frames(&reqs).map_err(|e| e.message())?;
-            // The single packet: every stream's request in one write.
-            conn.get_mut()
-                .write_all(&burst)
-                .and_then(|()| conn.get_mut().flush())
-                .map_err(|e| format!("write: {e}"))?;
-            let arrival = conn.pump_all().map_err(|e| e.message())?;
-            let mut responses = Vec::with_capacity(total);
-            for sid in (0..total).map(|n| 2 * n as u32 + 1) {
-                responses.push(conn.finish_stream(sid).map_err(|e| e.message()));
-            }
-            Ok((arrival, responses))
-        });
+    let run = group_exchange::open_conn(
+        shared,
+        &first.host,
+        first.port,
+        first.https,
+        true,
+        first.sni.as_deref(),
+    )
+    .map_err(String::from)
+    .and_then(|conn| {
+        let mut conn = Conn::new(conn);
+        let burst = conn.burst_frames(&reqs).map_err(|e| e.message())?;
+        // The single packet: every stream's request in one write.
+        conn.get_mut()
+            .write_all(&burst)
+            .and_then(|()| conn.get_mut().flush())
+            .map_err(|e| format!("write: {e}"))?;
+        let arrival = conn.pump_all().map_err(|e| e.message())?;
+        let mut responses = Vec::with_capacity(total);
+        for sid in (0..total).map(|n| 2 * n as u32 + 1) {
+            responses.push(conn.finish_stream(sid).map_err(|e| e.message()));
+        }
+        Ok((arrival, responses))
+    });
     let (arrival, responses) = match run {
         Ok(ok) => ok,
         Err(e) => {
@@ -278,6 +292,7 @@ mod tests {
                 request: format!("GET /r{i} HTTP/1.1\r\nHost: localhost\r\n\r\n").into_bytes(),
                 http2: true,
                 websocket: false,
+                sni: None,
             })
             .collect();
         let cancel = AtomicBool::new(false);

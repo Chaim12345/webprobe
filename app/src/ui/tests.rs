@@ -1737,8 +1737,31 @@ fn an_untargeted_send_asks_for_the_target_and_the_host_header_never_moves_it() {
     assert!(!app.shared.rep.is_busy(), "nothing sent before OK");
     assert_eq!(app.shared.repeaters.lock()[0].result_line, "");
 
-    assert_eq!(crate::ui::repeater::apply_target_dialog(&mut app), Ok(true));
-    assert!(app.repeater.target_dialog.is_none());
+    // #972 review: OK sends the tab the dialog is for, even when another
+    // tab was selected meanwhile.
+    let other = crate::repeater_ops::new_tab(
+        app.shared.rep.new_tab_id(),
+        "",
+        80,
+        false,
+        "GET /other HTTP/1.1\r\nHost: other.test\r\n\r\n".into(),
+    );
+    app.shared.repeaters.lock().push(other);
+    app.repeater.sel = 1;
+    assert_eq!(
+        crate::ui::repeater::confirm_target_dialog(&mut app),
+        Ok(true)
+    );
+    assert!(
+        app.repeater.target_dialog.is_none(),
+        "no dialog for the other tab"
+    );
+    assert!(app.shared.rep.is_busy(), "OK sent the request");
+    cancel_repeater_send(&app.shared);
+    assert!(
+        app.shared.repeaters.lock()[1].host.is_empty(),
+        "the other tab is untouched"
+    );
     let label = crate::ui::repeater::target_label(&app.shared.repeaters.lock()[0]);
     assert_eq!(label, "http://127.0.0.1:18765");
 
@@ -1797,9 +1820,15 @@ fn the_target_dialog_checks_host_port_and_sni() {
         app.repeater.sni.get(&id).map(String::as_str),
         Some("front.test")
     );
-    // The override is saved with the project and comes back on load.
+    // The override is saved with the project (through the serializer) and
+    // comes back on load.
     let data = crate::project_io::project_snapshot(&mut app);
-    assert_eq!(data.repeaters[0].sni.as_deref(), Some("front.test"));
+    let json = serde_json::to_string(&data).unwrap();
+    assert!(
+        json.contains("\"sni\":\"front.test\""),
+        "written to the file"
+    );
+    let mut data: webprobe_core::project::ProjectData = serde_json::from_str(&json).unwrap();
     let mut other = crate::App::new(net::Shared::in_memory());
     crate::project_io::apply_project(&mut other, &data, true);
     let id2 = other.shared.repeaters.lock()[0].id;
@@ -1808,6 +1837,75 @@ fn the_target_dialog_checks_host_port_and_sni() {
         Some("front.test")
     );
     assert_eq!(other.shared.repeaters.lock()[0].port, 8443);
+    // A saved name that is not a valid server name is dropped, not used.
+    data.repeaters[0].sni = Some("bad name".into());
+    let mut third = crate::App::new(net::Shared::in_memory());
+    crate::project_io::apply_project(&mut third, &data, true);
+    assert!(third.repeater.sni.is_empty());
+}
+
+/// #972 review: Send on a tab with no target changes nothing in it (no
+/// Content-Length or line-ending fix) until the target is set.
+#[test]
+fn an_untargeted_send_edits_nothing() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    app.repeater.update_cl = true;
+    app.rops.normalize_line_endings = true;
+    let req = "POST / HTTP/1.1\nHost: h.test\n\nabc".to_string();
+    {
+        let mut reps = app.shared.repeaters.lock();
+        reps[0].host = String::new();
+        reps[0].request = req.clone();
+    }
+    repeater_send(&mut app);
+    assert!(app.repeater.target_dialog.is_some());
+    assert_eq!(app.shared.repeaters.lock()[0].request, req);
+}
+
+/// #972 review: a tab's Override SNI follows it when duplicated, closed and
+/// reopened, and a closed tab leaves no entry behind.
+#[test]
+fn the_sni_override_follows_the_tab() {
+    use crate::repeater_ops::{CloseWhich, TabCommand, apply_tab_command};
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let first = app.shared.repeaters.lock()[0].id;
+    app.repeater.sni.insert(first, "front.test".into());
+    let at = apply_tab_command(
+        &app.shared,
+        &mut app.rops,
+        &mut app.repeater.sni,
+        0,
+        0,
+        TabCommand::Duplicate,
+    );
+    let copy = app.shared.repeaters.lock()[at].id;
+    assert_eq!(
+        app.repeater.sni.get(&copy).map(String::as_str),
+        Some("front.test")
+    );
+    apply_tab_command(
+        &app.shared,
+        &mut app.rops,
+        &mut app.repeater.sni,
+        0,
+        0,
+        TabCommand::Close(CloseWhich::This),
+    );
+    assert!(!app.repeater.sni.contains_key(&first), "no stale entry");
+    let at = apply_tab_command(
+        &app.shared,
+        &mut app.rops,
+        &mut app.repeater.sni,
+        0,
+        0,
+        TabCommand::Reopen,
+    );
+    let back = app.shared.repeaters.lock()[at].id;
+    assert_ne!(back, first);
+    assert_eq!(
+        app.repeater.sni.get(&back).map(String::as_str),
+        Some("front.test")
+    );
 }
 
 /// #972: "Send group" refuses a tab with no target (naming it) rather than
@@ -1834,6 +1932,12 @@ fn a_group_send_needs_every_tab_targeted() {
     });
     let err = crate::repeater_groups::group_sni(&app, 9).unwrap_err();
     assert!(err.contains("\"second\" has no target"), "{err}");
+    // #972 review: the sender itself refuses, before editing anything.
+    app.repeater.update_cl = true;
+    let before = app.shared.repeaters.lock()[1].request.clone();
+    crate::repeater_groups::send(&mut app, 9, webprobe_core::send_group::GroupMode::Separate);
+    assert!(app.rep_group_send.is_none(), "nothing started");
+    assert_eq!(app.shared.repeaters.lock()[1].request, before);
     app.shared.repeaters.lock()[1].host = "b.test".into();
     assert_eq!(crate::repeater_groups::group_sni(&app, 9), Ok(None));
     app.repeater.sni.insert(a, "x.test".into());
@@ -1843,4 +1947,7 @@ fn a_group_send_needs_every_tab_targeted() {
         crate::repeater_groups::group_sni(&app, 9),
         Ok(Some("x.test".into()))
     );
+    // Each item carries the name to its own connection (#972 review).
+    let items = crate::repeater_groups::group_items(&app, 9);
+    assert!(items.iter().all(|i| i.sni.as_deref() == Some("x.test")));
 }

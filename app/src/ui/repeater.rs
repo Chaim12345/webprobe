@@ -516,8 +516,17 @@ pub(crate) fn target_label(r: &net::RepTab) -> String {
 /// Open "Configure target details" for the selected tab; `send_after`
 /// when Send opened it.
 pub(crate) fn open_target_dialog(app: &mut App, send_after: bool) {
+    let i = app
+        .repeater
+        .sel
+        .min(app.shared.repeaters.lock().len().saturating_sub(1));
+    open_target_dialog_at(app, i, send_after);
+}
+
+/// "Configure target details" for the tab at index `i`.
+fn open_target_dialog_at(app: &mut App, i: usize, send_after: bool) {
     let reps = app.shared.repeaters.lock();
-    let Some(r) = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1))) else {
+    let Some(r) = reps.get(i) else {
         return;
     };
     let draft = crate::tool_state::TargetDraft::for_tab(r, app.repeater.sni.get(&r.id), send_after);
@@ -632,15 +641,40 @@ fn target_dialog(app: &mut App, ctx: &egui::Context) {
         return;
     }
     app.repeater.target_dialog = Some(draft);
-    if ok && let Ok(true) = apply_target_dialog(app) {
-        repeater_send(app);
+    if ok {
+        let _ = confirm_target_dialog(app);
     }
 }
 
-pub(crate) fn repeater_send(app: &mut App) {
-    if app.shared.repeaters.lock().is_empty() {
-        return;
+/// OK in "Configure target details": set the target, and when Send opened
+/// the dialog, send that tab (not whichever is selected now). Returns
+/// whether it sent.
+pub(crate) fn confirm_target_dialog(app: &mut App) -> Result<bool, &'static str> {
+    let Some(tab) = app.repeater.target_dialog.as_ref().map(|d| d.tab) else {
+        return Ok(false);
+    };
+    let send = apply_target_dialog(app)?;
+    if send {
+        repeater_send_tab(app, tab);
     }
+    Ok(send)
+}
+
+/// Send the selected tab.
+pub(crate) fn repeater_send(app: &mut App) {
+    let id = {
+        let reps = app.shared.repeaters.lock();
+        match reps.get(app.repeater.sel.min(reps.len().saturating_sub(1))) {
+            Some(r) => r.id,
+            None => return,
+        }
+    };
+    repeater_send_tab(app, id);
+}
+
+/// Send the tab with id `tab_id` (the selected one, or the one whose target
+/// the dialog just set, whatever is selected now).
+pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     // #971 review: while a group send runs, its workers own the members'
     // responses and history; a tab send waits for it.
     if crate::repeater_groups::is_sending(app) {
@@ -650,9 +684,26 @@ pub(crate) fn repeater_send(app: &mut App) {
         );
         return;
     }
+    let Some(i) = app
+        .shared
+        .repeaters
+        .lock()
+        .iter()
+        .position(|r| r.id == tab_id)
+    else {
+        return;
+    };
+    // #972: Burp sends to the tab's Target; the Host header is just a
+    // header (so Host header attacks reach the real server). A tab with no
+    // target asks for one first ("Configure target details", prefilled
+    // from the Host header); nothing is sent, or changed, until OK.
+    let untargeted = app.shared.repeaters.lock()[i].host.trim().is_empty();
+    if untargeted {
+        open_target_dialog_at(app, i, true);
+        return;
+    }
     if app.repeater.update_cl {
         let mut reps = app.shared.repeaters.lock();
-        let i = app.repeater.sel.min(reps.len().saturating_sub(1));
         // The length is that of this tab's own bytes (AR-09).
         app.repeater.sync_body(reps[i].id, &reps[i].request);
         let fixed = update_content_length(&reps[i].request);
@@ -660,7 +711,6 @@ pub(crate) fn repeater_send(app: &mut App) {
     }
     if app.rops.normalize_line_endings {
         let mut reps = app.shared.repeaters.lock();
-        let i = app.repeater.sel.min(reps.len().saturating_sub(1));
         let fixed = crate::repeater_ops::normalize_http1_line_endings(&reps[i].request);
         if fixed != reps[i].request {
             // Only the head changed: the body stays this tab's own.
@@ -669,21 +719,10 @@ pub(crate) fn repeater_send(app: &mut App) {
                 .keep_body_after_head_change(reps[i].id, &reps[i].request);
         }
     }
-    let reps_len = app.shared.repeaters.lock().len();
-    let i = app.repeater.sel.min(reps_len.saturating_sub(1));
-    // #972: Burp sends to the tab's Target; the Host header is just a
-    // header (so Host header attacks reach the real server). A tab with no
-    // target asks for one first ("Configure target details", prefilled
-    // from the Host header); nothing is sent until OK.
-    let untargeted = app.shared.repeaters.lock()[i].host.trim().is_empty();
-    if untargeted {
-        open_target_dialog(app, true);
-        return;
-    }
-    let (tab_id, request, h, p, https) = {
+    let (request, h, p, https) = {
         let reps = app.shared.repeaters.lock();
         let r = &reps[i];
-        (r.id, r.request.clone(), r.host.clone(), r.port, r.https)
+        (r.request.clone(), r.host.clone(), r.port, r.https)
     };
     let sni = app.repeater.sni.get(&tab_id).cloned();
     // AR-09: the worker restores the body from what is remembered for this
