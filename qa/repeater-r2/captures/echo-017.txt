@@ -1,0 +1,8 @@
+POST /r2/group/x HTTP/1.1
+Host: 127.0.0.1:18767
+X-R2: webprobe
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 6
+Connection: keep-alive
+
+seed=x
