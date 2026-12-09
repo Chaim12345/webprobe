@@ -448,6 +448,17 @@ pub struct SessionRule {
 pub const SESSION_DEFAULT_TOOLS: [&str; 5] =
     ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
 
+/// The name Burp gives a duplicated session rule or macro: " - copy" is
+/// appended unless the name already ends with it (burp.Zu1v rules,
+/// burp.Zub7 macros).
+pub fn duplicate_name(name: &str) -> String {
+    if name.ends_with(" - copy") {
+        name.to_string()
+    } else {
+        format!("{name} - copy")
+    }
+}
+
 impl SessionRule {
     pub fn new() -> Self {
         Self {
@@ -882,6 +893,12 @@ impl From<Vec<ScopeRule>> for ScopeRules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duplicates_are_named_as_burp_names_them() {
+        assert_eq!(super::duplicate_name("Login"), "Login - copy");
+        assert_eq!(super::duplicate_name("Login - copy"), "Login - copy");
+    }
+
     use super::*;
 
     #[test]

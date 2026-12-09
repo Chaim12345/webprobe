@@ -221,6 +221,11 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         .map(|m| m.name.clone())
         .collect();
     let mut remove = None;
+    // Burp applies the rules in order, so order is editable (Up/Down), and
+    // Duplicate copies a rule as "<name> - copy".
+    let mut moved: Option<(usize, usize)> = None;
+    let mut duplicate = None;
+    let count = rules.len();
     for (i, rule) in rules.iter_mut().enumerate() {
         ui.push_id(("session_rule", i), |ui| {
             // Wraps at a narrow width, so "Remove" stays reachable (#391).
@@ -309,8 +314,33 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                             .hint_text(hint_text),
                     );
                 }
-                if ui.button("Remove").clicked() {
+                if ui
+                    .button("Remove")
+                    .on_hover_text("Remove the selected rule")
+                    .clicked()
+                {
                     remove = Some(i);
+                }
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("Up"))
+                    .on_hover_text("Move the selected rule up")
+                    .clicked()
+                {
+                    moved = Some((i, i - 1));
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new("Down"))
+                    .on_hover_text("Move the selected rule down")
+                    .clicked()
+                {
+                    moved = Some((i, i + 1));
+                }
+                if ui
+                    .button("Duplicate")
+                    .on_hover_text("Duplicate the selected rule")
+                    .clicked()
+                {
+                    duplicate = Some(i);
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -361,8 +391,18 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     }
     if let Some(i) = remove {
         rules.remove(i);
+    } else if let Some((a, b)) = moved {
+        rules.swap(a, b);
+    } else if let Some(i) = duplicate {
+        let mut copy = rules[i].clone();
+        copy.name = net::duplicate_name(&copy.name);
+        rules.insert(i + 1, copy);
     }
-    if ui.button("+ session rule").clicked() {
+    if ui
+        .button("Add")
+        .on_hover_text("Create a new rule")
+        .clicked()
+    {
         rules.push(net::SessionRule::new());
     }
     *app.shared.session.rules.lock() = rules;
@@ -380,7 +420,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     let macros = app.shared.session.macros.lock().clone();
     egui::Grid::new("macros")
         .striped(true)
-        .num_columns(3)
+        .num_columns(4)
         .show(ui, |ui| {
             for (i, m) in macros.iter().enumerate() {
                 ui.label(
@@ -401,6 +441,17 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                 if ui.button("load into editor").clicked() {
                     app.macro_name = m.name.clone();
                     app.macro_request = m.request.clone();
+                }
+                if ui
+                    .button("Duplicate")
+                    .on_hover_text("Duplicate the selected macro")
+                    .clicked()
+                {
+                    let mut copy = m.clone();
+                    copy.name = net::duplicate_name(&copy.name);
+                    let mut list = app.shared.session.macros.lock();
+                    let at = (i + 1).min(list.len());
+                    list.insert(at, copy);
                 }
                 if ui.button("x").clicked() {
                     app.shared.session.macros.lock().remove(i);
