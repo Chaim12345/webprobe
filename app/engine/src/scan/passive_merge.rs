@@ -63,13 +63,15 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
     issues.retain(|i| known.insert(key(i)));
     let mut incoming = 0;
     let mut added = Vec::new();
+    let mut logged = Vec::new();
     for mut issue in issues {
         if pervasive_merge(&mut iss, &issue) {
             continue;
         }
         issue.id = shared.ids.next_issue.fetch_add(1, Ordering::SeqCst);
         added.push(issue.id);
-        iss.push(issue);
+        iss.push(issue.clone());
+        logged.push(issue);
         incoming += 1;
     }
     // Before the issues lock goes, so a reader that sees an added issue
@@ -78,6 +80,10 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
         crate::scan::record_issue_owner(shared, &added, task);
     }
     drop(iss);
+    // #1324 item E: the Dashboard's Audit log records each new finding.
+    // An issue merged into one already listed was not new and is not
+    // recorded (Burp has no "consolidated" audit-log action).
+    crate::scan::audit_log_note_found(shared, &logged, owner);
     if incoming > 0 {
         shared.event(
             webprobe_support::diagnostics::Level::Info,

@@ -747,21 +747,19 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             .collect();
                         scanner_of(app, ui, Some(&own))
                     }
-                    3 | 5 => {
+                    3 => {
+                        // The task's Event log; sub 5 (Audit log) has its
+                        // own renderer below.
                         let events: Vec<String> =
                             app.shared.events.lock().iter().rev().cloned().collect();
-                        let filt: Vec<&String> = events
-                            .iter()
-                            .filter(|e| app.dash.sub == 3 || e.contains("Scanner"))
-                            .collect();
                         egui::ScrollArea::vertical()
                             .id_salt("dash_events")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                if filt.is_empty() {
+                                if events.is_empty() {
                                     hint(ui, "Nothing logged yet.");
                                 }
-                                for ev in filt {
+                                for ev in &events {
                                     let (ts, msg) =
                                         ev.split_once("] ").unwrap_or(("", ev.as_str()));
                                     let t = ts
@@ -785,6 +783,84 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 }
                             });
                     }
+                    5 => {
+                        // #1324 item E: the Audit log, after Burp's
+                        // documented table: the issue events of the
+                        // selected task's audit phase, scoped to this card
+                        // the way the card's other sub-tabs are.
+                        let rows: Vec<crate::scan::AuditLogEntry> =
+                            crate::scan::audit_log_rows(&app.shared)
+                                .into_iter()
+                                .filter(|e| match (app.dash.task, e.task) {
+                                    (1, None) => true,
+                                    (2, Some(0)) => true,
+                                    (card, Some(task)) if card >= 1000 => {
+                                        (card - 1000) as u64 == task
+                                    }
+                                    _ => false,
+                                })
+                                .rev()
+                                .collect();
+                        egui::ScrollArea::vertical()
+                            .id_salt("dash_audit_log")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if rows.is_empty() {
+                                    hint(ui, "Nothing logged yet.");
+                                }
+                                egui::Grid::new("dash_audit_log_grid")
+                                    .num_columns(9)
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        for h in [
+                                            "#", "Time", "Source", "Action", "Issue type",
+                                            "Host", "Path", "Severity", "Confidence",
+                                        ] {
+                                            ui.label(
+                                                RichText::new(h)
+                                                    .size(12.0)
+                                                    .color(theme::ink_faint()),
+                                            );
+                                        }
+                                        ui.end_row();
+                                        for e in &rows {
+                                            let source = match e.task {
+                                                None => "Live audit".to_string(),
+                                                Some(0) => "Active scan".to_string(),
+                                                Some(t) => card_task(1000 + t as usize)
+                                                    .map(|x| x.name.clone())
+                                                    .unwrap_or_else(|| format!("Task {t}")),
+                                            };
+                                            let sev = match e.sev.as_str() {
+                                                "high" => "High",
+                                                "medium" => "Medium",
+                                                "low" => "Low",
+                                                "info" => "Information",
+                                                other => other,
+                                            };
+                                            for cell in [
+                                                e.n.to_string(),
+                                                history_time(e.ts),
+                                                source,
+                                                e.action.label().to_string(),
+                                                e.issue.clone(),
+                                                e.host.clone(),
+                                                e.path.clone(),
+                                                sev.to_string(),
+                                                e.confidence.clone(),
+                                            ] {
+                                                ui.label(
+                                                    RichText::new(cell)
+                                                        .size(12.5)
+                                                        .color(theme::ink_dim()),
+                                                );
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    }
+                    crate::dash_view::LIVE_CRAWL_TAB => live_crawl_view(app, ui),
                     _ => logger_view(app, ui),
                 }
             });

@@ -172,6 +172,8 @@ fn add_issues_owned_by(shared: &Shared, mut issues: Vec<ScanIssue>, owner: Optio
         owners.lock().extend(issues.iter().map(|i| (i.id, task)));
     }
     drop(iss);
+    // #1324 item E: the Dashboard's Audit log records each found issue.
+    crate::scan::audit_log_note_found(shared, &issues, owner);
     shared.event(
         webprobe_support::diagnostics::Level::Info,
         "scan.issues.reported",

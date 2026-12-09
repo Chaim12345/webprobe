@@ -2402,3 +2402,49 @@ fn the_crawl_summary_lists_the_crawls_own_items() {
         "the Summary tab shows"
     );
 }
+
+/// #1324 item E: the Dashboard's Audit log tab lists the selected card's
+/// issue events, and not another card's.
+#[test]
+fn the_audit_log_tab_lists_the_cards_issue_events() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.tab = Tab::Dashboard;
+    app.dash.task = 1;
+    app.dash.sub = 5;
+    let mk = |name: &str, path: &str| crate::scan::ScanIssue {
+        name: name.into(),
+        host: "x.test".into(),
+        path: path.into(),
+        sev: "high".into(),
+        confidence: "Certain".into(),
+        ..Default::default()
+    };
+    crate::scan::audit_log_note_found(&app.shared, &[mk("SQL injection", "/login")], None);
+    crate::scan::audit_log_note_found(&app.shared, &[mk("Another task issue", "/other")], Some(7));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let mut texts: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| target::dashboard(&mut app, ui));
+        texts.clear();
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                texts.push(t.galley.text().to_string());
+            }
+        }
+        out.drop_without_applying_deltas();
+    }
+    // Whole-galley matches only: substring checks collide with other labels.
+    let has = |s: &str| texts.iter().any(|t| t == s);
+    assert!(has("SQL injection"), "the found issue is listed: {texts:?}");
+    assert!(has("/login"));
+    assert!(has("Found issue"));
+    assert!(has("High"));
+    assert!(has("Certain"));
+    assert!(!has("Another task issue"), "another card's issue is not listed");
+    assert!(!has("Nothing logged yet."));
+}
