@@ -1914,6 +1914,27 @@ fn tester_request(text: &str) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// F-21: the consent hook blocks the asking thread until the answer,
+    /// and the question names the extension.
+    #[test]
+    fn ai_consent_blocks_until_the_ui_answers() {
+        let q = AiConsent::default();
+        let hook = q.hook(|| {});
+        let ask = std::thread::spawn(move || hook("acme.ext"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!ask.is_finished(), "the hook waits for the answer");
+        let (ext, tx) = q.pending.lock().unwrap().pop_front().unwrap();
+        assert_eq!(ext, "acme.ext");
+        tx.send(true).unwrap();
+        assert!(ask.join().unwrap());
+        // No answer (the app closed) is a denial.
+        let hook = q.hook(|| {});
+        let ask = std::thread::spawn(move || hook("gone.ext"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        q.pending.lock().unwrap().pop_front();
+        assert!(!ask.join().unwrap());
+    }
+
     /// The tester's text box may hold LF line ends and no blank line; the
     /// request sent is CRLF with a complete head, and a body is kept.
     #[test]
