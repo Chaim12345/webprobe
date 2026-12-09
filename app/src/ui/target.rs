@@ -805,6 +805,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 // #1027: no example host, so nothing is scanned by accident.
                 ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_urls).desired_rows(4).desired_width(520.0));
                 ui.add_space(8.0);
+                // #1027: Burp's Protocol settings, HTTP & HTTPS by default.
+                ui.label(RichText::new("Protocol settings").strong().size(14.0));
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut app.dash.new_scan_both_protocols, true, "Scan using HTTP & HTTPS");
+                    ui.radio_value(&mut app.dash.new_scan_both_protocols, false, "Scan using my specified protocols");
+                });
+                ui.add_space(8.0);
                 ui.label(RichText::new("Scan scope").strong().size(14.0));
                 ui.label(RichText::new("Excluded URL prefixes").size(12.5).color(theme::ink_dim()));
                 ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_exclude).desired_rows(2).desired_width(520.0))
@@ -824,13 +831,31 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Crawl does the same crawl and fills the site map without auditing anything. Audit selected items audits only the URLs listed.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(8.0);
+                // #1027: Burp's Resource pool. WebProbe has one default pool
+                // (Settings > Scanner's concurrent requests); a new pool sets
+                // this scan's own limit.
+                ui.label(RichText::new("Resource pool").strong().size(14.0));
+                let default_pool = app.shared.scan_cfg.concurrency();
+                ui.radio_value(&mut app.dash.new_scan_new_pool, false, format!("Use existing resource pool: Default resource pool ({default_pool} concurrent requests)"));
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut app.dash.new_scan_new_pool, true, "Create new resource pool, maximum concurrent requests:");
+                    ui.add_enabled(
+                        app.dash.new_scan_new_pool,
+                        egui::DragValue::new(&mut app.dash.new_scan_pool_concurrency).range(1..=webprobe_core::net::MAX_SCAN_CONCURRENCY),
+                    );
+                });
+                ui.add_space(8.0);
                 crate::scan_library_ui::launch_picker(app, ui);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ok = egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1)).min_size(egui::vec2(70.0, 24.0));
                     if ui.add(ok).clicked() {
                         let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                        let urls = with_protocols(urls, app.dash.new_scan_both_protocols);
                         let (mut settings, applied) = crate::scan_library_ui::launch_settings(app);
+                        if app.dash.new_scan_new_pool {
+                            settings.concurrency = app.dash.new_scan_pool_concurrency.clamp(1, webprobe_core::net::MAX_SCAN_CONCURRENCY);
+                        }
                         settings.config.crawl.exclude = exclude_prefixes(&app.dash.new_scan_exclude);
                         settings.config.crawl.login = new_scan_login(&app.dash);
                         if !applied.is_empty() {
@@ -849,6 +874,45 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
             app.dash.new_scan_open = false;
         }
     }
+}
+
+/// New scan > Protocol settings (#1027). With "Scan using HTTP & HTTPS" a
+/// URL on its scheme's default port also gets its other-scheme twin (after
+/// it, once); a URL with an explicit port, or another scheme, is scanned as
+/// given. "Scan using my specified protocols" keeps the list as it is.
+pub(crate) fn with_protocols(urls: Vec<String>, both: bool) -> Vec<String> {
+    if !both {
+        return urls;
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |u: String| {
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(&u)) {
+            out.push(u);
+        }
+    };
+    for u in urls {
+        let lower = u.to_ascii_lowercase();
+        let (scheme, rest) = if lower.starts_with("https://") {
+            ("http://", &u["https://".len()..])
+        } else if lower.starts_with("http://") {
+            ("https://", &u["http://".len()..])
+        } else {
+            add(u);
+            continue;
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        // A port after the host (and after an IPv6 literal's bracket).
+        let has_port = authority
+            .rsplit_once(']')
+            .map_or(authority, |(_, p)| p)
+            .contains(':');
+        let twin = (!has_port).then(|| format!("{scheme}{rest}"));
+        add(u);
+        if let Some(t) = twin {
+            add(t);
+        }
+    }
+    out
 }
 
 /// New scan > Scan scope: the excluded URL prefixes, one per line.
@@ -2145,4 +2209,63 @@ pub(crate) fn new_scan_login(
         username: username.to_string(),
         password: dash.new_scan_login_pass.clone(),
     })
+}
+
+#[cfg(test)]
+mod new_scan_tests {
+    use super::*;
+
+    /// #1027: "Scan using HTTP & HTTPS" adds the other scheme for a URL on
+    /// its default port; an explicit port, another scheme and "my specified
+    /// protocols" keep the list as given.
+    #[test]
+    fn protocol_settings_add_the_other_scheme_on_default_ports() {
+        let urls = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            with_protocols(
+                urls(&[
+                    "https://example.test/app",
+                    "http://h.test:8080/",
+                    "ftp://f.test/"
+                ]),
+                true
+            ),
+            urls(&[
+                "https://example.test/app",
+                "http://example.test/app",
+                "http://h.test:8080/",
+                "ftp://f.test/"
+            ])
+        );
+        assert_eq!(
+            with_protocols(urls(&["http://a.test/", "https://a.test/"]), true),
+            urls(&["http://a.test/", "https://a.test/"]),
+            "a twin already listed is not added twice"
+        );
+        assert_eq!(
+            with_protocols(urls(&["http://[::1]/x"]), true),
+            urls(&["http://[::1]/x", "https://[::1]/x"])
+        );
+        assert_eq!(
+            with_protocols(urls(&["http://[::1]:81/"]), true),
+            urls(&["http://[::1]:81/"])
+        );
+        assert_eq!(
+            with_protocols(urls(&["https://example.test/"]), false),
+            urls(&["https://example.test/"])
+        );
+    }
+
+    /// #1027: the New scan form starts as Burp's does: HTTP & HTTPS and the
+    /// default resource pool.
+    #[test]
+    fn new_scan_defaults_are_burps() {
+        let d = crate::dash_view::DashView::default();
+        assert!(d.new_scan_both_protocols);
+        assert!(!d.new_scan_new_pool);
+        assert_eq!(
+            d.new_scan_pool_concurrency,
+            webprobe_core::net::DEFAULT_SCAN_CONCURRENCY
+        );
+    }
 }

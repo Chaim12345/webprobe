@@ -23,6 +23,13 @@ pub struct DashView {
     /// New scan type: 0 Crawl and audit (Burp's default), 1 Audit selected
     /// items, 2 Crawl (#1153).
     pub new_scan_type: usize,
+    /// New scan > Protocol settings (#1027): true is Burp's default "Scan
+    /// using HTTP & HTTPS", false "Scan using my specified protocols".
+    pub new_scan_both_protocols: bool,
+    /// New scan > Resource pool (#1027): a new pool for this scan and its
+    /// maximum concurrent requests; otherwise the default pool's setting.
+    pub new_scan_new_pool: bool,
+    pub new_scan_pool_concurrency: usize,
     /// R-11: the scan configuration library and the New scan selection.
     pub scan_lib: scan_library_ui::LibraryState,
     /// Shared table state for the scanner issue list.
@@ -50,6 +57,9 @@ impl Default for DashView {
             new_scan_login_user: String::new(),
             new_scan_login_pass: String::new(),
             new_scan_type: 0,
+            new_scan_both_protocols: true,
+            new_scan_new_pool: false,
+            new_scan_pool_concurrency: webprobe_core::net::DEFAULT_SCAN_CONCURRENCY,
             scan_lib: Default::default(),
             scan_table: table::TableState::sorted(),
             scan_sel: None,
