@@ -41,5 +41,5 @@ Reopen #44 only with new measurements showing a concrete limit of the threaded l
 - PR #88 (proxy benchmark baseline vs Phase 1/2 stack)
 - PR #89 (readiness-wake accept loop)
 - `qa/async-benchmark/README.md` (method, measurements, limits)
-- `docs/ROADMAP-NEXT-2026-11-22.md` (F-16 row; open owner question 2, answered here)
+- `docs/ROADMAP-NEXT-2026-11-22.md` (F-16 row; open owner question 2, presented here for the owner's call)
 - ADR 0002 (`docs/adr/0002-engine-architecture-and-migration.md`)
