@@ -744,7 +744,10 @@ pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 17] = [
     ("Legacy.java", include_str!("../../sidecar/Legacy.java")),
     ("Messages.java", include_str!("../../sidecar/Messages.java")),
     ("BurpHttp.java", include_str!("../../sidecar/BurpHttp.java")),
-    ("MimeSniff.java", include_str!("../../sidecar/MimeSniff.java")),
+    (
+        "MimeSniff.java",
+        include_str!("../../sidecar/MimeSniff.java"),
+    ),
     ("Factory.java", include_str!("../../sidecar/Factory.java")),
     ("Bridge.java", include_str!("../../sidecar/Bridge.java")),
     ("Ui.java", include_str!("../../sidecar/Ui.java")),
