@@ -1592,18 +1592,41 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         });
                         col.cell(|ui| {
                             let e = app.target.entry.and_then(|key| find_site_entry(entries, crawl_flags, key).cloned());
-                            let req = e.as_ref().map(|e| util::origin_form(&e.req_raw));
-                            let resp = e.as_ref().and_then(|e| e.resp_raw.clone());
+                            let (req, resp) = site_messages(e.as_ref());
                             let h = ui.available_height().max(full_h * 0.5);
+                            // #956: Burp's Inspector sits beside Request and
+                            // Response; the dock on the right collapses it,
+                            // and a narrow area gives it up so the panes stay usable.
+                            let insp_w = site_inspector_width(ui.available_width(), app.target.site_insp_open);
                             egui_extras::StripBuilder::new(ui)
                                 .size(egui_extras::Size::remainder())
                                 .size(egui_extras::Size::remainder())
+                                .size(egui_extras::Size::exact(insp_w))
+                                .size(egui_extras::Size::exact(26.0))
                                 .horizontal(|mut s2| {
                                     s2.cell(|ui| crate::msgpane::message_pane(ui, "site_req", "Request", req.as_deref(), &mut app.target.site_req_pane, false, h));
                                     s2.cell(|ui| {
                                         let r = ui.max_rect();
                                         ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
                                         crate::msgpane::message_pane(ui, "site_resp", "Response", resp.as_deref(), &mut app.target.site_resp_pane, true, h)
+                                    });
+                                    s2.cell(|ui| {
+                                        if !app.target.site_insp_open {
+                                            return;
+                                        }
+                                        let r = ui.max_rect();
+                                        ui.painter().rect_filled(r, 0.0, theme::chrome());
+                                        ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
+                                        crate::msgpane::inspector(ui, "site_insp", req.as_deref(), resp.as_deref(), &mut app.target.site_insp);
+                                    });
+                                    s2.cell(|ui| {
+                                        let r = ui.max_rect();
+                                        ui.painter().rect_filled(r, 0.0, theme::chrome());
+                                        ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
+                                        let active = if app.target.site_insp_open { 0 } else { 1 };
+                                        if crate::msgpane::side_dock_of(ui, &["Inspector"], active).is_some() {
+                                            app.target.site_insp_open = !app.target.site_insp_open;
+                                        }
                                     });
                                 });
                         });
@@ -1875,5 +1898,98 @@ mod dashboard_missing_task_tests {
         assert!(card_row_matches(0, &TaskRows::NotATask, &plain));
         assert!(card_row_matches(1, &TaskRows::NotATask, &audited));
         assert!(!card_row_matches(2, &TaskRows::NotATask, &plain));
+    }
+}
+
+/// The site map row's messages as its Request pane, Response pane and
+/// Inspector show them: the request in origin form, as Burp shows it.
+pub(crate) fn site_messages(
+    e: Option<&net::HistEntry>,
+) -> (Option<Vec<u8>>, Option<webprobe_core::body::Body>) {
+    (
+        e.map(|e| util::origin_form(&e.req_raw)),
+        e.and_then(|e| e.resp_raw.clone()),
+    )
+}
+
+/// #956 review: the Inspector's width in the site map's message area of
+/// `avail` points. Each message pane keeps at least `SITE_PANE_MIN`; the
+/// Inspector takes up to 260 of what is left, or nothing when less than
+/// 160 would remain.
+pub(crate) fn site_inspector_width(avail: f32, open: bool) -> f32 {
+    const SITE_PANE_MIN: f32 = 220.0;
+    const DOCK: f32 = 26.0;
+    if !open {
+        return 0.0;
+    }
+    let room = avail - DOCK - 2.0 * SITE_PANE_MIN;
+    if room < 160.0 { 0.0 } else { room.min(260.0) }
+}
+
+#[cfg(test)]
+mod site_inspector_tests {
+    use super::*;
+
+    /// #956 acceptance: a site map row like the second evidence row from
+    /// qa/target-evidence-r1 shows Burp's section counts in the Inspector
+    /// (Request attributes 2, query 1, body 1, headers 6, response headers 3).
+    #[test]
+    fn site_map_inspector_counts_match_burps_evidence_row() {
+        let req = b"POST /search?q=1 HTTP/1.1\r\nHost: lab.test\r\nUser-Agent: t\r\nAccept: */*\r\nAccept-Language: en\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 5\r\n\r\nterm=";
+        let resp = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nServer: lab\r\n\r\nok";
+        let counts: Vec<(&str, usize)> = webprobe_core::inspector::sections(req, Some(resp))
+            .into_iter()
+            .map(|(s, rows)| (s.label(), rows.len()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert_eq!(
+            counts,
+            vec![
+                ("Request attributes", 2),
+                ("Request query parameters", 1),
+                ("Request body parameters", 1),
+                ("Request headers", 6),
+                ("Response headers", 3),
+            ]
+        );
+    }
+
+    /// #956 review: the Inspector is fed from the selected site map row, the
+    /// same messages as its Request and Response panes (an absolute-form
+    /// request shown in origin form), and shows that row's sections.
+    #[test]
+    fn site_map_inspector_reads_the_selected_rows_messages() {
+        let e = net::HistEntry {
+            req_raw: b"GET http://lab.test/a?x=1 HTTP/1.1\r\nHost: lab.test\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\nServer: lab\r\n\r\n".to_vec().into()),
+            ..Default::default()
+        };
+        let (req, resp) = site_messages(Some(&e));
+        let req = req.expect("the row's request");
+        assert!(req.starts_with(b"GET /a?x=1 HTTP/1.1"));
+        let counts: Vec<(&str, usize)> = webprobe_core::inspector::sections(&req, resp.as_deref())
+            .into_iter()
+            .map(|(s, rows)| (s.label(), rows.len()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert!(
+            counts.contains(&("Request query parameters", 1)),
+            "{counts:?}"
+        );
+        assert!(counts.contains(&("Request headers", 1)), "{counts:?}");
+        assert!(counts.contains(&("Response headers", 1)), "{counts:?}");
+        assert_eq!(site_messages(None), (None, None));
+    }
+
+    /// #956 review: a narrow area keeps both message panes usable.
+    #[test]
+    fn the_inspector_gives_way_in_a_narrow_area() {
+        assert_eq!(site_inspector_width(1400.0, true), 260.0);
+        assert_eq!(site_inspector_width(1400.0, false), 0.0);
+        assert_eq!(site_inspector_width(500.0, true), 0.0);
+        let w = site_inspector_width(700.0, true);
+        assert!(w > 0.0 && 700.0 - 26.0 - w >= 440.0, "{w}");
     }
 }

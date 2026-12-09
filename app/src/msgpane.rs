@@ -1611,6 +1611,9 @@ pub fn inspector(
     resp: Option<&[u8]>,
     st: &mut InspectorState,
 ) {
+    // Read-only, so the request is looked at through its preview prefix too:
+    // the Inspector parses it every frame (#956 review).
+    let req = req.map(|r| preview_of(r).0);
     let _ = inspector_ex(ui, id, req, resp, st, false);
 }
 
@@ -1820,9 +1823,15 @@ fn item_editor(ui: &mut Ui, st: &mut InspectorState, section: Section) -> Option
 
 /// The narrow right-hand dock with vertical "Inspector" / "Notes" labels.
 pub fn side_dock(ui: &mut Ui, active: usize) -> Option<usize> {
+    side_dock_of(ui, &["Inspector", "Notes"], active)
+}
+
+/// The narrow right-hand dock with the given vertical labels; `active` past
+/// the end highlights none (the panel is collapsed).
+pub fn side_dock_of(ui: &mut Ui, labels: &[&str], active: usize) -> Option<usize> {
     let mut picked = None;
     let w = ui.available_width();
-    for (i, label) in ["Inspector", "Notes"].iter().enumerate() {
+    for (i, label) in labels.iter().enumerate() {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 120.0), egui::Sense::click());
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, i == active, *label)
