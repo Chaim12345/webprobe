@@ -31,18 +31,25 @@ public class RankingExtension implements BurpExtension {
         var items = List.of(item("/a", OK), item("/b", OK), item("/odd", ODD), item("/c", OK));
         var ranked = ranking.rank(items);
         check(ranked.size() == 4, "every item is ranked");
-        check(ranked.get(0).requestResponse().request().path().equals("/odd"), "the odd response is first: " + ranked.get(0).requestResponse().request().path());
-        check(ranked.get(0).rank() > ranked.get(1).rank(), "the odd response ranks above the others");
-        check(ranked.get(1).rank() == ranked.get(2).rank() && ranked.get(2).rank() == ranked.get(3).rank(), "identical responses rank alike");
-        check(ranked.get(3).rank() >= 0 && ranked.get(0).rank() <= 100, "ranks are 0..100");
-        check(ranked.get(0).compareTo(ranked.get(1)) > 0, "compareTo follows the rank");
+        // Burp keeps the order it was given (burp.Zbrx): no sorting.
+        for (int i = 0; i < 4; i++)
+            check(ranked.get(i).requestResponse() == items.get(i), "input order kept at " + i);
+        check(ranked.get(2).rank() > ranked.get(0).rank(), "the odd response ranks above the others");
+        check(ranked.get(0).rank() == ranked.get(1).rank() && ranked.get(1).rank() == ranked.get(3).rank(), "identical responses rank alike");
+        // Burp's compareTo puts the higher rank first.
+        check(ranked.get(2).compareTo(ranked.get(0)) < 0, "higher rank compares first");
         var withAlgorithm = ranking.rank(items, RankingAlgorithm.ANOMALY);
-        check(withAlgorithm.get(0).rank() == ranked.get(0).rank(), "ANOMALY is the default");
-        // An item without a response ranks 0 and does not break the others.
+        check(withAlgorithm.get(2).rank() == ranked.get(2).rank(), "ANOMALY is the default");
+        // An item without a response ranks -1, as in Burp.
         var noResponse = HttpRequestResponse.httpRequestResponse(HttpRequest.httpRequestFromUrl("http://h.test/none"), null);
         var mixed = ranking.rank(List.of(item("/a", OK), item("/b", OK), noResponse, item("/odd", ODD)));
         check(mixed.size() == 4, "all four are listed");
-        check(mixed.stream().filter(r -> r.requestResponse().request().path().equals("/none")).findFirst().get().rank() == 0, "no response ranks 0");
+        check(mixed.get(2).rank() == -1, "no response ranks -1");
+        api.logging().logToError("ranks=" + mixed.stream().map(r -> String.valueOf(r.rank())).toList());
+        try {
+            ranking.rank(null);
+            throw new AssertionError("a null collection must be rejected");
+        } catch (IllegalArgumentException expected) { }
         api.logging().logToError("ranking regression passed");
     }
 }

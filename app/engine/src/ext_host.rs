@@ -3283,6 +3283,18 @@ mod tests {
         });
         sc.unload();
         let log = sc.errors();
+        // The ranks are Burp's ANOMALY numbers from the Rust port.
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><title>Home</title><body>hello</body></html>".as_slice();
+        let odd = b"HTTP/1.1 500 Error\r\nContent-Type: application/json\r\nSet-Cookie: e=1\r\n\r\n{\"error\":\"boom\"}".as_slice();
+        let want = webprobe_variations::anomaly_ranks(&[Some(ok), Some(ok), None, Some(odd)]);
+        let line = format!(
+            "ranks=[{}]",
+            want.iter()
+                .map(|r| r.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert!(log.iter().any(|l| l.contains(&line)), "{line}: {log:#?}");
         assert!(
             log.iter()
                 .any(|line| line.contains("ranking regression passed")),
