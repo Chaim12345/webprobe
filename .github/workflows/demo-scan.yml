@@ -1,0 +1,34 @@
+# Roadmap F-20 demo: scan the seeded-vulnerable lab app in demo/ with the
+# reusable webprobe-scan action and upload the SARIF to code scanning.
+# Manual (and weekly) so the demo never gates ordinary development: add a
+# `fail-on:` input to the action call to gate on findings instead.
+name: demo-scan
+on:
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write # SARIF upload to code scanning
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4 # this repo: the lab app
+      - name: Start the lab app
+        run: |
+          python3 demo/lab-app.py --port 8080 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8080/ >/dev/null && break
+            sleep 1
+          done
+          curl -sf 'http://127.0.0.1:8080/?q=poke' | grep -q 'you said: poke'
+      - name: Scan the lab app
+        uses: ./.github/actions/webprobe-scan
+        with:
+          url: http://127.0.0.1:8080/
+          sarif: webprobe.sarif
+          junit: webprobe-junit.xml
+          # fail-on: medium # uncomment to fail the run on the seeded XSS

@@ -33,7 +33,10 @@ are written, so a breached run still uploads its artifacts.
 
 `.github/actions/webprobe-scan` builds `webprobe-headless` from a
 webprobe checkout, scans, uploads SARIF to GitHub code scanning, and
-archives the JUnit file. A workflow in any repository:
+archives the JUnit file. A runnable demo lives in this repository:
+`.github/workflows/demo-scan.yml` starts the seeded-vulnerable lab app
+`demo/lab-app.py`, scans it with the action, and uploads the SARIF.
+A workflow in any repository:
 
 ```yaml
 name: scan
