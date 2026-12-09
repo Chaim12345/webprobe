@@ -269,7 +269,7 @@ pub fn send_inner(
     let routed = webprobe_upstream::upstream::absolute_form_request(&config, &req, host, port);
     let keep_alive = ctx_choice(ctx)
         .and_then(|c| c.reuse.h1)
-        .unwrap_or_else(|| shared.conn.keep_alive.load(Ordering::SeqCst));
+        .unwrap_or_else(|| crate::scan_config::keep_alive(shared));
     let routed = if keep_alive {
         set_connection(&routed, "keep-alive")
     } else {
@@ -488,7 +488,7 @@ pub fn send_tls_inner(
     let choice = ctx_choice(ctx);
     // The sender's own reuse choice per protocol (Repeater), else the
     // project's keep-alive setting for both.
-    let project_keep_alive = shared.conn.keep_alive.load(Ordering::SeqCst);
+    let project_keep_alive = crate::scan_config::keep_alive(shared);
     let keep_alive = choice
         .and_then(|c| c.reuse.h1)
         .unwrap_or(project_keep_alive);

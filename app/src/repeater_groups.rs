@@ -489,7 +489,7 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     if app.repeater.update_cl {
         update_group_lengths(app, group);
     }
-    let keep_alive = app.shared.conn.keep_alive.load(Ordering::SeqCst);
+    let keep_alive = webprobe_core::scan_config::keep_alive(&app.shared);
     let items = group_items(app, group);
     let problems = send_group::validate(mode, &items, keep_alive);
     if !problems.is_empty() {

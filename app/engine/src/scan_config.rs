@@ -754,20 +754,25 @@ mod concurrency_setting_tests {
 
 /// The HTTP options in force on `shared` (HTTP/2, HTTP/1 keep-alive).
 /// Both fields live in `ScanConfig::http` under the one `shared_config`
-/// lock (AR-03 single source; the `conn.keep_alive` atomic is only the
-/// runtime mirror `apply_http_options` keeps for the connection pool).
+/// lock, the single source the connection pool reads too (AR-03).
 pub fn http_options(shared: &crate::net::Shared) -> crate::burp_config::HttpOptions {
     shared_config(shared).lock().http.clone()
 }
 
-/// Put `http` in force on `shared`: both fields in `ScanConfig::http`,
-/// with the keep-alive atomic mirrored for the connection-reuse readers.
+/// Put `http` in force on `shared` (both fields in `ScanConfig::http`).
 pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config::HttpOptions) {
     shared_config(shared).lock().http = http.clone();
-    shared
-        .conn
-        .keep_alive
-        .store(http.keep_alive, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// `http.http1.enable_keep_alive` in force on `shared`: whether a send
+/// with no reuse choice of its own keeps its HTTP/1 connection open.
+pub fn keep_alive(shared: &crate::net::Shared) -> bool {
+    shared_config(shared).lock().http.keep_alive
+}
+
+/// Turn HTTP/1 keep-alive on or off, leaving the HTTP/2 switch alone.
+pub fn set_keep_alive(shared: &crate::net::Shared, on: bool) {
+    shared_config(shared).lock().http.keep_alive = on;
 }
 
 /// #1007: the enabled checks of the user's BCheck library, kept apart from
