@@ -2284,6 +2284,113 @@ fn format_date(secs: u64, format: &str) -> String {
 
 // ---------- payload processing (C-04) ----------
 
+<<<<<<< Updated upstream
+||||||| Stash base
+/// The platforms of Burp's constructed-string encodings, in its list order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Platform {
+    JavaScript,
+    SqlServer,
+    Oracle,
+    MySql,
+}
+
+impl Platform {
+    pub const ALL: [Platform; 4] = [
+        Platform::JavaScript,
+        Platform::SqlServer,
+        Platform::Oracle,
+        Platform::MySql,
+    ];
+
+    /// The name in Burp's "Convert to ... constructed string" items.
+    pub fn label(self) -> &'static str {
+        match self {
+            Platform::JavaScript => "JavaScript",
+            Platform::SqlServer => "Microsoft SQL Server",
+            Platform::Oracle => "Oracle",
+            Platform::MySql => "MySQL",
+        }
+    }
+}
+
+/// `s` rebuilt from its decimal character codes for `platform`, as Burp
+/// writes it (captured 2026-12-09, Burp 2026.7.3):
+/// `String.fromCharCode(97,98,99)`, `char(97)+char(98)+char(99)`,
+/// `chr(97)||chr(98)||chr(99)`, `concat(char(97),char(98),char(99))`.
+/// JavaScript codes are UTF-16 units (what `fromCharCode` takes); the SQL
+/// forms use code points. An empty payload stays empty.
+pub fn constructed_string(platform: Platform, s: &str) -> String {
+    if s.is_empty() {
+        return String::new();
+    }
+    let codes: Vec<u32> = match platform {
+        Platform::JavaScript => s.encode_utf16().map(u32::from).collect(),
+        _ => s.chars().map(u32::from).collect(),
+    };
+    let each = |f: &dyn Fn(u32) -> String, sep: &str| {
+        codes.iter().map(|c| f(*c)).collect::<Vec<_>>().join(sep)
+    };
+    match platform {
+        Platform::JavaScript => format!("String.fromCharCode({})", each(&|c| c.to_string(), ",")),
+        Platform::SqlServer => each(&|c| format!("char({c})"), "+"),
+        Platform::Oracle => each(&|c| format!("chr({c})"), "||"),
+        Platform::MySql => format!("concat({})", each(&|c| format!("char({c})"), ",")),
+    }
+}
+
+=======
+/// The platforms of Burp's constructed-string encodings, in its list order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Platform {
+    JavaScript,
+    SqlServer,
+    Oracle,
+    MySql,
+}
+
+impl Platform {
+    pub const ALL: [Platform; 4] = [
+        Platform::JavaScript,
+        Platform::SqlServer,
+        Platform::Oracle,
+        Platform::MySql,
+    ];
+
+    /// The name in Burp's "Convert to ... constructed string" items.
+    pub fn label(self) -> &'static str {
+        match self {
+            Platform::JavaScript => "JavaScript",
+            Platform::SqlServer => "Microsoft SQL Server",
+            Platform::Oracle => "Oracle",
+            Platform::MySql => "MySQL",
+        }
+    }
+}
+
+/// `s` rebuilt from its decimal character codes for `platform`, as Burp
+/// writes it (captured 2026-12-09, Burp 2026.7.3):
+/// `String.fromCharCode(97,98,99)`, `char(97)+char(98)+char(99)`,
+/// `chr(97)||chr(98)||chr(99)`, `concat(char(97),char(98),char(99))`.
+/// One code per byte of Burp's Latin-1 view of the payload (Burp's encoders
+/// work on bytes). An empty payload stays empty.
+pub fn constructed_string(platform: Platform, s: &str) -> String {
+    if s.is_empty() {
+        return String::new();
+    }
+    let codes: Vec<u32> = latin1_bytes(s).into_iter().map(u32::from).collect();
+    let each = |f: &dyn Fn(u32) -> String, sep: &str| {
+        codes.iter().map(|c| f(*c)).collect::<Vec<_>>().join(sep)
+    };
+    match platform {
+        Platform::JavaScript => format!("String.fromCharCode({})", each(&|c| c.to_string(), ",")),
+        Platform::SqlServer => each(&|c| format!("char({c})"), "+"),
+        Platform::Oracle => each(&|c| format!("chr({c})"), "||"),
+        Platform::MySql => format!("concat({})", each(&|c| format!("char({c})"), ",")),
+    }
+}
+
+>>>>>>> Stashed changes
 /// One rule in an ordered payload-processing pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Processor {
@@ -2503,7 +2610,7 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
             Processor::Reverse => current = current.chars().rev().collect(),
             Processor::Lowercase => current = current.to_lowercase(),
             Processor::Uppercase => current = current.to_uppercase(),
-            Processor::Base64Encode => current = util::b64_encode(current.as_bytes()),
+            Processor::Base64Encode => current = util::b64_encode(&latin1_bytes(&current)),
             Processor::Base64Decode => {
                 if let Ok(decoded) = decoder_ops::apply(Op::Base64Decode, &current) {
                     current = decoded;
@@ -2512,7 +2619,27 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
             Processor::UrlEncodeAll => current = url_encode_all(&current),
             Processor::UrlEncodeKey => current = util::url_encode_key(&current),
             Processor::HtmlEncode => current = util::html_encode(&current),
+<<<<<<< Updated upstream
             Processor::HexEncode => current = util::hex_encode(current.as_bytes()),
+||||||| Stash base
+            Processor::UrlEncodeAllUnicode => current = url_encode_all_unicode(&current),
+            Processor::HtmlEncodeAll => current = html_encode_all(&current, HtmlAll::Named),
+            Processor::HtmlEncodeAllNumeric => {
+                current = html_encode_all(&current, HtmlAll::Decimal)
+            }
+            Processor::HtmlEncodeAllHex => current = html_encode_all(&current, HtmlAll::Hex),
+            Processor::HexEncode => current = util::hex_encode(current.as_bytes()),
+            Processor::Constructed(platform) => current = constructed_string(*platform, &current),
+=======
+            Processor::UrlEncodeAllUnicode => current = url_encode_all_unicode(&current),
+            Processor::HtmlEncodeAll => current = html_encode_all(&current, HtmlAll::Named),
+            Processor::HtmlEncodeAllNumeric => {
+                current = html_encode_all(&current, HtmlAll::Decimal)
+            }
+            Processor::HtmlEncodeAllHex => current = html_encode_all(&current, HtmlAll::Hex),
+            Processor::HexEncode => current = util::hex_encode(&latin1_bytes(&current)),
+            Processor::Constructed(platform) => current = constructed_string(*platform, &current),
+>>>>>>> Stashed changes
             Processor::Md5 => current = digest(Op::Md5, &current),
             Processor::Sha1 => current = digest(Op::Sha1, &current),
             Processor::Sha256 => current = digest(Op::Sha256, &current),
@@ -3084,9 +3211,87 @@ fn digest(op: Op, input: &str) -> String {
 
 fn url_encode_all(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 3);
-    for byte in input.bytes() {
+    for byte in latin1_bytes(input) {
         // Lowercase hex, matching Burp's Intruder encode-all processor.
         out.push_str(&format!("%{byte:02x}"));
+<<<<<<< Updated upstream
+||||||| Stash base
+    }
+    out
+}
+
+/// Every UTF-16 unit as `%uXXXX`, lowercase hex, as Burp's Intruder writes it.
+fn url_encode_all_unicode(input: &str) -> String {
+    input.encode_utf16().map(|u| format!("%u{u:04x}")).collect()
+}
+
+#[derive(Clone, Copy)]
+enum HtmlAll {
+    Named,
+    Decimal,
+    Hex,
+}
+
+/// Burp's three "HTML-encode all characters" forms (captured 2026-12-09,
+/// Burp 2026.7.3): `a<&é` -> `&#97;&lt;&amp;&#233;` / `&#97;&#60;&#38;&#233;`
+/// / `&#x61;&#x3c;&#x26;&#xe9;`. Entities are per code point.
+fn html_encode_all(input: &str, form: HtmlAll) -> String {
+    let mut out = String::with_capacity(input.len() * 6);
+    for c in input.chars() {
+        let named = match c {
+            '"' => Some("&quot;"),
+            '&' => Some("&amp;"),
+            '\'' => Some("&apos;"),
+            '<' => Some("&lt;"),
+            '>' => Some("&gt;"),
+            _ => None,
+        };
+        match (form, named) {
+            (HtmlAll::Named, Some(n)) => out.push_str(n),
+            (HtmlAll::Hex, _) => out.push_str(&format!("&#x{:x};", c as u32)),
+            _ => out.push_str(&format!("&#{};", c as u32)),
+        }
+=======
+    }
+    out
+}
+
+/// Every byte as `%uXXXX`, lowercase hex, as Burp's Intruder writes it.
+fn url_encode_all_unicode(input: &str) -> String {
+    latin1_bytes(input)
+        .iter()
+        .map(|b| format!("%u{b:04x}"))
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+enum HtmlAll {
+    Named,
+    Decimal,
+    Hex,
+}
+
+/// Burp's three "HTML-encode all characters" forms (captured 2026-12-09,
+/// Burp 2026.7.3): `a<&é` -> `&#97;&lt;&amp;&#233;` / `&#97;&#60;&#38;&#233;`
+/// / `&#x61;&#x3c;&#x26;&#xe9;`. One entity per byte of Burp's Latin-1 view.
+fn html_encode_all(input: &str, form: HtmlAll) -> String {
+    let mut out = String::with_capacity(input.len() * 6);
+    for c in latin1_bytes(input).into_iter().map(char::from) {
+        let named = match c {
+            '"' => Some("&quot;"),
+            '&' => Some("&amp;"),
+            '\'' => Some("&apos;"),
+            '<' => Some("&lt;"),
+            '>' => Some("&gt;"),
+            _ => None,
+        };
+        match (form, named) {
+            (HtmlAll::Named, Some(n)) => out.push_str(n),
+            // Burp pads to two hex digits: byte 0 is `&#x00;`, newline `&#x0a;`.
+            (HtmlAll::Hex, _) => out.push_str(&format!("&#x{:02x};", c as u32)),
+            _ => out.push_str(&format!("&#{};", c as u32)),
+        }
+>>>>>>> Stashed changes
     }
     out
 }
@@ -3854,6 +4059,132 @@ mod tests {
             "&lt;a&amp;b&gt;"
         );
         assert_eq!(process("hi", &[Processor::HexEncode]).unwrap(), "6869");
+<<<<<<< Updated upstream
+||||||| Stash base
+        // #1118: the Encode types captured from Burp 2026.7.3.
+        assert_eq!(
+            process("a<&é", &[Processor::UrlEncodeAllUnicode]).unwrap(),
+            "%u0061%u003c%u0026%u00e9"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::UrlEncodeAllUnicode]).unwrap(),
+            "%u0041%u0020%u007a%u0039%u0027%u0022"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HtmlEncodeAll]).unwrap(),
+            "&#97;&lt;&amp;&#233;"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::HtmlEncodeAll]).unwrap(),
+            "&#65;&#32;&#122;&#57;&apos;&quot;"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HtmlEncodeAllNumeric]).unwrap(),
+            "&#97;&#60;&#38;&#233;"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::HtmlEncodeAllNumeric]).unwrap(),
+            "&#65;&#32;&#122;&#57;&#39;&#34;"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HtmlEncodeAllHex]).unwrap(),
+            "&#x61;&#x3c;&#x26;&#xe9;"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::HtmlEncodeAllHex]).unwrap(),
+            "&#x41;&#x20;&#x7a;&#x39;&#x27;&#x22;"
+        );
+        let built = |p| process("abc", &[Processor::Constructed(p)]).unwrap();
+        assert_eq!(built(Platform::JavaScript), "String.fromCharCode(97,98,99)");
+        assert_eq!(built(Platform::SqlServer), "char(97)+char(98)+char(99)");
+        assert_eq!(built(Platform::Oracle), "chr(97)||chr(98)||chr(99)");
+        assert_eq!(built(Platform::MySql), "concat(char(97),char(98),char(99))");
+        assert_eq!(
+            process("A z9'\"<", &[Processor::Constructed(Platform::Oracle)]).unwrap(),
+            "chr(65)||chr(32)||chr(122)||chr(57)||chr(39)||chr(34)||chr(60)"
+        );
+        assert_eq!(
+            process("A z9'\"<", &[Processor::Constructed(Platform::JavaScript)]).unwrap(),
+            "String.fromCharCode(65,32,122,57,39,34,60)"
+        );
+=======
+        // #1118: the Encode types captured from Burp 2026.7.3.
+        // Burp encodes the Latin-1 bytes (é is 0xE9, not UTF-8's C3 A9).
+        assert_eq!(
+            process("a<&é", &[Processor::Base64Encode]).unwrap(),
+            "YTwm6Q=="
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HexEncode]).unwrap(),
+            "613c26e9"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::UrlEncodeAll]).unwrap(),
+            "%61%3c%26%e9"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::UrlEncodeAllUnicode]).unwrap(),
+            "%u0061%u003c%u0026%u00e9"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::UrlEncodeAllUnicode]).unwrap(),
+            "%u0041%u0020%u007a%u0039%u0027%u0022"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HtmlEncodeAll]).unwrap(),
+            "&#97;&lt;&amp;&#233;"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::HtmlEncodeAll]).unwrap(),
+            "&#65;&#32;&#122;&#57;&apos;&quot;"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HtmlEncodeAllNumeric]).unwrap(),
+            "&#97;&#60;&#38;&#233;"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::HtmlEncodeAllNumeric]).unwrap(),
+            "&#65;&#32;&#122;&#57;&#39;&#34;"
+        );
+        // Low bytes, read from Burp's own encoders by reflection (2026.7.1).
+        assert_eq!(
+            process("\0\n", &[Processor::HtmlEncodeAllHex]).unwrap(),
+            "&#x00;&#x0a;"
+        );
+        assert_eq!(
+            process("\0\n", &[Processor::HtmlEncodeAll]).unwrap(),
+            "&#0;&#10;"
+        );
+        assert_eq!(
+            process("\0\n", &[Processor::UrlEncodeAllUnicode]).unwrap(),
+            "%u0000%u000a"
+        );
+        assert_eq!(
+            process("\0", &[Processor::Constructed(Platform::MySql)]).unwrap(),
+            "concat(char(0))"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HtmlEncodeAllHex]).unwrap(),
+            "&#x61;&#x3c;&#x26;&#xe9;"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::HtmlEncodeAllHex]).unwrap(),
+            "&#x41;&#x20;&#x7a;&#x39;&#x27;&#x22;"
+        );
+        let built = |p| process("abc", &[Processor::Constructed(p)]).unwrap();
+        assert_eq!(built(Platform::JavaScript), "String.fromCharCode(97,98,99)");
+        assert_eq!(built(Platform::SqlServer), "char(97)+char(98)+char(99)");
+        assert_eq!(built(Platform::Oracle), "chr(97)||chr(98)||chr(99)");
+        assert_eq!(built(Platform::MySql), "concat(char(97),char(98),char(99))");
+        assert_eq!(
+            process("A z9'\"<", &[Processor::Constructed(Platform::Oracle)]).unwrap(),
+            "chr(65)||chr(32)||chr(122)||chr(57)||chr(39)||chr(34)||chr(60)"
+        );
+        assert_eq!(
+            process("A z9'\"<", &[Processor::Constructed(Platform::JavaScript)]).unwrap(),
+            "String.fromCharCode(65,32,122,57,39,34,60)"
+        );
+>>>>>>> Stashed changes
     }
 
     #[test]
