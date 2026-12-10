@@ -139,23 +139,29 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     let scan_total = app.shared.scan.total.load(Ordering::SeqCst);
     let busy = app.shared.scan.is_busy();
     let has_active = scan_total > 0 || busy;
-    // Scan tasks have card ids 1000 + task id (0 and 1 are the live tasks).
+    // The selection is a DashCard: a fixed live card, or a queued task's
+    // engine id (DashCard::Task).
     let task_list: Vec<crate::tasks::ScanTask> = app.shared.tasks.lock().clone();
     let issue_owners = crate::scan::issue_owners(&app.shared);
-    let card_owns = |card: usize, issue: u64| match (card, issue_owners.get(&issue)) {
-        (1, None) => true,
-        (2, Some(0)) => true,
-        (card, Some(task)) if card >= 1000 => (card - 1000) as u64 == *task,
-        _ => false,
+    let card_owns =
+        |card: crate::dash_view::DashCard, issue: u64| match (card, issue_owners.get(&issue)) {
+            (crate::dash_view::DashCard::Audit, None) => true,
+            (crate::dash_view::DashCard::Direct, Some(0)) => true,
+            (crate::dash_view::DashCard::Task(c), Some(task)) => c == *task,
+            _ => false,
+        };
+    let card_task = |sel: crate::dash_view::DashCard| -> Option<&crate::tasks::ScanTask> {
+        match sel {
+            crate::dash_view::DashCard::Task(id) => task_list.iter().find(|x| x.id == id),
+            _ => None,
+        }
     };
-    let card_task = |id: usize| -> Option<&crate::tasks::ScanTask> {
-        id.checked_sub(1000)
-            .and_then(|t| task_list.iter().find(|x| x.id as usize == t))
-    };
-    if (app.dash.task == 2 && !(has_active && app.shared.scan.direct.load(Ordering::SeqCst)))
-        || (app.dash.task >= 1000 && card_task(app.dash.task).is_none())
+    if (app.dash.task == crate::dash_view::DashCard::Direct
+        && !(has_active && app.shared.scan.direct.load(Ordering::SeqCst)))
+        || (matches!(app.dash.task, crate::dash_view::DashCard::Task(_))
+            && card_task(app.dash.task).is_none())
     {
-        app.dash.task = 1;
+        app.dash.task = crate::dash_view::DashCard::Audit;
     }
 
     let rail_w = 390.0;
@@ -198,6 +204,16 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         app.dash.new_live_scope = 0;
                         app.dash.new_live_custom.clear();
                         app.dash.new_live_open = true;
+                    }
+                    #[cfg(feature = "agent")]
+                    if ui
+                        .add(orange("New agent task"))
+                        .on_hover_text("Start an agent task (goal + scope; default budgets)")
+                        .clicked()
+                    {
+                        app.dash.new_agent_goal.clear();
+                        app.dash.new_agent_scope.clear();
+                        app.dash.new_agent_open = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
@@ -257,7 +273,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 });
                 ui.add_space(8.0);
                 // Task cards, newest first.
-                let mut cards: Vec<(usize, String, String, bool)> = Vec::new();
+                let mut cards: Vec<(crate::dash_view::DashCard, String, String, bool)> = Vec::new();
                 for t in task_list.iter().rev() {
                     let progress = match (t.state, t.total) {
                         (crate::tasks::TaskState::Running, Some(n)) => {
@@ -272,7 +288,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         (s, None) => s.label().to_string(),
                     };
                     cards.push((
-                        1000 + t.id as usize,
+                        crate::dash_view::DashCard::Task(t.id),
                         format!("{}. {}", t.id + 2, t.name),
                         progress,
                         false,
@@ -281,7 +297,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 if has_active && app.shared.scan.direct.load(Ordering::SeqCst) {
                     let done = app.shared.scan.done.load(Ordering::SeqCst);
                     cards.push((
-                        2,
+                        crate::dash_view::DashCard::Direct,
                         format!(
                             "{}. Active scan",
                             app.shared.ids.next_task.load(Ordering::SeqCst) + 2
@@ -295,13 +311,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     ));
                 }
                 cards.push((
-                    1,
+                    crate::dash_view::DashCard::Audit,
                     "2. Live audit from Proxy (all traffic)".into(),
                     "Audit checks - passive".into(),
                     true,
                 ));
                 cards.push((
-                    0,
+                    crate::dash_view::DashCard::Crawl,
                     "1. Live passive crawl from Proxy (all traffic)".into(),
                     "Add links. Add item itself, same domain and URLs in suite scope.".into(),
                     true,
@@ -343,8 +359,12 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                         };
                                         // Per-task pause and menu (Burp: pause/resume, view details).
                                         let flag = match id {
-                                            0 => Some(&app.shared.crawl.capture),
-                                            1 => Some(&app.shared.scan_cfg.enabled),
+                                            crate::dash_view::DashCard::Crawl => {
+                                                Some(&app.shared.crawl.capture)
+                                            }
+                                            crate::dash_view::DashCard::Audit => {
+                                                Some(&app.shared.scan_cfg.enabled)
+                                            }
                                             _ => None,
                                         };
                                         if let Some(t) = card_task(id) {
@@ -503,7 +523,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                             .color(theme::ink_dim()),
                                     );
                                     ui.add_space(10.0);
-                                    if id == 1 {
+                                    if id == crate::dash_view::DashCard::Audit {
                                         let mut on =
                                             app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
                                         if ui.add(crate::history_filter::toggle(&mut on)).changed()
@@ -520,7 +540,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                     }
                                 });
                             }
-                            if id != 0 {
+                            if id != crate::dash_view::DashCard::Crawl {
                                 ui.add_space(4.0);
                                 // Each card counts its own findings: a
                                 // scan task's, the direct scan's, or (the
@@ -560,16 +580,18 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
             strip.cell(|ui| {
                 let task_title;
                 let title = match app.dash.task {
-                    0 => "1. Live passive crawl from Proxy (all traffic)",
-                    2 => {
+                    crate::dash_view::DashCard::Crawl => {
+                        "1. Live passive crawl from Proxy (all traffic)"
+                    }
+                    crate::dash_view::DashCard::Direct => {
                         task_title = format!(
                             "{}. Active scan",
                             app.shared.ids.next_task.load(Ordering::SeqCst) + 2
                         );
                         task_title.as_str()
                     }
-                    id if id >= 1000 => {
-                        task_title = card_task(id)
+                    sel @ crate::dash_view::DashCard::Task(_) => {
+                        task_title = card_task(sel)
                             .map(|t| {
                                 format!(
                                     "{}. {} \u{2014} {}, {} issue(s)",
@@ -582,7 +604,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             .unwrap_or_default();
                         task_title.as_str()
                     }
-                    _ => "2. Live audit from Proxy (all traffic)",
+                    crate::dash_view::DashCard::Audit => "2. Live audit from Proxy (all traffic)",
                 };
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
@@ -620,8 +642,14 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     0 => {
                         // #1324: Burp's live passive crawl task has one
                         // sub-tab, its Summary with the crawl's panels.
-                        if app.dash.task == 0 {
+                        if app.dash.task == crate::dash_view::DashCard::Crawl {
                             crawl_summary(app, ui);
+                        } else if let Some(t) = agent_task_selected(app) {
+                            // F-22 D2: the agent card body.
+                            #[cfg(feature = "agent")]
+                            crate::agent_card::agent_panel(app, ui, &t);
+                            #[cfg(not(feature = "agent"))]
+                            let _ = t;
                         } else {
                             let own: Vec<_> = all_issues
                                 .iter()
@@ -792,10 +820,10 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             crate::scan::audit_log_rows(&app.shared)
                                 .into_iter()
                                 .filter(|e| match (app.dash.task, e.task) {
-                                    (1, None) => true,
-                                    (2, Some(0)) => true,
-                                    (card, Some(task)) if card >= 1000 => {
-                                        (card - 1000) as u64 == task
+                                    (crate::dash_view::DashCard::Audit, None) => true,
+                                    (crate::dash_view::DashCard::Direct, Some(0)) => true,
+                                    (crate::dash_view::DashCard::Task(card), Some(task)) => {
+                                        card == task
                                     }
                                     _ => false,
                                 })
@@ -834,9 +862,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                             let source = match e.task {
                                                 None => "Live audit".to_string(),
                                                 Some(0) => "Active scan".to_string(),
-                                                Some(t) => card_task(1000 + t as usize)
-                                                    .map(|x| x.name.clone())
-                                                    .unwrap_or_else(|| format!("Task {t}")),
+                                                Some(t) => {
+                                                    card_task(crate::dash_view::DashCard::Task(t))
+                                                        .map(|x| x.name.clone())
+                                                        .unwrap_or_else(|| format!("Task {t}"))
+                                                }
                                             };
                                             let sev = match e.sev.as_str() {
                                                 "high" => "High",
@@ -951,7 +981,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         }
                         start_url_scan(app, urls, &applied, settings);
                         app.dash.new_scan_open = false;
-                        app.dash.task = 2;
+                        app.dash.task = crate::dash_view::DashCard::Direct;
                     }
                     if ui.button("Cancel").clicked() {
                         app.dash.new_scan_open = false;
@@ -962,6 +992,131 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
             app.dash.new_scan_open = false;
         }
     }
+    #[cfg(feature = "agent")]
+    new_agent_dialog(app, ui);
+}
+
+/// F-22 D2: the New agent task dialog. Goal and scope origins (one URL
+/// per line; the task scope is advanced-mode with the port named, so a
+/// non-default port must appear in its origin). Budgets are the v1
+/// defaults; the model is the session's AI connection (the AI tab).
+#[cfg(feature = "agent")]
+fn new_agent_dialog(app: &mut App, ui: &mut Ui) {
+    if !app.dash.new_agent_open {
+        return;
+    }
+    let mut open = true;
+    let mut started = false;
+    egui::Window::new("New agent task")
+        .default_pos(crate::theme::window_pos(ui.ctx()))
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(560.0)
+        .show(ui.ctx(), |ui| {
+            ui.label(RichText::new("Goal").size(12.5).color(theme::ink()));
+            ui.add(
+                egui::TextEdit::multiline(&mut app.dash.new_agent_goal)
+                    .desired_rows(3)
+                    .desired_width(520.0),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Scope origins, one URL per line (the port is named)")
+                    .size(12.5)
+                    .color(theme::ink()),
+            );
+            ui.add(
+                egui::TextEdit::multiline(&mut app.dash.new_agent_scope)
+                    .desired_rows(3)
+                    .desired_width(520.0),
+            );
+            ui.add_space(4.0);
+            let cfg = webprobe_core::ext_ai::ext_ai().config();
+            let endpoint = if cfg.endpoint.is_empty() {
+                "no AI endpoint configured - the task will fail its first model call".to_string()
+            } else {
+                cfg.endpoint.clone()
+            };
+            ui.label(
+                RichText::new(format!(
+                    "Model: {} at {} - default budgets",
+                    cfg.model, endpoint
+                ))
+                .size(12.0)
+                .color(theme::ink_dim()),
+            );
+            ui.add_space(8.0);
+            let goal = app.dash.new_agent_goal.trim().to_string();
+            let origins: Vec<String> = app
+                .dash
+                .new_agent_scope
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            if ui
+                .add_enabled(
+                    !goal.is_empty() && !origins.is_empty(),
+                    egui::Button::new("Start task"),
+                )
+                .clicked()
+            {
+                // The base journal path; the engine mints the per-task
+                // <base>-<id>.json from it (#1373 r1).
+                let (journal, project) = if app.proj.path.is_empty() {
+                    (
+                        std::env::temp_dir().join("webprobe.agent.json"),
+                        "unsaved".to_string(),
+                    )
+                } else {
+                    let p = std::path::Path::new(&app.proj.path);
+                    (
+                        p.with_extension("agent.json"),
+                        p.file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "project".to_string()),
+                    )
+                };
+                let spec =
+                    webprobe_core::agent::default_spec(goal, origins, cfg.endpoint, cfg.model);
+                let id = webprobe_core::agent::enqueue(
+                    &app.shared,
+                    "Agent task",
+                    spec,
+                    journal,
+                    project,
+                );
+                app.dash.task = crate::dash_view::DashCard::Task(id);
+                started = true;
+            }
+            if ui.button("Cancel").clicked() {
+                app.dash.new_agent_open = false;
+            }
+        });
+    if !open || started {
+        app.dash.new_agent_open = false;
+    }
+}
+
+/// The selected card's agent task, if it is one (F-22 D2).
+#[cfg(feature = "agent")]
+fn agent_task_selected(app: &App) -> Option<crate::tasks::ScanTask> {
+    let crate::dash_view::DashCard::Task(id) = app.dash.task else {
+        return None;
+    };
+    app.shared
+        .tasks
+        .lock()
+        .iter()
+        .find(|t| t.id == id && matches!(t.kind, crate::tasks::TaskKind::Agent(_)))
+        .cloned()
+}
+
+/// Feature-off builds never select an agent task.
+#[cfg(not(feature = "agent"))]
+fn agent_task_selected(_app: &App) -> Option<crate::tasks::ScanTask> {
+    None
 }
 
 /// New scan > Protocol settings (#1027). With "Scan using HTTP & HTTPS" a
@@ -1100,16 +1255,11 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
 /// and Task log for the selected task.
 fn task_side_cards(app: &mut App, ui: &mut Ui) {
     let selected = {
-        let id = app.dash.task;
-        if id >= 1000 {
-            app.shared
-                .tasks
-                .lock()
-                .iter()
-                .find(|t| t.id as usize + 1000 == id)
-                .cloned()
-        } else {
-            None
+        match app.dash.task {
+            crate::dash_view::DashCard::Task(id) => {
+                app.shared.tasks.lock().iter().find(|t| t.id == id).cloned()
+            }
+            _ => None,
         }
     };
     let cfg = crate::dash_view::task_configuration(
@@ -1143,7 +1293,7 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
                                 .size(12.5)
                                 .color(theme::ink()),
                         );
-                        let flag = if app.dash.task == 0 {
+                        let flag = if app.dash.task == crate::dash_view::DashCard::Crawl {
                             &app.shared.crawl.capture
                         } else {
                             &app.shared.scan_cfg.enabled
@@ -1177,11 +1327,11 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
     // counts captured history; the live audit (and the
     // direct scan, card 2) keep the shared scan-engine
     // counters, which are theirs alone either way.
-    let queued = if app.dash.task >= 1000 {
-        let id = (app.dash.task - 1000) as u64;
-        app.shared.tasks.lock().iter().find(|t| t.id == id).cloned()
-    } else {
-        None
+    let queued = match app.dash.task {
+        crate::dash_view::DashCard::Task(id) => {
+            app.shared.tasks.lock().iter().find(|t| t.id == id).cloned()
+        }
+        _ => None,
     };
     let (prog_total, prog_completed, prog_pending, prog_in_progress, prog_requests, prog_errors) =
         if let Some(t) = &queued {
@@ -1194,7 +1344,7 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
                 t.done,
                 "\u{2013}".to_string(),
             )
-        } else if app.dash.task == 0 {
+        } else if app.dash.task == crate::dash_view::DashCard::Crawl {
             (
                 total,
                 audited,
@@ -1371,10 +1521,11 @@ fn crawl_summary(app: &mut App, ui: &mut Ui) {
 
 /// Dashboard > New scan: fetch each URL once and run the active audit on it,
 /// one after the other (Burp: "Audit" scan type over the listed URLs).
-/// What a task card (id >= 1000) shows, read from the task list.
+/// What a task card (a DashCard::Task selection) shows, read from the
+/// task list.
 #[derive(Debug, PartialEq)]
 enum TaskRows {
-    /// Not a task card (0, 1 and 2 are the live cards).
+    /// Not a task card (Crawl, Audit and Direct are the live cards).
     NotATask,
     /// The selected task is no longer in the list: no rows at all.
     Missing,
@@ -1384,11 +1535,10 @@ enum TaskRows {
     Urls(Vec<String>),
 }
 
-fn task_rows(tasks: &[crate::tasks::ScanTask], card: usize) -> TaskRows {
-    if card < 1000 {
+fn task_rows(tasks: &[crate::tasks::ScanTask], card: crate::dash_view::DashCard) -> TaskRows {
+    let crate::dash_view::DashCard::Task(id) = card else {
         return TaskRows::NotATask;
-    }
-    let id = (card - 1000) as u64;
+    };
     match tasks.iter().find(|t| t.id == id).map(|t| &t.kind) {
         None => TaskRows::Missing,
         Some(crate::tasks::TaskKind::Audit(items)) => {
@@ -1465,10 +1615,10 @@ fn audit_points_text(record: Option<&webprobe_core::scan::audit_record::AuditRec
 
 /// Whether history row `e` belongs on card `card`. A removed task (its card
 /// still selected) has no rows: it must not fall back to the live audit set.
-fn card_row_matches(card: usize, rows: &TaskRows, e: &net::HistEntry) -> bool {
+fn card_row_matches(card: crate::dash_view::DashCard, rows: &TaskRows, e: &net::HistEntry) -> bool {
     match (card, rows) {
-        (0, _) => true,
-        (1 | 2, _) => e.audited,
+        (crate::dash_view::DashCard::Crawl, _) => true,
+        (crate::dash_view::DashCard::Audit | crate::dash_view::DashCard::Direct, _) => e.audited,
         (_, TaskRows::Missing) => false,
         (_, TaskRows::Ids(ids)) => ids.contains(&e.id),
         (_, TaskRows::Urls(urls)) if !urls.is_empty() => {
@@ -2213,7 +2363,7 @@ mod dashboard_missing_task_tests {
     /// live-audit set.
     #[test]
     fn a_removed_task_shows_no_rows() {
-        let card = 1007; // task id 7
+        let card = crate::dash_view::DashCard::Task(7);
         let row = audited_row(1);
         let with_task = vec![task(7, crate::tasks::TaskKind::Audit(vec![audited_row(1)]))];
         let rows = task_rows(&with_task, card);
@@ -2235,10 +2385,25 @@ mod dashboard_missing_task_tests {
             audited: false,
             ..audited_row(2)
         };
-        assert_eq!(task_rows(&[], 1), TaskRows::NotATask);
-        assert!(card_row_matches(0, &TaskRows::NotATask, &plain));
-        assert!(card_row_matches(1, &TaskRows::NotATask, &audited));
-        assert!(!card_row_matches(2, &TaskRows::NotATask, &plain));
+        assert_eq!(
+            task_rows(&[], crate::dash_view::DashCard::Audit),
+            TaskRows::NotATask
+        );
+        assert!(card_row_matches(
+            crate::dash_view::DashCard::Crawl,
+            &TaskRows::NotATask,
+            &plain
+        ));
+        assert!(card_row_matches(
+            crate::dash_view::DashCard::Audit,
+            &TaskRows::NotATask,
+            &audited
+        ));
+        assert!(!card_row_matches(
+            crate::dash_view::DashCard::Direct,
+            &TaskRows::NotATask,
+            &plain
+        ));
     }
 }
 

@@ -29,6 +29,14 @@ impl ToolResult {
     }
 }
 
+/// Whether a journaled `agent.send_one` outcome counts against the
+/// sends budget (and the card's sends counter reads the journal the
+/// same way): denials and bad-args rejections never reached the wire
+/// (reviewer, #1373 r1).
+pub fn counted_send_result(result: &str) -> bool {
+    !result.starts_with("denied:") && !result.starts_with("rejected:")
+}
+
 /// Redact before provider disclosure (design 5.6): Authorization,
 /// Cookie and Set-Cookie header values and bearer tokens are masked in
 /// anything that leaves for the model.

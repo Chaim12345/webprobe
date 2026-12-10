@@ -562,7 +562,14 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             target_view: Some(app.target.view),
             intruder_sub: Some(app.intr.sub),
             sequencer_sub: Some(app.sequencer.sub),
-            dashboard_task: Some(app.dash.task),
+            // The stored value keeps the old numbering: 0 crawl, 1 audit,
+            // 2 for the direct scan and any queued task's card (the layout
+            // restore has never persisted a task selection).
+            dashboard_task: Some(match app.dash.task {
+                crate::dash_view::DashCard::Crawl => 0,
+                crate::dash_view::DashCard::Audit => 1,
+                _ => 2,
+            }),
             dock: Some(app.detail.dock_sel),
             split_detail: Some(app.detail.split),
             rep_split: Some(app.repeater.split),
@@ -1305,7 +1312,11 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.sequencer.sub = v;
     }
     if let Some(v) = l.dashboard_task {
-        app.dash.task = v.min(2);
+        app.dash.task = match v {
+            0 => crate::dash_view::DashCard::Crawl,
+            1 => crate::dash_view::DashCard::Audit,
+            _ => crate::dash_view::DashCard::Direct,
+        };
     }
     if let Some(v) = l.dock {
         app.detail.dock_sel = if v == 3 { 3 } else { v.min(2) };

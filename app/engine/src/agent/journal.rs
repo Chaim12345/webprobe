@@ -1,5 +1,7 @@
-//! The agent journal (F-22 D1, design 5.5): `<project>.agent.json`, the
-//! durable record of one agent task. Written with the project save
+//! The agent journal (F-22 D1, design 5.5): `<project>.agent-<task
+//! id>.json`, the durable record of one agent task (per-task since the
+//! #1373 r1 review: two tasks sharing one path would rewrite each
+//! other's file at every turn boundary). Written with the project save
 //! discipline - temp file, fsync, atomic rename, single writer (the
 //! task's worker). Request and response bodies stay in the history
 //! store; the journal references history ids only. Provider keys and
