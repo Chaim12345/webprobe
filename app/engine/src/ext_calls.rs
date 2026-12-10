@@ -1025,7 +1025,6 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
             ranges,
             points: 0,
             note: String::new(),
-            sent: 0,
             count,
         },
     );

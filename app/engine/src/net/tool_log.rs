@@ -345,7 +345,7 @@ pub fn log_tool_exchange(
         observe_exchange(shared, ctx, tool, host, port, https, request, resp);
     }
     if tool == "Scanner" {
-        crate::audit_plan::count_send(shared);
+        shared.scan.count_send();
         if up.resp.is_none() && up.error.is_some() {
             shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
         }
