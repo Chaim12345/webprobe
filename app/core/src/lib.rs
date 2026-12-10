@@ -25,6 +25,8 @@ pub use webprobe_engine::mr_script;
 pub use webprobe_ext_process::ext_process;
 pub use webprobe_session::cookie_jar;
 pub mod ext_store;
+#[cfg(feature = "wasm-ext")]
+pub mod ext_wasm;
 pub use webprobe_h2::h2;
 pub use webprobe_h2::h2_server;
 #[cfg(test)]

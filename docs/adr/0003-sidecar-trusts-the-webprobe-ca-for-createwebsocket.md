@@ -1,6 +1,7 @@
 # ADR 0003: The sidecar trusts WebProbe's CA for `createWebSocket` over wss://
 
-**Status:** Accepted 2026-12-09 (owner decision batch, #649: "Implement ... write the design note first").
+**Status:** Superseded 2026-12-10. Burp 2026.7.1 does not proxy an extension's WebSocket at all: it connects straight to the server, tool Extensions, absent from WebSockets history and from the proxy's handlers, and it does not check the server's certificate (golden `qa/burp-captures-2026-12-09/montoya-websocket/`, and an isolated Burp running `CreateWssWebSocketExtension` against a self-signed echo server). WebProbe now does the same, so neither the proxy route nor the CA trust below is used, and `ws.proxy-port` and `ws.proxy-ca` are gone.
+Previously: Accepted 2026-12-09 (owner decision batch, #649: "Implement ... write the design note first").
 **Relates to:** #649, #626, #632 (M3), #650, `docs/MONTOYA-COVERAGE.md` (websockets row).
 
 ## Context

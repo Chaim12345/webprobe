@@ -15,7 +15,7 @@ workspace = true
 # `--no-default-features` still loads and verifies nothing Wasm and fails
 # every Wasm extension closed.
 default = ["wasm-ext"]
-wasm-ext = ["dep:webprobe-wasmext"]
+wasm-ext = ["dep:webprobe-wasmext", "webprobe-wasmext/runtime"]
 # Test builds keep the CA in memory (forwarded by the desktop crate tests).
 test-ca = ["webprobe-support/test-ca", "webprobe-engine/test-ca"]
 # #690: forwards the engine's OS-keychain store (see engine/Cargo.toml).
@@ -108,6 +108,9 @@ oxc_syntax = "=0.146.0"
 # normal engine copy, so enable test-ca here or plain
 # `cargo test -p webprobe-core` would load/create the real user CA.
 webprobe-engine = { path = "../engine", features = ["test-ca"] }
+# The Wasm adapter tests build guests from WAT (already in the tree as
+# wasmext's dev-dependency; licence table is in the slice PR).
+wat = "1"
 bolero = "0.13"
 hmac = "0.12"
 md-5 = "0.10"
