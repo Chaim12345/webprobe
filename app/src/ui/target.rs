@@ -121,6 +121,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
             });
         });
         ui.add_space(22.0);
+    } else {
+        // #1324 D: responses the live crawl queued while task execution was
+        // paused are processed once it runs again (whichever control
+        // resumed it).
+        crate::net::crawl_drain_queue(&app.shared);
     }
 
     let all_issues = app.shared.issues.lock().clone();
@@ -1392,49 +1397,85 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
         app.shell.settings_help = crate::ui::SettingsPane::ConfigurationLibrary;
         app.shell.settings_open = true;
     }
-    summary_card(ui, "Task progress", theme::icon::CLOCK, None, &mut |ui| {
-        egui::Grid::new("dash_prog")
-            .num_columns(4)
-            .spacing([30.0, 8.0])
-            .show(ui, |ui| {
-                let row = |ui: &mut Ui, a: &str, av: String, b: &str, bv: String| {
-                    ui.label(RichText::new(a).strong().size(12.5).color(theme::ink()));
-                    ui.label(RichText::new(av).size(12.5).color(theme::ink_dim()));
-                    ui.label(RichText::new(b).strong().size(12.5).color(theme::ink()));
-                    ui.label(RichText::new(bv).size(12.5).color(theme::ink_dim()));
-                    ui.end_row();
-                };
-                row(
-                    ui,
-                    "Total audit items:",
-                    prog_total.to_string(),
-                    "Requests:",
-                    prog_requests.to_string(),
-                );
-                row(
-                    ui,
-                    "Audit items pending:",
-                    prog_pending.to_string(),
-                    "Network errors:",
-                    prog_errors.clone(),
-                );
-                row(
-                    ui,
-                    "Audit items in progress:",
-                    prog_in_progress.to_string(),
-                    "",
-                    String::new(),
-                );
-                row(
-                    ui,
-                    "Audit items completed:",
-                    prog_completed.to_string(),
-                    "",
-                    String::new(),
-                );
-            });
+    // #1324 C/D: the live crawl has its own counters and log (Burp's
+    // Site map items added / Responses processed / Responses queued).
+    let crawl = (app.dash.task == crate::dash_view::DashCard::Crawl).then(|| {
+        let p = app.shared.crawl.progress.lock();
+        (
+            p.added,
+            p.processed,
+            p.log.iter().rev().take(8).cloned().collect::<Vec<_>>(),
+            p.queued.len(),
+        )
     });
+    if let Some((added, processed, _, queued)) = &crawl {
+        summary_card(ui, "Task progress", theme::icon::CLOCK, None, &mut |ui| {
+            egui::Grid::new("dash_crawl_prog")
+                .num_columns(2)
+                .spacing([30.0, 8.0])
+                .show(ui, |ui| {
+                    for (k, v) in [
+                        ("Site map items added:", added.to_string()),
+                        ("Responses processed:", processed.to_string()),
+                        ("Responses queued:", queued.to_string()),
+                    ] {
+                        ui.label(RichText::new(k).strong().size(12.5).color(theme::ink()));
+                        ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
+                        ui.end_row();
+                    }
+                });
+        });
+    } else {
+        summary_card(ui, "Task progress", theme::icon::CLOCK, None, &mut |ui| {
+            egui::Grid::new("dash_prog")
+                .num_columns(4)
+                .spacing([30.0, 8.0])
+                .show(ui, |ui| {
+                    let row = |ui: &mut Ui, a: &str, av: String, b: &str, bv: String| {
+                        ui.label(RichText::new(a).strong().size(12.5).color(theme::ink()));
+                        ui.label(RichText::new(av).size(12.5).color(theme::ink_dim()));
+                        ui.label(RichText::new(b).strong().size(12.5).color(theme::ink()));
+                        ui.label(RichText::new(bv).size(12.5).color(theme::ink_dim()));
+                        ui.end_row();
+                    };
+                    row(
+                        ui,
+                        "Total audit items:",
+                        prog_total.to_string(),
+                        "Requests:",
+                        prog_requests.to_string(),
+                    );
+                    row(
+                        ui,
+                        "Audit items pending:",
+                        prog_pending.to_string(),
+                        "Network errors:",
+                        prog_errors.clone(),
+                    );
+                    row(
+                        ui,
+                        "Audit items in progress:",
+                        prog_in_progress.to_string(),
+                        "",
+                        String::new(),
+                    );
+                    row(
+                        ui,
+                        "Audit items completed:",
+                        prog_completed.to_string(),
+                        "",
+                        String::new(),
+                    );
+                });
+        });
+    }
     summary_card(ui, "Task log", theme::icon::CLOCK, None, &mut |ui| {
+        if let Some((_, _, lines, _)) = &crawl {
+            for line in lines {
+                ui.label(RichText::new(line).size(12.0).color(theme::ink_dim()));
+            }
+            return;
+        }
         let events: Vec<String> = app
             .shared
             .events
