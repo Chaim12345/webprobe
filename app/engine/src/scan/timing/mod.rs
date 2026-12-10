@@ -174,6 +174,21 @@ pub struct TimingConfig {
     pub encode_flags: u8,
 }
 
+/// Sends the value with the payload appended (`prefix` = the value), or the
+/// payload alone (`prefix` = "").
+pub struct Placed<'a, S> {
+    pub inner: &'a mut S,
+    pub prefix: &'a str,
+}
+
+impl<S: TimedSend> TimedSend for Placed<'_, S> {
+    type Evidence = S::Evidence;
+    fn send(&mut self, payload: &str, timeout: Duration) -> Option<Sent<S::Evidence>> {
+        self.inner
+            .send(&format!("{}{payload}", self.prefix), timeout)
+    }
+}
+
 /// The outcome of a payload or list test.
 #[derive(Clone, Debug)]
 pub enum Outcome<T> {
@@ -238,6 +253,7 @@ pub fn scan_list<'a, S: TimedSend>(
     Outcome::Miss
 }
 
+pub mod code;
 pub mod os;
 pub mod sql;
 

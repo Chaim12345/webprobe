@@ -2,7 +2,7 @@
 //! `Zse1.Ze` ping schedule, payload list `Zxom.ZQ`, issue text `Zwu8` and
 //! `Zh1`).
 
-use super::{Outcome, Schedule, Sent, TimedSend, TimingConfig, test_payload};
+use super::{Outcome, Placed, Schedule, Sent, TimedSend, TimingConfig, test_payload};
 use crate::scan::ScanSpeed;
 use ScanSpeed::{Fast as F, Normal as N, Thorough as T};
 
@@ -62,19 +62,6 @@ pub struct OsTimeHit<E> {
     pub sent: Sent<E>,
 }
 
-struct Appended<'a, S> {
-    inner: &'a mut S,
-    value: &'a str,
-}
-
-impl<S: TimedSend> TimedSend for Appended<'_, S> {
-    type Evidence = S::Evidence;
-    fn send(&mut self, payload: &str, timeout: std::time::Duration) -> Option<Sent<S::Evidence>> {
-        self.inner
-            .send(&format!("{}{payload}", self.value), timeout)
-    }
-}
-
 /// The ping list in order, skipped on an integer value; the first confirmed
 /// payload wins. Encoding flags are always 0 here (`Zx8l` passes 0).
 pub fn run_os_time_check<S: TimedSend>(
@@ -92,9 +79,9 @@ pub fn run_os_time_check<S: TimedSend>(
         ..*cfg
     };
     for pl in OS_PING.iter().filter(|p| p.speed <= speed) {
-        let mut ap = Appended {
+        let mut ap = Placed {
             inner: &mut *s,
-            value,
+            prefix: value,
         };
         match test_payload(&mut ap, pl.template, sched, &cfg) {
             Outcome::Stopped => return Outcome::Stopped,

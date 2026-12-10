@@ -2040,7 +2040,7 @@ impl PointCheck for ClientTemplateInjection {
 
 /// PHP code injection, echo-based (burp.Zsn3 -> Zgeo.Zv -> Zxvv), on
 /// file-upload points only (Zcgg.Zw: the multipart parts that carry a
-/// filename). Burp's timing half of Zsn3 (Zwj_) is not wired yet (`scan::timing`).
+/// filename). Burp's timing half of Zsn3 (Zwj_) runs as [`CodeInjectionTime`].
 pub struct PhpCodeInjection;
 
 impl PointCheck for PhpCodeInjection {

@@ -1,8 +1,10 @@
 //! Point checks over Burp's timing engine (51467 `Zwj_`): time-based SQL
-//! injection (`Zppj.Zj`) and time-based OS command injection (`Zx8l`).
+//! injection (`Zppj.Zj`), OS command injection (`Zx8l`) and code injection
+//! (`Zsn3`).
 //! Each payload is confirmed by paired control/attack probes.
 
 use super::*;
+use crate::scan::timing::code::{code_time_detail, run_code_time_check};
 use crate::scan::timing::os::{os_time_detail, run_os_time_check};
 use crate::scan::timing::payload_html;
 use crate::scan::timing::sql::{point_speed, run_sql_time_check, timing_sentence};
@@ -144,6 +146,63 @@ impl PointCheck for OsCommandTimeInjection {
             i.confidence = "Firm".into();
             cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
             pt.cmd_reported = true;
+        }
+        cx.progress();
+    }
+}
+
+/// Time-based code injection (Ruby, Python, PHP, Perl, unidentified), run
+/// after the SQL checks: an SQL finding on the point limits it to the typed
+/// languages, as `Zsn3` does.
+pub struct CodeInjectionTime;
+
+impl PointCheck for CodeInjectionTime {
+    fn id(&self) -> &'static str {
+        "active.code-injection-time"
+    }
+    fn issue(&self) -> &'static str {
+        "Unidentified code injection"
+    }
+    /// burp.Zsn3: the server-side points SqlErrorInjection takes.
+    fn applies_to(&self, ip: &InsertionPoint) -> bool {
+        SqlErrorInjection.applies_to(ip)
+    }
+    fn server_side(&self) -> bool {
+        true
+    }
+    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+        if cx.stopped() {
+            cx.progress();
+            return;
+        }
+        let ip = pt.ip;
+        let (speed, cfg) = timing_setup(cx, ip);
+        let mut sender = PointSender { cx, ip };
+        if let Outcome::Hit(hit) = run_code_time_check(
+            &mut sender,
+            &ip.value,
+            speed,
+            &Schedule::STANDARD,
+            &cfg,
+            pt.sqli_reported,
+        ) {
+            let lang = hit.payload.lang;
+            let text = code_time_detail(
+                lang,
+                hit.payload.quote,
+                &ip.describe_short(true),
+                &ip.describe_short(false),
+                &hit.text,
+                &timing_sentence(
+                    hit.sent.probe.elapsed_ms,
+                    hit.sent.probe.timed_out,
+                    cfg.baseline_ms,
+                    lang.noun(),
+                ),
+            );
+            let mut i = mk("high", lang.issue_name(), &cx.entry, text);
+            i.confidence = "Firm".into();
+            cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
         }
         cx.progress();
     }

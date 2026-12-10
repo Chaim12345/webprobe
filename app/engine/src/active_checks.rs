@@ -11,8 +11,8 @@
 //!
 //! Every check is a pure function over send closures, so it is unit-testable
 //! without network; scan.rs wires them into the per-insertion-point loop.
-//! Burp's timing engine (burp.Zwj_) is in `scan::timing`; the time-based
-//! halves of these families (Zsn3 code injection) are ported in steps.
+//! Burp's timing engine (burp.Zwj_) is in `scan::timing`; Zsn3's time-based
+//! half runs as `CodeInjectionTime`.
 
 use super::IpKind;
 use webprobe_support::util;

@@ -2,9 +2,8 @@
 //! (51467 `Zppj.Zj`, lists `Zm4e.ZC` MySQL, `Zuyg.ZH` MSSQL, `Zxpy.ZL`
 //! PostgreSQL). Oracle has no time-based payload in Burp.
 
-use super::{Outcome, Schedule, Sent, TimedSend, TimingConfig, render, test_payload};
+use super::{Outcome, Placed, Schedule, Sent, TimedSend, TimingConfig, render, test_payload};
 use crate::scan::ScanSpeed;
-use std::time::Duration;
 
 /// The database a time-based payload targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,20 +162,6 @@ pub struct SqlTimeHit<E> {
     /// own encoding).
     pub payload: String,
     pub sent: Sent<E>,
-}
-
-/// Sends the value with the payload appended, or the payload alone.
-struct Placed<'a, S> {
-    inner: &'a mut S,
-    prefix: &'a str,
-}
-
-impl<S: TimedSend> TimedSend for Placed<'_, S> {
-    type Evidence = S::Evidence;
-    fn send(&mut self, payload: &str, timeout: Duration) -> Option<Sent<S::Evidence>> {
-        self.inner
-            .send(&format!("{}{payload}", self.prefix), timeout)
-    }
 }
 
 /// MySQL, then MSSQL, then PostgreSQL; the first confirmed payload wins.

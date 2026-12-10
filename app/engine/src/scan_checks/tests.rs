@@ -292,6 +292,7 @@ fn registry_order_is_pinned() {
             "active.sql-injection-error",
             "active.sql-injection-boolean",
             "active.sql-injection-time",
+            "active.code-injection-time",
             "active.xml-injection-collaborator",
             "active.xml-injection-error",
             "active.ldap-injection",
