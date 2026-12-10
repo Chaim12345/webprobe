@@ -1377,6 +1377,9 @@ pub struct ProjectAuditLogEntry {
     /// The row's "Comment" (#1336 item 4); absent when there is none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
+    /// The issue the row is about (#1336 item 2); absent in older files.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub issue_id: u64,
 }
 
 impl ProjectAuditLogEntry {
@@ -1392,6 +1395,7 @@ impl ProjectAuditLogEntry {
             severity: e.sev.clone(),
             confidence: e.confidence.clone(),
             comment: e.comment.clone(),
+            issue_id: e.issue_id,
         }
     }
 
@@ -1408,6 +1412,7 @@ impl ProjectAuditLogEntry {
             sev: self.severity.clone(),
             confidence: self.confidence.clone(),
             comment: self.comment.clone(),
+            issue_id: self.issue_id,
         })
     }
 
@@ -6052,6 +6057,14 @@ mod tests {
         );
         assert_eq!(rows[0].comment, "");
         assert_eq!(rows[1].comment, "seen in the browser");
+        // #1336 item 2: and the issue each row is about.
+        assert_eq!(
+            rows.iter().map(|r| r.issue_id).collect::<Vec<_>>(),
+            crate::scan::audit_log_rows(&shared)
+                .iter()
+                .map(|r| r.issue_id)
+                .collect::<Vec<_>>()
+        );
         assert_eq!(
             json.matches("\"comment\"").count(),
             1,

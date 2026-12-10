@@ -811,111 +811,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 }
                             });
                     }
-                    5 => {
-                        // #1324 item E: the Audit log, after Burp's
-                        // documented table: the issue events of the
-                        // selected task's audit phase, scoped to this card
-                        // the way the card's other sub-tabs are.
-                        let rows: Vec<crate::scan::AuditLogEntry> =
-                            crate::scan::audit_log_rows(&app.shared)
-                                .into_iter()
-                                .filter(|e| match (app.dash.task, e.task) {
-                                    (crate::dash_view::DashCard::Audit, None) => true,
-                                    (crate::dash_view::DashCard::Direct, Some(0)) => true,
-                                    (crate::dash_view::DashCard::Task(card), Some(task)) => {
-                                        card == task
-                                    }
-                                    _ => false,
-                                })
-                                .rev()
-                                .collect();
-                        egui::ScrollArea::vertical()
-                            .id_salt("dash_audit_log")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if rows.is_empty() {
-                                    hint(ui, "Nothing logged yet.");
-                                }
-                                egui::Grid::new("dash_audit_log_grid")
-                                    .num_columns(10)
-                                    .striped(true)
-                                    .show(ui, |ui| {
-                                        for h in [
-                                            "#",
-                                            "Time",
-                                            "Source",
-                                            "Action",
-                                            "Issue type",
-                                            "Host",
-                                            "Path",
-                                            "Severity",
-                                            "Confidence",
-                                            "Comment",
-                                        ] {
-                                            ui.label(
-                                                RichText::new(h)
-                                                    .size(12.0)
-                                                    .color(theme::ink_faint()),
-                                            );
-                                        }
-                                        ui.end_row();
-                                        for e in &rows {
-                                            let source = match e.task {
-                                                None => "Live audit".to_string(),
-                                                Some(0) => "Active scan".to_string(),
-                                                Some(t) => {
-                                                    card_task(crate::dash_view::DashCard::Task(t))
-                                                        .map(|x| x.name.clone())
-                                                        .unwrap_or_else(|| format!("Task {t}"))
-                                                }
-                                            };
-                                            let sev = match e.sev.as_str() {
-                                                "high" => "High",
-                                                "medium" => "Medium",
-                                                "low" => "Low",
-                                                "info" => "Information",
-                                                other => other,
-                                            };
-                                            for cell in [
-                                                e.n.to_string(),
-                                                history_time(e.ts),
-                                                source,
-                                                e.action.label().to_string(),
-                                                e.issue.clone(),
-                                                e.host.clone(),
-                                                e.path.clone(),
-                                                sev.to_string(),
-                                                e.confidence.clone(),
-                                                e.comment.clone(),
-                                            ] {
-                                                // Burp: right-click a log
-                                                // entry > Add comment.
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(cell)
-                                                            .size(12.5)
-                                                            .color(theme::ink_dim()),
-                                                    )
-                                                    .sense(egui::Sense::click()),
-                                                )
-                                                .context_menu(|ui| {
-                                                    let label = if e.comment.is_empty() {
-                                                        "Add comment"
-                                                    } else {
-                                                        "Edit comment"
-                                                    };
-                                                    if ui.button(label).clicked() {
-                                                        app.dash.audit_comment =
-                                                            Some((e.n, e.comment.clone()));
-                                                        ui.close();
-                                                    }
-                                                });
-                                            }
-                                            ui.end_row();
-                                        }
-                                    });
-                            });
-                    }
+                    5 => audit_log_tab(app, ui),
                     _ => logger_view(app, ui),
                 }
             });
@@ -1553,6 +1449,252 @@ enum TaskRows {
     Ids(std::collections::HashSet<u64>),
     /// A crawl-audit task: rows under its seed URLs.
     Urls(Vec<String>),
+}
+
+/// #1324 item E / #1336 item 2: the Dashboard's Audit log, after Burp's
+/// documented table: the issue events of the selected task's audit phase,
+/// scoped to the card the way its other sub-tabs are. A search box, sortable
+/// columns, a column chooser and severity filters; a selected row shows its
+/// issue's Advisory / Request / Response below; right-click offers Add
+/// comment and the issue's actions (Report, Set severity / confidence, Mark
+/// as false positive, Copy URL, Delete).
+fn audit_log_tab(app: &mut App, ui: &mut Ui) {
+    let names: std::collections::HashMap<u64, String> = app
+        .shared
+        .tasks
+        .lock()
+        .iter()
+        .map(|t| (t.id, t.name.clone()))
+        .collect();
+    let sev_word = |s: &str| -> String {
+        match s {
+            "high" => "High",
+            "medium" => "Medium",
+            "low" => "Low",
+            "info" => "Information",
+            other => other,
+        }
+        .to_string()
+    };
+    let sev_on = app.dash.audit_sev;
+    // (row, Source, Severity as shown)
+    let all: Vec<(crate::scan::AuditLogEntry, String, String)> =
+        crate::scan::audit_log_rows(&app.shared)
+            .into_iter()
+            .filter(|e| match (app.dash.task, e.task) {
+                (crate::dash_view::DashCard::Audit, None) => true,
+                (crate::dash_view::DashCard::Direct, Some(0)) => true,
+                (crate::dash_view::DashCard::Task(card), Some(task)) => card == task,
+                _ => false,
+            })
+            .rev()
+            .map(|e| {
+                let source = match e.task {
+                    None => "Live audit".to_string(),
+                    Some(0) => "Active scan".to_string(),
+                    Some(t) => names
+                        .get(&t)
+                        .cloned()
+                        .unwrap_or_else(|| format!("Task {t}")),
+                };
+                let sev = sev_word(&e.sev);
+                (e, source, sev)
+            })
+            .collect();
+    let any = !all.is_empty();
+    let shown: Vec<_> = all
+        .into_iter()
+        .filter(|(e, _, _)| {
+            let k = match e.sev.as_str() {
+                "high" => 0,
+                "medium" => 1,
+                "low" => 2,
+                _ => 3,
+            };
+            sev_on[k]
+        })
+        .collect();
+    let mut rows = table::filter_rows(&shown, &app.dash.audit_table, |(e, src, sev)| {
+        format!(
+            "{} {src} {} {} {} {} {sev} {} {}",
+            e.n,
+            e.action.label(),
+            e.issue,
+            e.host,
+            e.path,
+            e.confidence,
+            e.comment
+        )
+    });
+    table::sort_rows(
+        &mut rows,
+        &app.dash.audit_table,
+        |(e, src, sev), col| match col {
+            0 | 1 => format!("{:020}", e.n),
+            2 => src.clone(),
+            3 => e.action.label().to_string(),
+            4 => e.issue.clone(),
+            5 => e.host.clone(),
+            6 => e.path.clone(),
+            7 => sev.clone(),
+            8 => e.confidence.clone(),
+            _ => e.comment.clone(),
+        },
+    );
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Severity:")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        for (k, label) in ["High", "Medium", "Low", "Information"].iter().enumerate() {
+            ui.checkbox(&mut app.dash.audit_sev[k], *label);
+        }
+    });
+    let columns = [
+        // Narrow enough that all ten fit beside the task list; the
+        // dividers widen any of them.
+        table::Column::new("#", 40.0),
+        table::Column::new("Time", 110.0),
+        table::Column::new("Source", 100.0),
+        table::Column::new("Action", 100.0),
+        table::Column::new("Issue type", 180.0),
+        table::Column::new("Host", 110.0),
+        table::Column::new("Path", 110.0),
+        table::Column::new("Severity", 80.0),
+        table::Column::new("Confidence", 80.0),
+        table::Column::new("Comment", 120.0),
+    ];
+    let live: std::collections::HashMap<u64, crate::scan::ScanIssue> = app
+        .shared
+        .issues
+        .lock()
+        .iter()
+        .map(|i| (i.id, i.clone()))
+        .collect();
+    let mut selected = app.dash.audit_sel;
+    let mut comment: Option<(u64, String)> = None;
+    let mut action: Option<(u64, crate::issue_view::IssueAction)> = None;
+    let table_h = if selected.is_some() {
+        (ui.available_height() * 0.45).max(140.0)
+    } else {
+        ui.available_height() - 10.0
+    };
+    let row_h = theme::appearance().1.row_height();
+    egui::ScrollArea::vertical()
+        .id_salt("dash_audit_log")
+        .max_height(table_h.max(140.0))
+        .show(ui, |ui| {
+            table::data_table(
+                ui,
+                "dash_audit_log",
+                &columns,
+                &rows,
+                &mut app.dash.audit_table,
+                row_h,
+                |(e, src, sev), ui| {
+                    if selected == Some(e.n) {
+                        let rr = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(ui.available_width(), row_h),
+                        );
+                        ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                    }
+                    let row = ui
+                        .horizontal(|ui| {
+                            for (k, cell) in [
+                                e.n.to_string(),
+                                history_time(e.ts),
+                                src.clone(),
+                                e.action.label().to_string(),
+                                e.issue.clone(),
+                                e.host.clone(),
+                                e.path.clone(),
+                                sev.clone(),
+                                e.confidence.clone(),
+                                e.comment.clone(),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                table::cell(ui, &columns[k], cell, Some(theme::ink_dim()), row_h);
+                            }
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if row.clicked() {
+                        selected = Some(e.n);
+                    }
+                    row.context_menu(|ui| {
+                        // Burp: right-click a log entry > Add comment, and
+                        // the issue's own actions.
+                        let label = if e.comment.is_empty() {
+                            "Add comment"
+                        } else {
+                            "Edit comment"
+                        };
+                        if ui.button(label).clicked() {
+                            comment = Some((e.n, e.comment.clone()));
+                            ui.close();
+                        }
+                        if let Some(issue) = live.get(&e.issue_id) {
+                            ui.separator();
+                            if let Some(a) = crate::issue_view::issue_menu(ui, issue) {
+                                action = Some((e.issue_id, a));
+                            }
+                        }
+                    });
+                },
+            );
+            if rows.is_empty() {
+                hint(
+                    ui,
+                    if any {
+                        "No Audit log items match the filter."
+                    } else {
+                        "Nothing logged yet."
+                    },
+                );
+            }
+        });
+    if comment.is_some() {
+        app.dash.audit_comment = comment;
+    }
+    if let Some((id, a)) = action
+        && let Some(ids) = super::scanner::run_issue_action(app, ui.ctx(), id, &a)
+    {
+        app.eng.report.open_for(ids);
+    }
+    app.dash.audit_sel = selected;
+    // The selected row's issue, Burp's Advisory / Request / Response tabs.
+    let Some(n) = selected else { return };
+    let Some((e, _, sev)) = rows.iter().find(|(e, _, _)| e.n == n) else {
+        return;
+    };
+    ui.add_space(4.0);
+    let issue = app
+        .shared
+        .issues
+        .lock()
+        .iter()
+        .find(|i| e.issue_id != 0 && i.id == e.issue_id)
+        .cloned();
+    match issue {
+        Some(issue) => {
+            let colour = super::scanner::scan_sev_color(&issue.sev);
+            if crate::issue_view::issue_detail(app, ui, &issue, sev, colour)
+                && let Some(it) = app
+                    .shared
+                    .issues
+                    .lock()
+                    .iter_mut()
+                    .find(|i| i.id == issue.id)
+            {
+                it.false_positive = !it.false_positive;
+            }
+        }
+        None => hint(ui, "This issue is no longer in the Issues list."),
+    }
 }
 
 /// #1336 item 4: Burp's "Add comment" on an Audit log item, a small

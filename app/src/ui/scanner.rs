@@ -526,37 +526,8 @@ pub(crate) fn scanner_of(
     }
     app.dash.scan_sel = selected;
     if let Some((id, action)) = issue_action {
-        if action == crate::issue_view::IssueAction::CopyUrl {
-            if let Some(i) = issues.iter().find(|i| i.id == id) {
-                // Issues keep host and path; the scheme and port come from the
-                // item they were found on.
-                let entries = crate::engagement::site_entries(app);
-                let url = entries
-                    .iter()
-                    .find(|e| e.host == i.host && e.path.split('?').next() == Some(i.path.as_str()))
-                    .map(|e| format!("{}{}", crate::engagement::origin_of(e), i.path))
-                    .unwrap_or_else(|| format!("http://{}{}", i.host, i.path));
-                ui.ctx().copy_text(url);
-            }
-        } else {
-            let gone: Vec<_> = if action == crate::issue_view::IssueAction::Delete {
-                app.shared
-                    .issues
-                    .lock()
-                    .iter()
-                    .filter(|i| i.id == id)
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            if let Some(ids) =
-                crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, &action)
-            {
-                report_ids = Some(ids);
-            }
-            // #1336 item 5: Burp's Audit log records a deleted issue.
-            crate::scan::audit_log_note_deleted(&app.shared, &gone);
+        if let Some(ids) = run_issue_action(app, ui.ctx(), id, &action) {
+            report_ids = Some(ids);
         }
         if action == crate::issue_view::IssueAction::Delete && app.dash.scan_sel == Some(id) {
             app.dash.scan_sel = None;
@@ -586,6 +557,53 @@ pub(crate) fn scanner_of(
             it.false_positive = !it.false_positive;
         }
     }
+}
+
+/// Apply an issue menu action (the Issues table's and the Audit log's row
+/// menus); returns the issues to report for Report. Copy URL copies the
+/// issue's URL, Delete also logs Burp's "Issue deleted" (#1336 item 5).
+pub(crate) fn run_issue_action(
+    app: &mut App,
+    ctx: &egui::Context,
+    id: u64,
+    action: &crate::issue_view::IssueAction,
+) -> Option<Vec<u64>> {
+    if *action == crate::issue_view::IssueAction::CopyUrl {
+        let issue = app
+            .shared
+            .issues
+            .lock()
+            .iter()
+            .find(|i| i.id == id)
+            .cloned();
+        if let Some(i) = issue {
+            // Issues keep host and path; the scheme and port come from the
+            // item they were found on.
+            let entries = crate::engagement::site_entries(app);
+            let url = entries
+                .iter()
+                .find(|e| e.host == i.host && e.path.split('?').next() == Some(i.path.as_str()))
+                .map(|e| format!("{}{}", crate::engagement::origin_of(e), i.path))
+                .unwrap_or_else(|| format!("http://{}{}", i.host, i.path));
+            ctx.copy_text(url);
+        }
+        return None;
+    }
+    let gone: Vec<_> = if *action == crate::issue_view::IssueAction::Delete {
+        app.shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.id == id)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let report = crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, action);
+    // #1336 item 5: Burp's Audit log records a deleted issue.
+    crate::scan::audit_log_note_deleted(&app.shared, &gone);
+    report
 }
 
 #[cfg(test)]

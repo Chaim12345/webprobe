@@ -89,6 +89,10 @@ pub struct AuditLogEntry {
     /// "Comment": the user's note on the row (right-click > Add comment);
     /// empty until one is added (#1336 item 4).
     pub comment: String,
+    /// The issue the row is about (its id in the Issues list), for the
+    /// row's Advisory / Request / Response detail and its issue actions
+    /// (#1336 item 2); 0 for a row restored from a file that predates it.
+    pub issue_id: u64,
 }
 
 /// Record the issues an audit phase reported (Burp's "found a new issue"
@@ -152,6 +156,7 @@ fn audit_log_note(
             sev: i.sev.clone(),
             confidence: i.confidence.clone(),
             comment: String::new(),
+            issue_id: i.id,
         });
     }
 }
@@ -226,6 +231,11 @@ mod tests {
         audit_log_note_found(&shared, &[issue("Mine", true)], Some(3));
         let rows = audit_log_rows(&shared);
         assert_eq!(rows.len(), 2, "manual issues are not logged");
+        assert_eq!(
+            rows.iter().map(|r| r.issue_id).collect::<Vec<_>>(),
+            [issues[0].id, issues[1].id],
+            "each row keeps its issue (#1336 item 2)"
+        );
         assert_eq!(rows[0].n, 1);
         assert_eq!(rows[1].n, 2);
         assert_eq!(rows[0].task, Some(3));
