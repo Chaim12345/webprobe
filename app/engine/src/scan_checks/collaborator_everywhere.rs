@@ -364,6 +364,7 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
 /// `cx.send`, so stop, pause, progress and stored-input detection apply,
 /// and a stopped scan refuses them.
 pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
+    audit_passive_on_base(cx);
     let exts = crate::ext_host::active_hooks(&cx.shared);
     let exts: Vec<_> = exts
         .into_iter()
@@ -419,6 +420,32 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
             crate::scan::add_issues(&cx.shared, issues);
         }
     }
+}
+
+/// An extension's active audit also runs the passive checks once, on the
+/// base request and the response it got, as Burp's does (golden
+/// montoya-scanner: the passive checks and a legacy passive check see
+/// `GET /scan?a=1&b=two resp=200` during `LEGACY_ACTIVE_AUDIT_CHECKS`).
+fn audit_passive_on_base(cx: &ScanCtx) {
+    let id = cx
+        .shared
+        .scan
+        .running_task
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let is_ext_active = id != 0
+        && crate::audit_plan::plan_of(&cx.shared, id)
+            .is_some_and(|p| p.mode == crate::audit_plan::Mode::Active);
+    let Some(resp) = cx.baseline.resp.as_ref().filter(|_| is_ext_active) else {
+        return;
+    };
+    let Some(hooks) = crate::net::scan_hooks() else {
+        return;
+    };
+    let mut entry = cx.entry.clone();
+    entry.req_raw = cx.req.clone().into_bytes().into();
+    entry.resp_raw = Some(resp.clone().into());
+    let issues = hooks.passive_check_live(&cx.shared, &entry);
+    crate::scan::add_passive_issues_owned(&cx.shared, issues, Some(id));
 }
 
 /// The request phase: every request-level check once, honouring groups.
