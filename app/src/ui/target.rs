@@ -1401,6 +1401,9 @@ fn task_rows(tasks: &[crate::tasks::ScanTask], card: usize) -> TaskRows {
             crate::tasks::TaskKind::CrawlAudit { urls, .. }
             | crate::tasks::TaskKind::Crawl { urls },
         ) => TaskRows::Urls(urls.clone()),
+        // F-22 D1 stub: an agent task's exchanges live in the proxy
+        // history, not in scan audit items; the D2 card owns this view.
+        Some(crate::tasks::TaskKind::Agent(_)) => TaskRows::Ids(Default::default()),
     }
 }
 

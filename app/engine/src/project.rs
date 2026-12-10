@@ -1937,6 +1937,10 @@ impl ProjectScanTask {
         tasks
             .iter()
             .filter(|t| t.state.is_open())
+            // Agent tasks are never saved with the project: the agent
+            // journal is their durable record, and an unfinished one is
+            // journaled as interrupted, never auto-resumed (F-22 D1).
+            .filter(|t| !matches!(t.kind, crate::tasks::TaskKind::Agent(_)))
             .map(|t| {
                 let paused = t.state == crate::tasks::TaskState::Paused;
                 match &t.kind {
@@ -1980,6 +1984,10 @@ impl ProjectScanTask {
                         settings: None,
                         config_name: t.config_name.clone(),
                     },
+                    // Filtered above; the match still wants the arm.
+                    crate::tasks::TaskKind::Agent(_) => {
+                        unreachable!("agent tasks are filtered before save")
+                    }
                 }
             })
             .collect()
