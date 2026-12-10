@@ -10,6 +10,7 @@
 // "intruder-process", "ws-open", "ws-message" and "session-action".
 
 import burp.api.montoya.core.ByteArray;
+import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.HighlightColor;
 import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.HttpRequestResponse;
@@ -137,17 +138,39 @@ final class Engine {
             for (Object o : l) {
                 Map<String, Object> m = (Map<String, Object>) o;
                 String dir = Wire.str(m, "direction", "");
+                byte[] bytes = Wire.unb64(Wire.str(m, "bytes", ""));
+                String upgrade = Wire.str(m, "upgrade", "");
+                Messages.Svc svc = wsService(Wire.str(m, "host", ""));
+                Annotations ann = Messages.annotations(Wire.str(m, "notes", ""), MontoyaBridge.color(Wire.str(m, "highlight", "")));
                 out.add(Api.obj()
                         .on("id", a -> (int) Wire.num(m.get("id")))
-                        .on("payload", a -> Messages.bytes(Wire.str(m, "payload", "").getBytes(Messages.L1)))
-                        .on("direction", a -> Enum.valueOf(burp.api.montoya.websocket.Direction.class, dir.toLowerCase().startsWith("out") || dir.contains("client") ? "CLIENT_TO_SERVER" : "SERVER_TO_CLIENT"))
+                        .on("webSocketId", a -> (int) Wire.num(m.get("socket")))
+                        .on("upgradeRequest", a -> upgrade.isEmpty() ? null : Messages.request(Wire.unb64(upgrade), svc, null, HttpRequest.class))
+                        // Burp's edited payload is an intercept edit; none is kept here.
+                        .on("editedPayload", a -> null)
+                        .on("payload", a -> Messages.bytes(bytes))
+                        .on("direction", a -> Enum.valueOf(burp.api.montoya.websocket.Direction.class, dir.toLowerCase().startsWith("out") || dir.toLowerCase().startsWith("client") ? "CLIENT_TO_SERVER" : "SERVER_TO_CLIENT"))
                         .on("time", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond((long) Wire.num(m.get("time"))), java.time.ZoneOffset.UTC))
-                        .on("annotations", a -> Messages.annotations("", HighlightColor.NONE))
+                        .on("annotations", a -> ann)
                         .text(Wire.str(m, "payload", ""))
                         .as(burp.api.montoya.proxy.ProxyWebSocketMessage.class));
             }
         }
         return out;
+    }
+
+    /** The service of a WebSockets history row's "host" ("name:port" or
+     *  "name"); the scheme is not stored, so it reads as plain. */
+    static Messages.Svc wsService(String host) {
+        int colon = host.lastIndexOf(':');
+        if (colon > 0) {
+            try {
+                return new Messages.Svc(host.substring(0, colon), Integer.parseInt(host.substring(colon + 1)), false);
+            } catch (NumberFormatException ignored) {
+                // Not a port: the whole value is the host.
+            }
+        }
+        return new Messages.Svc(host, 80, false);
     }
 
     static void proxyApi(Api.Obj o) {
@@ -187,74 +210,8 @@ final class Engine {
                 .as(burp.api.montoya.websocket.extension.ExtensionWebSocketCreation.class);
     }
 
-    /** The proxy listener's port, or 0 when WebProbe's proxy is not running. */
-    static int proxyPort() {
-        try {
-            Object r = Wire.call("ws.proxy-port", null);
-            return r instanceof Number n ? n.intValue() : (r != null && !"null".equals(String.valueOf(r)) ? Integer.parseInt(String.valueOf(r).trim()) : 0);
-        } catch (Throwable t) {
-            // #650 item 2: say so, because the socket then bypasses the
-            // proxy (not in WebSockets history) even if the proxy runs.
-            Logs.error("createWebSocket: could not ask WebProbe for its proxy port (" + t + "); connecting directly");
-            return 0;
-        }
-    }
-
-    /** #649: the TLS context for a wss:// createWebSocket through WebProbe's
-     *  proxy. The proxy presents a certificate WebProbe's CA signed, so that
-     *  CA is trusted on this socket's client only; the JDK's own roots still
-     *  apply, for a host the proxy passes through without interception. The
-     *  host sends the CA certificate alone, never its key. Null when WebProbe
-     *  does not answer: the socket then connects directly, as before #649. */
-    static javax.net.ssl.SSLContext proxyTrust() {
-        try {
-            Object r = Wire.call("ws.proxy-ca", null);
-            String pem = r == null ? "" : String.valueOf(r);
-            if (!pem.contains("BEGIN CERTIFICATE")) throw new IllegalStateException("no CA certificate in the answer");
-            var ca = (java.security.cert.X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509")
-                    .generateCertificate(new java.io.ByteArrayInputStream(pem.getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
-            var store = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
-            store.load(null, null);
-            store.setCertificateEntry("webprobe-ca", ca);
-            var own = trustManager(store);
-            var system = trustManager(null);
-            javax.net.ssl.X509TrustManager both = new javax.net.ssl.X509TrustManager() {
-                @Override public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String auth) throws java.security.cert.CertificateException {
-                    system.checkClientTrusted(chain, auth);
-                }
-                @Override public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String auth) throws java.security.cert.CertificateException {
-                    try { own.checkServerTrusted(chain, auth); }
-                    catch (java.security.cert.CertificateException notOurs) { system.checkServerTrusted(chain, auth); }
-                }
-                @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() {
-                    var mine = own.getAcceptedIssuers();
-                    var theirs = system.getAcceptedIssuers();
-                    var all = java.util.Arrays.copyOf(mine, mine.length + theirs.length);
-                    System.arraycopy(theirs, 0, all, mine.length, theirs.length);
-                    return all;
-                }
-            };
-            var ctx = javax.net.ssl.SSLContext.getInstance("TLS");
-            ctx.init(null, new javax.net.ssl.TrustManager[] { both }, null);
-            return ctx;
-        } catch (Throwable t) {
-            Logs.error("createWebSocket: could not load WebProbe's CA for a wss:// socket through the proxy (" + t + "); connecting directly");
-            return null;
-        }
-    }
-
-    private static javax.net.ssl.X509TrustManager trustManager(java.security.KeyStore store) throws Exception {
-        var f = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
-        f.init(store);
-        for (var tm : f.getTrustManagers())
-            if (tm instanceof javax.net.ssl.X509TrustManager x) return x;
-        throw new IllegalStateException("no X509TrustManager");
-    }
-
     /** WebSockets.createWebSocket: a WebSocket the extension owns, over
-     *  WsClient: through WebProbe's proxy listener while it runs (wss://
-     *  trusting WebProbe's CA, #649), directly when the proxy is stopped or
-     *  the call comes from a handler. The arguments are checked as Burp
+     *  WsClient, connected directly as Burp does. The arguments are checked as Burp
      *  2026.7.1 checks them (burp.Zeeo); a request is sent as given, and
      *  createWebSocket(service, path) sends Burp's own handshake. Whenever
      *  the server answered, its response is upgradeResponse(), a refusal
@@ -279,24 +236,11 @@ final class Engine {
         if (svc.port() < 1 || svc.port() > 65535)
             return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_PORT, null, null);
         if (handshake == null) handshake = WsClient.handshake(svc.host(), svc.secure(), String.valueOf(a[1]));
-        // A handler that calls this synchronously would be called again by
-        // the proxy for the handshake and wait on itself, so it connects directly.
-        boolean direct = Bridge.inHandler();
-        int proxyPort = direct ? 0 : proxyPort();
-        javax.net.ssl.SSLContext tls = svc.secure() && proxyPort > 0 ? proxyTrust() : null;
-        if (svc.secure() && tls == null) proxyPort = 0;
-        // #650 item 5: an intercepted handshake can wait for the user; after
-        // 15 s the extension is told creation failed and the socket is closed.
-        WsClient.Result r = WsClient.connect(svc.host(), svc.port(), svc.secure(), handshake, proxyPort, tls, 15_000);
-        if (r.outcome() == WsClient.Outcome.PROXY_REFUSED) {
-            // #650 item 4: the proxy stopped, moved or restarted between the
-            // lookup and the connect. Try once more: through its port now (the
-            // same port when it rebound there), or directly when it is stopped.
-            proxyPort = proxyPort();
-            if (svc.secure() && proxyPort > 0 && tls == null) tls = proxyTrust();
-            if (svc.secure() && tls == null) proxyPort = 0;
-            r = WsClient.connect(svc.host(), svc.port(), svc.secure(), handshake, proxyPort, tls, 15_000);
-        }
+        // Burp 2026.7.1 connects an extension's WebSocket itself: it is tool
+        // Extensions, the proxy's handlers and WebSockets history never see
+        // it, and the WebSocketCreatedHandlers' MessageHandlers run on its
+        // messages (golden montoya-websocket).
+        WsClient.Result r = WsClient.connect(svc.host(), svc.port(), svc.secure(), handshake, 15_000);
         switch (r.outcome()) {
             case OPEN -> { }
             case NOT_UPGRADED -> { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE, null, r.response()); }
@@ -305,34 +249,63 @@ final class Engine {
         }
         final WsClient ws = r.socket();
         List<burp.api.montoya.websocket.extension.ExtensionWebSocketMessageHandler> handlers = new CopyOnWriteArrayList<>();
+        List<burp.api.montoya.websocket.MessageHandler> messageHandlers = new CopyOnWriteArrayList<>();
         var incoming = burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
+        var outgoing = burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER;
         ws.start(new WsClient.Listener() {
             @Override public void text(String whole) {
-                Object msg = Api.obj().on("payload", x -> whole).on("direction", x -> incoming).text(whole).as(burp.api.montoya.websocket.TextMessage.class);
+                byte[][] data = { whole.getBytes(java.nio.charset.StandardCharsets.UTF_8) };
+                if (runMessageHandlers(messageHandlers, false, incoming, data)) return;
+                String text = new String(data[0], java.nio.charset.StandardCharsets.UTF_8);
+                Object msg = Api.obj().on("payload", x -> text).on("direction", x -> incoming).text(text).as(burp.api.montoya.websocket.TextMessage.class);
                 for (var h : handlers) {
                     try { h.textMessageReceived((burp.api.montoya.websocket.TextMessage) msg); }
                     catch (Throwable t) { Logs.error("WebSocket message handler failed: " + Logs.trace(t)); }
                 }
             }
             @Override public void binary(byte[] whole) {
-                Object msg = Api.obj().on("payload", x -> Messages.bytes(whole)).on("direction", x -> incoming).as(burp.api.montoya.websocket.BinaryMessage.class);
+                byte[][] data = { whole };
+                if (runMessageHandlers(messageHandlers, true, incoming, data)) return;
+                byte[] bytes = data[0];
+                Object msg = Api.obj().on("payload", x -> Messages.bytes(bytes)).on("direction", x -> incoming).as(burp.api.montoya.websocket.BinaryMessage.class);
                 for (var h : handlers) {
                     try { h.binaryMessageReceived((burp.api.montoya.websocket.BinaryMessage) msg); }
                     catch (Throwable t) { Logs.error("WebSocket message handler failed: " + Logs.trace(t)); }
                 }
             }
             @Override public void closed() {
+                for (var h : messageHandlers) { try { h.onClose(); } catch (Throwable t) { Logs.error("WebSocket close handler failed: " + Logs.trace(t)); } }
                 for (var h : handlers) { try { h.onClose(); } catch (Throwable t) { Logs.error("WebSocket close handler failed: " + Logs.trace(t)); } }
             }
         });
+        // A message on its way out meets the MessageHandlers first; one that
+        // drops it means nothing is sent.
+        java.util.function.BiConsumer<byte[], Boolean> sendOut = (payload, binary) -> {
+            byte[][] data = { payload };
+            if (runMessageHandlers(messageHandlers, binary, outgoing, data)) return;
+            send(() -> { if (binary) ws.sendBinary(data[0]); else ws.sendText(new String(data[0], java.nio.charset.StandardCharsets.UTF_8)); });
+        };
         String label = "WebSocket " + (svc.secure() ? "wss" : "ws") + "://" + svc.host() + ":" + svc.port();
         Object socket = Api.obj()
-                .on("sendTextMessage", x -> { send(() -> ws.sendText(String.valueOf(x[0]))); return null; })
-                .on("sendBinaryMessage", x -> { send(() -> ws.sendBinary(((ByteArray) x[0]).getBytes())); return null; })
+                .on("sendTextMessage", x -> { sendOut.accept(String.valueOf(x[0]).getBytes(java.nio.charset.StandardCharsets.UTF_8), false); return null; })
+                .on("sendBinaryMessage", x -> { sendOut.accept(((ByteArray) x[0]).getBytes(), true); return null; })
                 .on("close", x -> { ws.close(); return null; })
                 .on("registerMessageHandler", x -> Bridge.register(handlers, (burp.api.montoya.websocket.extension.ExtensionWebSocketMessageHandler) x[0]))
                 .text(label)
                 .as(burp.api.montoya.websocket.extension.ExtensionWebSocket.class);
+        burp.api.montoya.websocket.WebSocket created = Api.obj()
+                .on("sendTextMessage", x -> { sendOut.accept(String.valueOf(x[0]).getBytes(java.nio.charset.StandardCharsets.UTF_8), false); return null; })
+                .on("sendBinaryMessage", x -> { sendOut.accept(((ByteArray) x[0]).getBytes(), true); return null; })
+                .on("close", x -> { ws.close(); return null; })
+                .on("registerMessageHandler", x -> Bridge.register(messageHandlers, (burp.api.montoya.websocket.MessageHandler) x[0]))
+                .as(burp.api.montoya.websocket.WebSocket.class);
+        HttpRequest upgrade = (HttpRequest) Messages.request(handshake, Messages.svcOf(svc), null, HttpRequest.class);
+        for (var h : WS_CREATED) {
+            try {
+                h.handleWebSocketCreated(Api.obj().on("webSocket", x -> created).on("upgradeRequest", x -> upgrade).on("toolSource", x -> Messages.tool("Extensions"))
+                        .as(burp.api.montoya.websocket.WebSocketCreated.class));
+            } catch (Throwable t) { Logs.error("[bridge] WebSocket created handler failed: " + Logs.trace(t)); }
+        }
         return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.SUCCESS, socket, r.response());
     }
 
@@ -370,17 +343,19 @@ final class Engine {
                 .on("close", a -> Wire.call("ws.close", "{\"socket\":" + socket + "}"))
                 .on("registerMessageHandler", a -> Bridge.register(mh, (burp.api.montoya.websocket.MessageHandler) a[0]))
                 .as(burp.api.montoya.websocket.WebSocket.class);
-        for (var h : WS_PROXY_CREATION) {
-            try {
-                h.handleWebSocketCreation(Api.obj().on("proxyWebSocket", a -> pws).on("upgradeRequest", a -> upgrade)
-                        .as(burp.api.montoya.proxy.websocket.ProxyWebSocketCreation.class));
-            } catch (Throwable t) { Logs.error("[bridge] WebSocket creation handler failed: " + Logs.trace(t)); }
-        }
+        // Burp 2026.7.1 calls the WebSocketCreatedHandlers first, then the
+        // proxy's creation handlers (golden montoya-websocket).
         for (var h : WS_CREATED) {
             try {
                 h.handleWebSocketCreated(Api.obj().on("webSocket", a -> ws).on("upgradeRequest", a -> upgrade).on("toolSource", a -> Messages.tool("Proxy"))
                         .as(burp.api.montoya.websocket.WebSocketCreated.class));
             } catch (Throwable t) { Logs.error("[bridge] WebSocket created handler failed: " + Logs.trace(t)); }
+        }
+        for (var h : WS_PROXY_CREATION) {
+            try {
+                h.handleWebSocketCreation(Api.obj().on("proxyWebSocket", a -> pws).on("upgradeRequest", a -> upgrade)
+                        .as(burp.api.montoya.proxy.websocket.ProxyWebSocketCreation.class));
+            } catch (Throwable t) { Logs.error("[bridge] WebSocket creation handler failed: " + Logs.trace(t)); }
         }
         WS_PROXY_HANDLERS.put(socket, ph);
         WS_HANDLERS.put(socket, mh);
@@ -395,33 +370,54 @@ final class Engine {
         long socket = (long) Wire.num(m.get("socket"));
         boolean binary = Boolean.TRUE.equals(m.get("binary"));
         boolean received = "received".equals(Wire.str(m, "stage", "received"));
-        burp.api.montoya.websocket.Direction dir = Boolean.TRUE.equals(m.get("toServer"))
+        boolean toServer = Boolean.TRUE.equals(m.get("toServer"));
+        burp.api.montoya.websocket.Direction dir = toServer
                 ? burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER : burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
         byte[][] data = { Wire.unb64(Wire.str(m, "payload", "")) };
+        // The message's annotations: what a proxy handler sets in one stage
+        // the next stage and WebSockets history see.
+        Annotations ann = Messages.annotations(Wire.str(m, "notes", ""), MontoyaBridge.color(Wire.str(m, "highlight", "")));
         String verdict = "CONTINUE";
         String drop = "{\"id\":" + id + ",\"verdict\":\"DROP\"}";
+        // Burp 2026.7.1 (golden montoya-websocket): the WebSocket's own
+        // MessageHandlers sit next to the server. A message from the server
+        // meets them first, before the proxy handlers; a message to the
+        // server meets them last, after the proxy to-be-sent handlers.
+        boolean messageHandlers = received ? !toServer : toServer;
+        if (received && messageHandlers && runMessageHandlers(socket, binary, dir, data)) return drop;
         for (var h : WS_PROXY_HANDLERS.getOrDefault(socket, List.of())) {
             Object r;
             try {
-                if (received) r = binary ? h.handleBinaryMessageReceived(wsMsg(burp.api.montoya.proxy.websocket.InterceptedBinaryMessage.class, data[0], dir, true))
-                                         : h.handleTextMessageReceived(wsMsg(burp.api.montoya.proxy.websocket.InterceptedTextMessage.class, data[0], dir, false));
-                else r = binary ? h.handleBinaryMessageToBeSent(wsMsg(burp.api.montoya.proxy.websocket.InterceptedBinaryMessage.class, data[0], dir, true))
-                                : h.handleTextMessageToBeSent(wsMsg(burp.api.montoya.proxy.websocket.InterceptedTextMessage.class, data[0], dir, false));
+                if (received) r = binary ? h.handleBinaryMessageReceived(wsMsg(burp.api.montoya.proxy.websocket.InterceptedBinaryMessage.class, data[0], dir, true, ann))
+                                         : h.handleTextMessageReceived(wsMsg(burp.api.montoya.proxy.websocket.InterceptedTextMessage.class, data[0], dir, false, ann));
+                else r = binary ? h.handleBinaryMessageToBeSent(wsMsg(burp.api.montoya.proxy.websocket.InterceptedBinaryMessage.class, data[0], dir, true, ann))
+                                : h.handleTextMessageToBeSent(wsMsg(burp.api.montoya.proxy.websocket.InterceptedTextMessage.class, data[0], dir, false, ann));
             } catch (Throwable t) { Logs.error("[bridge] WebSocket message handler failed: " + Logs.trace(t)); continue; }
             String k = wsApply(r, data);
             if (k.equals("DROP")) return drop;
             if (received && !k.equals("CONTINUE")) verdict = k;
         }
-        if (!received) {
-            for (var h : WS_HANDLERS.getOrDefault(socket, List.of())) {
-                Object r;
-                try { r = binary ? h.handleBinaryMessage(wsMsg(burp.api.montoya.websocket.BinaryMessage.class, data[0], dir, true))
-                                 : h.handleTextMessage(wsMsg(burp.api.montoya.websocket.TextMessage.class, data[0], dir, false)); }
-                catch (Throwable t) { Logs.error("[bridge] WebSocket message handler failed: " + Logs.trace(t)); continue; }
-                if (wsApply(r, data).equals("DROP")) return drop;
-            }
+        if (!received && messageHandlers && runMessageHandlers(socket, binary, dir, data)) return drop;
+        HighlightColor c = ann.highlightColor();
+        return "{\"id\":" + id + ",\"verdict\":\"" + verdict + "\",\"payload\":" + Wire.Json.esc(Wire.b64(data[0]))
+                + ",\"notes\":" + Wire.Json.esc(ann.notes() == null ? "" : ann.notes())
+                + ",\"highlight\":" + (c == null || c == HighlightColor.NONE ? "null" : Wire.Json.esc(c.name())) + "}";
+    }
+
+    /** The WebSocket's MessageHandlers on one message; true when one dropped it. */
+    static boolean runMessageHandlers(long socket, boolean binary, burp.api.montoya.websocket.Direction dir, byte[][] data) {
+        return runMessageHandlers(WS_HANDLERS.getOrDefault(socket, List.of()), binary, dir, data);
+    }
+
+    static boolean runMessageHandlers(List<burp.api.montoya.websocket.MessageHandler> list, boolean binary, burp.api.montoya.websocket.Direction dir, byte[][] data) {
+        for (var h : list) {
+            Object r;
+            try { r = binary ? h.handleBinaryMessage(wsMsg(burp.api.montoya.websocket.BinaryMessage.class, data[0], dir, true, null))
+                             : h.handleTextMessage(wsMsg(burp.api.montoya.websocket.TextMessage.class, data[0], dir, false, null)); }
+            catch (Throwable t) { Logs.error("[bridge] WebSocket message handler failed: " + Logs.trace(t)); continue; }
+            if (wsApply(r, data).equals("DROP")) return true;
         }
-        return "{\"id\":" + id + ",\"verdict\":\"" + verdict + "\",\"payload\":" + Wire.Json.esc(Wire.b64(data[0])) + "}";
+        return false;
     }
 
     static void wsClose(Map<String, Object> m) {
@@ -432,10 +428,11 @@ final class Engine {
         if (mh != null) for (var h : mh) try { h.onClose(); } catch (Throwable t) { Logs.error("[bridge] onClose failed: " + Logs.trace(t)); }
     }
 
-    static <T> T wsMsg(Class<T> iface, byte[] payload, burp.api.montoya.websocket.Direction dir, boolean binary) {
+    static <T> T wsMsg(Class<T> iface, byte[] payload, burp.api.montoya.websocket.Direction dir, boolean binary, Annotations ann) {
         Object p = binary ? Messages.bytes(payload.clone()) : new String(payload, java.nio.charset.StandardCharsets.UTF_8);
+        Annotations a0 = ann != null ? ann : Messages.annotations("", HighlightColor.NONE);
         return Api.obj().on("payload", a -> p).on("direction", a -> dir)
-                .on("annotations", a -> Messages.annotations("", HighlightColor.NONE)).as(iface);
+                .on("annotations", a -> a0).as(iface);
     }
 
     /** A handler's action: its payload replaces the message; the verdict

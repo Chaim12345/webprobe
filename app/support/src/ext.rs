@@ -234,6 +234,8 @@ pub trait ProxyHooks: Send + Sync {
     /// One data message of a watched socket at one stage: the handlers may
     /// edit `payload`, drop it, or (when received) force or skip
     /// interception.
+    /// `ann`: the message's annotations, set by a proxy handler in one
+    /// stage and seen by the next and by WebSockets history.
     fn ws_message(
         &self,
         _socket: u64,
@@ -241,6 +243,7 @@ pub trait ProxyHooks: Send + Sync {
         _to_server: bool,
         _binary: bool,
         _payload: &mut Vec<u8>,
+        _ann: &mut Annotations,
     ) -> WsVerdict {
         WsVerdict::Continue
     }
