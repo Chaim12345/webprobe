@@ -97,6 +97,19 @@ pub struct ExtensionHost {
     /// Remembered extensions that failed to load this session (no `java`,
     /// a moved jar): kept so saving the list does not forget them.
     pub not_loaded: Vec<webprobe_support::ext::Installed>,
+    /// Raw entries from extensions.json this build does not understand (a
+    /// kind or fields a newer build wrote), kept verbatim so saving the
+    /// list does not drop them (F-25). Same idea as `not_loaded`, which
+    /// holds entries this build understands but could not start.
+    pub unknown_entries: Vec<serde_json::Value>,
+    /// extensions.json existed at startup but could not be read or
+    /// parsed: the host then holds less than the file, and every save is
+    /// refused until the user fixes or removes the file (F-25 review).
+    pub load_error: Option<String>,
+    /// The startup load is still starting extensions in the background:
+    /// a save now would write only the entries started so far and drop
+    /// the rest, so every save is refused until it finishes (F-25 review).
+    pub startup_loading: bool,
     /// The project's saved extension data (Montoya `extensionData()`), by
     /// extension key ([`extension_key`]): handed to an extension when it
     /// starts and kept for extensions not running now.
@@ -1810,6 +1823,9 @@ mod tests {
     fn drop_stops_the_chain_and_later_extensions_do_not_run() {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![
                 LoadedExtension {
@@ -1845,6 +1861,9 @@ mod tests {
     fn disabled_extensions_are_skipped() {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![
                 LoadedExtension {
@@ -1883,6 +1902,9 @@ mod tests {
     fn example_extension_adds_its_header() {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
@@ -1937,6 +1959,9 @@ mod tests {
         assert_eq!(sidecar.extension_name(), "Montoya bridge (demo-ext.jar)");
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
@@ -2022,6 +2047,9 @@ mod tests {
         );
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,

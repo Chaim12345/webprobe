@@ -731,7 +731,16 @@ impl Kind {
 
 /// One installed extension, remembered across runs like Burp's extension
 /// list (user-level, not per project).
+///
+/// `deny_unknown_fields` is load-bearing for forward compatibility: an
+/// entry written by a newer build (a new `Kind`, a new field) must fail to
+/// parse here so the store can keep it aside verbatim instead of loading a
+/// half-understood entry or dropping it on the next save (F-25). The
+/// flip side: a field added to this struct needs `#[serde(default)]` (or
+/// an `Option`), or every extensions.json written before the field
+/// existed fails to parse and the entry lands in the unknown list.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Installed {
     pub kind: Kind,
     /// The .jar path (Java) or the command line (Process).
