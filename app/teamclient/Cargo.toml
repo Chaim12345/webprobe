@@ -16,6 +16,10 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
 
+[dev-dependencies]
+# The acceptance test's fixture upload builds a real project document.
+webprobe-engine = { path = "../engine" }
+
 [features]
 # F-26 (#1317): the flag itself lives in support/engine; the client
 # forwards it so a workspace-wide `--features f26` build keeps one

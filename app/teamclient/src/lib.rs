@@ -322,19 +322,28 @@ impl Attached {
         Ok(())
     }
 
-    /// Follow the live feed until it hard-fails, applying every op and
-    /// passing it to `on_op`. A dropped connection is reopened with
-    /// `since=<seq>` (R2); a stuck feed (35s without even a keepalive)
-    /// is reopened too. A resync event reloads wholesale. A refused
-    /// reconnect ends the follow with `ClientError::Connect` - the
-    /// online-only rule (section 9) leaves retry policy to the caller.
-    pub fn follow(&mut self, mut on_op: impl FnMut(&OpRecord)) -> Result<(), ClientError> {
+    /// Follow the live feed, applying every op and passing it to
+    /// `on_op`; the follow ends when `on_op` returns false. A dropped
+    /// connection is reopened with `since=<seq>` (R2); a stuck feed
+    /// (35s without even a keepalive) is reopened too. A resync event
+    /// reloads wholesale. A refused reconnect ends the follow with
+    /// `ClientError::Connect` - the online-only rule (section 9) leaves
+    /// retry policy to the caller.
+    pub fn follow(&mut self, mut on_op: impl FnMut(&OpRecord) -> bool) -> Result<(), ClientError> {
         loop {
-            self.follow_once(&mut on_op)?;
+            if !self.follow_once(&mut on_op)? {
+                return Ok(());
+            }
         }
     }
 
-    fn follow_once(&mut self, on_op: &mut impl FnMut(&OpRecord)) -> Result<(), ClientError> {
+    /// One feed connection. Returns Ok(true) to reconnect (a drop, a
+    /// stall, or a handled resync) and Ok(false) when `on_op` stopped
+    /// the follow.
+    fn follow_once(
+        &mut self,
+        on_op: &mut impl FnMut(&OpRecord) -> bool,
+    ) -> Result<bool, ClientError> {
         let mut stream = self.client.socket()?;
         let request = format!(
             "GET /v1/team/projects/{}/ops?since={} HTTP/1.1\r\nHost: {}\r\n\
@@ -388,12 +397,12 @@ impl Attached {
                         || e.kind() == std::io::ErrorKind::TimedOut =>
                 {
                     // 35s without even a keepalive: reopen the feed.
-                    return Ok(());
+                    return Ok(true);
                 }
                 // The server closed the connection: reopen it. A server
                 // going down surfaces as Connect on the reconnect, which
                 // ends the follow.
-                Err(_) => return Ok(()),
+                Err(_) => return Ok(true),
             };
             if let Some(value) = line.strip_prefix("event: ") {
                 event = value.to_string();
@@ -405,13 +414,15 @@ impl Attached {
                         let record: OpRecord = serde_json::from_str(&data)
                             .map_err(|e| ClientError::Parse(e.to_string()))?;
                         self.apply(&record);
-                        on_op(&record);
+                        if !on_op(&record) {
+                            return Ok(false);
+                        }
                     }
                     // The requested range was compacted: reload wholesale
                     // and reconnect from the fresh sequence (R2).
                     "resync" => {
                         self.resync()?;
-                        return Ok(());
+                        return Ok(true);
                     }
                     // Keepalive comments and unknown events carry no data.
                     _ => {}
@@ -420,7 +431,7 @@ impl Attached {
                 data.clear();
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -474,5 +485,183 @@ mod tests {
         });
         let client = TeamClient::new(addr.to_string(), "tok");
         assert!(matches!(client.list_projects(), Err(ClientError::Io(_))));
+    }
+
+    fn test_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "webprobe-teamclient-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    /// The phase-1 acceptance test (design section 10.1): a headless
+    /// server plus two scripted clients; both annotate the same history
+    /// item concurrently; they converge to identical server-sequenced
+    /// state, and the audit log records who changed what.
+    #[test]
+    fn two_clients_annotate_the_same_item_and_converge() {
+        use std::sync::{Arc, mpsc};
+
+        use webprobe_teamserver::{accounts, http, routes, store};
+
+        const TOTAL_OPS: u64 = 4;
+        let dir = test_dir("accept");
+        let ana = accounts::add(&dir.join(accounts::ACCOUNTS_FILE_NAME), "ana").expect("add ana");
+        let boaz =
+            accounts::add(&dir.join(accounts::ACCOUNTS_FILE_NAME), "boaz").expect("add boaz");
+        let state = Arc::new(webprobe_teamserver::ServerState::new(dir.clone()));
+
+        // The fixture upload: one history item, stamped at import (D1).
+        let mut data = webprobe_engine::project::ProjectData::new_project();
+        let mut entry = webprobe_support::hist::HistEntry::default();
+        entry.item_uuid = Some("item-a".to_string());
+        data.history
+            .push(webprobe_engine::project::ProjectHistory::from_entry(&entry));
+        let created = routes::dispatch(
+            &routes::IncomingRequest {
+                method: "POST".to_string(),
+                path: "/v1/team/projects".to_string(),
+                headers: vec![
+                    ("Host".to_string(), "127.0.0.1".to_string()),
+                    ("Authorization".to_string(), format!("Bearer {ana}")),
+                ],
+                body: serde_json::to_vec(&data).expect("doc"),
+            },
+            &state,
+        );
+        assert_eq!(created.status, 201, "{}", String::from_utf8_lossy(&created.body));
+        let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
+        let id = body["project_id"].as_str().expect("id").to_string();
+        store::set_role(&dir, &id, "boaz", store::Role::Annotator).expect("role");
+
+        let listener = http::bind("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
+        let address = listener.local_addr().expect("addr").to_string();
+        webprobe_support::util::spawn_named("teamclient-accept-serve", move || {
+            http::accept_loop(listener, state);
+        });
+
+        // Each user posts from one session and follows the feed from a
+        // second; the followers render only server-sequenced state (R2).
+        let mut ana_post = TeamClient::new(address.clone(), ana.as_str())
+            .attach(&id)
+            .expect("ana attach");
+        let mut boaz_post = TeamClient::new(address.clone(), boaz.as_str())
+            .attach(&id)
+            .expect("boaz attach");
+        let follow = |token: &str, name: &'static str| {
+            let mut session = TeamClient::new(address.clone(), token)
+                .attach(&id)
+                .expect("follow attach");
+            let (tx, rx) = mpsc::channel::<u64>();
+            let handle = webprobe_support::util::spawn_named(name, move || {
+                session
+                    .follow(|record| {
+                        let _ = tx.send(record.seq);
+                        record.seq < TOTAL_OPS
+                    })
+                    .expect("follow");
+                session
+            });
+            (handle, rx)
+        };
+        let (ana_follow, ana_seen) = follow(&ana, "teamclient-accept-ana");
+        let (boaz_follow, boaz_seen) = follow(&boaz, "teamclient-accept-boaz");
+
+        // Both annotate the same item concurrently.
+        let boaz_ops = webprobe_support::util::spawn_named("teamclient-accept-ops", move || {
+            boaz_post.add_comment("item-a", "from boaz").expect("post");
+            boaz_post
+                .set_highlight("item-a", Some("blue"))
+                .expect("post");
+        });
+        ana_post.add_comment("item-a", "from ana").expect("post");
+        ana_post.set_highlight("item-a", Some("red")).expect("post");
+        boaz_ops.join().expect("ops");
+
+        // Both followers converge, on the live feed alone.
+        for rx in [&ana_seen, &boaz_seen] {
+            let mut last = 0;
+            while last < TOTAL_OPS {
+                last = rx
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("the feed stalls");
+            }
+        }
+        let ana_state = ana_follow.join().expect("ana follow");
+        let boaz_state = boaz_follow.join().expect("boaz follow");
+
+        // Converge: identical state - same comments in the same order,
+        // same highlight - and identical to the server's own answer.
+        assert_eq!(ana_state.seq(), TOTAL_OPS);
+        assert_eq!(boaz_state.seq(), TOTAL_OPS);
+        assert_eq!(ana_state.annotations(), boaz_state.annotations());
+        let server = TeamClient::new(address, ana.as_str()).attach(&id).expect("server read");
+        assert_eq!(server.annotations(), ana_state.annotations());
+        let annotation = &ana_state.annotations()["item-a"];
+        assert_eq!(annotation.comments.len(), 2);
+        let mut bodies: Vec<(&str, &str)> = annotation
+            .comments
+            .iter()
+            .map(|c| (c.author.as_str(), c.body.as_str()))
+            .collect();
+        bodies.sort();
+        assert_eq!(bodies, [("ana", "from ana"), ("boaz", "from boaz")]);
+        // Highlight is the one LWW field; both clients agree on the winner.
+        assert!(matches!(
+            annotation.highlight.as_deref(),
+            Some("red") | Some("blue")
+        ));
+
+        // Audit: who changed what, with before/after values and a
+        // monotonic, gap-free sequence (section 10.1.2). The read
+        // endpoint lands in slice 4; the file name mirrors the server's
+        // pub(crate) AUDIT_FILE.
+        let audit = std::fs::read_to_string(
+            store::projects_dir(&dir).join(&id).join("audit.log"),
+        )
+        .expect("audit");
+        let records: Vec<serde_json::Value> = audit
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .collect();
+        for (index, record) in records.iter().enumerate() {
+            assert_eq!(record["seq"], (index + 1) as u64, "gap-free audit sequence");
+        }
+        assert_eq!(records[0]["op"], "import");
+        let ops: Vec<&serde_json::Value> = records
+            .iter()
+            .filter(|record| record["op_seq"].is_u64())
+            .collect();
+        assert_eq!(ops.len(), TOTAL_OPS as usize, "{audit}");
+        for (index, record) in ops.iter().enumerate() {
+            assert_eq!(record["op_seq"], (index + 1) as u64);
+            assert_eq!(record["item_uuid"], "item-a");
+            assert_eq!(record["result"], "ok");
+            let who = record["user"].as_str().expect("user");
+            match record["op"].as_str().expect("op") {
+                "add_comment" => {
+                    let body = record["new"].as_str().expect("the after value");
+                    assert_eq!(body, format!("from {who}"));
+                }
+                "set_highlight" => {
+                    assert_eq!(record["field"], "highlight");
+                    let new = record["new"].as_str().expect("the after value");
+                    assert!(matches!(new, "red" | "blue"));
+                }
+                other => panic!("unexpected op {other}"),
+            }
+        }
+        // The later highlight records the earlier one as its before value.
+        let highlights: Vec<&&serde_json::Value> = ops
+            .iter()
+            .filter(|record| record["op"] == "set_highlight")
+            .collect();
+        assert_eq!(highlights.len(), 2);
+        let before = highlights[1]["old"].as_str().expect("the before value");
+        assert!(matches!(before, "red" | "blue"));
+        assert_ne!(before, highlights[1]["new"].as_str().expect("new"));
     }
 }
