@@ -2951,8 +2951,7 @@ fn resolve_ip_uses_cache_and_handles_empty_host() {
         "",
         "empty host resolves to nothing"
     );
-    shared
-        .ip_cache
+    super::types::ip_cache(&shared)
         .lock()
         .insert("cached.example".into(), "203.0.113.7".into());
     assert_eq!(
