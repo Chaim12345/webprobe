@@ -1245,8 +1245,8 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &app.rops.options_snapshot(),
             );
             {
-                let request = app.shared.mr_request.lock().clone();
-                let response = app.shared.mr_response.lock().clone();
+                let request = app.shared.mr.request.lock().clone();
+                let response = app.shared.mr.response.lock().clone();
                 webprobe_core::burp_config::add_match_replace_options(
                     &mut json,
                     request.rules(),
@@ -1391,10 +1391,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     if let Some((request, response)) =
                         webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)
                     {
-                        *app.shared.mr_request.lock() = std::sync::Arc::new(
+                        *app.shared.mr.request.lock() = std::sync::Arc::new(
                             webprobe_core::rules::CompiledMrRules::new(request),
                         );
-                        *app.shared.mr_response.lock() = std::sync::Arc::new(
+                        *app.shared.mr.response.lock() = std::sync::Arc::new(
                             webprobe_core::rules::CompiledMrRules::new(response),
                         );
                     }
@@ -1793,7 +1793,7 @@ mod save_restore_tests {
                 replacement: "b".into(),
                 ..MrRule::new(MrScope::RequestBody)
             };
-            *app.shared.mr_request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
+            *app.shared.mr.request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
             fresh.proj.path = app.proj.path.clone();
@@ -1801,7 +1801,8 @@ mod save_restore_tests {
             assert_eq!(fresh.intr.rules, rules, "processing rules saved");
             let scope = fresh
                 .shared
-                .mr_request
+                .mr
+                .request
                 .lock()
                 .rules()
                 .first()

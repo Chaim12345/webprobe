@@ -630,7 +630,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             t.finished = Some(webprobe_support::util::now_secs());
         }
     }
-    shared.log(&format!("Task {id} ended: {found} issue(s)"));
+    shared.log_for_task(id, &format!("Task {id} ended: {found} issue(s)"));
     shared.wake();
 }
 

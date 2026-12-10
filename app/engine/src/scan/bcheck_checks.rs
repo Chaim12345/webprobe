@@ -354,6 +354,7 @@ fn to_scan_issue(
     }
     ScanIssue {
         base_url: None,
+        insertion_point: String::new(),
         id: 0, // assigned by add_issues
         sev: i.severity.to_ascii_lowercase(),
         name: i.name.clone(),

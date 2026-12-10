@@ -287,6 +287,7 @@ mod tests {
             type_id: 0x2000,
             evidence: Vec::new(),
             ident: String::new(),
+            insertion_point: String::new(),
         };
         let live = [issue("SQL injection", "http://a.test", "/login", "high")];
         let d = diff(&[stored], &live);

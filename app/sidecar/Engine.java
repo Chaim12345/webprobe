@@ -862,16 +862,38 @@ final class Engine {
 
     record Active(ActiveScanCheck check, ScanCheckType type) {}
     static final List<Active> ACTIVE = new CopyOnWriteArrayList<>();
-    static final List<PassiveScanCheck> PASSIVE = new CopyOnWriteArrayList<>();
+    static final List<Passive> PASSIVE = new CopyOnWriteArrayList<>();
+    record Passive(PassiveScanCheck check, ScanCheckType type) {}
+    /** Hosts an audit has reached ("host:port:tls"). Burp runs PER_HOST
+     *  checks, passive and active alike, for a host's first audited item
+     *  only (golden montoya-scanner: a second passive audit and a later
+     *  active audit of the same host call no PER_HOST check). */
+    static final java.util.Set<String> HOSTS_AUDITED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    static Object notNull(Object o, String message) {
+        if (o == null) throw new IllegalArgumentException(message);
+        return o;
+    }
+
+    static boolean firstForHost(HttpRequestResponse base) {
+        HttpService s = base.request().httpService();
+        return s != null && HOSTS_AUDITED.add(s.host() + ":" + s.port() + ":" + s.secure());
+    }
     static final List<ScanCheck> LEGACY = new CopyOnWriteArrayList<>();
     static final List<AuditInsertionPointProvider> POINT_PROVIDERS = new CopyOnWriteArrayList<>();
 
     static void scannerApi(Api.Obj o) {
-        o.on("registerActiveScanCheck", a -> reg(ACTIVE, new Active((ActiveScanCheck) a[0], (ScanCheckType) a[1])))
-         .on("registerPassiveScanCheck", a -> reg(PASSIVE, (PassiveScanCheck) a[0]))
-         .on("registerScanCheck", a -> reg(LEGACY, (ScanCheck) a[0]))
-         .on("registerInsertionPointProvider", a -> reg(POINT_PROVIDERS, (AuditInsertionPointProvider) a[0]))
-         .on("registerAuditIssueHandler", a -> issueHandler((burp.api.montoya.scanner.audit.AuditIssueHandler) a[0]))
+        // Argument checks and messages as Burp 2026.7.1's (golden
+        // montoya-scanner): a passive check is per host or per request only.
+        o.on("registerActiveScanCheck", a -> reg(ACTIVE, new Active((ActiveScanCheck) notNull(a[0], "Scan check cannot be null."), (ScanCheckType) a[1])))
+         .on("registerPassiveScanCheck", a -> {
+             notNull(a[0], "Scan check cannot be null.");
+             if (a[1] == ScanCheckType.PER_INSERTION_POINT) throw new IllegalArgumentException("Scan check type must be PER_HOST or PER_REQUEST");
+             return reg(PASSIVE, new Passive((PassiveScanCheck) a[0], (ScanCheckType) a[1]));
+         })
+         .on("registerScanCheck", a -> reg(LEGACY, (ScanCheck) notNull(a[0], "Scan check cannot be null.")))
+         .on("registerInsertionPointProvider", a -> reg(POINT_PROVIDERS, (AuditInsertionPointProvider) notNull(a[0], "Insertion point provider cannot be null.")))
+         .on("registerAuditIssueHandler", a -> issueHandler((burp.api.montoya.scanner.audit.AuditIssueHandler) notNull(a[0], "Handler cannot be null.")))
          .on("startCrawl", a -> startCrawl((burp.api.montoya.scanner.CrawlConfiguration) a[0]))
          .on("startAudit", a -> startAudit(a.length > 0 ? a[0] : null))
          .on("generateReport", a -> { report((List<AuditIssue>) a[0], String.valueOf(a[1]), (java.nio.file.Path) a[2]); return null; })
@@ -921,7 +943,13 @@ final class Engine {
         String name = cfg.startsWith("AuditConfiguration ") ? cfg.substring("AuditConfiguration ".length()) : cfg;
         String mode = "LEGACY_PASSIVE_AUDIT_CHECKS".equals(name) ? "passive"
                 : "LEGACY_ACTIVE_AUDIT_CHECKS".equals(name) ? "active" : name;
-        Wire.call("scanner.audit-start", "{\"mode\":" + Wire.Json.esc(mode) + "}");
+        try {
+            Wire.call("scanner.audit-start", "{\"mode\":" + Wire.Json.esc(mode) + "}");
+        } catch (RuntimeException refused) {
+            // Burp 2026.7.1 (burp.Zemw.startAudit) refuses any other
+            // configuration with this exception; the host has logged it.
+            throw new IllegalStateException("Configuration not supported: " + configuration);
+        }
         List<Long> tasks = new CopyOnWriteArrayList<>();
         java.util.function.Supplier<String> ids = () -> {
             StringBuilder b = new StringBuilder("{\"ids\":[");
@@ -937,8 +965,11 @@ final class Engine {
             HttpRequest q;
             HttpResponse r = null;
             List<burp.api.montoya.core.Range> ranges = null;
+            // Burp 2026.7.1's argument checks (burp.Zbp8, burp.Zhsw).
+            if (a[0] == null) throw new IllegalArgumentException("HttpRequest cannot be null");
             if (a[0] instanceof HttpRequestResponse rr) { q = rr.request(); r = rr.response(); }
             else { q = (HttpRequest) a[0]; if (a.length > 1) ranges = (List<burp.api.montoya.core.Range>) a[1]; }
+            if (q.httpService() == null) throw new IllegalArgumentException("HttpRequest must have an HttpService.");
             String m = msg(q, r);
             StringBuilder extra = new StringBuilder(",\"mode\":" + Wire.Json.esc(auditMode));
             if (ranges != null && !ranges.isEmpty()) {
@@ -954,19 +985,33 @@ final class Engine {
         };
         return Api.obj()
                 .on("addRequest", add::apply)
-                .on("addRequestResponse", add::apply)
-                .on("requestCount", a -> (int) Wire.num(status.get().get("requests")))
+                .on("addRequestResponse", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("HttpRequestResponse cannot be null");
+                    return add.apply(a);
+                })
+                // As in Burp: requests the audit sent (none for a passive one).
+                .on("requestCount", a -> (int) Wire.num(status.get().get("sent")))
                 .on("errorCount", a -> (int) Wire.num(status.get().get("errors")))
-                .on("insertionPointCount", a -> (int) Wire.num(status.get().get("points")))
+                .on("insertionPointCount", a -> (int) Wire.num(status.get().get("count")))
                 // Only what this audit's own tasks found (#1105), not every
                 // issue on the hosts it audited.
-                .on("issues", a -> tasks.isEmpty() ? new ArrayList<AuditIssue>()
-                        : issues(ids.get().replace("{\"ids\":", "{\"tasks\":")))
+                // The scanner's own findings, not what extension checks
+                // reported; none throws, as Burp's does (burp.Zbp8:
+                // "Currently unsupported.").
+                .on("issues", a -> {
+                    List<AuditIssue> found = tasks.isEmpty() ? List.of()
+                            : issues(ids.get().replace("{\"ids\":", "{\"builtin\":true,\"tasks\":"));
+                    if (found.isEmpty()) throw new UnsupportedOperationException("Currently unsupported.");
+                    return java.util.Collections.unmodifiableList(found);
+                })
+                // Each item's state ("waiting", "scanning", "finished"),
+                // joined, as Burp's statusMessage() does.
                 .on("statusMessage", a -> {
-                    if (tasks.isEmpty()) return "Waiting for requests";
-                    Object note = status.get().get("note");
-                    if (note instanceof String n && !n.isEmpty() && !Boolean.TRUE.equals(status.get().get("open"))) return n;
-                    return Boolean.TRUE.equals(status.get().get("open")) ? "Auditing" : "Audit finished";
+                    if (tasks.isEmpty()) return "";
+                    Object states = status.get().get("states");
+                    java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+                    if (states instanceof List<?> l) for (Object s : l) seen.add(String.valueOf(s));
+                    return String.join(",", seen);
                 })
                 .on("delete", a -> { Object r = Wire.call("scanner.audit-delete", ids.get()); tasks.clear(); return r; })
                 .text("Audit")
@@ -1236,14 +1281,23 @@ final class Engine {
      *  encoded) by WebProbe. */
     static AuditInsertionPoint hostPoint(int scan, int index, String name, String base, String type, HttpService svc) {
         var kind = pointType(type);
+        java.util.function.Function<ByteArray, byte[]> build = p ->
+                Wire.unb64(String.valueOf(Wire.call("scan-build", "{\"point\":" + index + ",\"payload\":" + Wire.Json.esc(Wire.b64(p.getBytes())) + "}", scan)));
         return Api.obj()
                 .on("name", a -> name)
                 .on("baseValue", a -> base)
-                .on("buildHttpRequestWithPayload", a -> {
-                    Object r = Wire.call("scan-build", "{\"point\":" + index + ",\"payload\":" + Wire.Json.esc(Wire.b64(((ByteArray) a[0]).getBytes())) + "}", scan);
-                    return Messages.request(Wire.unb64(String.valueOf(r)), Messages.svcOf(svc), null, HttpRequest.class);
+                .on("buildHttpRequestWithPayload", a -> Messages.request(build.apply((ByteArray) a[0]), Messages.svcOf(svc), null, HttpRequest.class))
+                // Where the payload sits in the request it builds, as Burp's
+                // (golden montoya-scanner: [12, 14] for "ZZ" in GET /scan?a=ZZ):
+                // the span that differs from the request built with an empty
+                // payload, so earlier equal text is not taken for it and an
+                // encoded payload still gets its span.
+                .on("issueHighlights", a -> {
+                    byte[] p = ((ByteArray) a[0]).getBytes();
+                    if (p.length == 0) return List.of();
+                    int[] s = Legacy.payloadSpan(build.apply((ByteArray) a[0]), build.apply(ByteArray.byteArray(new byte[0])));
+                    return s[1] > s[0] ? List.of(Ui.range(s[0], s[1])) : List.of();
                 })
-                .on("issueHighlights", a -> List.of())
                 .on("type", a -> kind)
                 .text(name)
                 .as(AuditInsertionPoint.class);
@@ -1274,7 +1328,9 @@ final class Engine {
                     System.arraycopy(raw, end, out, start + p.length, raw.length - end);
                     return Messages.request(out, Messages.svcOf(req.httpService()), null, HttpRequest.class);
                 })
-                .on("issueHighlights", a -> List.of(Ui.range(start, start + ((ByteArray) a[0]).length())))
+                // Burp highlights the point's own span, whatever the payload
+                // (golden montoya-scanner: [5, 9] for a 2-byte payload).
+                .on("issueHighlights", a -> List.of(Ui.range(start, end)))
                 .on("type", a -> burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointType.EXTENSION_PROVIDED)
                 .as(AuditInsertionPoint.class);
     }
@@ -1282,6 +1338,49 @@ final class Engine {
     /** All or nothing: an issue that cannot be serialized leaves the reply
      *  as it was, so a legacy check's issues are either all in the reply
      *  (and remembered) or none are (#1100 review). */
+    /** Issues each Montoya check has reported, by origin, URL path and name,
+     *  for consolidation (bounded per check). */
+    static final Map<Object, Map<String, List<AuditIssue>>> REPORTED = new java.util.IdentityHashMap<>();
+
+    /** A Montoya check's issues, consolidated as Burp does (burp.Zwf_ over
+     *  ExtensionPassiveScanCheckAdapter / ExtensionActiveScanCheckAdapter):
+     *  a new issue at the same origin and URL path as one this check already
+     *  reported is passed to consolidateIssues(new, existing) for each such
+     *  issue. KEEP_EXISTING drops it; KEEP_NEW reports it and makes it the
+     *  one later issues are compared with (a reported issue cannot be taken
+     *  back); KEEP_BOTH reports it. A failing call keeps both. */
+    private static void collect(Object check, java.util.function.BinaryOperator<Object> consolidate, AuditResult r, List<String> out) {
+        if (r == null || r.auditIssues() == null) return;
+        synchronized (REPORTED) {
+            Map<String, List<AuditIssue>> seen = REPORTED.computeIfAbsent(check, k -> new java.util.HashMap<>());
+            for (AuditIssue i : r.auditIssues()) {
+                if (i == null) continue;
+                String key = consolidationKey(i);
+                List<AuditIssue> existing = seen.computeIfAbsent(key, k -> new ArrayList<>());
+                boolean drop = false;
+                List<AuditIssue> replaced = new ArrayList<>();
+                for (AuditIssue e : List.copyOf(existing)) {
+                    Object action;
+                    try { action = consolidate.apply(i, e); }
+                    catch (Throwable t) { Logs.error("[bridge] consolidateIssues failed; both issues are kept: " + Logs.trace(t)); action = null; }
+                    if (action == burp.api.montoya.scanner.ConsolidationAction.KEEP_EXISTING) { drop = true; break; }
+                    if (action == burp.api.montoya.scanner.ConsolidationAction.KEEP_NEW) replaced.add(e);
+                }
+                if (drop) continue;
+                existing.removeAll(replaced);
+                if (existing.size() < 64) existing.add(i);
+                out.add(issueJson(i));
+            }
+        }
+    }
+
+    static String consolidationKey(AuditIssue i) {
+        String url = i.baseUrl() == null ? "" : i.baseUrl();
+        int cut = url.length();
+        for (char c : new char[] {'?', '#'}) { int at = url.indexOf(c); if (at >= 0 && at < cut) cut = at; }
+        return url.substring(0, cut) + "\n" + i.name();
+    }
+
     private static void collect(AuditResult r, List<String> out) {
         if (r == null || r.auditIssues() == null) return;
         List<String> json = new ArrayList<>();
@@ -1309,10 +1408,13 @@ final class Engine {
         List<String> issues = new ArrayList<>();
         burp.api.montoya.http.Http http = scanHttp(id);
         AuditInsertionPoint whole = points.isEmpty() ? null : points.get(0);
+        boolean firstForHost = firstForHost(base);
         for (Active a : ACTIVE) {
+            if (a.type() == ScanCheckType.PER_HOST && !firstForHost) continue;
             try {
-                if (a.type() == ScanCheckType.PER_INSERTION_POINT) { for (AuditInsertionPoint p : points) collect(a.check().doCheck(base, p, http), issues); }
-                else if (whole != null) collect(a.check().doCheck(base, whole, http), issues);
+                java.util.function.BinaryOperator<Object> cons = (n, e) -> a.check().consolidateIssues((AuditIssue) n, (AuditIssue) e);
+                if (a.type() == ScanCheckType.PER_INSERTION_POINT) { for (AuditInsertionPoint p : points) collect(a.check(), cons, a.check().doCheck(base, p, http), issues); }
+                else if (whole != null) collect(a.check(), cons, a.check().doCheck(base, whole, http), issues);
             } catch (Throwable t) { Logs.error("[bridge] active scan check " + a.check().checkName() + " failed: " + Logs.trace(t)); }
         }
         for (ScanCheck c : LEGACY) {
@@ -1327,8 +1429,11 @@ final class Engine {
     static String scanPassive(int id, Map<String, Object> m) {
         HttpRequestResponse base = Ui.pair(m);
         List<String> issues = new ArrayList<>();
-        for (PassiveScanCheck c : PASSIVE) {
-            try { collect(c.doCheck(base), issues); } catch (Throwable t) { Logs.error("[bridge] passive scan check " + c.checkName() + " failed: " + Logs.trace(t)); }
+        boolean firstForHost = firstForHost(base);
+        for (Passive c : PASSIVE) {
+            if (c.type() == ScanCheckType.PER_HOST && !firstForHost) continue;
+            try { collect(c.check(), (n, e) -> c.check().consolidateIssues((AuditIssue) n, (AuditIssue) e), c.check().doCheck(base), issues); }
+            catch (Throwable t) { Logs.error("[bridge] passive scan check " + c.check().checkName() + " failed: " + Logs.trace(t)); }
         }
         for (ScanCheck c : LEGACY) {
             try { collect(c.passiveAudit(base), issues); Legacy.delivered(id); }

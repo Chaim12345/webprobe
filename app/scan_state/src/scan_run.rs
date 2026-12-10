@@ -45,6 +45,9 @@ pub struct ScanRun {
     /// `probe_errors` as it stood when the running task started, so the
     /// task's count can be read while it runs.
     pub task_errors_base: AtomicUsize,
+    /// Scanner requests sent, by the task that was running (Burp's
+    /// `Audit.requestCount()`).
+    task_sends: Mutex<std::collections::HashMap<u64, usize>>,
     /// While a caller collects (the REST API's scan task), issues raised by
     /// the scan that owns this generation are copied here. The process-wide
     /// issue list is shared with the live proxy audit and manual findings,
@@ -60,6 +63,27 @@ pub struct ScanRun {
 const MAX_COLLECTED: usize = 10_000;
 
 impl ScanRun {
+    /// One Scanner request sent: counted for the task that is running.
+    pub fn count_send(&self) {
+        let id = self.running_task.load(Ordering::SeqCst);
+        if id != 0 {
+            *self.task_sends.lock().entry(id).or_default() += 1;
+        }
+    }
+
+    /// Scanner requests sent while task `id` ran.
+    pub fn sends_of(&self, id: u64) -> usize {
+        self.task_sends.lock().get(&id).copied().unwrap_or(0)
+    }
+
+    /// Forget the send counts of tasks that are gone.
+    pub fn forget_sends(&self, ids: &[u64]) {
+        let mut map = self.task_sends.lock();
+        for id in ids {
+            map.remove(id);
+        }
+    }
+
     /// One more unit of work finished; the total never trails the done count.
     pub fn bump_progress(&self) {
         let done = self.done.fetch_add(1, Ordering::SeqCst) + 1;

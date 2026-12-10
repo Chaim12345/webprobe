@@ -408,3 +408,51 @@ fn the_crawls_record_stays_bounded_and_its_stamp_keeps_counting() {
     drop(captured);
     assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), n);
 }
+
+/// #1324 D: while task execution is paused, the live crawl queues the
+/// responses it would process (Burp's "Responses queued 3, processed 0")
+/// and processes them in order on Resume ("Site map items added 1,
+/// Responses processed 3, Responses queued 0"; live Burp 2026.7.3).
+#[test]
+fn the_live_crawl_queues_while_task_execution_is_paused() {
+    let shared = Shared::in_memory();
+    shared.scan_cfg.enabled.store(false, Ordering::SeqCst);
+    for _ in 0..3 {
+        record(
+            &shared,
+            b"GET http://127.0.0.1:18766/rand HTTP/1.1\r\nHost: 127.0.0.1:18766\r\n\r\n",
+            Some(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+                    .to_vec(),
+            ),
+            None,
+            80,
+            false,
+            8080,
+            false,
+            &Annotations::default(),
+            Default::default(),
+        );
+    }
+    {
+        let p = shared.crawl.progress.lock();
+        assert_eq!((p.queued.len(), p.processed, p.added), (3, 0, 0));
+    }
+    assert!(
+        shared.crawl.captured.lock().is_empty(),
+        "nothing processed yet"
+    );
+    // Still paused: draining does nothing.
+    crawl_drain_queue(&shared);
+    assert_eq!(shared.crawl.progress.lock().queued.len(), 3);
+    shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+    crawl_drain_queue(&shared);
+    let p = shared.crawl.progress.lock();
+    assert_eq!((p.queued.len(), p.processed, p.added), (0, 3, 1));
+    assert_eq!(
+        p.log.iter().cloned().collect::<Vec<_>>(),
+        ["> Adding response http://127.0.0.1:18766/rand to site map"]
+    );
+    drop(p);
+    assert_eq!(shared.crawl.captured.lock().len(), 3);
+}

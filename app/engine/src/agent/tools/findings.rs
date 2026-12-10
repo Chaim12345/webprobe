@@ -82,6 +82,7 @@ pub fn findings_write(
         ts: webprobe_support::util::now_secs(),
         type_id: crate::scan::issue_type_id(name),
         base_url: None,
+        insertion_point: String::new(),
         evidence: evidence
             .iter()
             .filter_map(|id| {

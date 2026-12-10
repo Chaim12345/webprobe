@@ -388,6 +388,122 @@ fn assert_dropped_in_history(shared: &Shared, count: usize) {
     assert!(entries.iter().all(|e| e.resp_raw.is_none()));
 }
 
+/// An HTTP handler (the stage after the proxy handlers) that answers
+/// every request with its own response.
+struct SpoofAll;
+impl crate::ext_host::ProxyHooks for SpoofAll {
+    fn extension_name(&self) -> &str {
+        "Spoof regression"
+    }
+    fn handle_request_received(
+        &self,
+        _: &crate::ext_host::HttpService,
+        _: &str,
+        _: &str,
+        _: &mut Vec<u8>,
+    ) -> crate::ext_host::ProxyAction {
+        crate::ext_host::ProxyAction::Continue
+    }
+    fn handle_http_request(
+        &self,
+        _tool: &str,
+        _svc: &crate::ext_host::HttpService,
+        _req: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) -> crate::ext_host::ProxyAction {
+        ann.spoofed_response =
+            Some(b"HTTP/1.1 299 Spoofed\r\nContent-Length: 4\r\n\r\nfake".to_vec());
+        crate::ext_host::ProxyAction::Drop
+    }
+}
+
+/// #1383: with "Drop all out-of-scope requests" on, an extension that
+/// answers a request (a proxy handler's drop page, an HTTP handler's
+/// spoof) does not get its answer onto the wire for an out-of-scope
+/// request: the connection closes, as #831 closes it, the origin is not
+/// contacted, and the event log says why. An in-scope request still gets
+/// the handler's answer.
+#[test]
+fn out_of_scope_drop_comes_before_an_extensions_early_answer() {
+    for what in ["proxy handler drop", "HTTP handler spoof"] {
+        let shared = Shared::in_memory();
+        let hooks: Arc<dyn webprobe_support::ext::ProxyHooks> = if what.starts_with("proxy") {
+            Arc::new(DropRequest)
+        } else {
+            Arc::new(SpoofAll)
+        };
+        crate::ext_host::with_host(&shared, |host| {
+            host.extensions.push(crate::ext_host::LoadedExtension {
+                enabled: true,
+                hooks,
+                source: None,
+                launch: Default::default(),
+            });
+        });
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        origin.set_nonblocking(true).unwrap();
+        let port = origin.local_addr().unwrap().port();
+        *shared.scope.lock() =
+            ScopeRules::new(vec![ScopeRule::include("http://127.0.0.1/in", false)]);
+        super::set_out_of_scope_requests(
+            &shared,
+            super::OutOfScopeRequests {
+                drop_all: true,
+                ..Default::default()
+            },
+        );
+        let exchange = |path: &str| {
+            let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = proxy.local_addr().unwrap();
+            let proxy_shared = shared.clone();
+            let worker = std::thread::spawn(move || {
+                let (stream, _) = proxy.accept().unwrap();
+                handle_conn(proxy_shared, stream);
+            });
+            let mut client = TcpStream::connect(address).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                client,
+                "GET http://127.0.0.1:{port}{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = Vec::new();
+            let _ = client.read_to_end(&mut response);
+            worker.join().unwrap();
+            response
+        };
+        let out = exchange("/out");
+        assert!(
+            out.is_empty(),
+            "{what}: an out-of-scope answer reached the client: {}",
+            String::from_utf8_lossy(&out)
+        );
+        assert!(
+            shared.events.lock().iter().any(|l| l
+                .contains("Dropped out-of-scope request to http://127.0.0.1:")
+                && l.contains("/out")),
+            "{what}: the event log does not say why"
+        );
+        assert!(
+            shared.history.snapshot().is_empty(),
+            "{what}: a dropped out-of-scope request is not recorded (#831)"
+        );
+        // In scope, the handler's answer is served as before.
+        let inside = exchange("/in/a");
+        assert!(
+            inside.starts_with(b"HTTP/1.1 "),
+            "{what}: the in-scope request lost the handler's answer"
+        );
+        assert_eq!(
+            origin.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{what}: the origin was contacted"
+        );
+    }
+}
+
 #[test]
 fn extension_drop_returns_html_without_contacting_origin() {
     for method in ["GET", "POST"] {
@@ -2835,8 +2951,7 @@ fn resolve_ip_uses_cache_and_handles_empty_host() {
         "",
         "empty host resolves to nothing"
     );
-    shared
-        .ip_cache
+    super::types::ip_cache(&shared)
         .lock()
         .insert("cached.example".into(), "203.0.113.7".into());
     assert_eq!(
@@ -5331,8 +5446,8 @@ fn match_and_replace_keeps_the_original_messages_in_history() {
     let plain = run(&shared, "before");
     assert!(plain.orig_req.is_none() && plain.orig_resp.is_none() && !plain.edited);
 
-    *shared.mr_request.lock() = Arc::new(CompiledMrRules::new(vec![req_rule]));
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![resp_rule]));
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![req_rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![resp_rule]));
     let edits_before_second = shared.history.edits();
     let e = run(&shared, "before");
     let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
@@ -5368,7 +5483,7 @@ fn an_incomplete_changed_response_keeps_the_received_bytes_as_the_evidence() {
     let mut rule = MrRule::new(MrScope::ResponseBody);
     rule.match_ = "server".into();
     rule.replacement = "rule".into();
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let uport = upstream.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -5526,7 +5641,7 @@ fn ws_handshake_response_passes_response_rules_and_hooks() {
     let mut rule = MrRule::new(MrScope::ResponseHeader);
     rule.match_ = "X-Origin: before".into();
     rule.replacement = "X-Origin: after".into();
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let (origin_port, origin) = ws_handshake_origin();
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_port = proxy.local_addr().unwrap().port();

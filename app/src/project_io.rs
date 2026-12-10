@@ -150,14 +150,16 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     // engine threads (issues -> tasks here, tasks -> issues in the runner).
     let locked_match_request = app
         .shared
-        .mr_request
+        .mr
+        .request
         .lock()
         .iter()
         .map(|r| project::ProjectRule::from_rule("request", r))
         .collect();
     let locked_match_response = app
         .shared
-        .mr_response
+        .mr
+        .response
         .lock()
         .iter()
         .map(|r| project::ProjectRule::from_rule("response", r))
@@ -275,7 +277,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     // R-12: the Repeater groups, members as positions in the saved tab list.
     let locked_rep_groups = {
         let order: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
-        webprobe_core::send_group::to_project(&app.rep_grp.groups, &order)
+        webprobe_core::send_group::to_project(&app.repeater.groups.groups, &order)
     };
     // AR-05: live passive audits run on their own thread. Give the queued
     // ones a moment, so a save right after the last response holds its
@@ -376,7 +378,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             })
             .collect(),
         embed_client_keys,
-        streaming_responses: app.shared.streaming.lock().clone(),
+        streaming_responses: app.shared.streaming().lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
         http2_enabled: settings.scan.http2_enabled,
         http1_keep_alive: settings.keep_alive,
@@ -428,6 +430,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         repeaters: locked_repeaters,
         repeater_groups: locked_rep_groups,
         issues: locked_issues,
+        audit_log: project::ProjectAuditLogEntry::capture(&app.shared),
         websocket_services: project::ws_services_of(&app.shared, &locked_websockets),
         websockets: locked_websockets,
         upstream: locked_upstream,
@@ -777,7 +780,7 @@ fn clear_session_tools(app: &mut App) {
     // project: the forms seen (password tracking), the scripts analysed,
     // and the unique locations counted against the audit's cap. Left in
     // place, a busy project used up the next one's cap.
-    app.shared.passive.clear();
+    app.shared.passive().clear();
     app.shared.scan_cfg.locations.lock().clear();
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
@@ -802,7 +805,7 @@ const SCAN_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// project does.
 pub fn install_preset_rules(app: &App) {
     // Rules that came from elsewhere (a config file, a test hook) win.
-    if !app.shared.mr_request.lock().is_empty() || !app.shared.mr_response.lock().is_empty() {
+    if !app.shared.mr.request.lock().is_empty() || !app.shared.mr.response.lock().is_empty() {
         return;
     }
     let (request, response) = project::preset_match_rules();
@@ -811,8 +814,8 @@ pub fn install_preset_rules(app: &App) {
             list.iter().map(project::ProjectRule::to_rule).collect(),
         ))
     };
-    *app.shared.mr_request.lock() = compile(&request);
-    *app.shared.mr_response.lock() = compile(&response);
+    *app.shared.mr.request.lock() = compile(&request);
+    *app.shared.mr.response.lock() = compile(&response);
 }
 
 pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) {
@@ -960,7 +963,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         app.repeater.sni = sni;
         // R-12: the project's groups over the tabs' fresh ids.
         let fresh: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
-        app.rep_grp.groups =
+        app.repeater.groups.groups =
             webprobe_core::send_group::from_project(&data.repeater_groups, &fresh, || {
                 app.shared.rep.new_tab_id()
             });
@@ -970,7 +973,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .map(project::ProjectIssue::to_issue)
             .collect();
         // Cross-response passive state belongs to the project it was built in.
-        app.shared.passive.clear();
+        app.shared.passive().clear();
         // Montoya extensions get this project's extensionData().
         webprobe_core::ext_host::with_host(&app.shared, |h| {
             h.restore_data(data.extension_data.clone());
@@ -1284,6 +1287,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // The issue list is replaced: which scan found what goes with it.
     crate::scan::clear_issue_owners(&app.shared);
     crate::scan::audit_log_clear(&app.shared);
+    // #1336 item 3: the opened project's own Audit log.
+    project::ProjectAuditLogEntry::restore(&app.shared, &data.audit_log);
     // The old session's tasks were cancelled in `stop_session_work`.
     app.shared.tasks.lock().clear();
     project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
@@ -1602,9 +1607,9 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
         "Characters" => crate::compare::Unit::Chars,
         _ => crate::compare::Unit::Words,
     };
-    app.comparer_state.left = app.comparer.items.get(a).cloned().unwrap_or_default();
-    app.comparer_state.right = app.comparer.items.get(b).cloned().unwrap_or_default();
-    app.comparer_state.recompute();
+    app.comparer.analysis.left = app.comparer.items.get(a).cloned().unwrap_or_default();
+    app.comparer.analysis.right = app.comparer.items.get(b).cloned().unwrap_or_default();
+    app.comparer.analysis.recompute();
     app.comparer.diff_cursor = [None; 2];
     app.comparer.result = Some(crate::compare::compare(
         &app.comparer.bytes_of(a),

@@ -1010,6 +1010,12 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
         crate::net::history_host(&entry),
         entry.path
     );
+    // Counted when the request is added, as Burp does: the extension can
+    // read it before the task runs.
+    let count = {
+        let config = crate::scan_config::run_config(shared).lock().clone();
+        crate::scan::burp_point_count(&String::from_utf8_lossy(&entry.req_raw), &config)
+    };
     let id = crate::tasks::enqueue_audit(
         shared,
         name,
@@ -1019,6 +1025,7 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
             ranges,
             points: 0,
             note: String::new(),
+            count,
         },
     );
     Ok(json!(id))
@@ -1316,10 +1323,17 @@ pub fn dispatch(
             // Issues first, then owners: writers record an issue's owner
             // before the issue is visible, so every issue read here has its
             // owner in the later snapshot (#1105 review).
+            // "builtin": only the scanner's own findings. Burp's
+            // Audit.issues() leaves out what extension checks reported
+            // (golden montoya-scanner).
+            let builtin = args["builtin"].as_bool().unwrap_or(false);
+            let extension_type = webprobe_support::issues::issue_type_id("Extension generated issue");
+            let bambda_type = webprobe_support::issues::issue_type_id(webprobe_support::issues::BAMBDA_ISSUE_NAME);
             let listed: Vec<(u64, Value)> = shared
                 .issues
                 .lock()
                 .iter()
+                .filter(|i| !builtin || (i.type_id != extension_type && i.type_id != bambda_type))
                 .map(|i| (i.id, json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": i.base_url.clone().unwrap_or_else(|| format!("https://{}{}", i.host, i.path))})))
                 .collect();
             let owners = tasks.as_ref().map(|_| crate::scan::issue_owners(shared));
@@ -1430,9 +1444,22 @@ pub fn dispatch(
             let mine: Vec<_> = tasks.iter().filter(|t| ids.contains(&t.id)).collect();
             let open = mine.iter().any(|t| t.state.is_open());
             let (points, note) = crate::audit_plan::totals(shared, &ids);
+            // Each item's state in Burp's words (golden montoya-scanner):
+            // Audit.statusMessage() is these, joined.
+            let states: Vec<&str> = mine
+                .iter()
+                .map(|t| match t.state {
+                    crate::tasks::TaskState::Running => "scanning",
+                    s if s.is_open() => "waiting",
+                    _ => "finished",
+                })
+                .collect();
             Ok(json!({
                 "points": points,
                 "note": note,
+                "sent": crate::audit_plan::sent(shared, &ids),
+                "count": crate::audit_plan::count(shared, &ids),
+                "states": states,
                 "requests": mine.iter().map(|t| t.done).sum::<usize>(),
                 "issues": mine.iter().map(|t| t.issues_found).sum::<usize>(),
                 "errors": mine.iter().map(|t| crate::tasks::errors_of(shared, t)).sum::<usize>(),
@@ -1511,10 +1538,10 @@ pub fn dispatch(
             };
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
-            crate::burp_config::add_streaming_options(&mut all, &shared.streaming.lock());
+            crate::burp_config::add_streaming_options(&mut all, &shared.streaming().lock());
             {
-                let request = shared.mr_request.lock().clone();
-                let response = shared.mr_response.lock().clone();
+                let request = shared.mr.request.lock().clone();
+                let response = shared.mr.response.lock().clone();
                 crate::burp_config::add_match_replace_options(&mut all, request.rules(), response.rules());
             }
             let scope_notes = {
@@ -1595,7 +1622,8 @@ pub fn dispatch(
             }
             crate::scan_config::apply_http_options(shared, &http);
             let streaming_line = {
-                let mut streaming = shared.streaming.lock();
+                let streaming_slot = shared.streaming();
+                let mut streaming = streaming_slot.lock();
                 if crate::burp_config::apply_streaming_options(&tree, &mut streaming, &mut notes) {
                     format!(
                         ", streaming responses: {} URL prefix(es), event-stream header {}, store {}, strip chunked metadata {}",
@@ -1612,8 +1640,8 @@ pub fn dispatch(
             let mr_line = match crate::burp_config::match_replace_from_options(&tree, &mut notes) {
                 Some((request, response)) => {
                     let line = format!(", match and replace: {} request and {} response rule(s)", request.len(), response.len());
-                    *shared.mr_request.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(request));
-                    *shared.mr_response.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(response));
+                    *shared.mr.request.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(request));
+                    *shared.mr.response.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(response));
                     line
                 }
                 None => String::new(),
@@ -1932,6 +1960,9 @@ mod tests {
     #[test]
     fn ai_enabled_consent_cap_and_round_trip() {
         use std::io::{Read, Write};
+        // #1351: no Montoya test that expects AI off runs while this one
+        // has it configured.
+        let _config = crate::ext_ai::test_config_change();
         let ai = crate::ext_ai::ext_ai();
         // Unconfigured is refused with the sidecar's PromptException text.
         ai.set_config(crate::ext_ai::ExtAiConfig::default());
@@ -3018,7 +3049,8 @@ mod tests {
         )
         .unwrap();
         {
-            let s = shared.streaming.lock();
+            let streaming_slot = shared.streaming();
+            let s = streaming_slot.lock();
             assert_eq!(s.urls, vec!["https://a.test/live".to_string()]);
             assert!(!s.store);
             assert!(
@@ -3029,13 +3061,13 @@ mod tests {
         // Under project_options, as the settings' own names put it.
         import(r#"{"project_options":{"http":{"streaming_responses":{"use_text_event_stream_header":false}}}}"#)
             .unwrap();
-        assert!(!shared.streaming.lock().event_stream);
+        assert!(!shared.streaming().lock().event_stream);
         // A wrong type is left alone and reported.
         import(r#"{"http":{"streaming_responses":{"store":"yes","urls":[1],"made_up":1}}}"#)
             .unwrap();
         import(r#"{"http":{"streaming_responses":[]}}"#).unwrap();
-        assert!(!shared.streaming.lock().store);
-        assert_eq!(shared.streaming.lock().urls.len(), 1);
+        assert!(!shared.streaming().lock().store);
+        assert_eq!(shared.streaming().lock().urls.len(), 1);
         let log = shared.events.lock().join("\n");
         assert!(
             log.contains("streaming_responses.store is not true or false")

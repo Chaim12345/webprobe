@@ -1314,6 +1314,10 @@ pub struct ProjectIssue {
     /// older files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ident: String,
+    /// The insertion point an active check found it at (#1411); absent in
+    /// older files and for issues without one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub insertion_point: String,
 }
 
 /// One confirming request/response pair of an issue, base64 so binary
@@ -1323,6 +1327,13 @@ pub struct ProjectEvidence {
     pub request_b64: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_b64: Option<String>,
+    /// Highlight ranges, byte offsets into the decoded messages (#1334).
+    /// Additive and optional: a file written before them loads with none,
+    /// and evidence without highlights does not write the keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_marks: Vec<(usize, usize)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_marks: Vec<(usize, usize)>,
 }
 
 impl ProjectEvidence {
@@ -1331,6 +1342,8 @@ impl ProjectEvidence {
         ProjectEvidence {
             request_b64: b64(request),
             response_b64: response.map(b64),
+            request_marks: Vec::new(),
+            response_marks: Vec::new(),
         }
     }
 
@@ -1349,6 +1362,81 @@ impl ProjectEvidence {
 
 fn default_confidence() -> String {
     "Firm".into()
+}
+
+/// One Audit log row (#1336 item 3), as the Dashboard's table shows it.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct ProjectAuditLogEntry {
+    pub n: u64,
+    pub timestamp: u64,
+    /// The scan task's id; absent for the live audit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
+    pub action: String,
+    pub issue: String,
+    pub host: String,
+    pub path: String,
+    pub severity: String,
+    pub confidence: String,
+    /// The row's "Comment" (#1336 item 4); absent when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    /// The issue the row is about (#1336 item 2); absent in older files.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub issue_id: u64,
+    /// The row's "Insertion point" (#1411); absent when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub insertion_point: String,
+}
+
+impl ProjectAuditLogEntry {
+    pub fn from_entry(e: &crate::scan::AuditLogEntry) -> Self {
+        ProjectAuditLogEntry {
+            n: e.n,
+            timestamp: e.ts,
+            task: e.task,
+            action: e.action.label().into(),
+            issue: e.issue.clone(),
+            host: e.host.clone(),
+            path: e.path.clone(),
+            severity: e.sev.clone(),
+            confidence: e.confidence.clone(),
+            comment: e.comment.clone(),
+            issue_id: e.issue_id,
+            insertion_point: e.insertion_point.clone(),
+        }
+    }
+
+    /// The row, or None for an action this build does not know.
+    pub fn to_entry(&self) -> Option<crate::scan::AuditLogEntry> {
+        Some(crate::scan::AuditLogEntry {
+            n: self.n,
+            ts: self.timestamp,
+            task: self.task,
+            action: crate::scan::AuditLogAction::from_label(&self.action)?,
+            issue: self.issue.clone(),
+            host: self.host.clone(),
+            path: self.path.clone(),
+            sev: self.severity.clone(),
+            confidence: self.confidence.clone(),
+            comment: self.comment.clone(),
+            issue_id: self.issue_id,
+            insertion_point: self.insertion_point.clone(),
+        })
+    }
+
+    /// The whole log as a project saves it.
+    pub fn capture(shared: &crate::net::Shared) -> Vec<Self> {
+        crate::scan::audit_log_rows(shared)
+            .iter()
+            .map(Self::from_entry)
+            .collect()
+    }
+
+    /// Put a saved log back (rows of unknown actions are skipped).
+    pub fn restore(shared: &crate::net::Shared, rows: &[Self]) {
+        crate::scan::audit_log_restore(shared, rows.iter().filter_map(Self::to_entry).collect());
+    }
 }
 
 /// One captured WebSocket record.
@@ -2463,6 +2551,10 @@ pub struct ProjectData {
     pub repeater_groups: Vec<ProjectRepeaterGroup>,
     #[serde(default)]
     pub issues: Vec<ProjectIssue>,
+    /// The Dashboard's Audit log (#1336 item 3); absent in older files,
+    /// which open with an empty log, and not written while it is empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audit_log: Vec<ProjectAuditLogEntry>,
     #[serde(default)]
     pub websockets: Vec<ProjectWebsocket>,
     /// TLS flag and port of the connections in `websockets` (#650 item 6);
@@ -2593,6 +2685,7 @@ impl Default for ProjectData {
             repeaters: Vec::new(),
             repeater_groups: Vec::new(),
             issues: Vec::new(),
+            audit_log: Vec::new(),
             websockets: Vec::new(),
             websocket_services: Vec::new(),
             logger: Vec::new(),
@@ -2722,9 +2815,14 @@ impl ProjectIssue {
             evidence: i
                 .evidence
                 .iter()
-                .map(|e| ProjectEvidence::encode(&e.request, e.response.as_deref()))
+                .map(|e| ProjectEvidence {
+                    request_marks: e.request_marks.clone(),
+                    response_marks: e.response_marks.clone(),
+                    ..ProjectEvidence::encode(&e.request, e.response.as_deref())
+                })
                 .collect(),
             ident: i.ident.clone(),
+            insertion_point: i.insertion_point.clone(),
         }
     }
 
@@ -2744,12 +2842,14 @@ impl ProjectIssue {
             evidence: self
                 .evidence
                 .iter()
-                .filter_map(|e| e.decode())
-                .map(|(req, resp)| {
+                .filter_map(|e| e.decode().map(|m| (m, e)))
+                .map(|((req, resp), e)| {
                     webprobe_support::issues::ScanEvidence::new(&req, resp.as_deref())
+                        .marked(&e.request_marks, &e.response_marks)
                 })
                 .collect(),
             ident: self.ident.clone(),
+            insertion_point: self.insertion_point.clone(),
         }
     }
 }
@@ -2765,6 +2865,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         repeaters: Vec::new(),
         repeater_groups: Vec::new(),
         issues: Vec::new(),
+        audit_log: Vec::new(),
         websockets: Vec::new(),
         websocket_services: Vec::new(),
         logger: Vec::new(),
@@ -3228,6 +3329,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .iter()
             .map(ProjectIssue::from_issue)
             .collect(),
+        audit_log: ProjectAuditLogEntry::capture(shared),
         crawl_items: shared
             .crawl
             .items
@@ -3255,6 +3357,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
     let mut out = ProjectData {
         history: now.history,
         issues: now.issues,
+        audit_log: now.audit_log,
         crawl_items: now.crawl_items,
         site_links: now.site_links,
         websockets: now.websockets,
@@ -3303,8 +3406,8 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .map(ProjectOutOfScope::to_setting)
             .unwrap_or_default(),
     );
-    *shared.mr_request.lock() = rules_of(&data.match_request, "request");
-    *shared.mr_response.lock() = rules_of(&data.match_response, "response");
+    *shared.mr.request.lock() = rules_of(&data.match_request, "request");
+    *shared.mr.response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
         data.scope
             .iter()
@@ -3371,7 +3474,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .clamp(1, crate::net::MAX_SCAN_CONCURRENCY),
         Ordering::SeqCst,
     );
-    *shared.streaming.lock() = data.proxy.streaming_responses.clone();
+    *shared.streaming().lock() = data.proxy.streaming_responses.clone();
     crate::scan_config::apply_http_options(
         shared,
         &crate::burp_config::HttpOptions {
@@ -3423,6 +3526,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
         .history
         .replace_all(data.history.iter().map(|h| h.to_entry()));
     *shared.issues.lock() = data.issues.iter().map(ProjectIssue::to_issue).collect();
+    ProjectAuditLogEntry::restore(shared, &data.audit_log);
     shared
         .crawl
         .items
@@ -4223,6 +4327,7 @@ mod tests {
     fn sample() -> ProjectData {
         ProjectData {
             out_of_scope_requests: None,
+            audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
             intruder_attacks: Vec::new(),
@@ -4375,6 +4480,7 @@ mod tests {
                     Some(&[b'H', 0xff, 0x00, b'\n']),
                 )],
                 ident: "Session: sid".into(),
+                insertion_point: String::new(),
             }],
             websockets: vec![
                 ProjectWebsocket {
@@ -5923,6 +6029,104 @@ mod tests {
     }
 
     #[test]
+    fn the_audit_log_is_saved_and_restored_with_its_numbering() {
+        // #1336 item 3: the Dashboard's Audit log goes into the project file
+        // and comes back on open, and the next row numbers on from it.
+        let shared = crate::net::Shared::new();
+        let issue = |name: &str| webprobe_support::issues::ScanIssue {
+            name: name.into(),
+            host: "x.test".into(),
+            path: "/a".into(),
+            sev: "high".into(),
+            confidence: "Certain".into(),
+            ..Default::default()
+        };
+        crate::scan::audit_log_note_found(
+            &shared,
+            &[issue("SQL injection"), issue("XSS")],
+            Some(4),
+        );
+        // #1336 item 4: a row's Comment is saved with it.
+        assert!(crate::scan::audit_log_set_comment(
+            &shared,
+            2,
+            "seen in the browser"
+        ));
+        let data = capture_engine(&shared);
+        assert_eq!(data.audit_log.len(), 2);
+        let json = serde_json::to_string(&data).unwrap();
+        let back: ProjectData = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.audit_log, data.audit_log);
+
+        let other = crate::net::Shared::new();
+        apply_engine_content(&other, &back);
+        let rows = crate::scan::audit_log_rows(&other);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.n, r.issue.as_str(), r.task))
+                .collect::<Vec<_>>(),
+            [(1, "SQL injection", Some(4)), (2, "XSS", Some(4))]
+        );
+        assert_eq!(rows[0].comment, "");
+        assert_eq!(rows[1].comment, "seen in the browser");
+        // #1336 item 2: and the issue each row is about.
+        assert_eq!(
+            rows.iter().map(|r| r.issue_id).collect::<Vec<_>>(),
+            crate::scan::audit_log_rows(&shared)
+                .iter()
+                .map(|r| r.issue_id)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            json.matches("\"comment\"").count(),
+            1,
+            "a row without a comment writes no comment key"
+        );
+        crate::scan::audit_log_note_found(&other, &[issue("Third")], None);
+        assert_eq!(crate::scan::audit_log_rows(&other)[2].n, 3);
+
+        // An older file has no key and opens with an empty log; an empty log
+        // writes no key; a row with an action this build does not know is
+        // skipped.
+        let empty = serde_json::to_string(&capture_engine(&crate::net::Shared::new())).unwrap();
+        assert!(!empty.contains("audit_log"));
+        let mut odd = back.audit_log[0].clone();
+        odd.action = "Removed issue".into();
+        assert!(odd.to_entry().is_none());
+    }
+
+    #[test]
+    fn issue_evidence_highlights_round_trip_and_old_evidence_loads_without_them() {
+        let mut issue = webprobe_support::issues::ScanIssue {
+            sev: "info".into(),
+            name: "Manual".into(),
+            host: "a".into(),
+            path: "/".into(),
+            confidence: "Certain".into(),
+            ..Default::default()
+        };
+        issue.evidence = vec![
+            webprobe_support::issues::ScanEvidence::new(
+                b"GET /x HTTP/1.1",
+                Some(b"HTTP/1.1 200 OK"),
+            )
+            .marked(&[(4, 6)], &[(9, 12)]),
+            webprobe_support::issues::ScanEvidence::new(b"GET /y HTTP/1.1", None),
+        ];
+        let json = serde_json::to_string(&ProjectIssue::from_issue(&issue)).unwrap();
+        let back: ProjectIssue = serde_json::from_str(&json).unwrap();
+        let restored = back.to_issue();
+        assert_eq!(restored.evidence[0].request_marks, [(4, 6)]);
+        assert_eq!(restored.evidence[0].response_marks, [(9, 12)]);
+        // Evidence without highlights writes no keys, so older readers and
+        // older files are unaffected; a file without the keys loads with none.
+        assert_eq!(json.matches("request_marks").count(), 1);
+        let old = r#"{"request_b64":"R0VUIC8=","response_b64":null}"#;
+        let ev: ProjectEvidence = serde_json::from_str(old).unwrap();
+        assert!(ev.request_marks.is_empty() && ev.response_marks.is_empty());
+    }
+
+    #[test]
     fn issue_evidence_round_trips_and_old_issues_load_without_it() {
         let request = b"POST /upload HTTP/1.1\r\n\r\n\x00\xff\xfe binary".to_vec();
         let response = vec![b'H', b'T', 0x80, 0x00, b'\n'];
@@ -5942,10 +6146,13 @@ mod tests {
                 ProjectEvidence::encode(&request, None),
             ],
             ident: String::new(),
+            insertion_point: "q parameter".into(),
         };
         let json = serde_json::to_string(&issue).unwrap();
         let back: ProjectIssue = serde_json::from_str(&json).unwrap();
         assert_eq!(back.type_id, 1_049_088);
+        assert_eq!(back.insertion_point, "q parameter");
+        assert_eq!(back.to_issue().insertion_point, "q parameter");
         assert_eq!(back.evidence.len(), 2);
         assert_eq!(
             back.evidence[0].decode(),
@@ -5959,11 +6166,19 @@ mod tests {
         let old: ProjectIssue = serde_json::from_str(old).unwrap();
         assert_eq!((old.type_id, old.evidence.len()), (0, 0));
         assert!(!serde_json::to_string(&old).unwrap().contains("evidence"));
+        assert!(old.insertion_point.is_empty());
+        assert!(
+            !serde_json::to_string(&old)
+                .unwrap()
+                .contains("insertion_point")
+        );
         // Damaged base64 is skipped, not a panic.
         assert_eq!(
             ProjectEvidence {
                 request_b64: "***".into(),
-                response_b64: None
+                response_b64: None,
+                request_marks: Vec::new(),
+                response_marks: Vec::new(),
             }
             .decode(),
             None
@@ -6145,7 +6360,7 @@ mod engine_restore_tests {
         assert!(!crate::net::in_scope(&shared, "http://out.test/a"));
         assert_eq!(shared.scan_cfg.concurrency.load(Ordering::SeqCst), 3);
         assert!(!crate::scan_config::keep_alive(&shared));
-        let rules = shared.mr_request.lock().clone();
+        let rules = shared.mr.request.lock().clone();
         assert_eq!(rules.len(), 1);
         // The rule edits the body, as saved, not the headers.
         let sent =

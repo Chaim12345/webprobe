@@ -81,8 +81,17 @@ final class Factory {
                 int i = url.indexOf("://");
                 int slash = url.indexOf('/', i < 0 ? 0 : i + 3);
                 String path = slash < 0 ? "/" : url.substring(slash);
-                String req = "GET " + path + " HTTP/1.1\r\nHost: " + hostHeader(svc) + "\r\n\r\n";
-                return Messages.request(req.getBytes(Messages.L1), svc, null, HttpRequest.class);
+                int hash = path.indexOf('#');
+                if (hash >= 0) path = path.substring(0, hash);
+                // Burp builds a browser-like request (burp.Zbvy.Zj over its
+                // request builder): Host, then the default header set ending
+                // in "Connection: close"; no fragment (captured from Burp
+                // 2026.7.1, qa/burp-captures-2026-12-09/montoya-scanner/
+                // request-from-url.txt).
+                StringBuilder req = new StringBuilder("GET ").append(path).append(" HTTP/1.1\r\nHost: ").append(hostHeader(svc)).append("\r\n");
+                for (String[] h : Messages.DEFAULT_HEADERS) req.append(h[0]).append(": ").append(h[1]).append("\r\n");
+                req.append("\r\n");
+                return Messages.request(req.toString().getBytes(Messages.L1), svc, null, HttpRequest.class);
             }
             case "httpResponse":
                 return Messages.response(a.length == 0 ? new byte[0] : raw(a[0]), null, HttpResponse.class);

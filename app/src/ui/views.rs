@@ -190,11 +190,11 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         .clicked()
                     {
                         let (a, b) = (app.comparer.sel1.unwrap(), app.comparer.sel2.unwrap());
-                        app.comparer_state.left =
+                        app.comparer.analysis.left =
                             app.comparer.items.get(a).cloned().unwrap_or_default();
-                        app.comparer_state.right =
+                        app.comparer.analysis.right =
                             app.comparer.items.get(b).cloned().unwrap_or_default();
-                        app.comparer_state.recompute();
+                        app.comparer.analysis.recompute();
                         let unit = match label {
                             "Bytes" => crate::compare::Unit::Bytes,
                             "Characters" => crate::compare::Unit::Chars,

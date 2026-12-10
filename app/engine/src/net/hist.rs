@@ -292,27 +292,24 @@ pub fn record_entry_verbatim(
         e.port,
         e.path.split('?').next().unwrap_or("")
     );
-    e.diffs = shared.diff_tracker.lock().diff(&loc, diff_attrs(&e));
+    let tracker: DiffTrackerSlot = shared.tool_state.get_or_insert();
+    e.diffs = tracker.lock().diff(&loc, diff_attrs(&e));
     e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
     shared.push_history(e.clone());
     if pending_dns {
         schedule_host_dns(shared, &e.host);
     }
     // Live passive crawl (Dashboard task 1): "Add links. Add item itself, same
-    // domain and URLs in suite scope."
-    if shared.crawl.capture.load(Ordering::SeqCst)
-        && let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks())
-    {
-        let origin = history_host(&e);
-        let mut links = shared.crawl.links.lock();
-        for path in hooks.crawl_links(&origin, &e.path, resp) {
-            links.insert((origin.clone(), path));
+    // domain and URLs in suite scope." #1324 D: while task execution is
+    // paused the response waits in the crawl's queue (Burp's "Responses
+    // queued") and is processed on Resume.
+    if shared.crawl.capture.load(Ordering::SeqCst) && e.resp_raw.is_some() {
+        if shared.scan_cfg.enabled.load(Ordering::SeqCst) {
+            crawl_drain_queue(shared);
+            crawl_process(shared, &e);
+        } else {
+            shared.crawl.progress.lock().queue(e.id);
         }
-        drop(links);
-        // #1329: the crawl's "Items added to site map" panel lists the
-        // responses the crawl processed, so a response that arrived while
-        // capturing was off never shows as a crawl item.
-        shared.crawl.note_processed(e.id);
     }
     // live passive audit (AuditDefaults.json: scan_type_passive enabled),
     // bounded by the crawler's unique-location cap (CrawlDefaults.json: 1500)
@@ -536,5 +533,53 @@ mod tests {
     fn utf8_before_an_uppercase_title_does_not_shift_the_slice() {
         assert_eq!(extract_html_title("café — <TITLE>Héllo</TITLE>"), "Héllo");
         assert_eq!(extract_html_title("日本語"), "");
+    }
+}
+
+crate::net::tool_slot!(
+    /// Diff-count state for the history table ("Diff count",
+    /// burp.Zxwu.java:56; was `Shared::diff_tracker`, F-15 #1309).
+    DiffTrackerSlot(webprobe_support::sync::Mutex<DiffTracker>)
+);
+
+/// The live passive crawl's work on one response: its links go into the
+/// site map, and it counts in the crawl's panel, counters and log.
+fn crawl_process(shared: &Shared, e: &HistEntry) {
+    let origin = history_host(e);
+    if let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks()) {
+        let mut links = shared.crawl.links.lock();
+        for path in hooks.crawl_links(&origin, &e.path, resp) {
+            links.insert((origin.clone(), path));
+        }
+    }
+    // #1329: the crawl's "Items added to site map" panel lists the
+    // responses the crawl processed, so a response that arrived while
+    // capturing was off never shows as a crawl item.
+    shared.crawl.note_processed(e.id);
+    // #1324 C/D: the crawl's Task progress counters and Task log.
+    shared
+        .crawl
+        .progress
+        .lock()
+        .note_response(&format!("{origin}{}", e.path));
+}
+
+/// #1324 D: process the responses the live crawl queued while task
+/// execution was paused, in arrival order. Does nothing while still paused.
+pub fn crawl_drain_queue(shared: &Shared) {
+    if !shared.scan_cfg.enabled.load(Ordering::SeqCst) {
+        return;
+    }
+    let queued: Vec<u64> = {
+        let mut p = shared.crawl.progress.lock();
+        if p.queued.is_empty() {
+            return;
+        }
+        p.queued.drain(..).collect()
+    };
+    for id in queued {
+        if let Some(e) = shared.history.get(id) {
+            crawl_process(shared, &e);
+        }
     }
 }

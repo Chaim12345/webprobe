@@ -30,6 +30,17 @@ pub struct DashView {
     /// #1031: the Audit items row whose base request, base response and
     /// insertion points show below the table.
     pub items_sel: Option<u64>,
+    /// #1336 item 4: the Audit log row whose comment is being edited ("#"
+    /// and the text so far), the Add comment dialog's state.
+    pub audit_comment: Option<(u64, String)>,
+    /// #1336 item 2: the Audit log table (search, sort, columns), the
+    /// selected row ("#") and the severity filter (High, Medium, Low,
+    /// Information).
+    pub audit_table: table::TableState,
+    pub audit_sel: Option<u64>,
+    pub audit_sev: [bool; 4],
+    /// The selected task's Event log tab (#1336 items 1 and 2).
+    pub events: crate::event_log_view::EventLogView,
     pub new_scan_open: bool,
     pub new_scan_urls: String,
     /// New scan > Scan scope: excluded URL prefixes, one per line (#1027).
@@ -82,6 +93,11 @@ impl Default for DashView {
             search: String::new(),
             items_table: table::TableState::sorted(),
             items_sel: None,
+            audit_comment: None,
+            audit_table: table::TableState::sorted(),
+            audit_sel: None,
+            audit_sev: [true; 4],
+            events: crate::event_log_view::EventLogView::default(),
             new_scan_open: false,
             new_scan_urls: String::new(),
             new_scan_exclude: String::new(),

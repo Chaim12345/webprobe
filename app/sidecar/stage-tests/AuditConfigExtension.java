@@ -1,6 +1,8 @@
 // M4 rows 9-10 (#612): the built-in audit configuration and the ranges of
-// addRequest(request, ranges) reach WebProbe, and insertionPointCount()
-// reports the points attacked. A purpose-built test extension, not evidence
+// addRequest(request, ranges) reach WebProbe. statusMessage() and
+// requestCount() read as Burp 2026.7.1's (burp.Zbp8): the items' states
+// joined, and the requests the audit sent; the Rust test checks which
+// points each audit attacked. A purpose-built test extension, not evidence
 // of unmodified BApp parity.
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
@@ -27,21 +29,21 @@ public class AuditConfigExtension implements BurpExtension {
                 // Passive: checked, nothing sent, no insertion point attacked.
                 Audit passive = api.scanner().startAudit(AuditConfiguration.auditConfiguration(BuiltInAuditConfiguration.LEGACY_PASSIVE_AUDIT_CHECKS));
                 passive.addRequestResponse(burp.api.montoya.http.message.HttpRequestResponse.httpRequestResponse(request, api.proxy().history().get(0).originalResponse()));
-                settle(passive, s -> s.contains("no request was sent"));
-                api.logging().logToError("passive: " + passive.statusMessage() + " points=" + passive.insertionPointCount() + " requests=" + passive.requestCount());
+                settle(passive, "finished"::equals);
+                api.logging().logToError("passive: " + passive.statusMessage() + " requests=" + passive.requestCount());
 
-                // Ranges that cover no insertion point: nothing attacked, said so.
+                // Ranges that cover no insertion point: nothing attacked, nothing sent.
                 Audit none = api.scanner().startAudit(AuditConfiguration.auditConfiguration(BuiltInAuditConfiguration.LEGACY_ACTIVE_AUDIT_CHECKS));
                 none.addRequest(request, List.of(Range.range(0, 2)));
-                settle(none, s -> s.contains("nothing was attacked"));
-                api.logging().logToError("unmatched: " + none.statusMessage() + " points=" + none.insertionPointCount());
+                settle(none, "finished"::equals);
+                api.logging().logToError("unmatched: " + none.statusMessage() + " requests=" + none.requestCount());
 
                 // A range over the value of q: only that point is attacked.
                 int at = request.toString().indexOf("q=1") + 2;
                 Audit ranged = api.scanner().startAudit(AuditConfiguration.auditConfiguration(BuiltInAuditConfiguration.LEGACY_ACTIVE_AUDIT_CHECKS));
                 ranged.addRequest(request, List.of(Range.range(at, at + 1)));
-                settle(ranged, s -> s.equals("Audit finished"));
-                api.logging().logToError("ranged: " + ranged.statusMessage() + " points=" + ranged.insertionPointCount());
+                settle(ranged, "finished"::equals);
+                api.logging().logToError("ranged: " + ranged.statusMessage() + " sent=" + (ranged.requestCount() > 0));
                 api.logging().logToError("audit config regression done");
             } catch (Throwable t) {
                 api.logging().logToError("audit config regression failed: " + t);
