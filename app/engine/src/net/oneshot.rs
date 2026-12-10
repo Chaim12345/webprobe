@@ -34,6 +34,12 @@ const STAGE_CAP: Duration = Duration::from_secs(30);
 /// One read's buffer.
 const READ_BUF: usize = 8192;
 
+/// One read's longest wait: shorter than the remaining deadline, so the
+/// read loop re-checks the cancel flag between slices and a cancelled
+/// call aborts a hung response instead of sitting out the deadline
+/// (reviewer, #1373 r1).
+const READ_POLL: Duration = Duration::from_millis(100);
+
 /// The scheme, host and port a call targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetOrigin {
@@ -633,7 +639,7 @@ fn run(
                 Some("the deadline passed while reading".into()),
             );
         };
-        if let Err(e) = stream.set_read_timeout(Some(left)) {
+        if let Err(e) = stream.set_read_timeout(Some(left.min(READ_POLL))) {
             return finish(
                 certainty_after_write(written, buf.len()),
                 OneShotReason::Io,
@@ -725,14 +731,14 @@ fn run(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                let reason = if Instant::now() >= host.deadline {
-                    OneShotReason::Deadline
-                } else {
-                    OneShotReason::Io
-                };
+                if Instant::now() < host.deadline {
+                    // A poll slice elapsed with no bytes: the top of the
+                    // loop re-checks cancel and the deadline.
+                    continue;
+                }
                 return finish(
                     certainty_after_write(written, buf.len()),
-                    reason,
+                    OneShotReason::Deadline,
                     written as u64,
                     buf.len() as u64,
                     is_complete(&buf),

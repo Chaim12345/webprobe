@@ -53,9 +53,14 @@ pub fn handles(shared: &Shared, id: u64) -> Option<AgentHandles> {
     registry(shared).0.lock().get(&id).cloned()
 }
 
-/// Queue an agent task and register its handles. `journal` is the
-/// `<project>.agent.json` path the caller derived from the open
-/// project; `project` is the project name the evidence carries.
+/// Queue an agent task and register its handles. `journal` is the base
+/// journal path the caller derived from the open project
+/// (`<project>.agent.json`); the task's durable journal is the per-task
+/// `<project>.agent-<id>.json` minted here, so two agent tasks in one
+/// project never share one file - each task rewrites its whole journal
+/// at every turn boundary, and a shared path would silently destroy the
+/// other task's record (reviewer, #1373 r1). `project` is the project
+/// name the evidence carries.
 pub fn enqueue(
     shared: &Arc<Shared>,
     name: impl Into<String>,
@@ -69,12 +74,28 @@ pub fn enqueue(
         AgentHandles {
             steering: Arc::new(SteeringChannel::new()),
             cancel: Arc::new(AtomicBool::new(false)),
-            journal,
+            journal: per_task_journal(&journal, id),
             project,
         },
     );
     ensure_worker(shared);
     id
+}
+
+/// The per-task journal path from the caller's base path:
+/// `<base stem>-<id>.json` beside the base (`<project>.agent.json`
+/// becomes `<project>.agent-3.json`).
+fn per_task_journal(base: &std::path::Path, id: u64) -> PathBuf {
+    let stem = base
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "agent".to_string());
+    let name = format!("{stem}-{id}.json");
+    match base.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(name),
+        _ => PathBuf::from(name),
+    }
 }
 
 /// Post redirect text on the task's card; the loop drains it at the
@@ -129,7 +150,14 @@ pub fn state_change(shared: &Shared, id: u64, change: crate::tasks::AgentHookCha
             match change {
                 crate::tasks::AgentHookChange::Pause => h.steering.pause(),
                 crate::tasks::AgentHookChange::Resume => h.steering.resume(),
-                crate::tasks::AgentHookChange::Cancel => h.steering.cancel(),
+                crate::tasks::AgentHookChange::Cancel => {
+                    // The live cancel flag as well as the channel: an
+                    // in-flight send's port polls the flag between read
+                    // slices and aborts instead of running to the wall
+                    // (reviewer, #1373 r1).
+                    h.cancel.store(true, Ordering::SeqCst);
+                    h.steering.cancel();
+                }
             }
         }
         crate::tasks::notify_change(shared);
@@ -245,25 +273,9 @@ fn run_task(shared: &Arc<Shared>, id: u64, spec: AgentSpec) {
         match terminal {
             journal::TerminalState::Paused => {
                 set_state(shared, id, TaskState::Paused, 0);
-                // Park until the card resumes or cancels. Steering text
-                // queued while parked stays queued for the next turn
-                // after the resume.
-                let mut seen = h.steering.generation();
-                loop {
-                    seen = h.steering.wait_from(seen, Duration::from_secs(30));
-                    if h.steering.cancelled() {
-                        set_state(shared, id, TaskState::Cancelled, 0);
-                        return;
-                    }
-                    // state_change(Resume) set the task Queued again.
-                    let queued = shared
-                        .tasks
-                        .lock()
-                        .iter()
-                        .any(|t| t.id == id && t.state == TaskState::Queued);
-                    if queued {
-                        break;
-                    }
+                if park(shared, id, &h, &mut task) {
+                    // Cancelled while parked; park journaled the terminal.
+                    return;
                 }
                 set_state(shared, id, TaskState::Running, 0);
                 terminal = r#loop::run(shared, &mut task, &model);
@@ -280,6 +292,35 @@ fn run_task(shared: &Arc<Shared>, id: u64, spec: AgentSpec) {
                 return;
             }
         }
+    }
+}
+
+/// Park a paused task until the card resumes or cancels it. Steering
+/// text queued while parked stays queued for the first turn after the
+/// resume. A cancel while parked ends the task here: the journal gets
+/// its Terminal line - the durable record of exactly the task the user
+/// stopped must say how it ended (reviewer, #1373 r1) - and the state
+/// flips to Cancelled. True when the task was cancelled while parked.
+fn park(shared: &Arc<Shared>, id: u64, h: &AgentHandles, task: &mut AgentTask) -> bool {
+    let mut seen = h.steering.generation();
+    loop {
+        // Cancel first: a cancel tripped before the wait, or during it,
+        // ends the task at this check.
+        if h.steering.cancelled() {
+            r#loop::finish(task, journal::TerminalState::Cancelled);
+            set_state(shared, id, TaskState::Cancelled, 0);
+            return true;
+        }
+        // state_change(Resume) set the task Queued again.
+        let queued = shared
+            .tasks
+            .lock()
+            .iter()
+            .any(|t| t.id == id && t.state == TaskState::Queued);
+        if queued {
+            return false;
+        }
+        seen = h.steering.wait_from(seen, Duration::from_secs(30));
     }
 }
 
@@ -357,12 +398,13 @@ mod tests {
         let shared = crate::net::Shared::new();
         crate::tasks::register_agent_state_hook(state_change);
         let steering = Arc::new(SteeringChannel::new());
+        let cancel = Arc::new(AtomicBool::new(false));
         shared.tasks.lock().push(agent_task(7));
         registry(&shared).0.lock().insert(
             7,
             AgentHandles {
                 steering: steering.clone(),
-                cancel: Arc::new(AtomicBool::new(false)),
+                cancel: cancel.clone(),
                 journal: PathBuf::from("/tmp/unused.agent.json"),
                 project: "p".into(),
             },
@@ -403,6 +445,9 @@ mod tests {
             TaskState::Cancelled
         );
         assert!(steering.cancelled());
+        // The live cancel flag is set too, so an in-flight send aborts
+        // (reviewer, #1373 r1 item 3).
+        assert!(cancel.load(Ordering::SeqCst));
         // A scan task is untouched by the hook.
         shared.tasks.lock().push(webprobe_support::tasks::ScanTask {
             kind: TaskKind::Audit(vec![]),
@@ -419,5 +464,85 @@ mod tests {
                 .state,
             TaskState::Paused
         );
+    }
+
+    /// #1373 r1 item 1: the journal path is per-task, minted from the
+    /// caller's base path and the new task id.
+    #[test]
+    fn the_journal_path_is_per_task() {
+        let base = std::path::Path::new("/tmp/proj.agent.json");
+        assert_eq!(
+            per_task_journal(base, 3),
+            PathBuf::from("/tmp/proj.agent-3.json")
+        );
+        assert_ne!(per_task_journal(base, 3), per_task_journal(base, 4));
+        assert_eq!(
+            per_task_journal(std::path::Path::new("agent.json"), 9),
+            PathBuf::from("agent-9.json")
+        );
+    }
+
+    /// #1373 r1 item 4: a cancel while the worker is parked journals the
+    /// Terminal line and flips the task Cancelled.
+    #[test]
+    fn a_cancel_while_parked_journals_the_terminal_entry() {
+        let shared = Arc::new(crate::net::Shared::new());
+        let steering = Arc::new(SteeringChannel::new());
+        let dir = std::env::temp_dir().join(format!("agent-park-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("p.agent-7.json");
+        shared.tasks.lock().push({
+            let mut t = agent_task(7);
+            t.state = TaskState::Paused;
+            t
+        });
+        let h = AgentHandles {
+            steering: steering.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            journal: journal.clone(),
+            project: "p".into(),
+        };
+        let spec = default_spec(
+            "goal".into(),
+            vec!["http://127.0.0.1:1/".into()],
+            String::new(),
+            "mock".into(),
+        );
+        let task_spec = journal::TaskSpec::from(&spec);
+        let budgets = task_spec.budgets();
+        let mut task = AgentTask::new(
+            7,
+            task_spec,
+            "p".into(),
+            budgets,
+            journal.clone(),
+            steering.clone(),
+            h.cancel.clone(),
+        );
+        steering.cancel();
+        assert!(park(&shared, 7, &h, &mut task), "a cancel ends the park");
+        assert_eq!(
+            shared
+                .tasks
+                .lock()
+                .iter()
+                .find(|t| t.id == 7)
+                .unwrap()
+                .state,
+            TaskState::Cancelled
+        );
+        let j = journal::read(&journal).unwrap();
+        assert!(
+            matches!(
+                j.entries.last(),
+                Some(journal::JournalEntry::Terminal {
+                    state: journal::TerminalState::Cancelled,
+                    ..
+                })
+            ),
+            "the journal's last line is the Cancelled terminal: {:?}",
+            j.entries.last()
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

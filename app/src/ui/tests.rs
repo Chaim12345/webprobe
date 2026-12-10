@@ -2320,7 +2320,7 @@ fn organizer_scan_and_browser_entries() {
 #[test]
 fn the_crawl_summary_lists_the_crawls_own_items() {
     let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
-    app.dash.task = 0;
+    app.dash.task = crate::dash_view::DashCard::Crawl;
     let crawled = net::HistEntry {
         id: 5,
         method: "GET".into(),
@@ -2411,7 +2411,7 @@ fn the_crawl_summary_lists_the_crawls_own_items() {
 fn the_audit_log_tab_lists_the_cards_issue_events() {
     let mut app = App::new(net::Shared::in_memory());
     app.tab = Tab::Dashboard;
-    app.dash.task = 1;
+    app.dash.task = crate::dash_view::DashCard::Audit;
     app.dash.sub = 5;
     let mk = |name: &str, path: &str| crate::scan::ScanIssue {
         name: name.into(),
