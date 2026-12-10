@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use webprobe_support::util::spawn_named;
 
 use crate::ServerState;
+use crate::ops;
 use crate::routes::{self, IncomingRequest, Response};
-use crate::store::MAX_UPLOAD_BYTES;
+use crate::store::{self, MAX_UPLOAD_BYTES};
 
 /// Following the REST API's `MAX_API_CLIENTS` (design §6).
 pub const MAX_CLIENTS: usize = 32;
@@ -111,8 +112,8 @@ impl Drop for ClientSlot {
     }
 }
 
-/// One request per connection (`Connection: close`). The SSE feed of
-/// slice 3 will be the one long-lived response.
+/// One request per connection (`Connection: close`). The ops feed
+/// (serve_event_stream below) is the one long-lived response.
 fn handle(mut stream: TcpStream, state: &ServerState) {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
@@ -133,7 +134,11 @@ fn handle(mut stream: TcpStream, state: &ServerState) {
                 );
                 return;
             }
-            respond(&mut stream, &routes::dispatch(&request, state));
+            match routes::event_stream_target(&request, state) {
+                Some(Ok((id, since))) => serve_event_stream(stream, state, &id, since),
+                Some(Err(response)) => respond(&mut stream, &response),
+                None => respond(&mut stream, &routes::dispatch(&request, state)),
+            }
         }
     }
 }
@@ -256,6 +261,87 @@ fn respond(stream: &mut TcpStream, response: &Response) {
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&response.body);
+}
+
+/// A keepalive comment line keeps proxies and clients from treating an
+/// idle feed as dead; well under the connection's write timeout.
+const SSE_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// Serve the feed: replay every op after `since` from the log, then
+/// stream live ops until the client disconnects or falls more than
+/// SSE_QUEUE_DEPTH ops behind (§9). The replay read and the subscription
+/// happen under the registry lock, so no op can commit between the two
+/// and be lost.
+fn serve_event_stream(mut stream: TcpStream, state: &ServerState, id: &str, since: u64) {
+    use std::io::Write;
+    let pdir = store::projects_dir(&state.data_dir).join(id);
+    if let Err(response) = routes::ensure_runtime(state, id) {
+        respond(&mut stream, &response);
+        return;
+    }
+    let (receiver, replay, resync) = {
+        let mut registry = state.projects.lock();
+        let runtime = registry.get_mut(id).expect("loaded above");
+        match ops::ops_since(&pdir, since) {
+            Ok(Some(records)) => (runtime.subscribe(), records, false),
+            // Slice 4's compaction can drop a requested range; the client
+            // must resync from a fresh snapshot (R2, contract in place).
+            Ok(None) => (runtime.subscribe(), Vec::new(), true),
+            Err(e) => {
+                drop(registry);
+                let response =
+                    Response::json_error(500, &format!("the op log could not be read: {e}"));
+                respond(&mut stream, &response);
+                return;
+            }
+        }
+    };
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+    if stream.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    if resync {
+        let _ = stream.write_all(
+            b"event: resync\ndata: {\"reason\":\"the requested range was compacted\"}\n\n",
+        );
+        return;
+    }
+    for record in &replay {
+        if write_op_frame(&mut stream, record).is_err() {
+            return;
+        }
+    }
+    loop {
+        match receiver.recv_timeout(SSE_KEEPALIVE) {
+            Ok(record) => {
+                if write_op_frame(&mut stream, &record).is_err() {
+                    return;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if stream.write_all(b": keepalive\n\n").is_err() {
+                    return;
+                }
+            }
+            // The broadcaster dropped us: a slow consumer past
+            // SSE_QUEUE_DEPTH, or shutdown. The client reconnects with
+            // since= and replays the gap (R2).
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// One SSE frame per op: `id` is the sequence (the client sends it back
+/// as `since` after a reconnect), the data line is the sequenced record.
+fn write_op_frame(stream: &mut TcpStream, record: &ops::OpRecord) -> std::io::Result<()> {
+    use std::io::Write;
+    let data = serde_json::to_vec(record).expect("a sequenced op serializes");
+    stream.write_all(b"id: ")?;
+    stream.write_all(record.seq.to_string().as_bytes())?;
+    stream.write_all(b"\nevent: op\ndata: ")?;
+    stream.write_all(&data)?;
+    stream.write_all(b"\n\n")
 }
 
 #[cfg(test)]

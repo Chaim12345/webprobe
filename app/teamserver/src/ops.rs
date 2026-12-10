@@ -33,6 +33,10 @@ pub const MAX_COMMENT_BYTES: usize = 16 * 1024;
 pub const MAX_HIGHLIGHT_BYTES: usize = 32;
 pub const MAX_OP_ID_BYTES: usize = 128;
 pub const MAX_OPS_LOG_BYTES: u64 = 256 * 1024 * 1024;
+/// Live-feed queue depth per subscriber (§9): a client that falls this
+/// many ops behind is disconnected and replays the gap with `since=` -
+/// a slow reader must never back-pressure the writer of record.
+pub const SSE_QUEUE_DEPTH: usize = 256;
 
 const FRAME_HEAD: usize = 8; // u32 length + u32 checksum
 
@@ -187,6 +191,18 @@ pub struct ProjectRuntime {
     /// Idempotency index (R2): a retry returns the sequenced op instead of
     /// applying twice. Bounded by the op-log cap for phase 1.
     pub op_ids: HashMap<String, OpRecord>,
+    /// Live-feed subscribers (§9): each SSE connection holds a bounded
+    /// queue; an overflow drops the subscriber, whose client reconnects
+    /// with `since=` and replays (R2).
+    pub subscribers: Vec<std::sync::mpsc::SyncSender<OpRecord>>,
+}
+
+impl ProjectRuntime {
+    pub fn subscribe(&mut self) -> std::sync::mpsc::Receiver<OpRecord> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(SSE_QUEUE_DEPTH);
+        self.subscribers.push(tx);
+        rx
+    }
 }
 
 /// Fold one sequenced record into the state (replay and live commit share
@@ -494,9 +510,14 @@ pub fn sequence(runtime: &ProjectRuntime, user: &str, op_id: &str, op: LogOp) ->
 }
 
 /// Fold an appended record into the state (call only after append_op
-/// fsynced: the log is written before the state moves).
+/// fsynced: the log is written before the state moves) and broadcast it
+/// to the live feed. A full or dead subscriber queue drops that
+/// subscriber: its client reconnects with `since=` and replays (R2).
 pub fn commit(runtime: &mut ProjectRuntime, record: &OpRecord) {
     fold(runtime, record);
+    runtime
+        .subscribers
+        .retain(|tx| tx.try_send(record.clone()).is_ok());
 }
 
 /// The ops a reconnecting client missed (§9): records with seq > since.
@@ -702,5 +723,43 @@ mod tests {
         let replayed = runtime.op_ids.get(request.op_id()).expect("indexed");
         assert_eq!(*replayed, record);
         assert_eq!(runtime.annotations["item-1"].comments.len(), 1);
+    }
+
+    fn highlight_record(seq: u64) -> OpRecord {
+        OpRecord {
+            seq,
+            ts: seq,
+            user: "ana".to_string(),
+            op_id: format!("op-{seq}"),
+            op: LogOp::SetHighlight {
+                item_uuid: "item-1".to_string(),
+                highlight: None,
+            },
+        }
+    }
+
+    #[test]
+    fn subscribers_receive_committed_ops_and_slow_ones_are_dropped() {
+        let mut runtime = runtime_with_item();
+        let live = runtime.subscribe();
+        commit(&mut runtime, &highlight_record(1));
+        assert_eq!(
+            live.recv_timeout(std::time::Duration::from_secs(1))
+                .expect("a committed op reaches the live feed"),
+            highlight_record(1)
+        );
+
+        // A subscriber more than SSE_QUEUE_DEPTH ops behind is dropped
+        // (§9); its client reconnects with since= and replays the gap.
+        let _slow = runtime.subscribe();
+        for seq in 2..=(SSE_QUEUE_DEPTH + 2) as u64 {
+            commit(&mut runtime, &highlight_record(seq));
+        }
+        assert!(
+            runtime.subscribers.is_empty(),
+            "both queues overflowed, so both subscribers were dropped"
+        );
+        // Broadcasting with no subscribers is not an error.
+        commit(&mut runtime, &highlight_record(SSE_QUEUE_DEPTH as u64 + 3));
     }
 }
