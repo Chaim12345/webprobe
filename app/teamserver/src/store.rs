@@ -209,7 +209,10 @@ fn last_audit_seq(pdir: &Path) -> u64 {
         return 0;
     };
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    if file.seek(SeekFrom::Start(len.saturating_sub(8192))).is_err() {
+    if file
+        .seek(SeekFrom::Start(len.saturating_sub(8192)))
+        .is_err()
+    {
         return 0;
     }
     let mut tail = Vec::new();
@@ -486,7 +489,10 @@ mod tests {
                 "{bad}"
             );
             assert!(
-                matches!(export_project(&dir, bad, "ana"), Err(StoreError::NotFound(_))),
+                matches!(
+                    export_project(&dir, bad, "ana"),
+                    Err(StoreError::NotFound(_))
+                ),
                 "{bad}"
             );
         }

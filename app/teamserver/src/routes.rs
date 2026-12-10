@@ -89,9 +89,7 @@ enum BodyError {
 /// A project document body: the on-disk form (`WEBPROBE PROJECT
 /// <version>` header line, then the JSON) or bare JSON. A desktop export
 /// carries the header, so the import bridge must take it.
-fn parse_project_body(
-    body: &[u8],
-) -> Result<webprobe_engine::project::ProjectData, BodyError> {
+fn parse_project_body(body: &[u8]) -> Result<webprobe_engine::project::ProjectData, BodyError> {
     let text = std::str::from_utf8(body).map_err(|_| BodyError::NotUtf8)?;
     let json = text
         .strip_prefix(webprobe_engine::project::PROJECT_MAGIC)
