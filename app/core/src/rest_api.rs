@@ -621,8 +621,8 @@ fn issue_definitions(defs: &[IssueDefinition]) -> Value {
     )
 }
 
-/// F-28 (#1319): the read-only web dashboard, GET routes on this same
-/// keyed listener. Design: docs/specs/F-28-read-only-web-dashboard-design.md.
+// F-28 (#1319): the read-only web dashboard, GET routes on this same
+// keyed listener. Design: docs/specs/F-28-read-only-web-dashboard-design.md.
 
 /// Evidence messages are cut at 64 KiB for the phone view (owner decision
 /// on #1319); the marker tells the reader the full exchange is in the
@@ -1341,9 +1341,9 @@ mod tests {
         let (code, body) = request(port, "GET", &format!("/{key}/v0.1/dashboard/issue/7"), None);
         assert_eq!(code, 200);
         assert_eq!(body["evidence"][0]["request_truncated"], true);
-        let request = body["evidence"][0]["request"].as_str().unwrap();
-        assert!(request.ends_with("[truncated; full exchange in the desktop app]"));
-        assert!(request.len() > DASHBOARD_EVIDENCE_MAX);
+        let req_text = body["evidence"][0]["request"].as_str().unwrap();
+        assert!(req_text.ends_with("[truncated; full exchange in the desktop app]"));
+        assert!(req_text.len() > DASHBOARD_EVIDENCE_MAX);
         assert_eq!(body["evidence"][0]["response_truncated"], false);
         assert_eq!(body["evidence"][0]["response"], "short response");
         let (code, _) = request(
