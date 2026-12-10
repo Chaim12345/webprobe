@@ -91,7 +91,12 @@ final class Wire {
         try {
             Map<String, Object> r = f.get(120, TimeUnit.SECONDS);
             Object resp = r.get("raw");
-            if (timing != null) timing[0] = r.get("timing");
+            if (timing != null) {
+                timing[0] = r.get("timing");
+                // A second slot takes the whole reply: the request the HTTP
+                // handlers sent and the annotations they left.
+                if (timing.length > 1) timing[1] = r;
+            }
             if (resp instanceof String s) return unb64(s);
             error[0] = String.valueOf(r.getOrDefault("error", "no response"));
             return null;

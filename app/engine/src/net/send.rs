@@ -78,7 +78,13 @@ pub fn send_raw_with(
             super::tool_hooks::before_send(shared, tool, &hook_svc, &mut owned, &mut hook_ann)
         {
             log_tool_exchange(shared, ctx, host, port, false, &owned, &up);
-            return up;
+            return Upstream {
+                handled: Some(webprobe_support::ext::HandledExchange {
+                    request: owned,
+                    annotations: hook_ann,
+                }),
+                ..up
+            };
         }
         request = std::borrow::Cow::Owned(owned);
     }
@@ -90,6 +96,10 @@ pub fn send_raw_with(
     };
     if let Some(tool) = hook_tool {
         super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);
+        up.handled = Some(webprobe_support::ext::HandledExchange {
+            request: request.to_vec(),
+            annotations: hook_ann,
+        });
     }
     jar_response(shared, ctx, host, &request, &up);
     session_after(shared, ctx, host);
@@ -130,6 +140,7 @@ pub fn send_from(
             error: None,
             protocol,
             timing,
+            handled: None,
         },
         Err(e) => Upstream {
             resp: None,

@@ -730,7 +730,7 @@ fn send_with_opts(
     req: &[u8],
     opts: Option<&SendOpts>,
 ) -> Result<Vec<u8>, SendError> {
-    send_with_opts_timed(shared, svc, req, opts).map(|(resp, _)| resp)
+    send_with_opts_timed(shared, svc, req, opts).map(|sent| sent.response)
 }
 
 /// [`send_with_opts`], with the timing of the exchange whose response it
@@ -740,7 +740,7 @@ fn send_with_opts_timed(
     svc: &webprobe_support::ext::HttpService,
     req: &[u8],
     opts: Option<&SendOpts>,
-) -> Result<(Vec<u8>, Option<webprobe_support::hist::Timing>), SendError> {
+) -> Result<crate::ext_host::Sent, SendError> {
     let opts = opts.cloned().unwrap_or_default();
     let _h2 = opts.mode.map(crate::net::http2_scope);
     let _sni = crate::net::sni_scope_opt(opts.sni.clone());
@@ -763,16 +763,25 @@ fn send_with_opts_timed(
             shared.log(line);
         }
         let timing = up.timing;
+        let handled = up.handled;
         let resp = up.resp.ok_or_else(|| {
             SendError::NoResponse(up.error.unwrap_or_else(|| "no response".to_string()))
         })?;
         let Some((next_svc, next_req)) =
             redirect_next(shared, svc, &svc_cur, &body, &resp, opts.redirect)
         else {
-            return Ok((resp, timing));
+            return Ok(crate::ext_host::Sent {
+                response: resp,
+                timing,
+                handled,
+            });
         };
         if hops >= 10 {
-            return Ok((resp, timing));
+            return Ok(crate::ext_host::Sent {
+                response: resp,
+                timing,
+                handled,
+            });
         }
         hops += 1;
         svc_cur = next_svc;
@@ -1097,9 +1106,7 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
     std::sync::Arc::new(crate::ext_host::HostLink {
         send: Box::new(move |svc, req, opts| {
             let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
-            send_with_opts_timed(&shared, svc, req, opts)
-                .map(|(response, timing)| crate::ext_host::Sent { response, timing })
-                .map_err(|e| e.to_string())
+            send_with_opts_timed(&shared, svc, req, opts).map_err(|e| e.to_string())
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {

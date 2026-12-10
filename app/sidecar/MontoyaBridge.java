@@ -420,6 +420,12 @@ public class MontoyaBridge {
     /** Run every handler on one message and answer with the verdict. */
     static String exchange(Map<String, Object> msg, boolean isRequest) {
         int id = (int) Wire.num(msg.get("id"));
+        // The message's own id, the same for its request and its response
+        // (messageId()); the exchange id only routes this call.
+        int messageId = msg.get("message") == null ? id : (int) Wire.num(msg.get("message"));
+        // "proxy": only the proxy handlers; "http": only the HTTP handlers
+        // (the engine runs them as their own stage, as Burp does).
+        String stage = Wire.str(msg, "stage", "");
         Messages.Svc svc = new Messages.Svc(Wire.str(msg, "host", ""), (int) Wire.num(msg.get("port")), Boolean.TRUE.equals(msg.get("secure")));
         String tool = Wire.str(msg, "tool", "Proxy");
         // The proxy listener the message arrived on, in the Proxy Listeners
@@ -430,17 +436,23 @@ public class MontoyaBridge {
         Net net = new Net(Wire.str(msg, "source", ""), Wire.str(msg, "destination", ""));
         byte[] original = Wire.unb64(Wire.str(msg, "raw", ""));
         byte[] initiating = isRequest ? null : Wire.unb64(Wire.str(msg, "request", ""));
-        Annotations[] ann = { Messages.annotations(Wire.str(msg, "notes", ""), color(Wire.str(msg, "highlight", ""))) };
+        String notesIn = Wire.str(msg, "notes", "");
+        // An HTTP handler's annotations hold no notes until one is set: Burp
+        // answers null there, and "" to a proxy handler (goldens montoya-proxy
+        // and montoya-http-handlers).
+        Annotations[] ann = { stage.equals("http") && notesIn.isEmpty()
+                ? new Messages.Ann(null, color(Wire.str(msg, "highlight", "")))
+                : Messages.annotations(notesIn, color(Wire.str(msg, "highlight", ""))) };
         byte[] raw = original;
         boolean drop = false;
         byte[] spoof = null;
         try {
             Bridge.setCurrent(ann[0]);
             if (isRequest) {
-                boolean proxy = tool.equalsIgnoreCase("proxy");
+                boolean proxy = tool.equalsIgnoreCase("proxy") && !stage.equals("http");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
                     for (ProxyRequestHandler h : Bridge.PROXY_REQUEST) {
-                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(id, ann, tool, null, listener, net), InterceptedRequest.class);
+                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(messageId, ann, tool, null, listener, net), InterceptedRequest.class);
                         Object act = pass == 0 ? h.handleRequestReceived(ir) : h.handleRequestToBeSent(ir);
                         Verdict v = verdict(act, ann);
                         // Burp acts only on the received stage's drop: the
@@ -451,8 +463,8 @@ public class MontoyaBridge {
                         if (v.raw != null) raw = v.raw;
                     }
                 }
-                for (HttpHandler h : drop ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
-                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(id, ann, tool, null, listener, net), HttpRequestToBeSent.class);
+                for (HttpHandler h : drop || stage.equals("proxy") ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
+                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(messageId, ann, tool, null, listener, net), HttpRequestToBeSent.class);
                     Verdict v = verdict(h.handleHttpRequestToBeSent(r), ann);
                     // A spoof ends the chain: later handlers never see the request (Burp 2026.7).
                     if (v.spoof != null) { spoof = v.spoof; break; }
@@ -461,15 +473,15 @@ public class MontoyaBridge {
                 }
             } else {
                 HttpRequest init = (HttpRequest) Messages.request(initiating, svc, null, HttpRequest.class);
-                for (HttpHandler h : Bridge.HTTP_HANDLERS) {
-                    HttpResponseReceived r = (HttpResponseReceived) Messages.response(raw, extras(id, ann, tool, init, listener, net), HttpResponseReceived.class);
+                for (HttpHandler h : stage.equals("proxy") ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
+                    HttpResponseReceived r = (HttpResponseReceived) Messages.response(raw, extras(messageId, ann, tool, init, listener, net), HttpResponseReceived.class);
                     Verdict v = verdict(h.handleHttpResponseReceived(r), ann);
                     if (v.raw != null) raw = v.raw;
                 }
-                boolean proxy = tool.equalsIgnoreCase("proxy");
+                boolean proxy = tool.equalsIgnoreCase("proxy") && !stage.equals("http");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
                     for (ProxyResponseHandler h : Bridge.PROXY_RESPONSE) {
-                        InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(id, ann, tool, init, listener, net), InterceptedResponse.class);
+                        InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(messageId, ann, tool, init, listener, net), InterceptedResponse.class);
                         Object act = pass == 0 ? h.handleResponseReceived(ir) : h.handleResponseToBeSent(ir);
                         Verdict v = verdict(act, ann);
                         if (v.drop && pass == 0) { drop = true; break; }
@@ -491,7 +503,7 @@ public class MontoyaBridge {
         StringBuilder reply = new StringBuilder("{\"id\":" + id + ",\"action\":\"" + verdict + "\"");
         if (spoof != null) reply.append(",\"response\":").append(Wire.Json.esc(Wire.b64(spoof)));
         else if (!drop && !Arrays.equals(raw, original)) reply.append(",\"raw\":").append(Wire.Json.esc(Wire.b64(raw)));
-        reply.append(",\"notes\":").append(Wire.Json.esc(ann[0].notes()));
+        reply.append(",\"notes\":").append(Wire.Json.esc(ann[0].notes() == null ? "" : ann[0].notes()));
         HighlightColor c = ann[0].highlightColor();
         reply.append(",\"highlight\":").append(c == null || c == HighlightColor.NONE ? "null" : Wire.Json.esc(c.name()));
         return reply.append('}').toString();

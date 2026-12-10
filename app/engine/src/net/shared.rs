@@ -329,6 +329,36 @@ impl Shared {
         pass
     }
 
+    /// Extension HTTP handlers on a message `tool` sends, as a stage of
+    /// their own (the proxy listener runs them after its proxy handlers, as
+    /// Burp does). False: dropped, or answered with `ann.spoofed_response`.
+    pub fn ext_handle_http_request(
+        &self,
+        tool: &str,
+        svc: &webprobe_support::ext::HttpService,
+        req: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) -> bool {
+        let exts = self.ext_hooks.lock().active_hooks();
+        exts.is_empty() || webprobe_support::ext::run_http_request_hooks(&exts, tool, svc, req, ann)
+    }
+
+    /// The HTTP handlers on the response to `req` (they cannot drop it).
+    pub fn ext_handle_http_response(
+        &self,
+        tool: &str,
+        svc: &webprobe_support::ext::HttpService,
+        req: &[u8],
+        resp: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) {
+        let exts = self.ext_hooks.lock().active_hooks();
+        if !exts.is_empty() {
+            let _ =
+                webprobe_support::ext::run_http_response_hooks(&exts, tool, svc, req, resp, ann);
+        }
+    }
+
     /// Extension response hooks: false means one dropped the message. Issues
     /// the extensions reported are added for `host` + `path`.
     pub fn ext_handle_response(

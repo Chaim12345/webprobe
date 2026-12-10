@@ -1255,6 +1255,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         listener: listener_name(stream, shared),
         source_ip: client_ip(stream),
         destination_host: destination_host(shared, &up_host),
+        split_stages: true,
         ..Default::default()
     };
     if !shared.ext_handle_request(
@@ -1321,6 +1322,41 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         shared.log("Request dropped by an extension hook");
         return true;
     }
+    // The extension HTTP handlers run after the proxy handlers, on the
+    // request as it goes out: Proxy history keeps it as the proxy stage left
+    // it (golden montoya-http-handlers: history shows neither the handlers'
+    // request edits nor an edited flag for them).
+    let req_hist = req_out.clone();
+    let http_svc = webprobe_support::ext::HttpService::new(&host, port, use_tls);
+    if !shared.ext_handle_http_request("Proxy", &http_svc, &mut req_out, &mut ann) {
+        let page = match ann.spoofed_response.take() {
+            Some(spoofed) => spoofed,
+            None => super::error_page::error_response(
+                super::error_page::REQUEST_DROPPED,
+                !parts.method.eq_ignore_ascii_case("HEAD"),
+            ),
+        };
+        let _ = stream.write_all(&page);
+        let _ = stream.flush();
+        record(
+            shared,
+            &req_hist,
+            None,
+            None,
+            default_port,
+            use_tls,
+            listener_port(shared),
+            was_edited,
+            &ann,
+            Originals {
+                req: original_request(&req, &req_hist),
+                resp: None,
+                timing: None,
+            },
+        );
+        shared.log("Request answered by an extension's HTTP handler");
+        return true;
+    }
     // #831: "Drop all out-of-scope requests": nothing is sent and the
     // browser's connection is closed (until what Burp answers is checked
     // in live Burp); the event log says why.
@@ -1378,7 +1414,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             .to_string();
         record_entry(
             shared,
-            &req_out,
+            &req_hist,
             Some(done.message),
             Some(done.note),
             default_port,
@@ -1390,7 +1426,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             // #942: a streamed response goes out as it arrives; only the
             // request side can have been rewritten.
             Originals {
-                req: original_request(&req, &req_out),
+                req: original_request(&req, &req_hist),
                 resp: None,
                 timing: up_timing,
             },
@@ -1416,6 +1452,11 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             // the incomplete record keeps the bytes as received.
             let received = incomplete_note.is_some().then(|| resp.clone());
             let resp_rules = shared.mr_response.lock().clone();
+            // The extension HTTP handlers see the response first; what they
+            // make of it is the server's response for the proxy stage and
+            // for history's original (golden montoya-http-handlers).
+            let mut resp = resp;
+            shared.ext_handle_http_response("Proxy", &http_svc, &req_out, &mut resp, &mut ann);
             // #942: the response as the server sent it, kept for history
             // when rules, hooks or interception change what the client gets.
             let upstream = resp;
@@ -1450,7 +1491,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 let _ = stream.flush();
                 record(
                     shared,
-                    &req_out,
+                    &req_hist,
                     Some(upstream),
                     None,
                     default_port,
@@ -1459,7 +1500,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                     was_edited,
                     &ann,
                     Originals {
-                        req: original_request(&req, &req_out),
+                        req: original_request(&req, &req_hist),
                         resp: None,
                         timing: up_timing,
                     },
@@ -1499,7 +1540,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 && super::conn_reuse::response_headers_allow_reuse(&resp)
                 && stream_head_reusable(&resp, &parts.method)
                 && webprobe_codec::codec::body_complete(&resp, &parts.method);
-            let orig_req = original_request(&req, &req_out);
+            let orig_req = original_request(&req, &req_hist);
             if let Some(received) = received {
                 // An incomplete exchange keeps the wire bytes as received:
                 // they are the evidence, whatever rules, hooks or
@@ -1509,7 +1550,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 // there is no separate response original.
                 record_entry(
                     shared,
-                    &req_out,
+                    &req_hist,
                     Some(webprobe_support::body::Body::from(received)),
                     incomplete_note,
                     default_port,
@@ -1532,7 +1573,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 });
                 record(
                     shared,
-                    &req_out,
+                    &req_hist,
                     Some(resp),
                     None,
                     default_port,
@@ -1569,7 +1610,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             let note = up.error.clone().unwrap_or_else(|| "failed".into());
             record(
                 shared,
-                &req_out,
+                &req_hist,
                 None,
                 Some(note),
                 default_port,
@@ -1578,7 +1619,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 was_edited,
                 &ann,
                 Originals {
-                    req: original_request(&req, &req_out),
+                    req: original_request(&req, &req_hist),
                     resp: None,
                     timing: None,
                 },

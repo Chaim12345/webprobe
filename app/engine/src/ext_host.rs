@@ -285,6 +285,9 @@ pub type HostSend =
 pub struct Sent {
     pub response: Vec<u8>,
     pub timing: Option<webprobe_support::hist::Timing>,
+    /// The request the HTTP handlers sent and the annotations they left
+    /// (Montoya `sendRequest` returns both).
+    pub handled: Option<webprobe_support::ext::HandledExchange>,
 }
 /// `Logging.raise*Event` (the event log).
 pub type HostEvent = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -992,9 +995,12 @@ impl JavaSidecar {
 
     /// One message through the extension's handlers: the verdict, with
     /// `msg` replaced when a handler edited it and `ann` updated.
+    /// `call`: the message kind ("request" or "response") and the stage:
+    /// "proxy" runs only the proxy handlers, "http" only the HTTP handlers,
+    /// None both, the proxy handlers first.
     fn run(
         &self,
-        kind: &str,
+        call: (&str, Option<&str>),
         tool: &str,
         svc: &HttpService,
         msg: &mut Vec<u8>,
@@ -1003,6 +1009,10 @@ impl JavaSidecar {
     ) -> ProxyAction {
         if self.dead.load(Ordering::Relaxed) {
             return ProxyAction::Continue;
+        }
+        let (kind, stage) = call;
+        if ann.message_id == 0 {
+            ann.message_id = webprobe_support::ext::next_message_id();
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut line = serde_json::json!({
@@ -1018,7 +1028,11 @@ impl JavaSidecar {
             "destination": ann.destination_host,
             "notes": ann.notes,
             "highlight": ann.colour_name(),
+            "message": ann.message_id,
         });
+        if let Some(stage) = stage {
+            line["stage"] = serde_json::Value::String(stage.to_string());
+        }
         if let Some(r) = req {
             line["request"] = serde_json::Value::String(webprobe_support::util::b64_encode(r));
         }
@@ -1327,6 +1341,11 @@ fn serve_send(
                 let mut v = serde_json::json!({"type": "sent", "sid": sid, "raw": webprobe_support::util::b64_encode(&sent.response)});
                 if let Some(t) = sent.timing {
                     v["timing"] = serde_json::json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos });
+                }
+                if let Some(h) = sent.handled {
+                    v["request"] = serde_json::Value::String(webprobe_support::util::b64_encode(&h.request));
+                    v["notes"] = serde_json::Value::String(h.annotations.notes.clone());
+                    v["highlight"] = serde_json::json!(h.annotations.colour_name());
                 }
                 v
             }
@@ -1713,7 +1732,7 @@ impl ProxyHooks for JavaSidecar {
         req: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        self.run("request", tool, svc, req, None, ann)
+        self.run(("request", Some("http")), tool, svc, req, None, ann)
     }
 
     fn handle_http_response(
@@ -1724,7 +1743,7 @@ impl ProxyHooks for JavaSidecar {
         resp: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        self.run("response", tool, svc, resp, Some(req), ann)
+        self.run(("response", Some("http")), tool, svc, resp, Some(req), ann)
     }
 
     fn handle_response_received(
@@ -1745,7 +1764,8 @@ impl ProxyHooks for JavaSidecar {
         req: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        self.run("request", "Proxy", svc, req, None, ann)
+        let stage = ann.split_stages.then_some("proxy");
+        self.run(("request", stage), "Proxy", svc, req, None, ann)
     }
 
     fn handle_response(
@@ -1757,7 +1777,8 @@ impl ProxyHooks for JavaSidecar {
         resp: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        self.run("response", "Proxy", svc, resp, Some(req), ann)
+        let stage = ann.split_stages.then_some("proxy");
+        self.run(("response", stage), "Proxy", svc, resp, Some(req), ann)
     }
 }
 
@@ -4890,6 +4911,8 @@ mod tests {
             Annotations {
                 notes: "seen by stage2".into(),
                 highlight: Some(4),
+                // One id for the request and its response (messageId()).
+                message_id: ann.message_id,
                 ..Default::default()
             },
             "CYAN"
@@ -6130,6 +6153,85 @@ mod tests {
                 }
             });
         });
+    }
+
+    /// #635: an HTTP handler on the extension's own sends and on proxy
+    /// traffic (tool, message id, scope, annotations, request and response
+    /// edits, deregistration, the history left), run inside Burp 2026.7.1
+    /// (qa/burp-captures-2026-12-09/montoya-http-handlers/) and through
+    /// WebProbe here, must agree line for line.
+    #[test]
+    fn montoya_http_handlers_match_burp() {
+        use std::sync::atomic::Ordering;
+        let Some(dir) = stage_extension("HttpHandlerCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        runtime_corpus_server();
+        let shared = crate::net::Shared::in_memory();
+        shared.listen.proxy_port.store(0, Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        eventually(|| shared.listen.running.load(Ordering::SeqCst).then_some(()));
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while !sc.errors().iter().any(|l| l.contains("hhcorpus end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the HTTP corpus did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("hhcorpus ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-http-handlers/burp-2026.7.1-http-handlers.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
     }
 
     /// #635: proxy request and response handlers (actions, annotations,
