@@ -807,7 +807,12 @@ mod tests {
         let ops = format!("/v1/team/projects/{id}/ops");
         let body = br#"{"op":"add_comment","item_uuid":"item-a","op_id":"bob-1","body":"hi"}"#;
         let posted = dispatch(&request("POST", &ops, Some(&bob), body), &state);
-        assert_eq!(posted.status, 201, "{}", String::from_utf8_lossy(&posted.body));
+        assert_eq!(
+            posted.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&posted.body)
+        );
 
         store::set_role(&dir, &id, "bob", Role::Viewer).expect("role");
         let replayed = dispatch(&request("POST", &ops, Some(&bob), body), &state);

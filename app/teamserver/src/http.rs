@@ -302,8 +302,7 @@ fn serve_event_stream(mut stream: TcpStream, state: &ServerState, id: &str, sinc
             return;
         }
         Err(e) => {
-            let response =
-                Response::json_error(500, &format!("the op log could not be read: {e}"));
+            let response = Response::json_error(500, &format!("the op log could not be read: {e}"));
             respond(&mut stream, &response);
             return;
         }
@@ -323,11 +322,7 @@ fn serve_event_stream(mut stream: TcpStream, state: &ServerState, id: &str, sinc
 /// Stream queued ops past the replay tail. A commit that raced the disk
 /// read lands in the replay AND the queue; skipping seq <= tail keeps
 /// delivery exactly-once, and the queue's order is the seq order (§9, R2).
-fn pump(
-    stream: &mut TcpStream,
-    receiver: &std::sync::mpsc::Receiver<ops::OpRecord>,
-    tail: u64,
-) {
+fn pump(stream: &mut TcpStream, receiver: &std::sync::mpsc::Receiver<ops::OpRecord>, tail: u64) {
     use std::io::Write;
     loop {
         match receiver.recv_timeout(SSE_KEEPALIVE) {
