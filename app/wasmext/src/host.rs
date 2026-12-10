@@ -459,7 +459,18 @@ impl Host {
         state.request = Arc::new(request.to_vec());
         state.response = Arc::new(response.to_vec());
         let mut store = Store::new(&self.engine, state);
-        let reason = |error: wasmtime::Error| error.to_string();
+        // The top-level Display of an execution failure is the wasm
+        // backtrace context; the cause the extension developer needs
+        // (fuel exhausted, out of bounds, unreachable) is the chain's
+        // root. Lead with it when the chain has one.
+        let reason = |error: wasmtime::Error| {
+            let mut chain = error.chain();
+            let top = chain.next().map(|cause| cause.to_string());
+            match chain.last() {
+                Some(root) => root.to_string(),
+                None => top.unwrap_or_default(),
+            }
+        };
         if store.set_fuel(FUEL_BUDGET).is_err() {
             return Outcome::Skipped {
                 reason: "fuel unavailable".into(),

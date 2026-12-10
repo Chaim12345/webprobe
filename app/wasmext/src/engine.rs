@@ -53,32 +53,42 @@ mod tests {
     #[test]
     fn memory64_is_rejected() {
         let engine = new_engine();
-        let wat = "(module (memory i64 1))";
-        assert!(Module::new(&engine, wat).is_err());
+        // Compile the text first: the assertion must pin validation, and
+        // Module::new on text only parses when wasmtime's `wat` feature is
+        // on (it is deliberately off, design 6.7 minimal feature set).
+        let bin = wat::parse_str("(module (memory i64 1))").unwrap();
+        assert!(Module::new(&engine, &bin).is_err());
     }
 
     #[test]
     fn relaxed_simd_is_rejected() {
         let engine = new_engine();
         // i8x16.relaxed_swizzle is a relaxed-SIMD-only instruction.
-        let wat = "(module (func (param v128 v128) (result v128)
-                     local.get 0 local.get 1 i8x16.relaxed_swizzle))";
-        assert!(Module::new(&engine, wat).is_err());
+        let bin = wat::parse_str(
+            "(module (func (param v128 v128) (result v128)
+                     local.get 0 local.get 1 i8x16.relaxed_swizzle))",
+        )
+        .unwrap();
+        assert!(Module::new(&engine, &bin).is_err());
     }
 
     #[test]
     fn tail_call_is_rejected() {
         let engine = new_engine();
-        let wat = "(module (func $f (result i32) (return_call $f)))";
-        assert!(Module::new(&engine, wat).is_err());
+        let bin = wat::parse_str("(module (func $f (result i32) (return_call $f)))").unwrap();
+        assert!(Module::new(&engine, &bin).is_err());
     }
 
     #[test]
     fn fuel_is_metered() {
         let engine = new_engine();
-        let module = Module::new(&engine, "(module (func (export \"f\")))").unwrap();
+        let bin = wat::parse_str("(module (func (export \"f\")))").unwrap();
+        let module = Module::new(&engine, &bin).unwrap();
         let mut store = Store::new(&engine, ());
         store.set_fuel(1_000).unwrap();
+        // Epoch interruption is on engine-wide; a store without a deadline
+        // traps with `interrupt` on entry (the host sets one per call).
+        store.set_epoch_deadline(1_000);
         let instance = wasmtime::Linker::<()>::new(&engine)
             .instantiate(&mut store, &module)
             .unwrap();
@@ -92,11 +102,14 @@ mod tests {
         let engine = new_engine();
         // SIMD (plain), bulk memory, multi-value and reference types are
         // stable defaults a phase-1 guest may use.
-        let wat = "(module
+        let bin = wat::parse_str(
+            "(module
                      (memory 1)
                      (func (export \"f\") (param i32) (result i32 i32)
                        local.get 0 local.get 0)
-                     (func (export \"s\") (result v128) v128.const i64x2 0 0))";
-        assert!(Module::new(&engine, wat).is_ok());
+                     (func (export \"s\") (result v128) v128.const i64x2 0 0))",
+        )
+        .unwrap();
+        assert!(Module::new(&engine, &bin).is_ok());
     }
 }
