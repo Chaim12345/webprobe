@@ -200,6 +200,22 @@ pub trait ProxyHooks: Send + Sync {
     fn scan_passive(&self, _msg: &ScanMessage) -> Vec<crate::issues::ScanIssue> {
         Vec::new()
     }
+    /// [`ProxyHooks::scan_passive`] honoring the scan configuration's issue
+    /// selection: `enabled` says whether a check's issue name is selected.
+    /// The default filters the issues after the fact; an extension whose
+    /// checks are expensive, or that must not observe exchanges its check is
+    /// switched off for (F-25 Wasm guests, design §7 acceptance 10),
+    /// overrides this to skip those checks before they run.
+    fn scan_passive_filtered(
+        &self,
+        msg: &ScanMessage,
+        enabled: &dyn Fn(&str) -> bool,
+    ) -> Vec<crate::issues::ScanIssue> {
+        self.scan_passive(msg)
+            .into_iter()
+            .filter(|i| enabled(&i.name))
+            .collect()
+    }
     /// Payloads from the extension's Intruder payload generator `provider`
     /// for a request template (the base value of its first position).
     fn generate_payloads(
