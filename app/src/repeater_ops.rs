@@ -1337,6 +1337,10 @@ pub fn normalize_http1_line_endings(req: &str) -> String {
 
 /// Repeater / intercept / WebSockets UI state owned by this module.
 pub struct State {
+    /// #1334: the request editor's selection when "Record an issue" was
+    /// picked from its menu; the action handler turns it into the
+    /// evidence's highlight.
+    pub issue_sel: Option<String>,
     pub follow: FollowMode,
     pub process_cookies: bool,
     /// Repeater "Allow HTTP/2 ALPN override" (ProjectDefaults.json
@@ -1544,6 +1548,7 @@ pub fn open_ws_tab(shared: &net::Shared, url: &str) -> Result<usize, String> {
 impl Default for State {
     fn default() -> Self {
         Self {
+            issue_sel: None,
             new_ws_url: None,
             send_mode: SendMode::Tab,
             follow: FollowMode::Never,
@@ -1710,6 +1715,9 @@ pub fn request_menu(
         Some(crate::manual_issue_ui::Pick::Create) => out = Some(RepAction::CreateIssue),
         Some(crate::manual_issue_ui::Pick::AddTo) => out = Some(RepAction::AddToIssue),
         None => {}
+    }
+    if matches!(out, Some(RepAction::CreateIssue | RepAction::AddToIssue)) {
+        st.issue_sel = sel_text.filter(|s| !s.is_empty()).map(str::to_owned);
     }
     ui.separator();
     if item(ui, "Change request method") {
@@ -2362,6 +2370,23 @@ pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
     })
 }
 
+/// #1334: where an editor selection sits in the request bytes, as one byte
+/// range. The editor hands over the selected text, not its offsets, so the
+/// range is its first occurrence (the same rule the extension menu context
+/// uses), with the editor's line breaks matched as the request's CRLF.
+/// Empty when the text is not found.
+pub(crate) fn selection_marks(request: &[u8], sel: &str) -> Vec<(usize, usize)> {
+    let crlf = sel.replace("\r\n", "\n").replace('\n', "\r\n");
+    for want in [crlf.as_str(), sel] {
+        if !want.is_empty()
+            && let Some(at) = util::find_sub(request, want.as_bytes())
+        {
+            return vec![(at, at + want.len())];
+        }
+    }
+    Vec::new()
+}
+
 /// Run a request-menu action that needs no ui.rs helper. Returns false for
 /// the ones ui.rs handles itself (active scan, Intruder, Repeater, follow).
 pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction) -> bool {
@@ -2387,7 +2412,21 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                     crate::manual_issue_ui::Pick::AddTo
                 };
                 let req = e.req_raw.to_vec();
-                crate::manual_issue_ui::open_for_entry(app, pick, &e, &req, e.resp_raw.as_deref());
+                // #1334: the editor's selection is the evidence's highlight.
+                let marks = app
+                    .rops
+                    .issue_sel
+                    .take()
+                    .map(|s| selection_marks(&req, &s))
+                    .unwrap_or_default();
+                crate::manual_issue_ui::open_for_entry_marked(
+                    app,
+                    pick,
+                    &e,
+                    &req,
+                    e.resp_raw.as_deref(),
+                    &marks,
+                );
             }
         }
         RepAction::PassiveScan => {
@@ -4972,6 +5011,18 @@ fn retarget_line(target: &str, authority: &str) -> String {
 #[cfg(test)]
 mod protocol_tests {
     use super::*;
+
+    /// #1334: an editor selection becomes one byte range into the request,
+    /// with the editor's LF line breaks matched as the request's CRLF.
+    #[test]
+    fn an_editor_selection_becomes_a_byte_range_in_the_request() {
+        let req = b"POST /login HTTP/1.1\r\nHost: a\r\n\r\nuser=bob&pass=x";
+        assert_eq!(selection_marks(req, "user=bob"), [(33, 41)]);
+        // A selection over a line break, as the editor shows it (LF).
+        assert_eq!(selection_marks(req, "HTTP/1.1\nHost"), [(12, 26)]);
+        assert!(selection_marks(req, "absent").is_empty());
+        assert!(selection_marks(req, "").is_empty());
+    }
 
     #[test]
     fn protocol_control_rewrites_the_version_and_picks_the_send_mode() {
