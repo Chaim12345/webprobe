@@ -42,8 +42,11 @@ final class Factory {
             case "hashCode": return 0;
             case "equals": return false;
             case "httpHeader":
-                if (a.length == 2) return Messages.header(new String(raw(a[0]), StandardCharsets.UTF_8), new String(raw(a[1]), StandardCharsets.UTF_8));
-                return Messages.header(String.valueOf(a[0]));
+                if (a.length == 2) {
+                    if (a[0] instanceof byte[] hn) return Messages.header(new String(hn, StandardCharsets.ISO_8859_1), a[1] == null ? null : new String((byte[]) a[1], StandardCharsets.ISO_8859_1));
+                    return Messages.header((String) a[0], (String) a[1]);
+                }
+                return Messages.headerLine((String) a[0]);
             case "byteArray":
                 if (a[0] instanceof int[] ints) {
                     byte[] b = new byte[ints.length];
@@ -113,11 +116,11 @@ final class Factory {
                 if (a.length == 1) return Ui.selection((ByteArray) a[0], 0, ((ByteArray) a[0]).length());
                 if (a.length == 2) return Ui.selection(Messages.bytes(new byte[0]), ((Number) a[0]).intValue(), ((Number) a[1]).intValue());
                 return Ui.selection((ByteArray) a[0], ((Number) a[1]).intValue(), ((Number) a[2]).intValue());
-            case "urlParameter": return Messages.parameter(String.valueOf(a[0]), String.valueOf(a[1]), burp.api.montoya.http.message.params.HttpParameterType.URL);
-            case "bodyParameter": return Messages.parameter(String.valueOf(a[0]), String.valueOf(a[1]), burp.api.montoya.http.message.params.HttpParameterType.BODY);
-            case "cookieParameter": return Messages.parameter(String.valueOf(a[0]), String.valueOf(a[1]), burp.api.montoya.http.message.params.HttpParameterType.COOKIE);
+            case "urlParameter": return Messages.parameter((String) a[0], (String) a[1], burp.api.montoya.http.message.params.HttpParameterType.URL);
+            case "bodyParameter": return Messages.parameter((String) a[0], (String) a[1], burp.api.montoya.http.message.params.HttpParameterType.BODY);
+            case "cookieParameter": return Messages.parameter((String) a[0], (String) a[1], burp.api.montoya.http.message.params.HttpParameterType.COOKIE);
             case "parameter":
-                return Messages.parameter(String.valueOf(a[0]), String.valueOf(a[1]), (burp.api.montoya.http.message.params.HttpParameterType) a[2]);
+                return Messages.parameter((String) a[0], (String) a[1], (burp.api.montoya.http.message.params.HttpParameterType) a[2]);
             case "auditIssue": return Engine.issueFromFactory(a);
             case "secretKey": return Api.obj().text(String.valueOf(a[0])).as(burp.api.montoya.collaborator.SecretKey.class);
             case "interactionIdFilter": case "interactionPayloadFilter": {

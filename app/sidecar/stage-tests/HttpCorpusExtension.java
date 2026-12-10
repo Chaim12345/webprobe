@@ -612,6 +612,38 @@ final class HttpCorpus {
         one(out, "param.type", () -> HttpParameter.parameter("a", "b", HttpParameterType.MULTIPART_ATTRIBUTE).type());
 
 
+
+        // Value types: HttpHeader, HttpParameter, HttpService, ByteArray.
+        String[] hdrs = { "A: b", "A:b", "A:  b  ", "A", ": b", "A: ", "A:b:c", "", " A : b", "A:\tb" };
+        for (int i = 0; i < hdrs.length; i++) {
+            String h = hdrs[i];
+            one(out, "hdr[" + i + "]", () -> { HttpHeader x = HttpHeader.httpHeader(h); return esc(x.name()) + "|" + esc(x.value()) + "|" + esc(x.toString()); });
+        }
+        one(out, "hdr.two", () -> { HttpHeader x = HttpHeader.httpHeader("N", "v"); return esc(x.name()) + "|" + esc(x.value()) + "|" + esc(x.toString()); });
+        one(out, "hdr.nulls", () -> HttpHeader.httpHeader((String) null, "v"));
+        one(out, "hdr.eq", () -> HttpHeader.httpHeader("A", "b").equals(HttpHeader.httpHeader("A: b")) + "," + HttpHeader.httpHeader("A", "b").equals(HttpHeader.httpHeader("a", "b")));
+        one(out, "hdr.hash", () -> HttpHeader.httpHeader("A", "b").hashCode() == HttpHeader.httpHeader("A: b").hashCode());
+        one(out, "hdr.fromReq", () -> get.headers().get(0).equals(HttpHeader.httpHeader("Host", "h.test")));
+        one(out, "param.eq", () -> HttpParameter.urlParameter("a", "b").equals(HttpParameter.urlParameter("a", "b")) + "," + HttpParameter.urlParameter("a", "b").equals(HttpParameter.bodyParameter("a", "b")));
+        one(out, "param.hash", () -> HttpParameter.urlParameter("a", "b").hashCode() == HttpParameter.urlParameter("a", "b").hashCode());
+        one(out, "param.parsedEq", () -> get.parameters().get(0).equals(HttpParameter.urlParameter("x", "1")));
+        one(out, "param.parsedStr", () -> esc(get.parameters().get(0).toString()));
+        one(out, "param.nullName", () -> HttpParameter.urlParameter(null, "b").name());
+        one(out, "param.nullValue", () -> HttpParameter.urlParameter("a", null).value());
+        one(out, "svc.eq", () -> HttpService.httpService("h.test", 443, true).equals(HttpService.httpService("h.test", 443, true)) + "," + HttpService.httpService("h.test", 443, true).equals(HttpService.httpService("H.TEST", 443, true)));
+        one(out, "svc.hash", () -> HttpService.httpService("h.test", 443, true).hashCode() == HttpService.httpService("h.test", 443, true).hashCode());
+        one(out, "svc.str", () -> esc(HttpService.httpService("h.test", 443, true).toString()) + " " + esc(HttpService.httpService("h.test", 80, false).toString()) + " " + esc(HttpService.httpService("h.test", 8080, true).toString()));
+        one(out, "svc.badPort", () -> svc(HttpService.httpService("h.test", 70000, false)));
+        one(out, "svc.negPort", () -> svc(HttpService.httpService("h.test", -1, false)));
+        one(out, "svc.nullHost", () -> svc(HttpService.httpService(null, 80, false)));
+        one(out, "svc.emptyHost", () -> svc(HttpService.httpService("", 80, false)));
+        one(out, "svc.urlPathless", () -> svc(HttpService.httpService("http://h.test")));
+        one(out, "svc.urlUpper", () -> svc(HttpService.httpService("HTTPS://H.TEST")));
+        one(out, "svc.reqSvcEq", () -> get.httpService().equals(svc));
+        one(out, "ba.eq", () -> ByteArray.byteArray("ab").equals(ByteArray.byteArray("ab")) + "," + (ByteArray.byteArray("ab").hashCode() == ByteArray.byteArray("ab").hashCode()));
+        one(out, "ba.eqBody", () -> post.body().equals(ByteArray.byteArray("b=3&c=%20&d=&e&f=+x")));
+        one(out, "ba.str", () -> esc(ByteArray.byteArray(new byte[] { 0x41, 0, (byte) 0xe9 }).toString()));
+
         // HttpRequestResponse, Marker, Range and Annotations (burp.Zxoe, Zg9_, Zx4t, Zmwp).
         Marker m1 = Marker.marker(0, 3), m2 = Marker.marker(Range.range(5, 9));
         one(out, "marker.str", () -> m1.toString());

@@ -47,6 +47,9 @@ final class Messages {
                     try { return java.net.InetAddress.getByName(s.host()).getHostAddress(); }
                     catch (Exception e) { throw new IllegalStateException("cannot resolve " + s.host(), e); }
                 })
+                // burp.Zw6q: host (case-sensitive), port and TLS; NetBeans-style hash.
+                .on("equals", a -> a[0] instanceof HttpService h && h.secure() == s.secure() && h.port() == s.port() && s.host().equals(h.host()))
+                .on("hashCode", a -> 89 * (89 * (89 * 3 + (s.host() == null ? 0 : s.host().hashCode())) + s.port()) + (s.secure() ? 1 : 0))
                 .text(s.origin())
                 .as(HttpService.class);
     }
@@ -99,6 +102,8 @@ final class Messages {
              for (byte b : d[0]) l.add(b);
              return l.iterator();
          })
+         .on("equals", a -> a[0] instanceof ByteArray b && Arrays.equals(d[0], b.getBytes()))
+         .on("hashCode", a -> Arrays.hashCode(d[0]))
          .on("toString", 0, a -> new String(d[0], L1));
         return o.as(ByteArray.class);
     }
@@ -189,9 +194,25 @@ final class Messages {
         return Api.obj()
                 .on("name", a -> name)
                 .on("value", a -> value)
-                .on("equals", a -> a[0] instanceof HttpHeader h && h.name().equals(name) && h.value().equals(value))
-                .on("hashCode", a -> (name + ": " + value).hashCode())
+                .on("equals", a -> a[0] instanceof HttpHeader h && name.equals(h.name()) && java.util.Objects.equals(value, h.value()))
+                .on("hashCode", a -> java.util.Objects.hash(name, value))
                 .text(name + ": " + value)
+                .as(HttpHeader.class);
+    }
+
+    /** HttpHeader.httpHeader(line) as Burp parses it (burp.Zs7t): split at the
+     *  first colon, drop one space after it, and keep the line as toString. */
+    static HttpHeader headerLine(String line) {
+        int c = line.indexOf(':');
+        int v = c != -1 && c + 1 < line.length() && line.charAt(c + 1) == ' ' ? c + 2 : c + 1;
+        String name = c == -1 ? line : line.substring(0, c);
+        String value = c == -1 ? "" : line.substring(v);
+        return Api.obj()
+                .on("name", a -> name)
+                .on("value", a -> value)
+                .on("equals", a -> a[0] instanceof HttpHeader h && name.equals(h.name()) && java.util.Objects.equals(value, h.value()))
+                .on("hashCode", a -> java.util.Objects.hash(name, value))
+                .text(line)
                 .as(HttpHeader.class);
     }
 
@@ -466,7 +487,11 @@ final class Messages {
                 .on("value", a -> p.value)
                 .on("nameOffsets", a -> Ui.range(p.ns, p.ne))
                 .on("valueOffsets", a -> Ui.range(p.vs, p.ve))
-                .text(p.name + "=" + p.value)
+                .state(p)
+                .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof BurpHttp.P q && q.type == p.type && java.util.Objects.equals(q.name, p.name)
+                        && java.util.Objects.equals(q.value, p.value) && q.ns == p.ns && q.ne == p.ne && q.vs == p.vs && q.ve == p.ve)
+                .on("hashCode", a -> java.util.Objects.hash(p.type, p.name, p.value, p.ns, p.ne, p.vs, p.ve))
+                .text("ParsedHttpParameter{type=" + p.type + ", name='" + p.name + "', value='" + p.value + "'}")
                 .as(ParsedHttpParameter.class);
     }
 
@@ -534,6 +559,10 @@ final class Messages {
                 .on("name", a -> name)
                 .on("value", a -> value)
                 .on("type", a -> type)
+                // burp.Zpv7: any HttpParameter with the same name, value and type.
+                .on("equals", a -> a[0] instanceof burp.api.montoya.http.message.params.HttpParameter h && name.equals(h.name())
+                        && java.util.Objects.equals(value, h.value()) && type == h.type())
+                .on("hashCode", a -> java.util.Objects.hash(name, value, type))
                 .text(name + "=" + value)
                 .as(burp.api.montoya.http.message.params.HttpParameter.class);
     }
