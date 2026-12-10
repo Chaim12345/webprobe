@@ -586,6 +586,13 @@ impl Organizer {
     }
 }
 
+/// Ids start at 1, as in [`Organizer::new`]; id 0 is never handed out.
+impl Default for Organizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -920,12 +927,5 @@ mod tests {
             o.get(id).unwrap().http_service(),
             ("bare.example".to_string(), 80, false)
         );
-    }
-}
-
-/// Ids start at 1, as in [`Organizer::new`]; id 0 is never handed out.
-impl Default for Organizer {
-    fn default() -> Self {
-        Self::new()
     }
 }
