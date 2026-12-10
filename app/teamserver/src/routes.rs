@@ -685,7 +685,12 @@ mod tests {
             ),
             state,
         );
-        assert_eq!(created.status, 201, "{}", String::from_utf8_lossy(&created.body));
+        assert_eq!(
+            created.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&created.body)
+        );
         let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
         body["project_id"].as_str().expect("id").to_string()
     }
@@ -703,20 +708,19 @@ mod tests {
             ),
             &state,
         );
-        assert_eq!(posted.status, 201, "{}", String::from_utf8_lossy(&posted.body));
+        assert_eq!(
+            posted.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&posted.body)
+        );
 
         // A viewer member may read both; a non-member may read neither.
-        let viewer = crate::accounts::add(
-            &dir.join(crate::accounts::ACCOUNTS_FILE_NAME),
-            "vic",
-        )
-        .expect("add");
+        let viewer = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "vic")
+            .expect("add");
         store::set_role(&dir, &id, "vic", Role::Viewer).expect("role");
-        let outsider = crate::accounts::add(
-            &dir.join(crate::accounts::ACCOUNTS_FILE_NAME),
-            "eve",
-        )
-        .expect("add");
+        let outsider = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "eve")
+            .expect("add");
 
         let snapshot = dispatch(
             &request(
@@ -727,7 +731,12 @@ mod tests {
             ),
             &state,
         );
-        assert_eq!(snapshot.status, 200, "{}", String::from_utf8_lossy(&snapshot.body));
+        assert_eq!(
+            snapshot.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&snapshot.body)
+        );
         assert!(
             snapshot
                 .body
@@ -816,7 +825,12 @@ mod tests {
             ),
             &state,
         );
-        assert_eq!(first.status, 201, "{}", String::from_utf8_lossy(&first.body));
+        assert_eq!(
+            first.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&first.body)
+        );
 
         let listener = crate::http::bind("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -832,7 +846,11 @@ mod tests {
                     "GET {ops_path}?since={since} HTTP/1.1\r\n",
                     "Host: 127.0.0.1:{port}\r\n",
                     "Authorization: Bearer {token}\r\n\r\n"
-                )
+                ),
+                ops_path = ops_path,
+                since = since,
+                port = port,
+                token = token
             )
         };
 
@@ -843,11 +861,11 @@ mod tests {
             .write_all(feed_request("0", &token).as_bytes())
             .expect("write");
         let replayed = read_until(&mut stream, "\"seq\":1");
+        assert!(replayed.starts_with("HTTP/1.1 200"), "{replayed}");
         assert!(
-            replayed.starts_with("HTTP/1.1 200"),
+            replayed.contains("Content-Type: text/event-stream"),
             "{replayed}"
         );
-        assert!(replayed.contains("Content-Type: text/event-stream"), "{replayed}");
         assert!(replayed.contains("id: 1\nevent: op\ndata: "), "{replayed}");
         assert!(replayed.contains("\"add_comment\""), "{replayed}");
 
@@ -862,16 +880,18 @@ mod tests {
             ),
             &state,
         );
-        assert_eq!(second.status, 201, "{}", String::from_utf8_lossy(&second.body));
+        assert_eq!(
+            second.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&second.body)
+        );
         let live = read_until(&mut stream, "\"seq\":2");
         assert!(live.contains("\"set_highlight\""), "{live}");
 
         // since=1 skips the first op; a viewer may watch the feed.
-        let viewer = crate::accounts::add(
-            &dir.join(crate::accounts::ACCOUNTS_FILE_NAME),
-            "vic",
-        )
-        .expect("add");
+        let viewer = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "vic")
+            .expect("add");
         store::set_role(&dir, &id, "vic", Role::Viewer).expect("role");
         let mut stream = std::net::TcpStream::connect(addr).expect("connect");
         stream
