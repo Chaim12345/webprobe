@@ -3,8 +3,8 @@
 //! a record of the issue events of a task's audit phase. Docs-only, not
 //! driven against live Burp.
 //!
-//! Session-only tool state, like [`super::IssueOwners`]: Burp keeps the
-//! audit log in the project file, WebProbe does not (filed with #1324).
+//! Kept in the project file as Burp keeps it (#1336 item 3): saved with the
+//! issues and put back when a project opens.
 
 use crate::net::Shared;
 
@@ -34,6 +34,15 @@ pub enum AuditLogAction {
 }
 
 impl AuditLogAction {
+    /// The action read back from a project file by its label; None for a
+    /// label this build does not know (a newer file's action).
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "Found issue" => Some(AuditLogAction::FoundIssue),
+            _ => None,
+        }
+    }
+
     /// The table's "Action" cell.
     pub fn label(self) -> &'static str {
         match self {
@@ -101,6 +110,21 @@ pub fn audit_log_note_found(shared: &Shared, issues: &[super::ScanIssue], owner:
 pub fn audit_log_rows(shared: &Shared) -> Vec<AuditLogEntry> {
     let log: AuditLog = shared.tool_state.get_or_insert();
     log.lock().iter().cloned().collect()
+}
+
+/// Put back a saved record (#1336 item 3), oldest first: the rows a
+/// project file holds replace the current ones, the newest
+/// [`AUDIT_LOG_MAX`] are kept, and the next row numbers on from the highest
+/// "#" restored.
+pub fn audit_log_restore(shared: &Shared, rows: Vec<AuditLogEntry>) {
+    let log: AuditLog = shared.tool_state.get_or_insert();
+    let seq: AuditLogSeq = shared.tool_state.get_or_insert();
+    let mut log = log.lock();
+    log.clear();
+    let skip = rows.len().saturating_sub(AUDIT_LOG_MAX);
+    let next = rows.iter().map(|r| r.n).max().unwrap_or(0);
+    log.extend(rows.into_iter().skip(skip));
+    seq.store(next, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Forget the record (the issue list was replaced by another project's).
