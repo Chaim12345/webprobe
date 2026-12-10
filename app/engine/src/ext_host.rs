@@ -6043,6 +6043,198 @@ mod tests {
         );
     }
 
+    /// The corpus server of qa/burp-captures-2026-12-09/montoya-runtime/srv.py
+    /// on 127.0.0.1:18777: the same status lines, headers (no Date or
+    /// Server) and bodies, keep-alive.
+    fn runtime_corpus_server() -> std::net::TcpListener {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:18777").expect("port 18777 free");
+        let l = listener.try_clone().unwrap();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(conn) = conn else { return };
+                std::thread::spawn(move || {
+                    let mut w = conn.try_clone().unwrap();
+                    let mut r = BufReader::new(conn);
+                    loop {
+                        let mut line = String::new();
+                        if r.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let mut parts = line.split_whitespace();
+                        let method = parts.next().unwrap_or_default().to_string();
+                        let path = parts.next().unwrap_or_default().to_string();
+                        let (mut len, mut cookie) = (0usize, String::new());
+                        loop {
+                            let mut h = String::new();
+                            if r.read_line(&mut h).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let h = h.trim_end();
+                            if h.is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = h.split_once(':') {
+                                if k.eq_ignore_ascii_case("content-length") {
+                                    len = v.trim().parse().unwrap_or(0);
+                                } else if k.eq_ignore_ascii_case("cookie") {
+                                    cookie = v.trim().to_string();
+                                }
+                            }
+                        }
+                        let mut body = vec![0; len];
+                        if r.read_exact(&mut body).is_err() {
+                            return;
+                        }
+                        let body = String::from_utf8_lossy(&body);
+                        let (status, extra, out): (&str, Vec<(&str, &str)>, String) =
+                            if path.starts_with("/hello") {
+                                (
+                                    "200 OK",
+                                    vec![("Set-Cookie", "sid=abc; Path=/")],
+                                    "hello".into(),
+                                )
+                            } else if path.starts_with("/echo") {
+                                (
+                                    "200 OK",
+                                    vec![],
+                                    format!("{method} {path} {body} cookie={cookie}"),
+                                )
+                            } else if path.starts_with("/redir") {
+                                ("302 Found", vec![("Location", "/hello")], String::new())
+                            } else if path.starts_with("/cookie2") {
+                                (
+                                    "200 OK",
+                                    vec![("Set-Cookie", "pref=dark; Path=/app; Max-Age=3600")],
+                                    "c2".into(),
+                                )
+                            } else {
+                                ("404 Not Found", vec![], "missing".into())
+                            };
+                        let mut resp = format!("HTTP/1.1 {status}\r\n");
+                        for (k, v) in extra {
+                            resp.push_str(&format!("{k}: {v}\r\n"));
+                        }
+                        resp.push_str(&format!(
+                            "Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{out}",
+                            out.len()
+                        ));
+                        if w.write_all(resp.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        listener
+    }
+
+    /// #635: the runtime services (http.sendRequest against a loopback
+    /// server, the cookie jar, Organizer, Bambda and BCheck import, the Burp
+    /// version, options export and import, the project), run inside Burp
+    /// 2026.7.1 (qa/burp-captures-2026-12-09/montoya-runtime/) and in a real
+    /// extension here, must agree line for line.
+    #[test]
+    fn montoya_runtime_services_match_burp() {
+        let Some(dir) = stage_extension("RuntimeCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let _server = runtime_corpus_server();
+        let shared = crate::net::Shared::in_memory();
+        // Burp ran on a fresh project file named s.burp.
+        crate::ext_calls::set_open_project(&shared, "/tmp/webprobe-runtime-corpus/s.burp");
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("rcorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("rcorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-runtime/burp-2026.7.1-runtime.txt"
+        ));
+        // Where WebProbe answers differently, on purpose or not yet, each
+        // pinned to WebProbe's exact answer so a change shows up here:
+        // - bcheck.junk: WebProbe's own BCheck parser words its errors.
+        // - bs.version: the honest product name with Burp's version shape
+        //   (docs/MONTOYA-COVERAGE.md, burpSuite row; #627).
+        // - project.id.shape: project ids are UUIDs, kept in saved projects.
+        // - bs.export.*: only the sections WebProbe models are exported
+        //   (#633); Repeater's options live in the desktop crate, so the
+        //   engine's export has no `repeater` section.
+        let known: &[(&str, &str)] = &[
+            (
+                "rt.bcheck.junk",
+                "LOADED_WITH_ERRORS [line 1: expected `metadata`, got `nonsense`]",
+            ),
+            (
+                "rt.bs.version",
+                "WebProbe|2026|11|2|COMMUNITY_EDITION|20261102000000000",
+            ),
+            ("rt.project.id.shape", "36 false"),
+            (
+                "rt.bs.export.project.none",
+                "doc [project_options, proxy, target]",
+            ),
+            (
+                "rt.bs.export.project.empty",
+                "doc [project_options, proxy, target]",
+            ),
+            (
+                "rt.bs.export.project.two",
+                r#"{\n    "proxy":{\n        "intercept_web_sockets_messages":{\n            "client_to_server_messages":true,\n            "intercept_in_scope_only":false,\n            "server_to_client_messages":true\n        }\n    }\n}"#,
+            ),
+        ];
+        let pinned: Vec<String> = golden
+            .lines()
+            .map(|line| {
+                let key = line.split(" = ").next().unwrap_or_default();
+                known
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map_or_else(|| line.to_string(), |(k, v)| format!("{k} = {v}"))
+            })
+            .collect();
+        let want: Vec<&str> = pinned.iter().map(String::as_str).collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
     /// #635: settings panels (the setting factories, the builder, and the
     /// values read before registration, after it and after the UI is built)
     /// behave as Burp 2026.7.1's, run inside Burp

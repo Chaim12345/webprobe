@@ -24,6 +24,7 @@ agent = []
 f26 = ["webprobe-support/f26"]
 
 [dependencies]
+webprobe-bambda = { path = "../bambda" }
 webprobe-bcheck = { path = "../bcheck" }
 webprobe-analysis = { path = "../analysis" }
 webprobe-codec = { path = "../codec" }

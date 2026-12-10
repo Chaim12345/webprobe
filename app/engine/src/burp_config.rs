@@ -1322,6 +1322,110 @@ pub fn select_paths(options: &Value, paths: &[String]) -> Value {
     out
 }
 
+/// The sections Burp keeps under `project_options` in a project options
+/// document (Burp 2026.7.1's export and saved file; golden montoya-runtime).
+pub const PROJECT_OPTIONS_SECTIONS: [&str; 8] = [
+    "ai",
+    "connections",
+    "dns",
+    "http",
+    "misc",
+    "resource_pools",
+    "sessions",
+    "ssl",
+];
+
+/// Lay out a project options document as Burp does: the
+/// [`PROJECT_OPTIONS_SECTIONS`] found at the top level move under
+/// `project_options`, merged with what is already there. The readers take
+/// either layout, so files written before this still load.
+pub fn nest_project_options(options: &mut Value) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let moved: Vec<(String, Value)> = PROJECT_OPTIONS_SECTIONS
+        .iter()
+        .filter_map(|k| root.remove(*k).map(|v| ((*k).to_string(), v)))
+        .collect();
+    if moved.is_empty() {
+        return;
+    }
+    let nested = root
+        .entry("project_options")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(nested) = nested.as_object_mut() else {
+        return;
+    };
+    for (key, value) in moved {
+        match (nested.get_mut(&key), value) {
+            (Some(Value::Object(have)), Value::Object(add)) => {
+                for (k, v) in add {
+                    have.entry(k).or_insert(v);
+                }
+            }
+            (_, value) => {
+                nested.insert(key, value);
+            }
+        }
+    }
+}
+
+/// [`select_paths`] as Burp's `export*OptionsAsJson` answers: when no
+/// path names anything (or none is given) the whole document comes back.
+pub fn select_paths_or_all(options: &Value, paths: &[String]) -> Value {
+    let chosen = select_paths(options, paths);
+    if chosen.as_object().is_some_and(serde_json::Map::is_empty) {
+        options.clone()
+    } else {
+        chosen
+    }
+}
+
+/// Options JSON as Burp writes it (`exportProjectOptionsAsJson`, golden
+/// montoya-runtime): four-space indents, no space after a colon, keys in
+/// name order, an empty array or object on one line.
+pub fn burp_json(value: &Value) -> String {
+    fn write(v: &Value, depth: usize, out: &mut String) {
+        let pad = |d: usize| "    ".repeat(d);
+        match v {
+            Value::Object(m) if !m.is_empty() => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                out.push_str("{\n");
+                for (i, k) in keys.iter().enumerate() {
+                    out.push_str(&pad(depth + 1));
+                    out.push_str(&Value::String((*k).clone()).to_string());
+                    out.push(':');
+                    write(&m[k.as_str()], depth + 1, out);
+                    if i + 1 < keys.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                out.push_str(&pad(depth));
+                out.push('}');
+            }
+            Value::Array(a) if !a.is_empty() => {
+                out.push_str("[\n");
+                for (i, x) in a.iter().enumerate() {
+                    out.push_str(&pad(depth + 1));
+                    write(x, depth + 1, out);
+                    if i + 1 < a.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                out.push_str(&pad(depth));
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut out = String::new();
+    write(value, 0, &mut out);
+    out
+}
+
 /// Read a project options JSON into `listener` and `http`. Unknown sections
 /// and keys are ignored with a note in `notes` (like Burp's "not all
 /// settings could be restored" note). Scan-configuration sections
@@ -1568,10 +1672,8 @@ pub fn export_user_options(api: &ApiConfig) -> Value {
             obj(vec![(
                 "api",
                 obj(vec![
-                    (
-                        "address",
-                        api.address.as_ref().map_or(Value::Null, |a| json!(a)),
-                    ),
+                    // Burp writes no address as "" (golden montoya-runtime).
+                    ("address", json!(api.address.as_deref().unwrap_or_default())),
                     ("enabled", Value::Bool(api.enabled)),
                     ("insecure_mode", Value::Bool(api.insecure_mode)),
                     ("keys", json!(api.keys)),
@@ -2047,6 +2149,7 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
     }
     match api_obj.get("address") {
         Some(Value::Null) => api.address = None,
+        Some(Value::String(s)) if s.is_empty() => api.address = None,
         Some(v) => match v.as_str() {
             Some(s) => api.address = Some(s.to_string()),
             None => notes.push("api address must be a string or null; ignored".to_string()),
@@ -2271,6 +2374,27 @@ mod connections_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_options_are_nested_and_printed_as_burp_writes_them() {
+        let mut v = json!({"http": {"http2": {"enable_http2": true}}, "sessions": {"cookie_jar": {}},
+            "project_options": {"sessions": {"macros": {"macros": []}}}, "proxy": {"x": []}});
+        nest_project_options(&mut v);
+        assert_eq!(
+            v,
+            json!({"project_options": {"http": {"http2": {"enable_http2": true}},
+                "sessions": {"cookie_jar": {}, "macros": {"macros": []}}}, "proxy": {"x": []}})
+        );
+        assert_eq!(
+            burp_json(&json!({"b": [1, "two"], "a": {"k": ""}, "c": [], "d": {}})),
+            "{\n    \"a\":{\n        \"k\":\"\"\n    },\n    \"b\":[\n        1,\n        \"two\"\n    ],\n    \"c\":[],\n    \"d\":{}\n}"
+        );
+        assert_eq!(
+            select_paths_or_all(&v, &["no.such.path".to_string()]),
+            v,
+            "a path that names nothing gives the whole document, as Burp"
+        );
+    }
 
     #[test]
     fn select_paths_keeps_named_sub_trees_nested() {

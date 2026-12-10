@@ -1287,12 +1287,12 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     }}),
                 );
             }
+            // Burp's layout and printing (sections under project_options).
+            webprobe_core::burp_config::nest_project_options(&mut json);
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
-                serde_json::to_string_pretty(&json)
-                    .unwrap_or_default()
-                    .as_bytes(),
+                webprobe_core::burp_config::burp_json(&json).as_bytes(),
             ) {
                 Ok(()) => {
                     // The notes describe the file; log them only once the

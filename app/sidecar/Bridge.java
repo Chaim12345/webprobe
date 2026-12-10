@@ -135,7 +135,10 @@ final class Bridge {
                 // Bambda library and reports what it could not import. It is
                 // never compiled or run here; the user enables it.
                 .on("bambda", a -> Api.obj()
-                        .on("importBambda", x -> importBambda(String.valueOf(x[0])))
+                        .on("importBambda", x -> {
+                            if (x[0] == null || ((String) x[0]).isBlank()) throw new IllegalArgumentException("Script cannot be blank");
+                            return importBambda((String) x[0]);
+                        })
                         .as(burp.api.montoya.bambda.Bambda.class))
                 // F-21: ai() bridges to the host's configured AI endpoint.
                 // isEnabled asks the host; execute sends one blocking prompt
@@ -277,6 +280,18 @@ final class Bridge {
         return fallback;
     }
 
+    /** Options import: Burp refuses null and text that is not JSON with one
+     *  message. */
+    private static void importOptions(String call, Object json) {
+        if (json == null) throw new IllegalArgumentException("Invalid JSON");
+        try {
+            Wire.call(call, "{\"json\":" + Wire.Json.esc((String) json) + "}");
+        } catch (RuntimeException e) {
+            if (String.valueOf(e.getMessage()).contains("not valid JSON")) throw new IllegalArgumentException("Invalid JSON");
+            throw e;
+        }
+    }
+
     static BurpSuite burpSuite() {
         // The name is honest. The numbers have Burp's shape, because BApps
         // gate on them (#627: Sharpener rejected major 1, minor 0, build 0).
@@ -310,6 +325,7 @@ final class Bridge {
                 // Only what WebProbe models in Burp's shape: the proxy
                 // listener and the HTTP/2 switch. Other paths come back empty.
                 .on("exportProjectOptionsAsJson", a -> {
+                    if (a.length == 1 && a[0] == null) throw new NullPointerException("Cannot read the array length because \"<local4>\" is null");
                     StringBuilder paths = new StringBuilder("{\"paths\":[");
                     Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
                     for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
@@ -319,7 +335,7 @@ final class Bridge {
                 // listener changes and every other setting are reported in
                 // the event log and left as they are. Invalid JSON throws.
                 .on("importProjectOptionsFromJson", a -> {
-                    Wire.call("suite.import-project-options", "{\"json\":" + Wire.Json.esc(String.valueOf(a[0])) + "}");
+                    importOptions("suite.import-project-options", a[0]);
                     return null;
                 })
                 // User options: the modelled REST API settings
@@ -327,13 +343,14 @@ final class Bridge {
                 // API server is not rebound by an extension. Invalid JSON
                 // throws, as for project options.
                 .on("exportUserOptionsAsJson", a -> {
+                    if (a.length == 1 && a[0] == null) throw new NullPointerException("Cannot read the array length because \"<local4>\" is null");
                     StringBuilder paths = new StringBuilder("{\"paths\":[");
                     Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
                     for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
                     return String.valueOf(Wire.call("suite.user-options", paths.append("]}").toString()));
                 })
                 .on("importUserOptionsFromJson", a -> {
-                    Wire.call("suite.import-user-options", "{\"json\":" + Wire.Json.esc(String.valueOf(a[0])) + "}");
+                    importOptions("suite.import-user-options", a[0]);
                     return null;
                 })
                 // An extension must not terminate the host application.
@@ -1451,8 +1468,15 @@ final class Bridge {
                 .on("createResponseKeywordsAnalyzer", a -> keywordAnalyzer(a[0]))
                 .on("createResponseVariationsAnalyzer", a -> new VariationAnalysis())
                 .on("registerSessionHandlingAction", a -> Engine.reg(Engine.SESSION_ACTIONS, (burp.api.montoya.http.sessions.SessionHandlingAction) a[0]))
-                .on("sendRequest", a -> sendWith((HttpRequest) a[0], optsFromSendArgs(a)))
+                // Burp 2026.7.1's argument checks (golden montoya-runtime).
+                .on("sendRequest", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Request cannot be null");
+                    if (a.length == 2 && a[1] == null) throw new IllegalArgumentException("HttpMode cannot be null");
+                    return sendWith((HttpRequest) a[0], optsFromSendArgs(a));
+                })
                 .on("sendRequests", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Requests list cannot be null");
+                    if (a[0] instanceof List<?> l && l.isEmpty()) throw new IllegalArgumentException("Requests list cannot be empty");
                     ReqOpts o = a.length > 1 && a[1] instanceof burp.api.montoya.http.HttpMode m ? modeOpts(m) : new ReqOpts();
                     List<HttpRequestResponse> out = new ArrayList<>();
                     for (Object r : Messages.many(new Object[] { a[0] })) out.add(sendWith((HttpRequest) r, o));
@@ -1476,7 +1500,7 @@ final class Bridge {
 
     static HttpRequestResponse sendWith(HttpRequest req, ReqOpts o) {
         burp.api.montoya.http.HttpService svc = req.httpService();
-        if (svc == null) throw new IllegalArgumentException("Request has no HTTP service");
+        if (svc == null) throw new IllegalArgumentException("HTTP service cannot be null");
         if (o.connectionId != null) Logs.error("sendRequest: connectionId is not pinned by this sender; the pooled connection is used");
         if (o.upstreamTls) Logs.error("sendRequest: withUpstreamTLSVerification is always on in this sender");
         String[] err = { null };
