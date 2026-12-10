@@ -18,6 +18,7 @@
 
 pub mod accounts;
 pub mod http;
+pub mod ops;
 pub mod routes;
 pub mod store;
 
@@ -26,9 +27,12 @@ pub struct ServerState {
     pub data_dir: std::path::PathBuf,
     pub accounts: accounts::AccountStore,
     /// Serializes each project's meta read-modify-write (the audit record
-    /// sequence). Project snapshots themselves need no lock: imports create
-    /// unique directories and exports only read.
-    pub projects: webprobe_support::sync::Mutex<()>,
+    /// sequence) and holds the per-project runtime state (op-log tail,
+    /// annotations, idempotency index), loaded lazily. Project snapshots
+    /// themselves need no lock: imports create unique directories and
+    /// exports only read.
+    pub projects:
+        webprobe_support::sync::Mutex<std::collections::BTreeMap<String, ops::ProjectRuntime>>,
 }
 
 impl ServerState {
@@ -36,7 +40,7 @@ impl ServerState {
         ServerState {
             accounts: accounts::AccountStore::new(data_dir.join(accounts::ACCOUNTS_FILE_NAME)),
             data_dir,
-            projects: webprobe_support::sync::Mutex::new(()),
+            projects: webprobe_support::sync::Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 }

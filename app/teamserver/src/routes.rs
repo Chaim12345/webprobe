@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::ServerState;
 use crate::accounts::AccountStore;
+use crate::ops::{self, OpRequest};
 use crate::store::{self, Role, StoreError};
 
 /// One parsed HTTP/1.1 request (the reader lives in `http`).
@@ -54,6 +55,10 @@ pub fn dispatch(request: &IncomingRequest, state: &ServerState) -> Response {
         },
         ["v1", "team", "projects", id, "export"] => match request.method.as_str() {
             "GET" => export(state, id, &account),
+            _ => Response::json_error(405, "method not allowed"),
+        },
+        ["v1", "team", "projects", id, "ops"] => match request.method.as_str() {
+            "POST" => post_op(request, state, id, &account),
             _ => Response::json_error(405, "method not allowed"),
         },
         _ => Response::json_error(404, "not found"),
@@ -161,6 +166,104 @@ fn export(state: &ServerState, id: &str, account: &str) -> Response {
         Err(StoreError::NotFound(_)) => Response::json_error(404, "no such project"),
         Err(e) => Response::json_error(500, &format!("export failed: {e}")),
     }
+}
+
+/// Write an audit event; on failure the op log still carries the mutation
+/// (user, seq, op, old/new are derivable by replay), so the request is not
+/// failed over the audit copy (phase-1 threat model, §7).
+fn audit(state: &ServerState, project_id: &str, event: store::AuditEvent) {
+    if let Err(e) = store::record_audit(&state.data_dir, project_id, &event) {
+        tracing::error!(error = %e, project = project_id, "audit write failed");
+    }
+}
+
+/// `POST /v1/team/projects/{id}/ops`: one annotation op (§5.2). Validate,
+/// append to the op log (fsynced), apply, audit, answer with the sequenced
+/// record. A retry with a seen op_id returns the sequenced op instead of
+/// applying twice (R2).
+fn post_op(request: &IncomingRequest, state: &ServerState, id: &str, account: &str) -> Response {
+    let role = match store::role_of(&state.data_dir, id, account) {
+        Ok(Some(role)) => role,
+        Ok(None) => return Response::json_error(403, "not a member of this project"),
+        Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
+        Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
+    };
+    let op: OpRequest = match serde_json::from_slice(&request.body) {
+        Ok(op) => op,
+        Err(e) => return Response::json_error(400, &format!("body is not an operation: {e}")),
+    };
+    if op.op_id().len() > ops::MAX_OP_ID_BYTES {
+        return Response::json_error(400, "op_id exceeds the 128 byte cap");
+    }
+    let pdir = store::projects_dir(&state.data_dir).join(id);
+    let mut registry = state.projects.lock();
+    if !registry.contains_key(id) {
+        match ops::load_runtime(&pdir) {
+            Ok(runtime) => {
+                registry.insert(id.to_string(), runtime);
+            }
+            Err(e) => {
+                return Response::json_error(500, &format!("project state failed to load: {e}"));
+            }
+        }
+    }
+    let runtime = registry.get_mut(id).expect("loaded above");
+
+    if role == Role::Viewer {
+        let mut event = store::AuditEvent::rejected(
+            account,
+            op.name(),
+            "the viewer role is read-only".to_string(),
+        );
+        event.op_id = Some(op.op_id().to_string());
+        event.item_uuid = Some(op.item_uuid().to_string());
+        audit(state, id, event);
+        return Response::json_error(403, "the viewer role is read-only");
+    }
+
+    // R2: the idempotency check runs before validation, so a retried op
+    // returns its sequenced copy even if it would now be rejected.
+    if let Some(record) = runtime.op_ids.get(op.op_id()) {
+        return Response::json(200, json!({"op": record, "idempotent_replay": true}));
+    }
+
+    let (log_op, fields) = match ops::validate(runtime, role, account, &op) {
+        Ok(validated) => validated,
+        Err(rejection) => {
+            let mut event =
+                store::AuditEvent::rejected(account, op.name(), rejection.reason.clone());
+            event.op_id = Some(op.op_id().to_string());
+            event.item_uuid = rejection.audit.item_uuid.clone();
+            event.comment_uuid = rejection.audit.comment_uuid.clone();
+            event.field = rejection.audit.field;
+            event.old = rejection.audit.old.clone();
+            audit(state, id, event);
+            return Response::json_error(rejection.status, &rejection.reason);
+        }
+    };
+
+    let record = ops::sequence(runtime, account, op.op_id(), log_op);
+    if let Err(e) = ops::append_op(&pdir, &record) {
+        return match e {
+            StoreError::LogFull(cap) => Response::json_error(
+                429,
+                &format!("the op log reached its {cap} byte cap; compaction lands with slice 4"),
+            ),
+            _ => Response::json_error(500, &format!("the op could not be recorded: {e}")),
+        };
+    }
+    ops::commit(runtime, &record);
+
+    let mut event = store::AuditEvent::ok(account, op.name(), Some(op.op_id().to_string()));
+    event.item_uuid = fields.item_uuid;
+    event.comment_uuid = fields.comment_uuid;
+    event.field = fields.field;
+    event.old = fields.old;
+    event.new = fields.new;
+    event.op_seq = Some(record.seq);
+    audit(state, id, event);
+
+    Response::json(201, json!({"op": record}))
 }
 
 #[cfg(test)]
@@ -289,6 +392,114 @@ mod tests {
         assert_eq!(bad.status, 400);
         let missing = dispatch(&request("GET", "/v1/team/nope", Some(&token), &[]), &state);
         assert_eq!(missing.status, 404);
+    }
+
+    fn project_doc_with_item(uuid: &str) -> Vec<u8> {
+        let mut data = webprobe_engine::project::ProjectData::new_project();
+        let mut entry = webprobe_support::hist::HistEntry::default();
+        entry.item_uuid = Some(uuid.to_string());
+        data.history
+            .push(webprobe_engine::project::ProjectHistory::from_entry(&entry));
+        serde_json::to_vec(&data).expect("doc")
+    }
+
+    #[test]
+    fn annotation_ops_sequence_audit_and_stay_idempotent() {
+        let (dir, state, token) = state_with_account("routes-ops");
+        let created = dispatch(
+            &request(
+                "POST",
+                "/v1/team/projects",
+                Some(&token),
+                &project_doc_with_item("item-a"),
+            ),
+            &state,
+        );
+        assert_eq!(created.status, 201);
+        let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
+        let id = body["project_id"].as_str().expect("id").to_string();
+        let ops = format!("/v1/team/projects/{id}/ops");
+
+        let add = br#"{"op":"add_comment","item_uuid":"item-a","op_id":"op-1","body":"hello"}"#;
+        let first = dispatch(&request("POST", &ops, Some(&token), add), &state);
+        assert_eq!(first.status, 201, "{}", String::from_utf8_lossy(&first.body));
+        let sequenced: serde_json::Value = serde_json::from_slice(&first.body).expect("json");
+        assert_eq!(sequenced["op"]["seq"], 1);
+        let comment_uuid = sequenced["op"]["comment_uuid"]
+            .as_str()
+            .expect("comment_uuid")
+            .to_string();
+
+        // A retry with the same op_id returns the sequenced op (R2).
+        let retry = dispatch(&request("POST", &ops, Some(&token), add), &state);
+        assert_eq!(retry.status, 200);
+        let replayed: serde_json::Value = serde_json::from_slice(&retry.body).expect("json");
+        assert_eq!(replayed["op"]["seq"], 1);
+        assert_eq!(replayed["idempotent_replay"], true);
+
+        // A viewer's attempt is rejected and audit-logged.
+        let bo = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "bo")
+            .expect("add bo");
+        store::set_role(&dir, &id, "bo", Role::Viewer).expect("role");
+        let denied = dispatch(
+            &request(
+                "POST",
+                &ops,
+                Some(&bo),
+                br#"{"op":"add_comment","item_uuid":"item-a","op_id":"op-bo","body":"nope"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(denied.status, 403);
+
+        // Delete then edit: tombstone wins (R5), the rejection is audited.
+        let delete = serde_json::json!({
+            "op": "delete_comment",
+            "item_uuid": "item-a",
+            "op_id": "op-2",
+            "comment_uuid": comment_uuid,
+        })
+        .to_string();
+        let deleted = dispatch(&request("POST", &ops, Some(&token), delete.as_bytes()), &state);
+        assert_eq!(
+            deleted.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&deleted.body)
+        );
+        let edit = serde_json::json!({
+            "op": "edit_comment",
+            "item_uuid": "item-a",
+            "op_id": "op-3",
+            "comment_uuid": comment_uuid,
+            "body": "back",
+        })
+        .to_string();
+        let rejected = dispatch(&request("POST", &ops, Some(&token), edit.as_bytes()), &state);
+        assert_eq!(rejected.status, 409);
+
+        // Unknown items and unknown projects are 404s.
+        let ghost = dispatch(
+            &request(
+                "POST",
+                &ops,
+                Some(&token),
+                br#"{"op":"set_highlight","item_uuid":"no-such","op_id":"op-4","highlight":"red"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(ghost.status, 404);
+
+        // The audit trail carries sequenced ops AND rejected attempts.
+        let audit = std::fs::read_to_string(
+            store::projects_dir(&dir).join(&id).join(store::AUDIT_FILE),
+        )
+        .expect("audit");
+        assert!(audit.contains("\"op\":\"import\""), "{audit}");
+        assert!(audit.contains("\"op\":\"add_comment\""), "{audit}");
+        assert!(audit.contains("\"op_seq\":1"), "{audit}");
+        assert!(audit.contains("\"result\":\"rejected\""), "{audit}");
+        assert!(audit.contains("tombstone"), "{audit}");
     }
 
     #[test]
