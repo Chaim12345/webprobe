@@ -42,7 +42,7 @@ fn main() {
             std::thread::sleep(Duration::from_secs(2));
             eprintln!(
                 "STATS messages={} wakes={} coalesced={}",
-                stats.messages.load(Ordering::SeqCst),
+                stats.conn.messages.load(Ordering::SeqCst),
                 WAKES.load(Ordering::SeqCst),
                 stats.wakeup.coalesced.load(Ordering::SeqCst),
             );

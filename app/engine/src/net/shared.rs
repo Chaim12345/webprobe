@@ -13,6 +13,11 @@ crate::net::tool_slot!(
     pub PassiveSlot(webprobe_scan_state::passive_state::PassiveState)
 );
 
+crate::net::tool_slot!(
+    /// The Organizer's items.
+    pub OrganizerSlot(Mutex<webprobe_support::organizer::Organizer>)
+);
+
 pub struct Shared {
     pub mitm: webprobe_support::tls::MitmAuthority,
     pub history: webprobe_session::history::ProxyHistory,
@@ -20,8 +25,6 @@ pub struct Shared {
     pub repeaters: Mutex<Vec<RepTab>>,
     /// The private listener of the embedded browser (0 until first opened).
     pub issues: Mutex<Vec<webprobe_support::issues::ScanIssue>>,
-    /// The Organizer's items (shared, so extensions can add and read them).
-    pub organizer: Mutex<webprobe_support::organizer::Organizer>,
     /// The active scanner's run state (claim, stop, pause, progress).
     pub scan: Arc<webprobe_scan_state::scan_run::ScanRun>,
     /// Collaborator ids: the payload pool, registered ids and matching.
@@ -70,8 +73,6 @@ pub struct Shared {
     /// tool exchanges for the Logger and extension sends to Intruder,
     /// Comparer and Decoder. The app takes them every frame.
     pub ui_events: UiEvents,
-    /// Monotonic counter of proxied messages, for the status bar's activity read.
-    pub messages: std::sync::atomic::AtomicUsize,
 }
 
 /// Minimum gap between front-end wake-ups (see [`Shared::wake`]).
@@ -144,9 +145,7 @@ impl Shared {
                 response_sources: Vec::new(),
                 ws: None,
             }]),
-            messages: std::sync::atomic::AtomicUsize::new(0),
             issues: Mutex::new(Vec::new()),
-            organizer: Mutex::new(webprobe_support::organizer::Organizer::new()),
             scan: Default::default(),
             oob: Default::default(),
             stored: Default::default(),
@@ -224,6 +223,11 @@ impl Shared {
         self.tool_state.get_or_insert()
     }
 
+    /// The Organizer's items (shared, so extensions can add and read them).
+    pub fn organizer(&self) -> OrganizerSlot {
+        self.tool_state.get_or_insert()
+    }
+
     pub fn log(&self, msg: &str) {
         self.log_as(
             super::event_log::classify_type(msg),
@@ -272,7 +276,7 @@ impl Shared {
 
     pub fn push_history(&self, e: HistEntry) {
         self.history.push(e);
-        self.messages.fetch_add(1, Ordering::SeqCst);
+        self.conn.messages.fetch_add(1, Ordering::SeqCst);
         self.wake();
     }
 

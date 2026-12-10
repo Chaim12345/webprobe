@@ -271,7 +271,7 @@ pub struct Collection {
 }
 
 /// Ordered-by-id item store. Ids are monotonic and never reused.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Organizer {
     pub items: Vec<OrganizerItem>,
     pub next_id: u64,
@@ -920,5 +920,12 @@ mod tests {
             o.get(id).unwrap().http_service(),
             ("bare.example".to_string(), 80, false)
         );
+    }
+}
+
+/// Ids start at 1, as in [`Organizer::new`]; id 0 is never handed out.
+impl Default for Organizer {
+    fn default() -> Self {
+        Self::new()
     }
 }

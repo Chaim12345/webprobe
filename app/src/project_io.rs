@@ -127,7 +127,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     // One Organizer lock for both fields below: two lock() temporaries in a
     // single struct expression keep the first guard alive until the end of
     // the statement, so the second lock deadlocks the same thread.
-    let org = app.shared.organizer.lock();
+    let organizer_slot = app.shared.organizer();
+    let org = organizer_slot.lock();
     let crawl_items: Vec<project::ProjectHistory> = app
         .shared
         .crawl
@@ -1419,7 +1420,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         })
         .collect();
     // Organizer.
-    let mut org = app.shared.organizer.lock();
+    let organizer_slot = app.shared.organizer();
+    let mut org = organizer_slot.lock();
     org.items = data
         .organizer
         .iter()

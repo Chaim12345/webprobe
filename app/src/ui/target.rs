@@ -1219,7 +1219,7 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
         app.shared.scan.total.load(Ordering::SeqCst),
         app.shared.scan.is_busy(),
     );
-    let msgs = app.shared.messages.load(Ordering::SeqCst);
+    let msgs = app.shared.conn.messages.load(Ordering::SeqCst);
     let (audited, net_errors) = {
         app.shared.history.with_rows(|h| {
             (
