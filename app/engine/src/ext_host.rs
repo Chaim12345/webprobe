@@ -6213,64 +6213,84 @@ mod tests {
 
     /// A WebSocket echo server on 127.0.0.1:18778, as wssrv.py beside the
     /// golden: text comes back as "echo:" + text, binary reversed, a close
-    /// is answered with a close. Started once per test process.
+    /// is answered with a close. 127.0.0.1:18780 serves the same over TLS
+    /// with a certificate from a throwaway CA the sidecar does not know
+    /// (#1382: wssrv.py uses a self-signed one there). Every 101 carries a
+    /// wrong Sec-WebSocket-Accept, which neither Burp nor WebProbe checks
+    /// (wssrv.py sends a wrong one only on /bad-accept). Started once per
+    /// test process.
     fn websocket_corpus_server() {
         use std::io::{Read, Write};
+        fn echo<S: Read + Write>(mut s: S) {
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if s.read(&mut b).unwrap_or(0) == 0 {
+                    return;
+                }
+                head.push(b[0]);
+            }
+            if s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n").is_err() {
+                return;
+            }
+            loop {
+                let mut h = [0u8; 2];
+                if s.read_exact(&mut h).is_err() {
+                    return;
+                }
+                let op = h[0] & 15;
+                let mut len = usize::from(h[1] & 127);
+                if len == 126 {
+                    let mut e = [0u8; 2];
+                    if s.read_exact(&mut e).is_err() {
+                        return;
+                    }
+                    len = usize::from(u16::from_be_bytes(e));
+                }
+                let mut mask = [0u8; 4];
+                if h[1] & 128 != 0 && s.read_exact(&mut mask).is_err() {
+                    return;
+                }
+                let mut data = vec![0u8; len];
+                if s.read_exact(&mut data).is_err() {
+                    return;
+                }
+                for (i, d) in data.iter_mut().enumerate() {
+                    *d ^= mask[i % 4];
+                }
+                let (op, reply) = match op {
+                    8 => (8, data.iter().take(2).copied().collect::<Vec<u8>>()),
+                    9 => (10, data),
+                    1 => (1, [b"echo:".as_slice(), &data].concat()),
+                    2 => (2, data.iter().rev().copied().collect()),
+                    _ => continue,
+                };
+                let mut frame = vec![0x80 | op, reply.len() as u8];
+                frame.extend_from_slice(&reply);
+                if s.write_all(&frame).is_err() || op == 8 {
+                    return;
+                }
+            }
+        }
         static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         STARTED.get_or_init(|| {
             let l = std::net::TcpListener::bind("127.0.0.1:18778").expect("port 18778 free");
             std::thread::spawn(move || {
-                for conn in l.incoming() {
-                    let Ok(mut s) = conn else { return };
+                for s in l.incoming().flatten() {
+                    std::thread::spawn(move || echo(s));
+                }
+            });
+            let tls = std::net::TcpListener::bind("127.0.0.1:18780").expect("port 18780 free");
+            let config = webprobe_support::tls::MitmAuthority::in_memory()
+                .expect("throwaway CA")
+                .server_config("127.0.0.1")
+                .expect("echo certificate");
+            std::thread::spawn(move || {
+                for s in tls.incoming().flatten() {
+                    let config = config.clone();
                     std::thread::spawn(move || {
-                        let mut head = Vec::new();
-                        let mut b = [0u8; 1];
-                        while !head.ends_with(b"\r\n\r\n") {
-                            if s.read(&mut b).unwrap_or(0) == 0 {
-                                return;
-                            }
-                            head.push(b[0]);
-                        }
-                        if s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n").is_err() {
-                            return;
-                        }
-                        loop {
-                            let mut h = [0u8; 2];
-                            if s.read_exact(&mut h).is_err() {
-                                return;
-                            }
-                            let op = h[0] & 15;
-                            let mut len = usize::from(h[1] & 127);
-                            if len == 126 {
-                                let mut e = [0u8; 2];
-                                if s.read_exact(&mut e).is_err() {
-                                    return;
-                                }
-                                len = usize::from(u16::from_be_bytes(e));
-                            }
-                            let mut mask = [0u8; 4];
-                            if h[1] & 128 != 0 && s.read_exact(&mut mask).is_err() {
-                                return;
-                            }
-                            let mut data = vec![0u8; len];
-                            if s.read_exact(&mut data).is_err() {
-                                return;
-                            }
-                            for (i, d) in data.iter_mut().enumerate() {
-                                *d ^= mask[i % 4];
-                            }
-                            let (op, reply) = match op {
-                                8 => (8, data.iter().take(2).copied().collect::<Vec<u8>>()),
-                                9 => (10, data),
-                                1 => (1, [b"echo:".as_slice(), &data].concat()),
-                                2 => (2, data.iter().rev().copied().collect()),
-                                _ => continue,
-                            };
-                            let mut frame = vec![0x80 | op, reply.len() as u8];
-                            frame.extend_from_slice(&reply);
-                            if s.write_all(&frame).is_err() || op == 8 {
-                                return;
-                            }
+                        if let Ok(conn) = rustls::ServerConnection::new(config) {
+                            echo(rustls::StreamOwned::new(conn, s));
                         }
                     });
                 }
@@ -8666,3 +8686,4 @@ mod send_panic_reply_tests {
         );
     }
 }
+
