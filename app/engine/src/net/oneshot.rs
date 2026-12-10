@@ -1556,6 +1556,9 @@ mod tests {
             &call("b1", port, &get_request(port)),
             &ctx(scoped(port), 65536, 10),
         );
+        // Measured before the join: the fixture sleeps 3s, so an elapsed
+        // read after it could never pass.
+        let elapsed = t0.elapsed();
         t.join().unwrap();
         assert_eq!(outcome.reason, OneShotReason::Success);
         assert!(outcome.complete);
@@ -1563,7 +1566,7 @@ mod tests {
             &*outcome.response.unwrap(),
             b"HTTP/1.1 204 No Content\r\n\r\n"
         );
-        assert!(t0.elapsed() < Duration::from_secs(2), "no waiting for EOF");
+        assert!(elapsed < Duration::from_secs(2), "no waiting for EOF");
     }
 
     #[test]
@@ -1583,6 +1586,9 @@ mod tests {
             &call("b2", port, &req),
             &ctx(scoped(port), 65536, 10),
         );
+        // Measured before the join: the fixture sleeps 3s, so an elapsed
+        // read after it could never pass.
+        let elapsed = t0.elapsed();
         t.join().unwrap();
         assert_eq!(outcome.reason, OneShotReason::Success);
         assert!(outcome.complete);
@@ -1590,7 +1596,7 @@ mod tests {
             &*outcome.response.unwrap(),
             b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"
         );
-        assert!(t0.elapsed() < Duration::from_secs(2), "no waiting for EOF");
+        assert!(elapsed < Duration::from_secs(2), "no waiting for EOF");
     }
 
     #[test]
