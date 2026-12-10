@@ -6571,6 +6571,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-teamserver"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "webprobe-engine",
+ "webprobe-support",
+]
+
+[[package]]
 name = "webprobe-tls-cert"
 version = "0.1.0"
 dependencies = [

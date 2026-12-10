@@ -1,0 +1,33 @@
+[package]
+name = "webprobe-teamserver"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-engine = { path = "../engine" }
+webprobe-support = { path = "../support" }
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror = "2"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+# F-26 (#1317): the flag itself lives in support/engine; the server forwards
+# it so a workspace-wide `--features f26` build keeps one meaning for the
+# flag. Slice 2 has no gated code of its own: the server is a separate
+# binary outside default-members, so nothing it adds can reach the desktop
+# or headless builds.
+f26 = ["webprobe-support/f26", "webprobe-engine/f26"]
+
+[[bin]]
+name = "webprobe-server"
+path = "src/main.rs"

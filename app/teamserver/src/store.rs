@@ -1,0 +1,538 @@
+//! On-disk layout of the team server (design §6): one directory per server,
+//! one subdirectory per shared project. Slice 2 persists the uploaded
+//! snapshot, the project meta and the membership, and appends one audit
+//! record per mutation (§7: the trail never has a silent gap; the read
+//! path lands in slice 4). The op log (`ops.log`) arrives with slice 3.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use webprobe_engine::project::{self, ProjectData, ProjectError};
+use webprobe_support::util::now_secs;
+
+use crate::{hex_lower, random_bytes};
+
+/// Explicit caps, named by this slice (design §6: "named in the
+/// implementation slice, not invented here").
+pub const MAX_PROJECTS: usize = 64;
+/// Upload bodies are whole project files. 64 MiB covers ordinary projects;
+/// a bigger file needs the streaming upload of a later slice, not a bigger
+/// in-memory buffer (32 client threads times the cap is the memory bound).
+pub const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+
+const META_VERSION: u32 = 1;
+const SNAPSHOT_FILE: &str = "snapshot.json";
+const META_FILE: &str = "meta.json";
+const MEMBERS_FILE: &str = "members.json";
+const AUDIT_FILE: &str = "audit.log";
+
+/// Per-project role (design §8): viewer reads, annotator annotates
+/// (slice 3), admin also exports and manages membership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Viewer,
+    Annotator,
+    Admin,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectMeta {
+    pub version: u32,
+    pub project_id: String,
+    pub created_by: String,
+    pub created_at: u64,
+    /// The sequence of the next audit record (§7); the op log gets its own
+    /// sequence when slice 3 lands.
+    pub next_audit_seq: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Members {
+    version: u32,
+    members: BTreeMap<String, Role>,
+}
+
+/// What an import did to the uploaded document (design D4): every dropped
+/// key is named by host so the uploader can re-supply it locally.
+#[derive(Debug, Serialize)]
+pub struct ImportSummary {
+    pub dropped_keys: Vec<String>,
+    pub client_certificates: usize,
+    pub history_items: usize,
+    pub logger_rows: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListedProject {
+    pub project_id: String,
+    pub created_by: String,
+    pub created_at: u64,
+    pub role: Role,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("cannot {action} {}: {source}", .path.display())]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("cannot parse {}: {source}", .path.display())]
+    Parse {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error("project store: {0}")]
+    Project(#[from] ProjectError),
+    #[error("project limit reached ({0}); export or retire a project first")]
+    Capacity(usize),
+    #[error("no such project: {0}")]
+    NotFound(String),
+}
+
+fn io<'a>(action: &'static str, path: &'a Path) -> impl Fn(std::io::Error) -> StoreError + 'a {
+    move |source| StoreError::Io {
+        action,
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+pub fn projects_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("projects")
+}
+
+/// Server-generated ids are 16 random bytes as lowercase hex; anything
+/// else is not a project id and must never reach a path join.
+fn valid_project_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+fn new_project_id() -> String {
+    hex_lower(&random_bytes::<16>())
+}
+
+/// A per-request correlation id for the audit record (§7 `op_id`).
+fn new_op_id() -> String {
+    hex_lower(&random_bytes::<8>())
+}
+
+/// Serialize `value` and atomically replace `path`, the desktop save path's
+/// discipline: a unique sibling temp file, flushed, then renamed into place.
+pub(crate) fn write_json_atomic<T: Serialize>(
+    path: &Path,
+    value: &T,
+) -> Result<(), std::io::Error> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data")
+        .to_string();
+    let temporary = path.with_file_name(format!(
+        ".{file_name}.{}-{}.tmp",
+        std::process::id(),
+        hex_lower(&random_bytes::<4>())
+    ));
+    let write = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if write.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    write
+}
+
+/// Design D4: the server never stores client-cert private keys. Embedded
+/// key material (the `key_pem` field, or key blocks inside a combined
+/// certificate PEM, exactly the #571 cleartext case) is removed; the
+/// certificate entry stays, its keychain reference is the resolution path
+/// (each member's client resolves it locally), and every dropped key is
+/// named in the summary.
+pub fn redact_import(data: &mut ProjectData) -> ImportSummary {
+    let mut dropped_keys = Vec::new();
+    for cert in &mut data.proxy.client_certificates {
+        let mut dropped = false;
+        if !cert.key_pem.is_empty() {
+            cert.key_pem.clear();
+            dropped = true;
+        }
+        if project::has_private_key(&cert.certificate_pem) {
+            cert.certificate_pem = project::strip_private_keys(&cert.certificate_pem);
+            dropped = true;
+        }
+        if dropped {
+            dropped_keys.push(cert.host.clone());
+        }
+    }
+    ImportSummary {
+        dropped_keys,
+        client_certificates: data.proxy.client_certificates.len(),
+        history_items: data.history.len(),
+        logger_rows: data.logger.len(),
+    }
+}
+
+fn load_meta(pdir: &Path) -> Result<ProjectMeta, StoreError> {
+    let path = pdir.join(META_FILE);
+    let bytes = std::fs::read(&path).map_err(io("read", &path))?;
+    serde_json::from_slice(&bytes).map_err(|source| StoreError::Parse { path, source })
+}
+
+fn load_members(pdir: &Path) -> Result<BTreeMap<String, Role>, StoreError> {
+    let path = pdir.join(MEMBERS_FILE);
+    let bytes = std::fs::read(&path).map_err(io("read", &path))?;
+    let members: Members =
+        serde_json::from_slice(&bytes).map_err(|source| StoreError::Parse { path, source })?;
+    Ok(members.members)
+}
+
+/// The last complete record's sequence, 0 for an empty or missing log.
+/// Reads only the tail; a torn final line (a crash mid-append) is skipped,
+/// the same recovery the op log will take in slice 3.
+fn last_audit_seq(pdir: &Path) -> u64 {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(pdir.join(AUDIT_FILE)) else {
+        return 0;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if file
+        .seek(SeekFrom::Start(len.saturating_sub(8192)))
+        .is_err()
+    {
+        return 0;
+    }
+    let mut tail = Vec::new();
+    if file.read_to_end(&mut tail).is_err() {
+        return 0;
+    }
+    for line in tail.split(|&b| b == b'\n').rev() {
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(record) = serde_json::from_slice::<serde_json::Value>(line)
+            && let Some(seq) = record.get("seq").and_then(|s| s.as_u64())
+        {
+            return seq;
+        }
+    }
+    0
+}
+
+/// One audit record per mutation (§7), appended at the moment the
+/// operation is sequenced. Slice 2's mutations are import and export; the
+/// record shape is the generic one so later ops log through the same path.
+/// Retention caps land with the op log in slice 3.
+///
+/// The §7 invariant that wins a crash is "no silent gap" (D5): the record
+/// is flushed to the log BEFORE the counter is persisted, so a crash can
+/// leave the counter behind but never lose a record that acknowledged a
+/// mutation. The counter then reconciles against the log (the larger of
+/// the two), so that crash cannot mint a duplicate seq either. The server
+/// holds the project lock across this, so writers stay single-file.
+fn append_audit(
+    pdir: &Path,
+    meta: &mut ProjectMeta,
+    user: &str,
+    op: &str,
+    op_id: &str,
+) -> Result<(), StoreError> {
+    let seq = meta.next_audit_seq.max(last_audit_seq(pdir) + 1);
+    let record = serde_json::json!({
+        "seq": seq,
+        "ts": now_secs(),
+        "user": user,
+        "op": op,
+        "item_uuid": serde_json::Value::Null,
+        "op_id": op_id,
+    });
+    let path = pdir.join(AUDIT_FILE);
+    let mut line = serde_json::to_vec(&record).map_err(|source| StoreError::Parse {
+        path: path.clone(),
+        source,
+    })?;
+    line.push(b'\n');
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(io("open", &path))?;
+    file.write_all(&line).map_err(io("write", &path))?;
+    file.sync_data().map_err(io("sync", &path))?;
+    meta.next_audit_seq = seq + 1;
+    write_json_atomic(&pdir.join(META_FILE), meta).map_err(io("write", &pdir.join(META_FILE)))
+}
+
+/// Import an uploaded project: redact (D4), store the snapshot, make the
+/// uploader the first member (an admin, §8) and record the mutation.
+pub fn create_project(
+    data_dir: &Path,
+    account: &str,
+    mut data: ProjectData,
+) -> Result<(String, ImportSummary), StoreError> {
+    let dir = projects_dir(data_dir);
+    std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
+    let count = std::fs::read_dir(&dir)
+        .map_err(io("read", &dir))?
+        .filter(|entry| entry.as_ref().is_ok_and(|e| e.path().is_dir()))
+        .count();
+    if count >= MAX_PROJECTS {
+        return Err(StoreError::Capacity(MAX_PROJECTS));
+    }
+    let summary = redact_import(&mut data);
+    let id = new_project_id();
+    let pdir = dir.join(&id);
+    std::fs::create_dir(&pdir).map_err(io("create", &pdir))?;
+    project::save_new(&pdir.join(SNAPSHOT_FILE), &data)?;
+    let mut members = BTreeMap::new();
+    members.insert(account.to_string(), Role::Admin);
+    write_json_atomic(
+        &pdir.join(MEMBERS_FILE),
+        &Members {
+            version: META_VERSION,
+            members,
+        },
+    )
+    .map_err(io("write", &pdir.join(MEMBERS_FILE)))?;
+    let mut meta = ProjectMeta {
+        version: META_VERSION,
+        project_id: id.clone(),
+        created_by: account.to_string(),
+        created_at: now_secs(),
+        next_audit_seq: 1,
+    };
+    append_audit(&pdir, &mut meta, account, "import", &new_op_id())?;
+    Ok((id, summary))
+}
+
+/// The caller's role in a project, `None` when they are not a member.
+pub fn role_of(
+    data_dir: &Path,
+    project_id: &str,
+    account: &str,
+) -> Result<Option<Role>, StoreError> {
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let pdir = projects_dir(data_dir).join(project_id);
+    if !pdir.is_dir() {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    Ok(load_members(&pdir)?.get(account).copied())
+}
+
+/// The stored snapshot bytes. Export is byte-faithful: what the import
+/// (after D4 redaction) stored is what a leaving project takes with it.
+pub fn export_project(
+    data_dir: &Path,
+    project_id: &str,
+    account: &str,
+) -> Result<Vec<u8>, StoreError> {
+    // The guard belongs at the path-join site, not only in role_of:
+    // defense in depth for any future route that reaches export first.
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let pdir = projects_dir(data_dir).join(project_id);
+    let snapshot = pdir.join(SNAPSHOT_FILE);
+    let bytes = std::fs::read(&snapshot).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            StoreError::NotFound(project_id.to_string())
+        } else {
+            io("read", &snapshot)(e)
+        }
+    })?;
+    let mut meta = load_meta(&pdir)?;
+    append_audit(&pdir, &mut meta, account, "export", &new_op_id())?;
+    Ok(bytes)
+}
+
+/// The projects an account is a member of, for `GET /v1/team/projects`.
+pub fn list_projects(data_dir: &Path, account: &str) -> Result<Vec<ListedProject>, StoreError> {
+    let dir = projects_dir(data_dir);
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(io("read", &dir)(e)),
+    };
+    for entry in entries.flatten() {
+        let pdir = entry.path();
+        if !pdir.is_dir() {
+            continue;
+        }
+        let (meta, members) = match (load_meta(&pdir), load_members(&pdir)) {
+            (Ok(meta), Ok(members)) => (meta, members),
+            // A half-written project directory is skipped, not fatal to the
+            // listing of every other project.
+            _ => continue,
+        };
+        if let Some(&role) = members.get(account) {
+            out.push(ListedProject {
+                project_id: meta.project_id,
+                created_by: meta.created_by,
+                created_at: meta.created_at,
+                role,
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use webprobe_engine::project::ProjectClientCertificate;
+
+    #[test]
+    fn import_redacts_embedded_keys_and_names_them() {
+        let mut data = ProjectData::new_project();
+        data.proxy.client_certificates = vec![
+            // #571: a cleartext key with no keychain reference.
+            ProjectClientCertificate {
+                host: "a.test".to_string(),
+                key_pem: "-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----\n"
+                    .to_string(),
+                ..Default::default()
+            },
+            // A combined certificate+key PEM whose keychain reference is
+            // the resolution path after import.
+            ProjectClientCertificate {
+                host: "b.test".to_string(),
+                certificate_pem: concat!(
+                    "-----BEGIN CERTIFICATE-----\nCCC\n-----END CERTIFICATE-----\n",
+                    "-----BEGIN PRIVATE KEY-----\nDDD\n-----END PRIVATE KEY-----\n"
+                )
+                .to_string(),
+                key_keychain: "keychain-ref-1".to_string(),
+                ..Default::default()
+            },
+        ];
+        let summary = redact_import(&mut data);
+        assert_eq!(
+            summary.dropped_keys,
+            vec!["a.test".to_string(), "b.test".to_string()]
+        );
+        assert!(data.proxy.client_certificates[0].key_pem.is_empty());
+        assert!(!project::has_private_key(
+            &data.proxy.client_certificates[1].certificate_pem
+        ));
+        assert!(
+            data.proxy.client_certificates[1]
+                .certificate_pem
+                .contains("CERTIFICATE")
+        );
+        assert_eq!(
+            data.proxy.client_certificates[1].key_keychain,
+            "keychain-ref-1"
+        );
+    }
+
+    #[test]
+    fn create_list_export_round_trip() {
+        let dir = crate::test_dir("store");
+        let (id, summary) =
+            create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        assert_eq!(summary.history_items, 0);
+        assert!(valid_project_id(&id));
+
+        assert_eq!(role_of(&dir, &id, "ana").expect("role"), Some(Role::Admin));
+        assert_eq!(role_of(&dir, &id, "outsider").expect("role"), None);
+
+        let listed = list_projects(&dir, "ana").expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].project_id, id);
+        assert_eq!(list_projects(&dir, "outsider").expect("list").len(), 0);
+
+        let exported = export_project(&dir, &id, "ana").expect("export");
+        let stored = std::fs::read(projects_dir(&dir).join(&id).join(SNAPSHOT_FILE)).expect("read");
+        assert_eq!(
+            exported, stored,
+            "export is byte-faithful to the stored snapshot"
+        );
+
+        // The audit trail records both mutations, sequenced (§7).
+        let audit_path = projects_dir(&dir).join(&id).join(AUDIT_FILE);
+        let audit = std::fs::read_to_string(&audit_path).expect("audit");
+        let lines: Vec<&str> = audit.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("\"op\":\"import\""));
+        assert!(lines[1].contains("\"op\":\"export\""));
+        assert!(lines[0].contains("\"seq\":1") && lines[1].contains("\"seq\":2"));
+    }
+
+    #[test]
+    fn ids_that_are_not_server_generated_never_reach_the_disk() {
+        let dir = crate::test_dir("store-ids");
+        create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        for bad in [
+            "../accounts",
+            "..%2f",
+            "ABC",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ] {
+            assert!(
+                matches!(role_of(&dir, bad, "ana"), Err(StoreError::NotFound(_))),
+                "{bad}"
+            );
+            assert!(
+                matches!(
+                    export_project(&dir, bad, "ana"),
+                    Err(StoreError::NotFound(_))
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_crash_between_append_and_counter_write_cannot_duplicate_a_seq() {
+        let dir = crate::test_dir("store-seq");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        let pdir = projects_dir(&dir).join(&id);
+        // The import record (seq 1) is flushed; the crash rolled the
+        // persisted counter back, so the log and meta disagree.
+        let mut meta: ProjectMeta =
+            serde_json::from_slice(&std::fs::read(pdir.join(META_FILE)).expect("meta"))
+                .expect("parse");
+        meta.next_audit_seq = 1;
+        write_json_atomic(&pdir.join(META_FILE), &meta).expect("write");
+
+        export_project(&dir, &id, "ana").expect("export");
+        let audit = std::fs::read_to_string(pdir.join(AUDIT_FILE)).expect("audit");
+        let seqs: Vec<u64> = audit
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect("json")["seq"]
+                    .as_u64()
+                    .expect("seq")
+            })
+            .collect();
+        assert_eq!(seqs, vec![1, 2], "the counter reconciles against the log");
+    }
+
+    #[test]
+    fn the_project_cap_is_enforced() {
+        let dir = crate::test_dir("store-cap");
+        for n in 0..MAX_PROJECTS {
+            std::fs::create_dir_all(projects_dir(&dir).join(format!("{n:032x}"))).expect("dir");
+        }
+        assert!(matches!(
+            create_project(&dir, "ana", ProjectData::new_project()),
+            Err(StoreError::Capacity(MAX_PROJECTS))
+        ));
+    }
+}
